@@ -7,7 +7,7 @@ use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
 use super::Millis;
-use super::session::Outcome;
+use super::session::{Outcome, Session};
 use crate::protocol::{SendAction, State, WatchKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,11 +140,25 @@ pub struct Recovered {
     pub failure: Option<String>,
     /// `failure` came from a restart cutting the turn off, which reads as the host dying.
     pub died: bool,
-    /// When the last record was written.
+    /// Last session activity for listing order, excluding rekeys and recovery markers.
     pub at_ms: Millis,
 }
 
 impl Recovered {
+    pub(crate) fn into_session(self) -> Session {
+        let outcome = self.outcome();
+        let failed = self.cut_off().is_some()
+            || self.last == State::Failed
+            || (self.last == State::BackgroundWork && self.failure.is_some());
+        let mut session = Session::new(self.session, self.provider, self.cwd, self.at_ms);
+        session.outcome = outcome;
+        session.recovered_failure = failed;
+        session.model = self.model;
+        session.effort = self.effort;
+        session.parent = self.parent;
+        session
+    }
+
     /// Why a restart cuts this session off: a turn or question dies unreplayed, but background work outliving a
     /// finished turn leaves that turn's outcome standing.
     pub fn cut_off(&self) -> Option<&'static str> {
@@ -167,35 +181,54 @@ impl Recovered {
     }
 }
 
-/// Resolve aliases only after reading all journals, since a child can precede its parent on disk.
 pub fn fold(journals: impl IntoIterator<Item = (String, Vec<Record>)>) -> Vec<Recovered> {
-    let mut forwards = BTreeMap::new();
-    let mut sessions = BTreeMap::new();
+    let mut histories = Histories::default();
     for (id, records) in journals {
-        if let Some(session) = fold_session(&id, &records, &mut forwards) {
-            sessions.insert(id, session);
+        histories.add(id, &records);
+    }
+    histories.resolve()
+}
+
+#[derive(Default)]
+pub(crate) struct Histories {
+    pub sessions: BTreeMap<String, Recovered>,
+    pub forwards: BTreeMap<String, String>,
+}
+
+impl Histories {
+    pub fn add(&mut self, id: String, records: &[Record]) {
+        if let Some(session) = fold_session(&id, records, &mut self.forwards) {
+            self.sessions.insert(id, session);
         }
     }
-    // Only a real destination can supersede a source that still has history.
-    let mut aliases = BTreeMap::new();
-    for from in forwards.keys() {
-        let to = super::current(&forwards, from);
-        if from != to
-            && let Some(target) = sessions.get_mut(to)
-        {
-            target.aliases.push(from.clone());
-            aliases.insert(from.as_str(), to);
-            sessions.remove(from);
+
+    // A child can precede its parent on disk.
+    pub fn resolve(self) -> Vec<Recovered> {
+        let Self {
+            forwards,
+            mut sessions,
+        } = self;
+        // Only a real destination can supersede a source that still has history.
+        let mut aliases = BTreeMap::new();
+        for from in forwards.keys() {
+            let to = super::current(&forwards, from);
+            if from != to
+                && let Some(target) = sessions.get_mut(to)
+            {
+                target.aliases.push(from.clone());
+                aliases.insert(from.as_str(), to);
+                sessions.remove(from);
+            }
         }
-    }
-    for session in sessions.values_mut() {
-        if let Some(parent) = &mut session.parent
-            && let Some(native) = aliases.get(parent.as_str())
-        {
-            *parent = (*native).to_owned();
+        for session in sessions.values_mut() {
+            if let Some(parent) = &mut session.parent
+                && let Some(native) = aliases.get(parent.as_str())
+            {
+                *parent = (*native).to_owned();
+            }
         }
+        sessions.into_values().collect()
     }
-    sessions.into_values().collect()
 }
 
 fn fold_session(
@@ -242,7 +275,9 @@ fn fold_session(
             });
         }
         let Some(r) = found.as_mut() else { continue };
-        r.at_ms = record.at_ms;
+        if !matches!(record.entry, Entry::Interrupted) {
+            r.at_ms = record.at_ms;
+        }
         match &record.entry {
             Entry::Spawned {
                 model,

@@ -12,7 +12,7 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Subcommand, ValueEnum};
-use claude_code_manager_orch::protocol::{code, line, Request, Response, WaitSpec};
+use claude_code_manager_orch::protocol::{code, line, LsSpec, Request, Response, WaitSpec};
 use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
 
 use input::{duration_ms, spawn_parent, AnswerFlags, PromptArgs};
@@ -123,6 +123,12 @@ pub enum LiveOp {
     },
     /// Every session the daemon knows: state, CLI, model, time, step, background work, memory, folder.
     Ls {
+        /// Only sessions with a live host, including idle hosts.
+        #[arg(long)]
+        live: bool,
+        /// Return the first N matches in state order (default unlimited).
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
         #[arg(long)]
         json: bool,
     },
@@ -190,7 +196,7 @@ fn json(op: &LiveOp) -> bool {
         | LiveOp::Answer { json, .. }
         | LiveOp::Stop { json, .. }
         | LiveOp::Close { json, .. }
-        | LiveOp::Ls { json }
+        | LiveOp::Ls { json, .. }
         | LiveOp::Watch { json, .. } => *json,
     }
 }
@@ -257,8 +263,8 @@ fn serve(op: &LiveOp) -> Result<ExitCode> {
     let var = |k: &str| std::env::var(k).ok();
     let json = json(op);
     let (request, starts) = request(op, &var)?;
-    if matches!(request, Request::Ls) {
-        return ls(&cfg, json);
+    if let Request::Ls(spec) = request {
+        return ls(&cfg, spec, json);
     }
     let starter = starter(&cfg)?;
     let responses = client::request(
@@ -410,7 +416,13 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
             },
             true,
         ),
-        LiveOp::Ls { .. } => (Request::Ls, false),
+        LiveOp::Ls { live, limit, .. } => (
+            Request::Ls(LsSpec {
+                live: *live,
+                limit: *limit,
+            }),
+            false,
+        ),
         LiveOp::Watch {
             sessions,
             tools_only,
@@ -426,18 +438,13 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
 }
 
 /// `ls`: the daemon's listing, or the journal's when no daemon runs (it never starts one).
-fn ls(cfg: &OrchConfig, json: bool) -> Result<ExitCode> {
+fn ls(cfg: &OrchConfig, spec: LsSpec, json: bool) -> Result<ExitCode> {
     let response = if client::running(cfg).map_err(|e| anyhow!(e))? {
-        let mut responses = client::request(cfg, &Request::Ls, None).map_err(|e| anyhow!(e))?;
-        responses
-            .next()
-            .transpose()
-            .map_err(|e| anyhow!(e))?
-            .ok_or_else(|| anyhow!("the daemon closed without a listing"))?
+        client::listing(cfg, spec, None).map_err(|e| anyhow!(e))?
     } else {
         let now = claude_code_manager_orch::clock::system_epoch_ms();
         Response::Listing(
-            claude_code_manager_orch::journal::Journal::new(&cfg.state_dir).offline(now),
+            claude_code_manager_orch::journal::Journal::new(&cfg.state_dir).offline(now, spec),
         )
     };
     if json {

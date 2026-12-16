@@ -214,6 +214,11 @@ fn table(listing: &Listing) -> String {
         .free_disk_bytes
         .map(|b| format!(" · {} free", bytes(b)))
         .unwrap_or_default();
+    let omitted = if listing.omitted > 0 {
+        format!(" · {} omitted", listing.omitted)
+    } else {
+        String::new()
+    };
     let offline = if listing.offline {
         " · daemon not running (from the journal)"
     } else {
@@ -221,7 +226,7 @@ fn table(listing: &Listing) -> String {
     };
     let _ = writeln!(
         out,
-        "{} session(s) · workers {}{disk}{offline}",
+        "{} session(s){omitted} · workers {}{disk}{offline}",
         listing.sessions.len(),
         bytes(listing.worker_bytes)
     );

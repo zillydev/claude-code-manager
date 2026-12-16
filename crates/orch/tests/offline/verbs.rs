@@ -113,7 +113,7 @@ fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
     host.say(ChatEvent::Run {
         run: RunState::Running,
     });
-    let Response::Listing(listing) = rig.one(Request::Ls) else {
+    let Response::Listing(listing) = rig.one(Request::Ls(Default::default())) else {
         panic!("not a listing")
     };
     assert_eq!(
@@ -158,7 +158,7 @@ fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
         }
     );
     assert!(host.closed());
-    let Response::Listing(listing) = rig.one(Request::Ls) else {
+    let Response::Listing(listing) = rig.one(Request::Ls(Default::default())) else {
         panic!("not a listing")
     };
     assert_eq!(
@@ -560,7 +560,7 @@ fn quiet_ttl_and_the_daemons_own_exit_run_on_virtual_time() {
     rig.advance(10 * MIN);
     host.await_closed();
     rig.sync();
-    let Response::Listing(listing) = rig.one(Request::Ls) else {
+    let Response::Listing(listing) = rig.one(Request::Ls(Default::default())) else {
         panic!()
     };
     assert_eq!(
@@ -905,4 +905,55 @@ fn a_prefix_two_sessions_share_is_refused_as_ambiguous() {
         },
         "the whole id still resolves"
     );
+}
+
+#[test]
+fn ls_filters_dead_hosts_before_limiting_and_only_probes_warm_branches() {
+    use claude_code_manager_orch::protocol::LsSpec;
+
+    let mut rig = Rig::start();
+    let git = rig.dir.path().join("work/.git");
+    std::fs::create_dir(&git).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+    let (dead, host) = rig.spawn(Provider::Claude, None);
+    host.crash();
+    assert_eq!(waited(rig.one(wait(&[&dead]))).code, 3);
+    let (idle, host) = rig.spawn(Provider::Claude, None);
+    host.turn_ended("settled");
+    assert_eq!(waited(rig.one(wait(&[&idle]))).code, 0);
+    let (active, _host) = rig.spawn(Provider::Claude, None);
+    let list = |live, limit| {
+        let Response::Listing(l) = rig.one(Request::Ls(LsSpec { live, limit })) else {
+            panic!("missing listing")
+        };
+        l
+    };
+    let full = list(false, None);
+    assert_eq!(full.sessions[0].session, dead);
+    assert_eq!(full.sessions[0].branch, None);
+    assert_eq!(full.sessions[1].session, active);
+    assert_eq!(full.sessions[2].session, idle);
+    assert!(
+        full.sessions[1..]
+            .iter()
+            .all(|r| r.branch.as_deref() == Some("feature"))
+    );
+    let first = list(true, Some(1));
+    assert_eq!(first.sessions, full.sessions[1..2]);
+    assert_eq!(first.omitted, 1);
+    let empty = list(true, Some(0));
+    assert!(empty.sessions.is_empty());
+    assert_eq!(empty.omitted, 2);
+    rig.one(Request::Close {
+        sessions: vec![],
+        all: true,
+    });
+    assert!(
+        list(false, None)
+            .sessions
+            .iter()
+            .all(|r| r.branch.is_none())
+    );
+    rig.advance(rig.cfg.timers.daemon_idle_ms);
+    rig.exited();
 }

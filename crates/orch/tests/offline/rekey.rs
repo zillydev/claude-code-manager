@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use ccm_domain::Provider;
+use claude_code_manager_orch::clock::Clock;
 use claude_code_manager_orch::daemon;
 use claude_code_manager_orch::journal::Journal;
 use claude_code_manager_orch::machine::Entry;
-use claude_code_manager_orch::protocol::{Listing, Request, Response};
+use claude_code_manager_orch::protocol::{Listing, LsSpec, Request, Response, State};
 
 use crate::{Rig, script, send, wait};
 
@@ -28,7 +29,7 @@ fn shutdown(rig: &mut Rig) {
 }
 
 fn listing(rig: &Rig) -> Listing {
-    let Response::Listing(listing) = rig.one(Request::Ls) else {
+    let Response::Listing(listing) = rig.one(Request::Ls(Default::default())) else {
         panic!("expected a listing")
     };
     assert!(!listing.offline);
@@ -78,7 +79,7 @@ fn rekey_keeps_the_worker_as_parent_offline_and_after_restart() {
     shutdown(&mut rig);
 
     let journal = Journal::new(&rig.cfg.state_dir);
-    let offline = journal.offline(0);
+    let offline = journal.offline(0, Default::default());
     assert!(offline.offline);
     check_family(&offline, &native, &child);
 
@@ -129,10 +130,10 @@ fn legacy_forwarding_files_resolve_through_a_renamed_journal() {
     let stub = rig.cfg.state_dir.join("journal/minted.jsonl");
     let record = r#"{"at_ms":3,"event":"rekeyed","to":"first"}"#;
     std::fs::write(&stub, record).unwrap();
-    check_family(&journal.offline(4), "first", "child");
+    check_family(&journal.offline(4, Default::default()), "first", "child");
     journal.rekey("first", "second", 5).unwrap();
     journal.rekey("second", "native", 6).unwrap();
-    check_family(&journal.offline(7), "native", "child");
+    check_family(&journal.offline(7, Default::default()), "native", "child");
     restart(&mut rig);
     check_family(&listing(&rig), "native", "child");
     for id in ["minted", "first", "second"] {
@@ -162,7 +163,7 @@ fn missing_targets_and_cycles_leave_unresolved_parents_intact() {
             .append(&format!("child-{from}"), 2, spawned(Some(from)))
             .unwrap();
     }
-    let rows = journal.offline(3).sessions;
+    let rows = journal.offline(3, Default::default()).sessions;
     assert_eq!(rows.len(), 4);
     for row in rows {
         assert_eq!(row.session, format!("child-{}", row.parent.unwrap()));
@@ -186,10 +187,10 @@ fn the_rename_commits_history_and_alias_together() {
             },
         )
         .unwrap();
-    check_family(&journal.offline(5), "worker", "child");
+    check_family(&journal.offline(5, Default::default()), "worker", "child");
     assert!(journal.load().iter().all(|s| s.aliases.is_empty()));
     journal.rekey("worker", "native", 6).unwrap();
-    check_family(&journal.offline(7), "native", "child");
+    check_family(&journal.offline(7, Default::default()), "native", "child");
     let saved = journal.load();
     assert_eq!(saved[1].aliases, ["worker"]);
     assert_eq!(saved[1].at_ms, 1);
@@ -206,5 +207,138 @@ fn an_existing_native_journal_keeps_both_histories_and_only_one_row() {
     journal.rekey("old", "native", 4).unwrap();
     assert_eq!(journal.records("native"), native);
     assert_eq!(journal.records("old")[0].entry, spawned(None));
-    check_family(&journal.offline(5), "native", "child");
+    check_family(&journal.offline(5, Default::default()), "native", "child");
+}
+
+#[test]
+fn startup_prunes_only_expired_inactive_journals_and_preserves_parent_chains() {
+    use claude_code_manager_orch::lock;
+
+    let mut rig = Rig::start();
+    shutdown(&mut rig);
+    let j = Journal::new(&rig.cfg.state_dir);
+    rig.cfg.timers.journal_ttl_ms = 100;
+    let now = rig.clock.now();
+    for (id, state) in [
+        ("old", State::Cold),
+        ("idle", State::Idle),
+        ("failed", State::Failed),
+        ("running", State::Running),
+        ("asking", State::AwaitingInput),
+        ("starting", State::Starting),
+        ("working", State::BackgroundWork),
+        ("locked", State::BackgroundWork),
+    ] {
+        let parent = match id {
+            "running" => Some("alias"),
+            "working" => Some("working-parent"),
+            _ => None,
+        };
+        j.append(id, 1, spawned(parent)).unwrap();
+        j.append(id, 2, Entry::State { state }).unwrap();
+    }
+    let _held = lock::sessions(&rig.cfg).acquire("locked").unwrap();
+    j.append("working-parent", 1, spawned(None)).unwrap();
+    j.append("grandparent", 1, spawned(None)).unwrap();
+    j.append("parent", 1, spawned(Some("grandparent"))).unwrap();
+    j.append(
+        "alias",
+        1,
+        Entry::Rekeyed {
+            to: "parent".into(),
+        },
+    )
+    .unwrap();
+    j.append("older", 1, spawned(None)).unwrap();
+    j.append("recent", now - 99, spawned(Some("older")))
+        .unwrap();
+    j.append("boundary", now - 100, spawned(None)).unwrap();
+    assert_eq!(j.offline(now, Default::default()).sessions.len(), 14);
+
+    restart(&mut rig);
+    let rows = listing(&rig).sessions;
+    for id in ["old", "idle", "failed", "working", "working-parent"] {
+        assert!(
+            !rig.cfg
+                .state_dir
+                .join(format!("journal/{id}.jsonl"))
+                .exists(),
+            "{id}"
+        );
+        assert!(!rows.iter().any(|r| r.session == id));
+    }
+    for id in [
+        "locked",
+        "grandparent",
+        "parent",
+        "running",
+        "asking",
+        "starting",
+        "older",
+        "recent",
+        "boundary",
+    ] {
+        assert!(!j.records(id).is_empty(), "{id}");
+        assert!(rows.iter().any(|r| r.session == id), "{id}");
+    }
+    let running = rows.iter().find(|r| r.session == "running").unwrap();
+    assert_eq!(running.parent.as_deref(), Some("parent"));
+    assert_eq!(running.state, State::Failed);
+    assert!(matches!(
+        j.records("running").last().unwrap().entry,
+        Entry::Interrupted
+    ));
+    let live = rig.one(Request::Ls(LsSpec {
+        live: true,
+        limit: None,
+    }));
+    assert!(matches!(live, Response::Listing(l) if l.sessions.is_empty()));
+    shutdown(&mut rig);
+}
+
+#[test]
+fn restart_keeps_the_same_longest_failed_session_first_online_and_offline() {
+    let mut rig = Rig::start();
+    shutdown(&mut rig);
+    let journal = Journal::new(&rig.cfg.state_dir);
+    for (id, at, state) in [
+        ("interrupted", 10, State::Running),
+        ("failed", 20, State::Failed),
+    ] {
+        journal.append(id, 1, spawned(None)).unwrap();
+        journal.append(id, at, Entry::State { state }).unwrap();
+    }
+
+    restart(&mut rig);
+    let spec = LsSpec {
+        live: false,
+        limit: Some(1),
+    };
+    let Response::Listing(online) = rig.one(Request::Ls(spec)) else {
+        panic!("expected a listing")
+    };
+    assert_eq!(online.sessions.len(), 1);
+    let first = &online.sessions[0];
+    assert_eq!(first.session, "interrupted");
+    assert_eq!(first.state, State::Failed);
+    assert_eq!(first.elapsed_ms, rig.clock.now() - 10);
+    shutdown(&mut rig);
+
+    let offline = journal.offline(rig.clock.now(), spec);
+    assert_eq!(offline.sessions.len(), 1);
+    assert_eq!(
+        offline.sessions[0].session, first.session,
+        "replaying an interruption must preserve the last activity time for ls --limit"
+    );
+    assert_eq!(offline.sessions[0].elapsed_ms, rig.clock.now() - 10);
+
+    rig.cfg.timers.journal_ttl_ms = rig.cfg.timers.daemon_idle_ms;
+    restart(&mut rig);
+    let retained = listing(&rig);
+    assert_eq!(retained.sessions.len(), 1);
+    assert_eq!(
+        retained.sessions[0].session, first.session,
+        "retention must count the interruption marker even when ls ignores its timestamp"
+    );
+    shutdown(&mut rig);
 }

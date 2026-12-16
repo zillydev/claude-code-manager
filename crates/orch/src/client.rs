@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::config::OrchConfig;
-use crate::protocol::{Envelope, LINE_MAX, LINE_MIN, Request, Response, line};
+use crate::protocol::{Envelope, LINE_MAX, LINE_MIN, LsSpec, Request, Response, State, line};
 pub use ccm_domain::backend::wire::PROTOCOL;
 
 pub use ccm_core::transport::framing::BRIDGE_READY;
@@ -148,6 +148,34 @@ pub fn request(
         _ => return Err("unexpected response to the daemon handshake".into()),
     }
     send(connect(cfg, Some(start))?, cfg, request)
+}
+
+pub fn listing(
+    cfg: &OrchConfig,
+    spec: LsSpec,
+    timeout: Option<Duration>,
+) -> Result<Response, String> {
+    let mut replies = request(cfg, &Request::Ls(spec), None)?;
+    if let Some(timeout) = timeout {
+        replies = replies.deadline(timeout);
+    }
+    let mut response = replies.next().transpose()?.ok_or(NO_ANSWER)?;
+    if let Response::Listing(list) = &mut response {
+        // Older daemons ignore the flags. Only their live index distinguishes a failed turn from a dead host.
+        if spec.live && !list.live_only {
+            let index = crate::journal::Journal::new(&cfg.state_dir).read_index();
+            list.sessions.retain(|row| match row.state {
+                State::Failed => index
+                    .sessions
+                    .iter()
+                    .any(|host| host.session == row.session),
+                state => state.warm(),
+            });
+            list.live_only = true;
+        }
+        list.omitted += spec.truncate(&mut list.sessions);
+    }
+    Ok(response)
 }
 
 fn send(mut stream: UnixStream, cfg: &OrchConfig, request: &Request) -> Result<Responses, String> {

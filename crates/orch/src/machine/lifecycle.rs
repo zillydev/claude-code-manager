@@ -156,24 +156,21 @@ impl Machine {
             .min()
     }
 
-    /// The sessions a previous daemon journaled, cold now: a turn or question it cut off reads as its host having
-    /// died, never replayed, and journals so; a finished turn keeps its outcome.
-    pub(super) fn recover(&mut self, found: Vec<Recovered>, now: Millis, out: &mut Vec<Effect>) {
-        for r in found {
+    /// Interrupted turns are journaled once and never replayed.
+    pub(super) fn recover(&mut self, found: Vec<Recovered>, out: &mut Vec<Effect>) {
+        for mut r in found {
             if r.cut_off().is_some() {
                 out.push(Effect::Journal {
                     session: r.session.clone(),
                     entry: Entry::Interrupted,
                 });
             }
-            let outcome = r.outcome();
-            for alias in r.aliases {
+            for alias in r.aliases.drain(..) {
                 self.forwards.insert(alias, r.session.clone());
             }
-            let mut s = Session::new(r.session.clone(), r.provider, r.cwd, now);
-            s.outcome = outcome;
-            (s.model, s.effort, s.parent) = (r.model, r.effort, r.parent);
-            self.sessions.entry(r.session).or_insert(s);
+            self.sessions
+                .entry(r.session.clone())
+                .or_insert_with(|| r.into_session());
         }
     }
 }

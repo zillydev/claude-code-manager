@@ -54,6 +54,9 @@ pub struct Timers {
     pub quiet_ms: u64,
     /// How long an idle host stays warm before it is closed; its session resumes on the next `send`.
     pub idle_ttl_ms: u64,
+    /// Retention of inactive session journals at startup.
+    #[serde(default = "journal_ttl_ms")]
+    pub journal_ttl_ms: u64,
     /// How long the daemon runs with no live host before it exits.
     pub daemon_idle_ms: u64,
     #[serde(default)]
@@ -69,12 +72,17 @@ impl Default for Timers {
         Timers {
             quiet_ms: ms(Duration::from_secs(5 * 60)),
             idle_ttl_ms: ms(Duration::from_secs(10 * 60)),
+            journal_ttl_ms: journal_ttl_ms(),
             daemon_idle_ms: ms(Duration::from_secs(60)),
             persist: false,
             stop_grace_ms: ms(Duration::from_secs(10)),
             handshake_ms: ms(Duration::from_secs(90)),
         }
     }
+}
+
+fn journal_ttl_ms() -> u64 {
+    ms(Duration::from_secs(7 * 24 * 60 * 60))
 }
 
 fn ms(d: Duration) -> u64 {

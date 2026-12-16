@@ -775,7 +775,8 @@ fn a_refused_spawn_leaves_no_row_and_no_session_to_wait_on() {
             }
         }));
         assert!(
-            !super::super::rows(r.m.sessions(), 0)
+            !super::super::listing(r.m.sessions(), 0, Default::default())
+                .sessions
                 .iter()
                 .any(|row| row.session == id),
             "no ghost row in ls"

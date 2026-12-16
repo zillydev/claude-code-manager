@@ -2,6 +2,8 @@
 //! append-only journal per session (`<state>/journal/<id>.jsonl`, one `machine::Record` per line, each append opened
 //! and closed on its own) and the live-hosting index (`<state>/live.json`), rewritten whole on each change.
 
+mod prune;
+
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,8 +11,8 @@ use std::path::{Path, PathBuf};
 use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
-use crate::machine::{Entry, Millis, Record, Recovered, fold};
-use crate::protocol::{Listing, Row, State};
+use crate::machine::{Entry, Histories, Millis, Record, Recovered, listing};
+use crate::protocol::{Listing, LsSpec, State};
 
 pub struct Journal {
     dir: PathBuf,
@@ -77,66 +79,81 @@ impl Journal {
         std::fs::rename(self.file(from), self.file(to))
     }
 
-    /// Every session's records, oldest first; a line that does not parse is skipped.
     pub fn records(&self, session: &str) -> Vec<Record> {
-        let text = std::fs::read_to_string(self.file(session)).unwrap_or_default();
-        text.lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
+        self.read(session)
+            .map(|(records, _)| records)
+            .unwrap_or_default()
     }
 
-    /// Every journaled session's last known shape.
-    pub fn load(&self) -> Vec<Recovered> {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let ids = entries.filter_map(Result::ok).filter_map(|e| {
-            e.file_name()
-                .to_str()?
-                .strip_suffix(".jsonl")
-                .map(str::to_owned)
-        });
-        fold(ids.map(|id| {
-            let records = self.records(&id);
-            (id, records)
-        }))
-    }
-
-    /// `ls` with no daemon running: every journaled session, cold; one whose turn or question its daemon cut off, or
-    /// whose last turn failed while its host still ran, reads as failed.
-    pub fn offline(&self, now_ms: Millis) -> Listing {
-        let sessions = self
-            .load()
-            .into_iter()
-            .map(|r| Row {
-                // A reaped or closed failed session reads cold, as a live `ls` lists it.
-                state: if r.cut_off().is_some()
-                    || r.last == State::Failed
-                    || (r.last == State::BackgroundWork && r.failure.is_some())
-                {
-                    State::Failed
-                } else {
-                    State::Cold
-                },
-                session: r.session,
-                parent: r.parent,
-                provider: r.provider,
-                model: r.model,
-                effort: r.effort,
-                elapsed_ms: now_ms.saturating_sub(r.at_ms),
-                step: None,
-                background: 0,
-                rss_bytes: None,
-                cwd: r.cwd,
-                branch: None,
+    fn read(&self, session: &str) -> io::Result<(Vec<Record>, bool)> {
+        let text = std::fs::read_to_string(self.file(session))?;
+        let mut complete = true;
+        let records = text
+            .lines()
+            .filter_map(|line| {
+                let parsed = serde_json::from_str(line);
+                complete &= parsed.is_ok();
+                parsed.ok()
             })
             .collect();
-        Listing {
-            sessions,
-            worker_bytes: 0,
-            free_disk_bytes: None,
-            offline: true,
+        Ok((records, complete))
+    }
+
+    pub fn load(&self) -> Vec<Recovered> {
+        self.scan(None).resolve()
+    }
+
+    fn scan(&self, mut retention: Option<&mut prune::Retention>) -> Histories {
+        let mut histories = Histories::default();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return histories;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                if let Some(plan) = &mut retention {
+                    plan.incomplete = true;
+                }
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            let Ok((records, complete)) = self.read(id) else {
+                if let Some(plan) = &mut retention {
+                    plan.incomplete = true;
+                }
+                continue;
+            };
+            if let Some(plan) = &mut retention {
+                plan.observe(
+                    id,
+                    &records,
+                    complete && entry.file_type().is_ok_and(|kind| kind.is_file()),
+                );
+            }
+            histories.add(id.to_owned(), &records);
         }
+        histories
+    }
+
+    pub fn offline(&self, now_ms: Millis, spec: LsSpec) -> Listing {
+        let sessions = if spec.live {
+            Vec::new()
+        } else {
+            self.load()
+                .into_iter()
+                .map(Recovered::into_session)
+                .collect()
+        };
+        let mut list = listing(sessions.iter(), now_ms, spec);
+        list.offline = true;
+        list.free_disk_bytes = self
+            .dir
+            .ancestors()
+            .skip(1)
+            .find_map(crate::daemon::disk::free_bytes);
+        list
     }
 
     pub fn write_index(&self, index: &Index) -> io::Result<()> {
@@ -205,16 +222,16 @@ mod tests {
             }
         }
         let states: Vec<(String, State)> = journal
-            .offline(0)
+            .offline(0, Default::default())
             .sessions
             .into_iter()
             .map(|row| (row.session, row.state))
             .collect();
         let want = [
-            ("done", State::Cold),
             ("failed", State::Failed),
-            ("reaped", State::Cold),
             ("running", State::Failed),
+            ("done", State::Cold),
+            ("reaped", State::Cold),
         ];
         assert_eq!(states, want.map(|(id, s)| (id.to_owned(), s)));
     }

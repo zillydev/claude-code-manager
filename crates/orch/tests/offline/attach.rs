@@ -229,7 +229,7 @@ fn a_ui_turn_survives_detach_with_one_prompt_one_driver_and_one_lock() {
         matches!(host.inputs().as_slice(),[DriverInput::Prompt{prompt:p,images:i,..}] if *p==prompt && *i==images)
     );
     assert!(
-        matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions.len()==1 && l.sessions[0].session==id && l.sessions[0].state==State::Running && l.sessions[0].model.as_deref()==Some("sonnet"))
+        matches!(rig.one(Request::Ls(Default::default())),Response::Listing(l) if l.sessions.len()==1 && l.sessions[0].session==id && l.sessions[0].state==State::Running && l.sessions[0].model.as_deref()==Some("sonnet"))
     );
     let mut watch = verbs::watch_session(&rig, id);
     let mut waiting = rig.open(wait(&[id]));
@@ -535,7 +535,7 @@ fn rekey_moves_meta_and_read_state_once_and_keeps_a_ui_steer_on_the_original_hos
     ));
     assert!(rig.started.try_recv().is_err());
     assert!(
-        matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions.len()==1 && l.sessions[0].session==native.as_str())
+        matches!(rig.one(Request::Ls(Default::default())),Response::Listing(l) if l.sessions.len()==1 && l.sessions[0].session==native.as_str())
     );
     ui.backend.stop_sessions(&[native]).unwrap();
     mirror.backend.detach();
@@ -678,7 +678,7 @@ fn retrying_a_failed_first_launch_changes_provider_in_the_driver_machine_and_jou
     driver.handshake(None);
     rig.sync();
     assert!(
-        matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions[0].provider==Provider::Codex)
+        matches!(rig.one(Request::Ls(Default::default())),Response::Listing(l) if l.sessions[0].provider==Provider::Codex)
     );
     assert!(matches!(
         rig.one(send(id.as_str(), "next", true)),
@@ -715,7 +715,7 @@ fn stop_sessions_ignores_vanished_ids_but_waits_for_a_removed_spawns_exit() {
     let closing = stalled.spec.session.clone();
     rig.advance(rig.cfg.timers.handshake_ms);
     assert!(matches!(pending.next(), Some(Ok(Response::Error { .. }))));
-    assert!(matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions.len()==1));
+    assert!(matches!(rig.one(Request::Ls(Default::default())),Response::Listing(l) if l.sessions.len()==1));
     assert!(matches!(
         rig.one(Request::Close {
             sessions: vec![gone.to_string()],

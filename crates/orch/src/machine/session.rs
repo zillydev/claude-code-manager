@@ -85,6 +85,8 @@ pub struct Session {
     pub models: Vec<ModelChoice>,
     pub parent: Option<String>,
     pub state: State,
+    // Recovery is always cold for admission, even when ls must report an interrupted or failed turn.
+    pub(super) recovered_failure: bool,
     /// When `state` last changed.
     pub since: Millis,
     /// When the current host was asked for: a CLI numbers its requests afresh each start (`1`, `2`, …), so an id is
@@ -125,6 +127,7 @@ impl Session {
             models: Vec::new(),
             parent: None,
             state: State::Cold,
+            recovered_failure: false,
             since: now,
             started: now,
             outcome: Outcome::None,
@@ -144,6 +147,7 @@ impl Session {
 
     pub fn set(&mut self, state: State, now: Millis, said: &mut Vec<Said>) {
         if self.state != state {
+            self.recovered_failure = false;
             self.state = state;
             self.since = now;
             said.push((WatchKind::State, state_name(state).to_owned()));

@@ -310,7 +310,7 @@ fn a_sigkilled_daemon_takes_every_worker_process_group_with_it() {
     );
     // Its locks died with it: a new daemon takes the runtime dir where the killed one ran.
     let _fresh = start(&cfg, &[]);
-    assert!(matches!(one(&cfg, &Request::Ls), Response::Listing(_)));
+    assert!(matches!(one(&cfg, &Request::Ls(Default::default())), Response::Listing(_)));
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn a_second_runtime_cannot_recover_a_live_daemons_journal() {
     let journal = other.state_dir.join(format!("journal/{id}.jsonl"));
     let live = std::fs::read(&index).unwrap();
     let records = std::fs::read(&journal).unwrap();
-    let result = client::request(&other, &Request::Ls, Some(&|| command(&other, &[])));
+    let result = client::request(&other, &Request::Ls(Default::default()), Some(&|| command(&other, &[])));
     if result.is_ok() {
         drop(Running::child(&other));
     }
@@ -345,7 +345,7 @@ fn a_second_runtime_cannot_recover_a_live_daemons_journal() {
         "{why}"
     );
     assert!(!other.socket().exists());
-    let Response::Listing(listing) = rig.one(Request::Ls) else {
+    let Response::Listing(listing) = rig.one(Request::Ls(Default::default())) else {
         panic!("no listing")
     };
     assert_eq!(listing.sessions[0].session, id);
@@ -353,7 +353,7 @@ fn a_second_runtime_cannot_recover_a_live_daemons_journal() {
     assert!(!host.closed());
 
     other.runtime_dir.clone_from(&rig.cfg.state_dir);
-    let conflict = client::request(&other, &Request::Ls, Some(&|| command(&other, &[])));
+    let conflict = client::request(&other, &Request::Ls(Default::default()), Some(&|| command(&other, &[])));
     assert!(
         conflict.is_err_and(|why| why.contains("CCM_ORCH_STATE_DIR")),
         "a state lock has no listening socket for a competing client"
@@ -377,6 +377,6 @@ fn one_directory_can_host_both_socket_and_state_even_through_a_symlink() {
             i32::try_from(Journal::new(&cfg.state_dir).read_index().pid).unwrap(),
             daemon.0
         );
-        assert!(matches!(one(&cfg, &Request::Ls), Response::Listing(_)));
+        assert!(matches!(one(&cfg, &Request::Ls(Default::default())), Response::Listing(_)));
     }
 }

@@ -88,8 +88,9 @@ pub fn start(
     let ticks = tx.clone();
     clock.on_advance(Box::new(move || drop(ticks.send(Msg::Wake))));
     let journal = Journal::new(&cfg.state_dir);
-    let mut machine = Machine::new(cfg.timers, cfg.build_id.clone(), clock.now());
-    let recovered = machine.step(clock.now(), Input::Recovered(journal.load()));
+    let now = clock.now();
+    let mut machine = Machine::new(cfg.timers, cfg.build_id.clone(), now);
+    let recovered = machine.step(now, Input::Recovered(journal.startup(&cfg, clock.epoch_ms())));
 
     let stop = Arc::new(AtomicBool::new(false));
     let accepting = accept_thread(listener, tx, Arc::clone(&stop), hello, clock.clone())?;

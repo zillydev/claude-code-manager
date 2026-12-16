@@ -26,8 +26,9 @@ use crate::config::Timers;
 use crate::protocol::{Request, Response, Wake, WatchKind};
 
 pub use answer::{card_view, resolve as resolve_answer};
+pub(crate) use record::Histories;
 pub use record::{Entry, Record, Recovered, fold};
-pub use report::rows;
+pub use report::listing;
 pub use session::{Fact, Outcome, Session};
 pub use wait::Waiter;
 
@@ -254,7 +255,7 @@ impl Machine {
                     self.sessions.insert(session, admitted);
                 }
             }
-            Input::Recovered(found) => self.recover(found, now, &mut out),
+            Input::Recovered(found) => self.recover(found, &mut out),
             Input::Host { session, fact } => self.fact(&session, fact, now, &mut out),
             Input::Rekeyed { from, to } => self.rekey(&from, &to, &mut out),
             Input::Tick => self.tick(now, &mut out),

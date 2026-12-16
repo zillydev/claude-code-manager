@@ -14,7 +14,7 @@ fn different_roots_refuse_hello_even_when_the_build_differs() {
     other.agy_home = Ok(rig.dir.path().join("other"));
     let result = client::request(
         &other,
-        &Request::Ls,
+        &Request::Ls(Default::default()),
         Some(&|| panic!("must not start a daemon")),
     );
     assert!(result.is_err_and(|why| why.contains("CCM_ORCH_RUNTIME_DIR")));
@@ -51,7 +51,7 @@ fn a_busy_legacy_daemon_cannot_verify_roots() {
     });
     let result = client::request(
         &cfg,
-        &Request::Ls,
+        &Request::Ls(Default::default()),
         Some(&|| panic!("must not replace a busy daemon")),
     );
     daemon.join().unwrap();

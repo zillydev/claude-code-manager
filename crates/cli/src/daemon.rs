@@ -2,7 +2,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Subcommand;
 use claude_code_manager_orch::{
     client,
-    protocol::{Request, Response},
+    protocol::{LsSpec, Response},
     service::{self, SERVICE, SLICE},
     OrchConfig,
 };
@@ -113,16 +113,14 @@ fn status(cfg: &OrchConfig, json: bool) -> Result<()> {
     let mut hosts = Vec::new();
 
     if running {
-        let response = client::request(cfg, &Request::Ls, None)
-            .map_err(|e| anyhow!(e))?
-            .deadline(Duration::from_secs(5))
-            .next()
-            .context(client::NO_ANSWER)?
-            .map_err(|e| anyhow!(e))?;
+        let spec = LsSpec {
+            live: true,
+            limit: None,
+        };
+        let response =
+            client::listing(cfg, spec, Some(Duration::from_secs(5))).map_err(|e| anyhow!(e))?;
         match response {
-            Response::Listing(list) => {
-                hosts.extend(list.sessions.into_iter().filter(|r| r.state.warm()))
-            }
+            Response::Listing(list) => hosts = list.sessions,
             Response::Error { message, .. } => bail!("{message}"),
             _ => bail!("unexpected response to daemon status"),
         }

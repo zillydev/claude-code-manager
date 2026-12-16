@@ -84,13 +84,21 @@ pub enum Request {
         #[serde(default)]
         all: bool,
     },
-    Ls,
+    Ls(LsSpec),
     Watch {
         #[serde(default)]
         sessions: Vec<String>,
         #[serde(default)]
         tools_only: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LsSpec {
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 /// What `wait` waits for.
@@ -342,6 +350,12 @@ pub struct NoteView {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Listing {
     pub sessions: Vec<Row>,
+    /// A client can trust the host filter even when a failed turn has no RSS reading.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_only: bool,
+    /// Matches beyond the requested limit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: usize,
     /// Every warm session's process-group footprint, summed.
     pub worker_bytes: u64,
     /// Free space where the state dir lives.
@@ -349,6 +363,20 @@ pub struct Listing {
     /// The daemon was not running: rows come from the journal, and none is warm.
     #[serde(default)]
     pub offline: bool,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+impl LsSpec {
+    pub(crate) fn truncate<T>(self, matches: &mut Vec<T>) -> usize {
+        let total = matches.len();
+        if let Some(limit) = self.limit {
+            matches.truncate(limit);
+        }
+        total - matches.len()
+    }
 }
 
 /// One `ls` row.
@@ -397,4 +425,32 @@ pub fn line<T: Serialize>(value: &T) -> String {
         )))
         .unwrap_or_default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn ls_remains_an_additive_line_request() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "op", rename_all = "snake_case")]
+        enum Legacy {
+            Ls,
+        }
+
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"op":"ls"}"#).unwrap(),
+            Request::Ls(Default::default())
+        );
+        let request = Request::Ls(LsSpec {
+            live: true,
+            limit: Some(0),
+        });
+        assert_eq!(
+            serde_json::from_str::<Legacy>(&line(&request)).unwrap(),
+            Legacy::Ls
+        );
+    }
 }

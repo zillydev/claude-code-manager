@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::Millis;
 use super::answer::card_view;
 use super::session::{Outcome, Session};
-use crate::protocol::{NoteView, Row, SessionReport, WaitReport, Wake};
+use crate::protocol::{Listing, LsSpec, NoteView, Row, SessionReport, State, WaitReport, Wake};
 
 /// The report for `woke` (each session with its wake); its code is the most pressing wake's: a question or note (2),
 /// then a failure (3), then quiet or a timeout (124), else done (0).
@@ -62,16 +62,37 @@ fn session_report(s: &Session, wake: Wake, now: Millis) -> SessionReport {
     }
 }
 
-/// `ls`'s rows, a question first, then by state, then the longest in it first.
-pub fn rows<'a>(sessions: impl Iterator<Item = &'a Session>, now: Millis) -> Vec<Row> {
-    let mut rows: Vec<Row> = sessions
+fn listed_state(s: &Session) -> State {
+    if s.recovered_failure {
+        State::Failed
+    } else {
+        s.state
+    }
+}
+
+pub fn listing<'a>(
+    sessions: impl Iterator<Item = &'a Session>,
+    now: Millis,
+    spec: LsSpec,
+) -> Listing {
+    let mut matches: Vec<_> = sessions.filter(|s| !spec.live || s.warm()).collect();
+    // Both sources arrive in ID order, which breaks ties after state and longest elapsed.
+    matches.sort_by_key(|s| {
+        (
+            listed_state(s),
+            std::cmp::Reverse(now.saturating_sub(s.since)),
+        )
+    });
+    let omitted = spec.truncate(&mut matches);
+    let sessions = matches
+        .into_iter()
         .map(|s| Row {
             session: s.id.clone(),
             parent: s.parent.clone(),
             provider: s.provider,
             model: s.model.clone(),
             effort: s.effort.clone(),
-            state: s.state,
+            state: listed_state(s),
             elapsed_ms: now.saturating_sub(s.since),
             step: s.step.clone().or_else(|| s.open_tool.clone()),
             background: s.background,
@@ -80,6 +101,10 @@ pub fn rows<'a>(sessions: impl Iterator<Item = &'a Session>, now: Millis) -> Vec
             branch: None,
         })
         .collect();
-    rows.sort_by(|a, b| a.state.cmp(&b.state).then(b.elapsed_ms.cmp(&a.elapsed_ms)));
-    rows
+    Listing {
+        sessions,
+        omitted,
+        live_only: spec.live,
+        ..Listing::default()
+    }
 }

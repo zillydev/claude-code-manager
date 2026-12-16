@@ -90,7 +90,7 @@ impl Machine {
             } => self.answer(conn, &session, &request, answer, out),
             Request::Stop { session } => self.stop(conn, &session, now, out),
             Request::Close { sessions, all } => self.close(conn, sessions, all, out),
-            Request::Ls => reply(out, conn, Response::error("ls is answered by the daemon")),
+            Request::Ls(_) => reply(out, conn, Response::error("ls is answered by the daemon")),
             Request::Watch {
                 sessions,
                 tools_only,
