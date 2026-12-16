@@ -443,9 +443,9 @@ fn the_help_names_the_live_verbs_and_what_claude_does_with_models_and_background
     );
     let spawn = stdout(&env.run(&["session", "spawn", "--help"]));
     assert!(
-        spawn.contains(
-            "Claude accepts any model id; a bad one fails the first turn (`wait` exits 3)"
-        ),
+        spawn.contains("With a nonempty model list, `spawn` rejects unlisted models (exit 1)")
+            && spawn.contains("Claude can list a typo as a custom model")
+            && spawn.contains("`wait` exits 3"),
         "{spawn}"
     );
     let wait = stdout(&env.run(&["session", "wait", "--help"]));

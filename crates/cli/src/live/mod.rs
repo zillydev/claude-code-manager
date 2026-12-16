@@ -24,11 +24,12 @@ pub const VERBS: [&str; 8] = [
 
 #[derive(Subcommand, Debug)]
 pub enum LiveOp {
-    /// Start a session on a CLI; prints its id once the CLI is up (bad flags, models and binaries fail here).
+    /// Start a session and print its ID after the CLI handshake.
     Spawn {
         #[arg(long, value_enum)]
         provider: ProviderArg,
-        /// A model the CLI lists. Claude accepts any model id; a bad one fails the first turn (`wait` exits 3).
+        /// Model alias or resolved ID. With a nonempty model list, `spawn` rejects unlisted models (exit 1).
+        /// Claude can list a typo as a custom model, so the first turn may still fail (`wait` exits 3).
         #[arg(long)]
         model: Option<String>,
         /// An effort level the model takes.
