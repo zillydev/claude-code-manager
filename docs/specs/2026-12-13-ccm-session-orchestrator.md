@@ -41,7 +41,7 @@ Eight live subcommands join the existing read-only `ccm session` verbs, plus `--
 | `stop <id>` | Interrupt the running turn while keeping the session resumable; escalates to host termination after a grace period if the CLI ignores interrupt. |
 | `close <id... \| --all>` | Terminate warm host process(es) immediately, freeing RAM and releasing the per-session safety lock. Never deletes session files. |
 | `ls [--live] [--limit N]` | Filter to warm hosts with `--live` (empty offline). Sort by state with `AwaitingInput` first, longest in state first, then ID. Take the first N matches if limited. Show the parent-child tree, state, provider/model/effort, elapsed, current step, background commands, process-group RSS, `cwd`, branch for warm hosts, and session ID. Report total worker memory, free disk and the number omitted when truncated. Offline uses the same ordering and limits. |
-| `watch [id...]` | Streaming scrolling terminal log of tool/step activity and assistant updates (`--tools-only`, `--json`; omits IDs to follow all managed sessions). No TUI. |
+| `watch [id...]` | Streaming scrolling terminal log of tool/step activity and assistant updates (`--tools-only`, `--json`; omits IDs to follow all managed sessions). No TUI. Never starts a daemon: with none running it refuses (exit `1`), distinct from a watch whose daemon stops mid-stream. |
 | `read <id> --tail [N]` | Bare `--tail` prints only the assistant prose after the last user prompt. A positive N selects the last N turns with normal formatting and output options. With no separate positional id, the value after `--tail` names the session, even for a numeric prefix. Neither form accepts `--from` or `--to`. |
 
 ## State Machine & Invariants

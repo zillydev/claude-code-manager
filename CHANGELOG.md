@@ -40,6 +40,7 @@ What changed in each release, written for people using the app. Build-time detai
 **Fixed**
 
 - **Chat timers exclude time your Mac spent asleep before you sent a message.** A new turn could appear to have been running for hours.
+- **`ccm session watch` no longer starts an empty daemon.** With no daemon running, it exits at once with `no ccm session daemon runs` (exit 1, or a JSON error with `--json`) instead of starting one that ended the watch a minute later.
 - **New sessions start without the caller’s session details.** The daemon and its workers discard inherited `ANTIGRAVITY_*`, `CODEX_THREAD_ID` and `CCM_WRITE_SNAPS` variables. The daemon keeps `AGY_CLI_*` settings for Agy and removes them from Claude and Codex workers.
 - **Child sessions stay under their Codex or Antigravity parent.** `ccm session ls` keeps the family together when the daemon is offline or restarts.
 - **Image previews show the file as it is now.** When an agent overwrites an image at the same path (a re-run screenshot check) and names it again, the transcript's thumbnail redraws from the new file instead of the first one it read, and a path whose file did not exist yet shows its image once created. Reopening a session reads its images again, and dropping or choosing an image file you changed since an earlier attach attaches the new version.

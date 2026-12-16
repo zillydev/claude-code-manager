@@ -132,7 +132,8 @@ pub enum LiveOp {
         #[arg(long)]
         json: bool,
     },
-    /// Follow sessions' tool calls, steps and replies as they happen (every session when none is named).
+    /// Follow sessions' tool calls, steps and replies as they happen (every session when none is named). Needs a
+    /// running daemon: with none, it exits 1 without starting one.
     Watch {
         sessions: Vec<String>,
         #[arg(long)]
@@ -329,7 +330,8 @@ fn serve(op: &LiveOp) -> Result<ExitCode> {
     Ok(ExitCode::from(u8::try_from(exit).unwrap_or(1)))
 }
 
-/// The request `op` makes, and whether it may start a daemon (all but `ls`).
+/// The request `op` makes, and whether it may start a daemon (all but `ls`, and `watch`, which a fresh daemon
+/// would only keep alive until its idle exit).
 fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request, bool)> {
     Ok(match op {
         LiveOp::Spawn {
@@ -454,7 +456,7 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
                 sessions: sessions.clone(),
                 tools_only: *tools_only,
             },
-            true,
+            false,
         ),
     })
 }

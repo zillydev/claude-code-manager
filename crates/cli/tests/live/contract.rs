@@ -1,6 +1,5 @@
-//! The CLI's contracts with its callers: each verb's `--json` line reads back as the daemon's `Response`, usage errors
-//! exit 64 for live verbs (whose 2 means awaiting input) but stay clap's 2 elsewhere, `ls` reads the journal without
-//! starting a daemon, `watch` streams, and `read --tail` prints the latest reply.
+//! The CLI's contracts with its callers: `--json` lines read back as the daemon's `Response`, usage errors exit 64 for
+//! live verbs (whose 2 means awaiting input) but clap's 2 elsewhere, and neither `ls` nor `watch` starts a daemon.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
@@ -426,6 +425,52 @@ fn a_watch_whose_daemon_goes_away_exits_1() {
         "{}",
         stderr(&human)
     );
+}
+
+/// Before any `watching` line, so a caller tells "nothing to watch" from a watch that ended.
+#[test]
+fn watch_with_no_daemon_exits_1_and_starts_nothing() {
+    let env = Env::sandboxed();
+    let finish = |args: &[&str]| {
+        let child = env
+            .ccm(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(child.wait_with_output().unwrap()));
+        // A started daemon would hold the watch open until its idle exit a minute later.
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| {
+                std::process::Command::new("kill").arg(&pid).status().ok();
+                panic!("{args:?} kept running with no daemon");
+            })
+    };
+    let out = finish(&["session", "watch", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let lines: Vec<Response> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        matches!(&lines[..], [Response::Error { message, code: 1 }] if message.contains("no ccm session daemon runs")),
+        "{lines:?}"
+    );
+    let human = finish(&["session", "watch", "some-id"]);
+    assert_eq!(human.status.code(), Some(1));
+    assert!(stdout(&human).is_empty(), "{}", stdout(&human));
+    assert!(
+        stderr(&human).contains("no ccm session daemon runs")
+            && !stderr(&human).contains("the watch ended"),
+        "{}",
+        stderr(&human)
+    );
+    for trace in ["run/daemon.sock", "state/daemon.log"] {
+        assert!(!env.path(trace).exists(), "watch started a daemon: {trace}");
+    }
 }
 
 #[test]

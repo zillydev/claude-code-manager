@@ -48,7 +48,7 @@ ccm session close "$ID"
 | `stop <id>` | Interrupts the active turn while keeping the session resumable (escalates to host kill after grace if ignored). |
 | `close <id...>` | Ends warm host(s), freeing RAM and releasing the per-session lock so `Claude Code Manager.app` can attach. Never deletes session files. Never pass `--all` in shared workflows. |
 | `ls [--live] [--limit N]` | Shows the session tree, worker memory and free disk. `--live` keeps only warm hosts, including idle ones, and returns no rows offline. `--limit N` takes the first N matches in state order (questions first, then longest in each state). Zero shows only totals. The footer and JSON `omitted` count matches beyond the limit. Without a limit, all matches appear. Offline listings read the journal. |
-| `watch [id...] [--tools-only]` | Streams live tool/step events (and assistant text unless `--tools-only`); stays open across turns until stopped. |
+| `watch [id...] [--tools-only]` | Streams live tool/step events (and assistant text unless `--tools-only`); stays open across turns until stopped. Never starts the daemon: with none running it exits `1` (`no ccm session daemon runs`). |
 
 Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap parse errors exit `64` on stderr). Use the `read` command from `wait` for the reported exchange. It starts at the saved prompt with `--from <turn>` and falls back to `--tail` if the prompt cannot be located. For just the latest reply use `ccm session read <id> --tail [-o FILE]`. Use `--tail 4` for the last four turns with tool calls. See the `session-read` skill for transcript options.
 
