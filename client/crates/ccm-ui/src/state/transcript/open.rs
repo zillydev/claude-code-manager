@@ -17,7 +17,7 @@ use rune::Tx;
 use super::{FoldKey, Landing, Sources, TranscriptView};
 use crate::list::projects::Folder;
 use crate::search::calendar::clock;
-use crate::state::catalog::SessionChat;
+use crate::state::catalog::{Again, SessionChat};
 use crate::state::moment::{self, Moment};
 use crate::state::{State, Surface, display_name};
 use crate::tokens::size;
@@ -177,7 +177,7 @@ impl State {
         let wanted = self.transcript.rebuild(&sources);
         self.transcript.clocks = clocks.into_inner();
         if machine.is_some() && !wanted.is_empty() {
-            self.shared.want_pictures(machine, wanted);
+            self.shared.want_pictures(machine, wanted, Again::Check);
         }
         if self.transcript.relocate_miss() {
             self.shared.wake(&self.key);

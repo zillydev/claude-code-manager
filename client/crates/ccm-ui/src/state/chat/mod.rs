@@ -74,8 +74,10 @@ pub struct ChatPane {
     saved: String,
     save: Option<Moment<()>>,
     pub attachments: Vec<Attached>,
-    /// Dropped image files asked of the backend, by path, until their bytes arrive.
+    /// Dropped image files asked of the backend, by path, until their bytes arrive; a catalog copy older than
+    /// `files_asked` (its picture version) still holds an earlier read of them.
     files: Vec<String>,
+    files_asked: u64,
     recall: Option<Recall>,
     /// Prompts ↑ took back, oldest first: the box takes their texts together, in this order, once each is back.
     taking: Vec<(PromptId, String)>,

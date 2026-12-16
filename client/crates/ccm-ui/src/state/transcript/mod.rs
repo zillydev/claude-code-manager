@@ -392,7 +392,8 @@ impl TranscriptView {
         let mut reads = Reads { cwd: sources.cwd, read: sources.pictures, wanted: &mut wanted };
         let mut shots = HashMap::new();
         for (&at, named) in self.kept.iter().filter_map(|at| Some((at, &self.parts.get(*at)?.named))).filter(|(_, n)| !n.is_empty()) {
-            let list = named.iter().map(|(b, n)| (*b, self.pictures.shots(n, &mut reads, &mut self.images))).collect();
+            let row = self.keys.get(at).map_or("", String::as_str);
+            let list = named.iter().map(|(b, n)| (*b, self.pictures.shots((row, *b), n, &mut reads, &mut self.images))).collect();
             shots.insert(at, list);
         }
         match sources.find {

@@ -15,7 +15,7 @@ use rune::WindowHandle;
 pub(in crate::state) use self::chat::Ran;
 pub use self::route::WindowEvent;
 use super::capture::Draw;
-use super::catalog::{Data, META_FAILURE, SETTINGS_FAILURE, Versions};
+use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions};
 
 pub struct Shared {
     backend: Arc<dyn Backend>,
@@ -462,9 +462,18 @@ impl Shared {
         }
     }
 
-    /// Reads of the image files `paths` that no window has asked for yet.
-    pub(super) fn want_pictures(&self, machine: Option<ccm_domain::MachineId>, paths: std::collections::BTreeSet<String>) {
-        let asks = lock(&self.catalog).ask_pictures(machine.clone(), paths);
+    /// Reads of the image files `paths`, but those already being read (`Data::ask_pictures`); the catalog's picture
+    /// version once they are asked.
+    pub(super) fn want_pictures(
+        &self,
+        machine: Option<ccm_domain::MachineId>,
+        paths: std::collections::BTreeSet<String>,
+        again: Again,
+    ) -> u64 {
+        let (asks, version) = {
+            let mut catalog = lock(&self.catalog);
+            (catalog.ask_pictures(machine.clone(), paths, again), catalog.versions.pictures)
+        };
         for path in asks {
             if let Some(id) = &machine {
                 self.backend.send_to(id, Command::ReadImage { path });
@@ -472,6 +481,7 @@ impl Shared {
                 self.send(Command::ReadAttachment { path });
             }
         }
+        version
     }
 
     pub(super) fn take_inbox(&self, window: &WindowKey) -> Vec<WindowEvent> {

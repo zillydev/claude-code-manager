@@ -16,7 +16,7 @@ use super::names::display_name;
 use crate::list::unread::{self, Viewed};
 pub use chat::{Handed, SessionChat};
 pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
-pub use pictures::Picture;
+pub use pictures::{Again, Picture};
 pub use retitle::Retitle;
 
 /// Each part's count of changes.

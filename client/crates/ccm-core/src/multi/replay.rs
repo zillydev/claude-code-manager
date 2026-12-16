@@ -24,7 +24,7 @@ pub(super) struct Replay {
     active: BTreeMap<u64, ImageKey>,
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ImageKey {
     Attachment(String),
     Transcript(String),
@@ -49,10 +49,9 @@ impl ImageKey {
 }
 
 impl Replay {
+    /// A read asked again while the same one is out runs once more after its answer: the file may have changed since.
     pub(super) fn read(&mut self, id: u64, key: ImageKey) {
-        if !self.active.values().any(|k| k == &key) {
-            self.waiting.entry(key).or_insert(id);
-        }
+        self.waiting.entry(key).or_insert(id);
     }
 
     pub(super) fn interrupted(&mut self) {
@@ -73,7 +72,8 @@ impl Replay {
     pub(super) fn dispatch(&mut self, tx: &std::sync::mpsc::SyncSender<ClientFrame>) {
         // Three maximum-size images (20 MiB each before base64) leave room in the 128 MiB peer budget.
         while self.active.len() < 3
-            && let Some((key, op_id)) = self.waiting.pop_first()
+            && let Some(key) = self.waiting.keys().find(|k| !self.active.values().any(|a| a == *k)).cloned()
+            && let Some(op_id) = self.waiting.remove(&key)
         {
             let frame = ClientFrame::Command { op_id, command: Box::new(WireCommand(key.command())) };
             if tx.try_send(frame).is_err() {
@@ -170,3 +170,6 @@ impl Pending {
         .map(move |event| Event::Chat(ChatEnvelope { session: session.clone(), host: 0, seq: 0, event }))
     }
 }
+
+#[cfg(test)]
+mod tests;

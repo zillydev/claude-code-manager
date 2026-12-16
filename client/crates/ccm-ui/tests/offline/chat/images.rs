@@ -88,6 +88,26 @@ fn a_pasted_and_a_dropped_image_go_out_with_the_prompt() {
     assert!(app.rt.state.chat.attachments.is_empty(), "the chips went with it");
 }
 
+/// A file dropped again after it was overwritten at the same path attaches as it is now, not as its earlier read.
+#[test]
+fn a_file_overwritten_since_its_last_drop_attaches_as_it_is_now() {
+    let mut app = hosting(Seed::new(), "claude-wire/turn-reply");
+    let shot: PathBuf = app.root.join("shot.png");
+    let [x, y, w, h] = rect(&app.rt, "composer-box");
+    let drop_shot = |app: &mut TestApp, bytes: Vec<u8>| {
+        std::fs::write(&shot, &bytes).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
+        app.rt.drop_files(vec![shot.clone()], Some((x + w / 2.0, y + h / 2.0)));
+        attached(app, 1);
+        let image = app.rt.state.chat.attachments[0].image.clone();
+        app.rt.update(|s, _| s.remove_attachment(0));
+        (image.base64, base64::engine::general_purpose::STANDARD.encode(bytes))
+    };
+    let (first, written) = drop_shot(&mut app, crate::test_app::screenshots::png(48, 32, 0));
+    assert_eq!(first, written, "the first drop attaches the file's bytes");
+    let (again, written) = drop_shot(&mut app, crate::test_app::screenshots::png(48, 32, 1));
+    assert_eq!(again, written, "the second drop attaches the overwritten file, not the first read");
+}
+
 #[test]
 fn an_image_alone_draws_its_live_prompt_with_no_empty_bubble() {
     let mut app = Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply").hold("running", BEFORE_RUNNING)).start();

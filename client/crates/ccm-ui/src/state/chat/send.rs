@@ -12,7 +12,7 @@ use crate::chat::model::model_command;
 use crate::chat::notice::{RETRY_PROMPT, edit_into};
 use crate::chat::slash::{Verdict, verdict};
 use crate::state::State;
-use crate::state::catalog::Picture;
+use crate::state::catalog::{Again, Picture};
 
 impl State {
     /// The box holds something to send: text, or an image alone.
@@ -146,16 +146,20 @@ impl State {
         self.chat.attachments.push(Attached { name, bytes, image, thumb });
     }
 
-    /// Image files dropped on the pane or chosen in the panel: the backend reads them, and each attaches once read.
+    /// Image files dropped on the pane or chosen in the panel: the backend reads them, and each attaches once read. Each
+    /// is read afresh, so a file overwritten since an earlier drop attaches as it is now.
     pub fn attach_files(&mut self, paths: Vec<std::path::PathBuf>) {
         let paths: Vec<String> = paths.into_iter().map(|p| p.display().to_string()).collect();
-        self.shared.want_pictures(None, paths.iter().cloned().collect());
+        self.chat.files_asked = self.shared.want_pictures(None, paths.iter().cloned().collect(), Again::Afresh);
         self.chat.files.extend(paths);
         self.chat_files();
     }
 
     /// Dropped files whose read came back attach, in the order dropped; a failed read says why.
     pub(super) fn chat_files(&mut self) {
+        if self.data.versions.pictures < self.chat.files_asked {
+            return;
+        }
         let files = std::mem::take(&mut self.chat.files);
         for path in files {
             let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());

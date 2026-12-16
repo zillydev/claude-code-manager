@@ -257,3 +257,47 @@ fn relative_image_paths_draw_their_files_and_example_paths_stay_text() {
         assert!(live.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(words))), "the code and the link's label stay: {words}");
     }
 }
+
+/// Files overwritten or created at the paths a reply names draw as they are now once the session opens again: the
+/// narrow shot rewritten wide redraws at its new ratio, and an example path a file now stands at reads.
+#[test]
+fn a_reopened_reply_draws_its_files_as_they_are_now() {
+    let mut app = with_relative_images(Seed::new()).start();
+    open(&mut app, RELATIVE);
+    read_named(&mut app);
+    let local = Some(ccm_domain::MachineId::Local);
+    let path = |rt: &Runtime<State>, file: &str| {
+        let pictures = &rt.state.data().pictures[&local];
+        let found = pictures.keys().find(|p| p.ends_with(&format!("/work/{file}"))).cloned();
+        found.unwrap_or_else(|| panic!("{file} was never read: {:?}", pictures.keys()))
+    };
+    let (bare, next) = (path(&app.rt, "shots/bare.png"), path(&app.rt, RELATIVE_MISSING[0]));
+    let wide = crate::test_app::screenshots::png(LINK_SHOT.0, LINK_SHOT.1, 5);
+    std::fs::write(&bare, &wide).unwrap_or_else(|e| panic!("{bare}: {e}"));
+    let made = std::path::Path::new(&next);
+    std::fs::create_dir_all(made.parent().unwrap_or(made)).unwrap_or_else(|e| panic!("{next}: {e}"));
+    std::fs::write(made, crate::test_app::screenshots::png(BARE_SHOT.0, BARE_SHOT.1, 2)).unwrap_or_else(|e| panic!("{next}: {e}"));
+
+    open(&mut app, "inbox/dark");
+    open(&mut app, RELATIVE);
+    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wide);
+    app.pump_until("fresh reads of the rewritten and the created files", |rt| {
+        let pictures = &rt.state.data().pictures[&local];
+        let rewritten = matches!(pictures.get(&bare), Some(Picture::Read(image)) if image.base64 == encoded);
+        rewritten && matches!(pictures.get(&next), Some(Picture::Read(_)))
+    });
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    let rt = &mut app.rt;
+    let strip = reply_strips(rt, RELATIVE_REPLY).swap_remove(0);
+    scroll_to(rt, &strip.path);
+    let strip = reply_strips(rt, RELATIVE_REPLY).swap_remove(0);
+    let ratio = |i: usize| {
+        let [_, _, pw, ph] = at(rt, &format!("{}/image-{i}/#0", strip.path)).rect;
+        pw / ph
+    };
+    let wide_ratio = LINK_SHOT.0 as f32 / LINK_SHOT.1 as f32;
+    assert!((ratio(0) - wide_ratio).abs() / wide_ratio < 0.01, "the rewritten shot draws at its new ratio: {}", ratio(0));
+    let third = format!("{}/image-2", strip.path);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.path == third), "the created file draws a thumbnail too");
+}

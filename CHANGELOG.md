@@ -38,6 +38,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **New sessions start without the caller’s session details.** The daemon and its workers discard inherited `ANTIGRAVITY_*`, `CODEX_THREAD_ID` and `CCM_WRITE_SNAPS` variables. The daemon keeps `AGY_CLI_*` settings for Agy and removes them from Claude and Codex workers.
 - **Child sessions stay under their Codex or Antigravity parent.** `ccm session ls` keeps the family together when the daemon is offline or restarts.
+- **Image previews show the file as it is now.** When an agent overwrites an image at the same path (a re-run screenshot check) and names it again, the transcript's thumbnail redraws from the new file instead of the first one it read, and a path whose file did not exist yet shows its image once created. Reopening a session reads its images again, and dropping or choosing an image file you changed since an earlier attach attaches the new version.
 - **Image reads resume after reconnecting.** Transcript images and attachments requested while offline or interrupted by a disconnect load automatically when their machine reconnects.
 - **Each remote appears once in search.** If two SSH aliases point to the same machine, the app identifies the conflicting entry and keeps a single connection.
 - **Linux service installation checks the running daemon.** If an on-demand daemon still owns the socket, `ccm daemon install` reports its PID and explains when the service takes over.
