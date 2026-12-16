@@ -17,11 +17,16 @@ pub enum Picture {
 }
 
 impl Data {
+    pub(super) fn picture(&mut self, machine: Option<ccm_domain::MachineId>, path: String, read: Result<ImageAttachment, String>) {
+        Arc::make_mut(&mut self.pictures).entry(machine).or_default().insert(path, read.map_or_else(Picture::Missing, Picture::Read));
+        self.versions.pictures += 1;
+    }
+
     /// Of `paths`, the ones never asked for, now marked asked.
-    pub(in crate::state) fn ask_pictures(&mut self, paths: BTreeSet<String>) -> Vec<String> {
-        let new: Vec<String> = paths.into_iter().filter(|p| !self.pictures.contains_key(p)).collect();
+    pub(in crate::state) fn ask_pictures(&mut self, machine: Option<ccm_domain::MachineId>, paths: BTreeSet<String>) -> Vec<String> {
+        let new: Vec<String> = paths.into_iter().filter(|p| !self.pictures.get(&machine).is_some_and(|m| m.contains_key(p))).collect();
         if !new.is_empty() {
-            let known = Arc::make_mut(&mut self.pictures);
+            let known = Arc::make_mut(&mut self.pictures).entry(machine).or_default();
             known.extend(new.iter().map(|p| (p.clone(), Picture::Asked)));
             self.versions.pictures += 1;
         }

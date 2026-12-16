@@ -2,7 +2,7 @@
 //! notes, and the clocks `wait` and the reaper read. It changes only through `Fact`s the host reported and the verbs
 //! the machine runs, each at a `now` its caller read from the injected clock.
 
-use ccm_domain::backend::chat::{AsyncQuestion, ModelChoice};
+use ccm_domain::backend::chat::{AsyncQuestion, ModelChoice, SendMode};
 use ccm_domain::backend::request::RequestCard;
 use ccm_domain::session::Provider;
 
@@ -155,16 +155,16 @@ impl Session {
 
     /// A prompt is on its way: a cold session starts its CLI, any other runs (or keeps running) a turn. Answers what
     /// the CLI does with it.
-    pub fn send(&mut self, now_flag: bool, now: Millis, said: &mut Vec<Said>) -> SendAction {
+    pub fn send(&mut self, mode: SendMode, now: Millis, said: &mut Vec<Said>) -> SendAction {
         let cold = !self.warm();
         // A detached card can keep a warm host awaiting input between turns.
         let mid_turn = !cold && self.outcome == Outcome::None;
-        let action = match (cold, mid_turn, self.provider, now_flag) {
+        let action = match (cold, mid_turn, mode) {
             (true, ..) => SendAction::Resumed,
             (_, false, ..) => SendAction::Started,
-            (_, true, Provider::Agy, _) | (_, true, Provider::Codex, true) => SendAction::Steered,
-            (_, true, Provider::Claude, true) => SendAction::Interrupted,
-            (_, true, _, false) => SendAction::Queued,
+            (_, true, SendMode::Steer) => SendAction::Steered,
+            (_, true, SendMode::Interrupt) => SendAction::Interrupted,
+            (_, true, SendMode::Queue) => SendAction::Queued,
         };
         if cold {
             self.started = now;

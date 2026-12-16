@@ -40,6 +40,7 @@ pub fn search_request(
         marked.filter_map(|(id, m)| Some((SessionId::new(id.as_str()).ok()?, m.bookmarks.clone()))).collect::<HashMap<_, _>>()
     });
     Ok(Some(SearchRequest {
+        newest_first: false,
         query: raw.to_owned(),
         page,
         text: q.text,

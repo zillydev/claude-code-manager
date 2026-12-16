@@ -12,6 +12,7 @@ fn sources() -> Sources {
         projects: vec!["web-app".into(), "docs site".into()],
         sessions: vec![("0b7c3c2e-6f1a-4d4e".into(), "Fix the flaky login test".into()), ("5f0d9a64-2c1b".into(), "Dark mode".into())],
         tools: vec!["Bash".into(), "Read".into(), "WebFetch".into()],
+        machines: Vec::new(),
     }
 }
 

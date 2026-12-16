@@ -9,6 +9,7 @@ use crate::session::Provider;
 
 fn transcript(turns: Vec<Turn>) -> Transcript {
     Transcript {
+        machine: Default::default(),
         session: sid("00000001-5e55-4000-8000-000000000001"),
         provider: Some(Provider::Claude),
         title: "Title".into(),

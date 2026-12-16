@@ -26,8 +26,10 @@ fn listed(id: &str, label: &str, default_effort: Option<&str>) -> ModelChoice {
 
 fn data(r: &SessionRow, infos: Vec<ChatInfo>, host: Option<(HostPhase, Applied)>) -> Data {
     let mut data = Data::default();
+    for info in infos {
+        data.absorb(ccm_domain::Event::ProviderInfo { info });
+    }
     data.rows = Arc::new(vec![r.clone()]);
-    data.infos = Arc::new(infos.into_iter().map(|i| (i.provider, i)).collect());
     if let Some((phase, settings)) = host {
         data.chat = Arc::new(BTreeMap::from([(r.id.clone(), Arc::new(SessionChat { phase, settings, ..SessionChat::default() }))]));
     }

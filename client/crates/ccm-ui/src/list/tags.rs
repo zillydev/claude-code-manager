@@ -17,7 +17,7 @@ pub fn suggestions<'a>(doc: &'a MetaDoc, session: &SessionId, query: &str, archi
     let query = query.trim().to_lowercase();
     doc.tags
         .iter()
-        .filter(|t| (archived || !t.archived) && !on.contains(&t.name))
+        .filter(|t| (archived || !t.archived) && !on.iter().any(|o| o.eq_ignore_ascii_case(&t.name)))
         .filter(|t| query.is_empty() || t.name.to_lowercase().contains(&query))
         .collect()
 }
@@ -32,7 +32,7 @@ pub fn add(doc: &MetaDoc, session: &SessionId, typed: &str) -> Option<MetaComman
     let known = doc.tags.iter().find(|t| t.name.eq_ignore_ascii_case(typed));
     let name = known.map_or(typed, |t| t.name.as_str()).to_owned();
     let on = tags_of(doc, session);
-    if on.contains(&name) {
+    if on.iter().any(|o| o.eq_ignore_ascii_case(&name)) {
         return None;
     }
     let tags: Vec<String> = on.iter().cloned().chain([name.clone()]).collect();
@@ -48,9 +48,10 @@ pub fn add(doc: &MetaDoc, session: &SessionId, typed: &str) -> Option<MetaComman
 /// Takes `name` off the session; None when it is not on it.
 pub fn remove(doc: &MetaDoc, session: &SessionId, name: &str) -> Option<MetaCommand> {
     let on = tags_of(doc, session);
-    on.iter()
-        .any(|t| t == name)
-        .then(|| MetaCommand::SetTags { session: session.clone(), tags: on.iter().filter(|t| *t != name).cloned().collect() })
+    on.iter().any(|t| t.eq_ignore_ascii_case(name)).then(|| MetaCommand::SetTags {
+        session: session.clone(),
+        tags: on.iter().filter(|t| !t.eq_ignore_ascii_case(name)).cloned().collect(),
+    })
 }
 
 #[cfg(test)]

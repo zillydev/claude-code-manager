@@ -41,6 +41,11 @@ echo "\$1" >>"$TMP/cargo.log"
 if [[ "\$1" == test ]]; then echo "test result: ok. \${STUB_PASSED:-4} passed; 0 failed"; exit 0; fi
 [[ " \$* " == *" --message-format=json-render-diagnostics "* ]] || { echo "no --message-format=json: \$*" >&2; exit 9; }
 mkdir -p "$TMP/artifacts" "$TMP/target/release"
+if [[ " \$* " == *" --bin ccm "* ]]; then
+  cp /usr/bin/true "$TMP/artifacts/ccm"
+  [[ -n "\${STUB_NO_HELPER:-}" ]] || echo '{"reason":"compiler-artifact","target":{"name":"ccm","kind":["bin"]},"executable":"$TMP/artifacts/ccm"}'
+  exit 0
+fi
 {
   echo '#!/usr/bin/env bash'
   echo 'echo "\$*" >>"$TMP/ran.log"'
@@ -89,11 +94,12 @@ app="$BUNDLE_DIR/Claude Code Manager.app"
   fail "the bundle's icon isn't client/assets/AppIcon.icns"
 [[ -n "$(key "$app" CCMCommit)" && "$(key "$app" CFBundleShortVersionString)" == "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$CLIENT/crates/ccm-app/Cargo.toml")" ]] ||
   fail "the bundle carries no commit or the wrong version"
-[[ "$(ls "$app/Contents/MacOS")" == ClaudeCodeManager ]] || fail "the bundle holds $(ls "$app/Contents/MacOS")"
+[[ "$(ls "$app/Contents/MacOS")" == $'ClaudeCodeManager\nccm' ]] || fail "the bundle holds $(ls "$app/Contents/MacOS")"
+cmp -s "$app/Contents/MacOS/ccm" "$TMP/artifacts/ccm" || fail "missing packaged ccm"
 cmp -s "$app/Contents/MacOS/ClaudeCodeManager" "$BIN" || fail "the executable isn't the release binary cargo reported"
 [[ "$(cat "$TMP/ran.log")" == $'--snap /dev/null\n--tree /dev/null\n--script /dev/null' ]] ||
   fail "the binary wasn't asked for each headless run: $(cat "$TMP/ran.log")"
-[[ "$(cat "$TMP/cargo.log")" == $'test\nbuild' ]] || fail "the teardown tests didn't run before the build: $(cat "$TMP/cargo.log")"
+[[ "$(cat "$TMP/cargo.log")" == $'test\nbuild\nbuild' ]] || fail "the teardown tests didn't run before the build: $(cat "$TMP/cargo.log")"
 grep -qF "open it with: open '$app'" "$TMP/out" || fail "the bundle doesn't name its launch command: $(cat "$TMP/out")"
 dry="$("$SCRIPT" --dry-run)"
 [[ "$(sed -n 's/^bundle_id=//p' <<<"$dry")" == dev.zilly.claude-code-manager &&
@@ -144,6 +150,7 @@ refused "teardown tests did not all run and pass" STUB_PASSED=3
 refused "did not refuse --tree" STUB_ACCEPTS=--tree
 refused "carries no headless guard" STUB_UNGUARDED=1
 [[ ! -e "$TMP/ran.log" ]] || fail "a binary without the guard was run: $(cat "$TMP/ran.log")"
+refused "cargo reported no ccm executable" STUB_NO_HELPER=1
 refused "cargo reported no ccm-app executable" STUB_NO_ARTIFACT=1
 [[ ! -e "$TMP/ran.log" ]] || fail "a binary cargo did not report was run: $(cat "$TMP/ran.log")"
 

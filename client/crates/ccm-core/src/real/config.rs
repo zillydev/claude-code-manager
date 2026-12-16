@@ -102,6 +102,10 @@ impl RealConfig {
         matches!(&self.agy_home, Ok(agy) if self.home.as_deref().is_none_or(|user| !same_dir(agy, user)))
     }
 
+    pub fn device_cache_dir() -> Option<PathBuf> {
+        claude_code_manager_core::store::paths::default_cache_dir()
+    }
+
     /// The app's backend: the roots the environment names, the config dir `ConfigDir::from_process_env` finds, ccm's
     /// own discovery cache, CLIs looked up on and given the login shell's environment, and the real Zed.
     pub fn from_env() -> Result<RealConfig, String> {
@@ -117,7 +121,7 @@ impl RealConfig {
             agy_home: roots.agy_home,
             codex_root: roots.codex_root,
             config_dir: ConfigDir::from_process_env(),
-            cache_dir: claude_code_manager_core::store::paths::default_cache_dir(),
+            cache_dir: Self::device_cache_dir(),
             open_cache: None,
             claude_binary: None,
             home,
@@ -162,8 +166,8 @@ impl RealConfig {
 struct NoZed;
 
 impl Opener for NoZed {
-    fn open_zed(&self, dir: &Path) -> Result<(), String> {
-        Err(format!("{} cannot be opened in Zed from here", dir.display()))
+    fn open_zed(&self, target: &str) -> Result<(), String> {
+        Err(format!("{target} cannot be opened in Zed from here"))
     }
 }
 
@@ -174,8 +178,8 @@ struct LoginZed {
 }
 
 impl Opener for LoginZed {
-    fn open_zed(&self, dir: &Path) -> Result<(), String> {
-        ZedOpener::new(self.home.clone(), self.login.path()).open_zed(dir)
+    fn open_zed(&self, target: &str) -> Result<(), String> {
+        ZedOpener::new(self.home.clone(), self.login.path()).open_zed(target)
     }
 }
 

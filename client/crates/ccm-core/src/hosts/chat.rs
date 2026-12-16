@@ -49,9 +49,14 @@ impl Step<'_> {
         self.st.catalog.insert(session.clone(), (provider, Some(cwd)));
     }
 
-    pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand) {
+    pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand, owner: Option<u64>) {
         match command {
-            ChatCommand::Send { prompt, text, images, mode } => self.send(session, window, prompt, text, images, mode),
+            ChatCommand::Send { prompt, text, images, mode } => {
+                if let Some(client) = owner {
+                    self.st.owners.entry(session.clone()).or_default().insert(prompt.clone(), client);
+                }
+                self.send(session, window, prompt, text, images, mode)
+            }
             ChatCommand::SendNow => self.queue(session, QueueInput::SendNow),
             ChatCommand::Withdraw { prompt } => self.queue(session, QueueInput::Withdraw { prompt }),
             ChatCommand::Stop => self.queue(session, QueueInput::Stop),
@@ -70,9 +75,12 @@ impl Step<'_> {
                 }
             }
             ChatCommand::Snapshot => self.snapshot(session),
-            ChatCommand::TakeReturned => match self.inner.stores.returned.take(session) {
+            ChatCommand::TakeReturned => match self.inner.stores.returned.delivery(session) {
                 Ok(returned) if returned.is_empty() => {}
-                Ok(returned) => self.note(session, ChatEvent::Returned { returned, prompts: Vec::new() }),
+                Ok(entries) => {
+                    let (prompts, returned) = entries.into_iter().unzip();
+                    self.note(session, ChatEvent::Returned { owner, returned, prompts });
+                }
                 Err(err) => self.emit(Event::Failed { what: "take returned prompts".into(), error: err.to_string() }),
             },
         }
@@ -87,6 +95,9 @@ impl Step<'_> {
         let Some(window) = WindowKey::parse(window).and_then(|k| self.st.router.home_for(&k).cloned()) else {
             return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, format!("window {window} is not open"), false);
         };
+        if self.st.deleting.contains(session) {
+            return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, super::DELETING, true);
+        }
         if let Err(why) = self.session(session) {
             return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, why, true);
         }

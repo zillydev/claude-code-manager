@@ -170,7 +170,9 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
             continue;
         }
         if let Entry::Spawned { provider, cwd, .. } | Entry::Known { provider, cwd } = &record.entry
-            && found.is_none()
+            && found
+                .as_ref()
+                .is_none_or(|r| r.provider != *provider || r.cwd != *cwd)
         {
             found = Some(Recovered {
                 session: session.to_owned(),
@@ -178,7 +180,7 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
                 cwd: cwd.clone(),
                 model: None,
                 effort: None,
-                parent: None,
+                parent: found.and_then(|r| r.parent),
                 last: State::Cold,
                 failure: None,
                 died: false,

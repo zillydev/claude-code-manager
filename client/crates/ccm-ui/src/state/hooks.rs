@@ -6,19 +6,15 @@ use rune::{CloseResponse, QuitResponse, Tx};
 
 use super::State;
 
-/// `App::on_close_request`: ⌘W, the close button and Window › Close. Another open window takes over this one's hosts;
-/// the last window stays open while any host is running or waits for an answer, and its dialog asks.
-pub fn close_request(s: &mut State, _tx: &mut Tx) -> CloseResponse {
-    if s.may_close() { CloseResponse::Close } else { CloseResponse::Defer }
+pub fn close_request(_s: &mut State, _tx: &mut Tx) -> CloseResponse {
+    CloseResponse::Close
 }
 
-/// `App::on_quit_request`: quitting ends every host, so any busy one in the app holds it.
 pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
-    if s.may_quit() { QuitResponse::Quit } else { QuitResponse::Defer }
+    let remotes: Vec<String> = s.shared.remote_labels();
+    if s.may_quit(&remotes) { QuitResponse::Quit } else { QuitResponse::Defer }
 }
 
-/// `App::on_close`: the router moves the window's hosts home to a window that stays (or, for the last, ends them), and
-/// its key and slot leave the shared registry.
 pub fn on_close(s: &mut State, _tx: &mut Tx) {
     s.chat_closing();
     s.close_transcript();
@@ -44,13 +40,15 @@ pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     tx.live_only();
 }
 
-/// `App::on_quit`, once in every open window: it runs on the UI thread before any window closes and before
-/// either exit path (rune app.rs:950-962, quit.rs:120-131), so the backend stops while the state is alive.
+/// Rune visits every main window. The final draft must enter the queue before the single shutdown.
 pub fn on_quit(s: &mut State, _tx: &mut Tx) {
     s.chat_closing();
+    if !s.shared.last_flush(&s.key) {
+        return;
+    }
     s.shutdown();
     // A headless `quit_request` keeps the script running, so only a real quit gets a deadline.
-    if !rune::is_headless() {
+    if rune::quitting() && !rune::is_headless() {
         rune::exit_deadline(ccm_core::timing::EXIT_AFTER_FLUSH);
     }
 }

@@ -20,6 +20,7 @@ pub const PAGE: usize = 200;
 /// One page of a parsed global-find query.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchRequest {
+    pub newest_first: bool,
     /// The raw query, echoed on the page.
     pub query: String,
     /// Counts from 0.
@@ -87,9 +88,26 @@ pub(super) fn search(rows: &[SessionRow], request: &SearchRequest) -> FindPage {
         limit: PAGE,
         skip: usize::try_from(request.page).unwrap_or(usize::MAX).saturating_mul(PAGE),
     };
-    let (hits, truncated) = search_messages(&files, &filters);
+    let (hits, truncated) = if request.newest_first { newest(&files, &filters) } else { search_messages(&files, &filters) };
     let hits = hits.into_iter().filter_map(|h| hit(h, &request.text)).collect();
     FindPage { query: request.query.clone(), page: request.page, hits, truncated }
+}
+
+// Provider scans can encounter the newest message last. Retain only the requested prefix and one lookahead.
+fn newest(files: &[SearchFile], filters: &MessageFilters) -> (Vec<MessageHit>, bool) {
+    let end = filters.skip.saturating_add(filters.limit);
+    let mut best = std::collections::BTreeMap::new();
+    let mut index = 0usize;
+    claude_code_manager_core::store::visit_messages(files, filters, |hit| {
+        index += 1;
+        let key = (std::cmp::Reverse(hit.ts), hit.session_id, hit.uuid, index);
+        best.insert(key, hit);
+        if best.len() > end {
+            best.pop_last();
+        }
+        true
+    });
+    (best.into_values().skip(filters.skip).collect(), index > end)
 }
 
 /// `row`'s file, when the selection keeps it.
@@ -115,6 +133,7 @@ fn candidate(row: &SessionRow, request: &SearchRequest) -> Option<SearchFile> {
 
 fn hit(h: MessageHit, text: &str) -> Option<FindHit> {
     Some(FindHit {
+        machine: Default::default(),
         session: SessionId::new(h.session_id.to_string()).ok()?,
         message_uuid: h.uuid.map(|u| u.to_string()).unwrap_or_default(),
         role: h.role,

@@ -104,16 +104,16 @@ fn a_refused_link_shows_in_the_window_focused_last() {
 fn meta_and_previews_reach_the_catalog() {
     let mut app = inbox().start();
     let first = app.sid("inbox/store");
-    let Some(rev) = app.rt.state.data().meta_rev else { panic!("setup loaded the meta") };
+    let Some(rev) = app.rt.state.data().meta_rev() else { panic!("setup loaded the meta") };
     app.rt.state.shared().send(Command::Meta(MetaCommand::SetAlias { session: first.clone(), alias: Some("Login race".into()) }));
     let bookmarks = app.rt.state.data().meta.sessions[first.as_str()].bookmarks.clone();
     app.rt.state.shared().send(Command::MessagePreviews { session: first.clone(), messages: bookmarks.clone() });
     let ready =
         |rt: &Runtime<State>| rt.state.data().previews.get(&first).is_some_and(|p| p.values().all(|p| matches!(p, Preview::Ready(_))));
-    app.pump_until("the alias and the previews", |rt| ready(rt) && rt.state.data().meta_rev.is_some_and(|r| r > rev));
+    app.pump_until("the alias and the previews", |rt| ready(rt) && rt.state.data().meta_rev().is_some_and(|r| r > rev));
     let rt = &app.rt;
     let data = rt.state.data();
-    assert!(data.meta_rev.is_some_and(|r| r > rev));
+    assert!(data.meta_rev().is_some_and(|r| r > rev));
     assert_eq!(elements(rt).text_in(&format!("session:{first}"), "title"), Some("Login race"), "the alias names the row at once");
     let previews = &data.previews[&first];
     assert_eq!(previews.len(), bookmarks.len());

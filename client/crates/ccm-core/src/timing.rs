@@ -43,7 +43,11 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Re-checks `done` every `POLL_INTERVAL` until it holds or `timeout` passes; whether it held. Only for states the OS
 /// gives no event for: anything a channel, a child's exit or a watcher can report must be awaited instead.
-pub fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub fn poll_until(timeout: Duration, done: impl FnMut() -> bool) -> bool {
+    poll_every(timeout, POLL_INTERVAL, done)
+}
+
+pub fn poll_every(timeout: Duration, interval: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if done() {
@@ -52,7 +56,7 @@ pub fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        std::thread::sleep(interval.min(deadline.saturating_duration_since(std::time::Instant::now())));
     }
 }
 

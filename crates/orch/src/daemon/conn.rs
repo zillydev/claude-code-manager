@@ -1,7 +1,9 @@
-//! The socket side: an accept thread hands each connection to a thread of its own, which reads one request line,
-//! passes it to the daemon's loop and writes back every response line the loop sends, until the last one.
+//! One socket carries one-line CLI requests and persistent, independently written UI streams.
 
-use std::io::{BufRead, BufReader, Write};
+use super::queues;
+use ccm_core::transport::framing;
+use ccm_domain::backend::wire::*;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -19,40 +21,75 @@ pub struct Reply {
 
 /// What reaches the daemon's loop.
 pub enum Msg {
+    Attach {
+        conn: ConnId,
+        attach: Attach,
+        reply: queues::Output,
+        input: queues::Input,
+        socket: UnixStream,
+        epoch: String,
+    },
+    Ui {
+        conn: ConnId,
+    },
     Request {
         conn: ConnId,
         envelope: Envelope,
         reply: Sender<Reply>,
     },
     /// The client went away before its last reply.
-    Gone { conn: ConnId },
+    Gone {
+        conn: ConnId,
+    },
     /// The hosts queued events, or the clock moved.
     Wake,
 }
 
 /// Accepts until `stop` is set (the loop then connects once to unblock it).
-pub fn accept(listener: UnixListener, loop_tx: Sender<Msg>, stop: Arc<AtomicBool>) {
+pub fn accept(
+    listener: UnixListener,
+    loop_tx: Sender<Msg>,
+    stop: Arc<AtomicBool>,
+    hello: Welcome,
+    clock: Arc<dyn crate::clock::Clock>,
+) {
     let next = AtomicU64::new(1);
     for stream in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             return;
         }
         let Ok(stream) = stream else { continue };
+        if ccm_core::transport::local::verify_peer(&stream).is_err() {
+            continue;
+        }
         let conn = next.fetch_add(1, Ordering::SeqCst);
         let tx = loop_tx.clone();
+        let mut welcome = hello.clone();
+        welcome.client_id = conn;
+        let time = clock.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("ccm-orch-conn-{conn}"))
-            .spawn(move || serve(stream, conn, &tx));
+            .spawn(move || serve(stream, conn, &tx, welcome, time));
         if let Err(err) = spawned {
             eprintln!("ccm-orch: could not start a connection thread: {err}");
         }
     }
 }
 
-fn serve(stream: UnixStream, conn: ConnId, loop_tx: &Sender<Msg>) {
+fn serve(
+    stream: UnixStream,
+    conn: ConnId,
+    loop_tx: &Sender<Msg>,
+    welcome: Welcome,
+    clock: Arc<dyn crate::clock::Clock>,
+) {
     let Ok(read) = stream.try_clone() else { return };
     let mut writer = stream;
     let mut reader = BufReader::new(read);
+    if matches!(reader.fill_buf(), Ok([0, ..])) {
+        duplex(reader, writer, loop_tx, welcome, &*clock);
+        return;
+    }
     let mut first = String::new();
     if reader.read_line(&mut first).is_err() {
         return;
@@ -117,5 +154,130 @@ fn write_replies(
         if last {
             return;
         }
+    }
+}
+
+fn duplex(
+    mut reader: BufReader<UnixStream>,
+    mut writer: UnixStream,
+    tx: &Sender<Msg>,
+    mut welcome: Welcome,
+    clock: &dyn crate::clock::Clock,
+) {
+    let mut preface = [0; framing::PREFACE.len()];
+    if reader.read_exact(&mut preface).is_err() || &preface != framing::PREFACE {
+        return;
+    }
+    let Ok(ClientFrame::Hello(hello)) = framing::read(&mut reader) else {
+        return;
+    };
+    if !hello.compatible() {
+        framing::write(
+            &mut writer,
+            &ServerFrame::Error {
+                op_id: None,
+                message: "incompatible CCM protocol".into(),
+            },
+        )
+        .ok();
+        return;
+    }
+    welcome.server_now_ms = i64::try_from(clock.now()).unwrap_or(i64::MAX);
+    let conn = welcome.client_id;
+    let epoch = welcome.daemon_epoch.clone();
+    if framing::write(&mut writer, &ServerFrame::Welcome(welcome)).is_err() {
+        return;
+    }
+    let Ok(ClientFrame::Attach(attach)) = framing::read(&mut reader) else {
+        return;
+    };
+    let Ok(socket) = writer.try_clone() else {
+        return;
+    };
+    let (reply, rx) = queues::output();
+    let incoming = queues::Input::new(conn, tx.clone());
+    let errors = reply.clone();
+    if tx
+        .send(Msg::Attach {
+            conn,
+            attach,
+            input: incoming.clone(),
+            reply,
+            socket,
+            epoch,
+        })
+        .is_err()
+    {
+        return;
+    }
+    let input = tx.clone();
+    let reading = std::thread::Builder::new()
+        .name(format!("ccm-read-{conn}"))
+        .spawn(move || {
+            loop {
+                let (frame, size) = match framing::read_sized(&mut reader) {
+                    Ok(frame) => frame,
+                    Err(e) if framing::too_large(&e) => {
+                        if errors
+                            .try_send(ServerFrame::Error {
+                                op_id: None,
+                                message: e.to_string(),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                if let ClientFrame::Ping(nonce) = frame {
+                    if errors.try_send(ServerFrame::Pong(nonce)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let detach = matches!(frame, ClientFrame::Detach);
+                if incoming.push(frame, size).is_err() {
+                    break;
+                }
+                if detach {
+                    return;
+                }
+            }
+            reader.get_ref().shutdown(Shutdown::Both).ok();
+            input.send(Msg::Gone { conn }).ok();
+        });
+    if reading.is_ok() {
+        for (bytes, last) in rx {
+            if framing::write_encoded(&mut writer, &bytes).is_err() || last {
+                break;
+            }
+        }
+    }
+    writer.shutdown(Shutdown::Both).ok();
+    tx.send(Msg::Gone { conn }).ok();
+}
+
+pub(super) fn refused(frame: &ServerFrame, message: String) -> ServerFrame {
+    use ccm_domain::Event;
+    if let ServerFrame::Event { event, operation } = frame {
+        if let Event::Transcript { view, .. } | Event::TranscriptDelta { view, .. } = &event.0 {
+            return ServerFrame::Event {
+                event: Box::new(WireEvent(Event::TranscriptFailed {
+                    view: *view,
+                    error: message,
+                })),
+                operation: operation.clone(),
+            };
+        }
+        return ServerFrame::Error {
+            op_id: operation.as_ref().map(|o| o.op_id),
+            message,
+        };
+    }
+    ServerFrame::Error {
+        op_id: None,
+        message,
     }
 }

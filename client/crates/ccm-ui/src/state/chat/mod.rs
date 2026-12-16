@@ -177,9 +177,14 @@ impl State {
     /// What the shown view's CLI offers: a start screen's tab's provider's last word, else the session's fold's.
     pub fn chat_info(&self) -> Option<&ChatInfo> {
         match self.start_tab() {
-            Some(tab) => self.data.infos.get(&tab),
+            Some(tab) => self.data.info_on(&self.active_machine(), tab),
             None => self.chat()?.info.as_ref(),
         }
+    }
+
+    /// The machine the shown session runs on; This Mac with none shown.
+    pub fn active_machine(&self) -> ccm_domain::MachineId {
+        self.active.as_ref().map(|id| self.data.machine_of(id)).unwrap_or_default()
     }
 
     /// The shown session's `/` commands; only its own host's list is the whole of what its CLI takes.
@@ -210,8 +215,7 @@ impl State {
     }
 
     /// The box moves to the session this window shows now (`was` before): the outgoing text is stored, the incoming
-    /// draft restored, a new session's folder draft taken over, and the host asked for prompts handed back and, when
-    /// the fold knows nothing of the session yet, its snapshot.
+    /// draft restored and a snapshot requested even when a cached fold exists.
     pub(super) fn chat_shown(&mut self, was: Option<SessionId>) {
         if let (Some(from), Some(to)) = (&was, self.active.clone())
             && self.data.rekeyed.get(from) == Some(&to)
@@ -252,16 +256,13 @@ impl State {
         let text = self.shared.composer_doc().draft(&key).to_owned();
         self.chat.draft.replace_text(text.clone());
         (self.chat.key, self.chat.saved) = (Some(key), text);
-        self.chat.snapshot_asked = false;
         // A line or emptied box the fold numbered before this showing is not news here.
         let now = self.shared.chat_now(&session);
         let seen = |at: Option<u64>| at.unwrap_or(0);
         self.chat.line_seen = seen(now.as_ref().and_then(|c| c.line.as_ref().map(|l| l.0)));
         self.chat.clear_seen = seen(now.as_ref().and_then(|c| c.clear_if.as_ref().map(|c| c.0)));
-        if now.is_none() {
-            self.chat.snapshot_asked = true;
-            self.send_chat(ChatCommand::Snapshot);
-        }
+        self.chat.snapshot_asked = true;
+        self.send_chat(ChatCommand::Snapshot);
         self.send_chat(ChatCommand::TakeReturned);
         self.follow_chat();
     }
@@ -331,6 +332,7 @@ impl State {
             for image in returned.into_iter().flat_map(|r| r.images) {
                 self.attach_image(None, decoded_len(&image.base64), image);
             }
+            self.shared.acknowledge_restored(&session);
         }
         if let Some((at, line)) = chat.line.as_ref().filter(|(at, _)| *at > self.chat.line_seen) {
             self.chat.line_seen = *at;

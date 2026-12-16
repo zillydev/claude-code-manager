@@ -1,13 +1,62 @@
-//! A client checks the daemon's build and session roots before sending a verb on its own connection.
+//! A client checks the daemon's protocol and session roots before sending a verb on its own connection.
 
-use std::io::{self, BufRead, BufReader, Write};
+use ccm_core::transport::local::connect_socket;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::config::OrchConfig;
-use crate::protocol::{Envelope, Request, Response, line};
+use crate::protocol::{Envelope, LINE_MAX, LINE_MIN, Request, Response, line};
+pub use ccm_domain::backend::wire::PROTOCOL;
+
+pub use ccm_core::transport::framing::BRIDGE_READY;
+
+pub fn duplex(cfg: &OrchConfig) -> io::Result<UnixStream> {
+    connect_socket(&cfg.socket())
+}
+
+pub fn relay(stream: UnixStream) -> io::Result<()> {
+    use std::fs::File;
+    use std::os::fd::AsFd;
+    // Raw descriptors avoid line buffering a binary frame until its next newline.
+    let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    relay_between(stream, input, output)
+}
+
+/// Shuttles `input` to `stream` on a thread of its own and `stream` to `output` here, until the daemon side ends.
+pub fn relay_between(
+    stream: UnixStream,
+    input: impl Read + Send + 'static,
+    output: impl Write,
+) -> io::Result<()> {
+    let writer = stream.try_clone()?;
+    std::thread::Builder::new()
+        .name("ccm-bridge-in".into())
+        .spawn(move || {
+            pump(input, &writer).ok();
+            writer.shutdown(std::net::Shutdown::Both).ok();
+        })?;
+    pump(&stream, output)
+}
+
+/// `io::copy` would splice(2) on Linux, which holds the pipe's lock while the socket is idle and blocks its reader.
+fn pump(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                to.write_all(&buf[..n])?;
+                to.flush()?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
 
 /// What a daemon prints on stdout once its socket is up, or instead when it could not start.
 pub const READY: &str = "ccm-daemon: ready";
@@ -72,8 +121,11 @@ pub fn request(
         .ok_or(NO_ANSWER)?;
     match hello {
         Response::Hello {
-            build, busy: false, ..
-        } if build != cfg.build_id => {
+            retiring: true,
+            build,
+            busy: false,
+            ..
+        } => {
             if !crate::lock::await_exit(cfg, RETIRE) {
                 return Err(format!(
                     "the daemon of build {build} did not exit to make way for {}",
@@ -82,8 +134,13 @@ pub fn request(
             }
         }
         Response::Hello {
-            checks_roots: true, ..
+            checks_roots: true,
+            protocol: 0..=LINE_MAX,
+            ..
         } => {}
+        Response::Hello {
+            checks_roots: true, ..
+        } => return Err("incompatible daemon protocol".into()),
         Response::Hello { .. } => {
             return Err("the daemon cannot verify session roots. Wait for it to exit or set CCM_ORCH_RUNTIME_DIR to a separate directory".into());
         }
@@ -96,6 +153,8 @@ pub fn request(
 fn send(mut stream: UnixStream, cfg: &OrchConfig, request: &Request) -> Result<Responses, String> {
     let envelope = Envelope {
         build: cfg.build_id.clone(),
+        protocol_min: LINE_MIN,
+        protocol_max: LINE_MAX,
         roots: Some(Box::new(cfg.session_roots())),
         request: request.clone(),
     };
@@ -107,7 +166,7 @@ fn send(mut stream: UnixStream, cfg: &OrchConfig, request: &Request) -> Result<R
 
 /// Whether a daemon listens now; an error when this process may not even ask (a sandbox).
 pub fn running(cfg: &OrchConfig) -> Result<bool, String> {
-    match UnixStream::connect(cfg.socket()) {
+    match connect_socket(&cfg.socket()) {
         Ok(_) => Ok(true),
         Err(err)
             if matches!(
@@ -125,7 +184,7 @@ pub fn running(cfg: &OrchConfig) -> Result<bool, String> {
 fn connect(cfg: &OrchConfig, start: Option<Starter<'_>>) -> Result<UnixStream, String> {
     cfg.check_socket()?;
     let socket = cfg.socket();
-    match UnixStream::connect(&socket) {
+    match connect_socket(&socket) {
         Ok(stream) => return Ok(stream),
         Err(err)
             if matches!(
@@ -142,7 +201,7 @@ fn connect(cfg: &OrchConfig, start: Option<Starter<'_>>) -> Result<UnixStream, S
     };
     spawn_daemon(cfg, start())?;
     let mut last = None;
-    let up = ccm_core::timing::poll_until(RACE, || match UnixStream::connect(&socket) {
+    let up = ccm_core::timing::poll_until(RACE, || match connect_socket(&socket) {
         Ok(stream) => {
             last = Some(stream);
             true
@@ -169,7 +228,16 @@ fn sandboxed(cfg: &OrchConfig, err: &io::Error) -> String {
 /// `<state>/daemon.log`, and an environment without a Claude Code session's markers or this caller's own session, so
 /// no worker ever acts as the caller's child. Returns once it said it is ready (or that another daemon won the race).
 pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String> {
-    std::fs::create_dir_all(&cfg.state_dir)
+    cfg.prepare_runtime()?;
+    if cfg!(target_os = "linux") && crate::service::start_installed(cfg)? {
+        // A failed unit start must never create a second daemon outside the managed slice.
+        return Ok(());
+    }
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&cfg.state_dir)
         .map_err(|e| format!("could not make {}: {e}", cfg.state_dir.display()))?;
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -193,8 +261,17 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::from(log))
-        .process_group(0);
+        .stderr(Stdio::from(log));
+    // SAFETY: only the async-signal-safe setsid syscall runs in the child before exec.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start the daemon: {e}"))?;
@@ -220,4 +297,58 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
         "the daemon exited before it was ready; see {}",
         cfg.state_dir.join("daemon.log").display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relay_between;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Long enough for a busy machine, short enough that a stalled pipe fails the test instead of hanging it.
+    const ROUND_TRIP: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_bridge_relays_interactive_round_trips_over_pipes_while_the_socket_stays_open() {
+        let (input, mut to_bridge) = std::io::pipe().unwrap();
+        let (from_bridge, output) = std::io::pipe().unwrap();
+        let (bridge_end, daemon) = UnixStream::pair().unwrap();
+        // The daemon answers each line and keeps its socket open between requests, as an attached one does.
+        let daemon_thread = std::thread::spawn(move || {
+            let mut writer = daemon.try_clone().unwrap();
+            for line in BufReader::new(daemon).lines() {
+                let Ok(line) = line else { break };
+                writeln!(writer, "re {line}").unwrap();
+            }
+        });
+        let (done_tx, done) = mpsc::channel();
+        std::thread::spawn(move || done_tx.send(relay_between(bridge_end, input, output).is_ok()));
+        let (reply_tx, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(from_bridge).lines() {
+                let Ok(line) = line else { break };
+                if reply_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        for n in 0..50 {
+            writeln!(to_bridge, "ping {n}").unwrap();
+            let reply = replies.recv_timeout(ROUND_TRIP);
+            assert_eq!(
+                reply.ok(),
+                Some(format!("re ping {n}")),
+                "round trip {n} stalled"
+            );
+        }
+        drop(to_bridge);
+        daemon_thread.join().unwrap();
+        assert_eq!(
+            done.recv_timeout(ROUND_TRIP).ok(),
+            Some(true),
+            "the bridge ends with its input"
+        );
+    }
 }

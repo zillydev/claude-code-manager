@@ -346,7 +346,7 @@ fn numbered_tail_uses_read_detail_cap_budget_and_file_output() {
 #[test]
 fn a_daemon_that_hangs_up_without_answering_fails_the_verb() {
     let env = Env::sandboxed();
-    std::fs::create_dir_all(env.path("run")).unwrap();
+    env.runtime();
     let listener = std::os::unix::net::UnixListener::bind(env.path("run/daemon.sock")).unwrap();
     // Reads each request, then closes unanswered, as a daemon exiting under a request would.
     std::thread::spawn(move || {
@@ -387,7 +387,7 @@ fn a_json_verb_that_fails_before_the_daemon_prints_a_json_error() {
 #[test]
 fn a_watch_whose_daemon_goes_away_exits_1() {
     let env = Env::sandboxed();
-    std::fs::create_dir_all(env.path("run")).unwrap();
+    env.runtime();
     let listener = std::os::unix::net::UnixListener::bind(env.path("run/daemon.sock")).unwrap();
     // Answers the client's hello as a busy daemon would, and its watch with `watching`, then hangs up.
     std::thread::spawn(move || {
@@ -475,4 +475,75 @@ fn read_finds_agys_session_with_only_ccm_agy_home() {
         assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         assert_eq!(stdout(&out).trim(), "from agy's home");
     }
+}
+
+#[test]
+fn a_busy_line_only_daemon_still_serves_verbs_but_cannot_accept_desktop_attachments() {
+    use std::os::unix::net::UnixListener;
+    let env = Env::sandboxed();
+    env.runtime();
+    let listener = UnixListener::bind(env.path("run/daemon.sock")).unwrap();
+    let server = std::thread::spawn(move || {
+        for verb in ["hello", "hello", "hello", "send"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(value["request"]["op"], verb);
+            let reply = if verb == "hello" {
+                r#"{"type":"hello","build":"old","retiring":true,"checks_roots":true,"busy":true}"#
+            } else {
+                r#"{"type":"sent","session":"test","action":"queued"}"#
+            };
+            writeln!(socket, "{reply}").unwrap();
+        }
+    });
+    let attach = env.run(&["_attach"]);
+    assert!(!attach.status.success() && stdout(&attach).is_empty());
+    assert!(
+        stderr(&attach).contains("ccm session ls"),
+        "{}",
+        stderr(&attach)
+    );
+    let (_, response) = env.json(&["session", "send", "test", "a message"]);
+    assert!(matches!(response, Response::Sent { .. }));
+    server.join().unwrap();
+}
+
+#[test]
+fn a_busy_v1_duplex_daemon_serves_cli_verbs_but_rejects_both_v2_attach_paths() {
+    let env = Env::sandboxed();
+    env.runtime();
+    let listener = std::os::unix::net::UnixListener::bind(env.path("run/daemon.sock")).unwrap();
+    let server = std::thread::spawn(move || {
+        for verb in ["hello", "hello", "hello", "hello", "hello", "send"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(value["request"]["op"], verb);
+            assert_eq!(
+                value["protocol_min"], 1,
+                "the line protocol must still reach v1"
+            );
+            let reply = if verb == "hello" {
+                r#"{"type":"hello","build":"m1","protocol":1,"duplex":true,"retiring":false,"checks_roots":true,"busy":true}"#
+            } else {
+                r#"{"type":"sent","session":"test","action":"queued"}"#
+            };
+            writeln!(socket, "{reply}").unwrap();
+        }
+    });
+    for verb in ["_attach", "_bridge"] {
+        let out = env.run(&[verb]);
+        assert!(
+            !out.status.success()
+                && stdout(&out).is_empty()
+                && stderr(&out).to_lowercase().contains("incompatible"),
+            "{out:?}"
+        );
+    }
+    let (_, response) = env.json(&["session", "send", "test", "hello"]);
+    assert!(matches!(response, Response::Sent { .. }));
+    server.join().unwrap();
 }

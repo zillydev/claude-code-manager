@@ -1,14 +1,11 @@
-//! The close and quit guards through the very `fn`s `ccm_ui::app` registers as `on_close_request`, `on_quit_request` and
-//! `on_close`, deciding by `RealBackend::guard`: a blocked close draws a dialog naming what runs, whose "anyway" asks Rune to
-//! close or quit (`rt.shell_request`) and whose Cancel and Escape dismiss it. Rune's in-process `Runtime` keeps no App
-//! hooks, so the binary's `--script` walks cover Rune delivering them.
+//! Window close, application quit and the exact sessions the user agreed to stop.
 
 use ccm_domain::CloseDecision;
 use ccm_ui::State;
 use ccm_ui::state::{close_request, on_close, quit_request};
-use rune::{CloseResponse, QuitResponse, Runtime, Shell};
+use rune::{CloseResponse, Key, Mods, QuitResponse, Runtime, Shell};
 
-use crate::support::{Seed, TestApp, busy, click, cmd, elements, escape, focused, frames};
+use crate::support::{Seed, TestApp, busy, click, cmd, elements, escape, focused, frames, press};
 
 fn running() -> TestApp {
     busy(Seed::new(), "inbox/login")
@@ -37,72 +34,63 @@ fn an_idle_window_closes_at_once() {
 }
 
 #[test]
-fn the_last_window_with_a_running_host_defers_and_its_dialog_names_the_session() {
+fn the_last_window_closes_silently_while_its_host_keeps_running() {
     let mut app = running();
-    let (id, title) = (app.id("inbox/login").to_owned(), app.listed("inbox/login").title);
-    let rt = &mut app.rt;
-    assert_eq!(close(rt), Some(CloseResponse::Defer));
-    let tree = elements(rt);
-    assert_eq!(tree.text("guard-title"), Some("Close this window?"));
-    assert_eq!(tree.text("guard-summary"), Some("1 session running"));
-    let blocked = format!("blocked:{id}");
-    assert_eq!(tree.text_in(&blocked, "name"), Some(title.as_str()));
-    assert_eq!(tree.text_in(&blocked, "doing"), Some("running"));
-    assert_eq!(tree.label_in(&blocked, "provider"), Some("claude"), "named by its CLI's mark");
-    assert_eq!(tree.texts_under("guard-confirm"), ["Close anyway"]);
-    assert_eq!(focused(rt).as_deref(), Some("guard-cancel"), "Cancel is focused, so Return keeps the window");
-}
-
-#[test]
-fn escape_and_cancel_dismiss_the_dialog_and_nothing_closes() {
-    let mut app = running();
-    let rt = &mut app.rt;
-    close(rt);
-    escape(rt);
-    assert!(!elements(rt).has("guard"), "Escape closed the dialog");
-    close(rt);
-    click(rt, "guard-cancel");
-    assert!(!elements(rt).has("guard"), "Cancel closed the dialog");
-    assert_eq!(rt.shell_request, None);
-}
-
-#[test]
-fn close_anyway_closes_the_window_without_asking_again() {
-    let mut app = running();
-    let rt = &mut app.rt;
-    close(rt);
-    click(rt, "guard-confirm");
-    assert_eq!(rt.shell_request, Some(Shell::Close));
-    assert!(!elements(rt).has("guard"));
-}
-
-#[test]
-fn a_window_closes_at_once_while_another_stays_open_and_its_running_host_lives_on_until_the_last_closes() {
-    let mut app = running();
-    let (_, mut other) = app.second_window(None);
-    let main = app.rt.state.key().to_string();
-    let opened = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.backend.guard(Some(&main)) == CloseDecision::Allow);
-    assert!(opened, "another window open, main's ⌘W never asks: {:?}", app.backend.guard(Some(&main)));
-    assert_eq!(close(&mut app.rt), Some(CloseResponse::Close), "main closes with its host running");
+    assert_eq!(close(&mut app.rt), Some(CloseResponse::Close));
+    assert!(!elements(&app.rt).has("guard"));
     app.rt.update(on_close);
-    let last = other.state.key().to_string();
-    let moved = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.backend.guard(Some(&last)) != CloseDecision::Allow);
-    assert!(moved, "the last window guards the host main left running");
-    assert!(matches!(app.backend.guard(None), CloseDecision::Block(_)), "the CLI still runs");
-    assert_eq!(close(&mut other), Some(CloseResponse::Defer));
-    assert_eq!(elements(&other).text("guard-title"), Some("Close this window?"));
+    assert!(matches!(app.backend.guard(None), CloseDecision::Block(_)));
 }
 
 #[test]
-fn quit_waits_on_any_busy_host_and_quit_anyway_quits() {
+fn escape_cancel_and_press_outside_keep_the_app_open() {
+    let mut app = running();
+    let rt = &mut app.rt;
+    for action in 0..3 {
+        assert_eq!(quit(rt), Some(QuitResponse::Defer));
+        match action {
+            0 => escape(rt),
+            1 => click(rt, "guard-cancel"),
+            _ => {
+                rt.pointer_down(3.0, 3.0);
+                rt.pointer_up(3.0, 3.0);
+                rt.frame(0.0);
+            }
+        }
+        assert!(!elements(rt).has("guard"));
+        assert_eq!(rt.shell_request, None);
+    }
+}
+
+#[test]
+fn quit_while_busy_defaults_to_keeping_the_listed_hosts() {
     let mut idle = TestApp::read_only();
     assert_eq!(quit(&mut idle.rt), Some(QuitResponse::Quit));
     let mut app = running();
-    let busy = &mut app.rt;
-    assert_eq!(quit(busy), Some(QuitResponse::Defer));
-    assert_eq!(elements(busy).text("guard-title"), Some("Quit Claude Code Manager?"));
-    click(busy, "guard-confirm");
-    assert_eq!(busy.shell_request, Some(Shell::Quit));
+    let title = app.listed("inbox/login").title;
+    let blocked = format!("blocked:{}", app.id("inbox/login"));
+    let rt = &mut app.rt;
+    assert_eq!(quit(rt), Some(QuitResponse::Defer));
+    let tree = elements(rt);
+    assert_eq!(tree.text("guard-title"), Some("Quit Claude Code Manager?"));
+    assert_eq!(tree.text("guard-summary"), Some("1 session running"));
+    assert_eq!(tree.text_in(&blocked, "name"), Some(title.as_str()));
+    assert_eq!(tree.texts_under("guard-stop"), ["Stop & quit"]);
+    assert_eq!(tree.text("guard-consequence"), Some("They keep running in the background after you quit."));
+    assert_eq!(focused(rt).as_deref(), Some("guard-confirm"));
+    press(rt, Key::Enter, Mods::default());
+    assert_eq!(rt.shell_request, Some(Shell::Quit));
+    assert!(matches!(app.backend.guard(None), CloseDecision::Block(_)));
+}
+
+#[test]
+fn shutdown_follows_the_final_window_flush() {
+    let mut app = running();
+    let (_, mut second) = app.second_window(None);
+    app.rt.update(ccm_ui::state::on_quit);
+    assert!(matches!(app.backend.guard(None), CloseDecision::Block(_)));
+    second.update(ccm_ui::state::on_quit);
+    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, || app.backend.guard(None) == CloseDecision::Allow));
 }
 
 #[test]

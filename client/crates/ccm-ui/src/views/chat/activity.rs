@@ -1,18 +1,25 @@
-//! The activity row over the box: its mark, what the turn is doing in the text colour (dim once it ended), its figures
-//! after ` · `, the turn's clock at the right and, past it, the background tasks' chip, so ticking digits never move
-//! the chip under the pointer. The row keeps its height empty or not, so the box never jumps; a 1 Hz wake
-//! (`State::flush_chat`) moves its clocks.
+//! The activity row over the box (or, while the session's machine reconnects past a moment, a quiet line saying so):
+//! its mark, what the turn is doing in the text colour (dim once it ended), its figures after ` · `, the turn's clock
+//! at the right and, past it, the background tasks' chip, so ticking digits never move the chip under the pointer. The
+//! row keeps its height empty or not, so the box never jumps; a 1 Hz wake (`State::flush_chat`) moves its clocks.
 
 use ccm_domain::backend::chat::TurnOutcome;
 use rune::{El, el, row, text};
 
 use crate::chat::activity::{Icon, RowLine};
 use crate::state::State;
+use crate::state::catalog::Link;
 use crate::tokens::chat::{ACTIVITY_H, ACTIVITY_ICON};
 use crate::tokens::{Theme, radii, size};
 
 pub(super) fn activity(s: &State, narrow: bool, t: &Theme) -> El {
     let slot = row().key("activity").w_full().h(ACTIVITY_H).px(t.space.xs).gap(t.space.sm).center_y();
+    if s.active_link() == Link::Reconnecting
+        && let Some(machine) = s.unreached_machine()
+    {
+        let says = text(format!("Reconnecting to {machine}…")).key("activity-reconnecting").shrink().truncate();
+        return slot.child(says.font(t.font.t.meta).color(t.p.muted));
+    }
     let chip = super::tasks::slot(s.task_chip(narrow).as_ref(), s.chat.tasks.is_some(), t);
     let Some(line) = s.chat_row_line() else { return slot.child(el().grow(size::FILL)).children(chip) };
     let p = t.p;

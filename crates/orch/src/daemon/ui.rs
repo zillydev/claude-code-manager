@@ -1,0 +1,220 @@
+//! Connection-local routing and output backpressure. Only the writer thread touches a blocking write.
+use super::queues::{Input, Output};
+use crate::{config::OrchConfig, machine::ConnId};
+use ccm_core::real::{EngineClient, HostEngine};
+use ccm_domain::{
+    Command, Event, SessionId,
+    backend::{ChatCommand, ChatEvent, ComposerCommand, MetaCommand, wire::*},
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+
+pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String> {
+    let path = cfg.state_dir.join("machine-id");
+    let uuid = || ccm_core::hosts::new_prompt_id().0;
+    let machine_id = match std::fs::read_to_string(&path) {
+        Ok(id) => id,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let id = uuid();
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, &id)
+                .and_then(|()| std::fs::rename(tmp, &path))
+                .map_err(|e| e.to_string())?;
+            id
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(Welcome {
+        protocol: PROTOCOL,
+        machine_id,
+        daemon_epoch: uuid(),
+        client_id: 0,
+        home: cfg
+            .home
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .display()
+            .to_string(),
+        os: std::env::consts::OS.into(),
+        build_id: cfg.build_id.clone(),
+        server_now_ms: 0,
+        capabilities: vec![
+            "attach".into(),
+            "barrier".into(),
+            "list_dirs".into(),
+            "machine_find".into(),
+            "ack_returned".into(),
+            "stop_sessions".into(),
+        ],
+        config_dir: engine.paths().config_dir.display().to_string(),
+        status_file: engine.paths().status_file.display().to_string(),
+    })
+}
+
+pub struct Peer {
+    pub client: EngineClient,
+    stopping: Option<(u64, BTreeSet<u64>)>,
+    pub epoch: String,
+    id: ConnId,
+    pub reply: Output,
+    pub input: Input,
+    socket: UnixStream,
+    pub home: BTreeSet<SessionId>,
+    requests: BTreeMap<(SessionId, String), String>,
+}
+
+impl Peer {
+    pub fn attach(
+        engine: &HostEngine,
+        id: ConnId,
+        reply: Output,
+        input: Input,
+        socket: UnixStream,
+        epoch: String,
+    ) -> Self {
+        Self {
+            client: engine.attach(id),
+            id,
+            reply,
+            input,
+            socket,
+            epoch,
+            stopping: None,
+            requests: BTreeMap::new(),
+            home: BTreeSet::new(),
+        }
+    }
+
+    pub fn restore(&mut self, engine: &HostEngine, attach: Attach) {
+        if attach.local_preferences {
+            self.client.use_local_preferences();
+        }
+        self.send(ServerFrame::Viewed(engine.viewed()));
+        self.event(Event::Activity(engine.hosts().activity()), None);
+        for command in [
+            Command::Meta(MetaCommand::Load),
+            Command::Composer(ComposerCommand::Load),
+            Command::LoadSettings,
+            Command::LoadSessions,
+        ] {
+            self.client.send(command);
+        }
+        for (view, id, branch) in attach.views {
+            self.client.restore(view, id, branch);
+        }
+    }
+
+    pub fn disconnect(&self) {
+        self.socket.shutdown(Shutdown::Both).ok();
+    }
+    pub fn send(&self, frame: ServerFrame) {
+        if self.reply.try_send(frame).is_err() {
+            self.disconnect();
+        }
+    }
+
+    pub fn fail(&self, op_id: u64, message: String) {
+        self.send(ServerFrame::Error {
+            op_id: Some(op_id),
+            message,
+        });
+    }
+
+    /// A failed spawn can leave the machine before its driver releases the lock. Wait on actual generations.
+    pub fn begin_stop(
+        &mut self,
+        engine: &HostEngine,
+        op_id: u64,
+        sessions: Vec<SessionId>,
+    ) -> Vec<SessionId> {
+        if self.stopping.is_some() {
+            self.fail(op_id, "another stop is pending".into());
+            return vec![];
+        }
+        let mut waiting = BTreeSet::new();
+        let mut close = vec![];
+        for id in sessions {
+            if let Some((host, phase)) = engine.hosts().generation(&id)
+                && waiting.insert(host)
+                && phase != ccm_domain::backend::chat::HostPhase::Closing
+            {
+                close.push(id);
+            }
+        }
+        self.stopping = Some((op_id, waiting));
+        close
+    }
+
+    pub fn complete_stop(&mut self) {
+        if let Some((op_id, _)) = self.stopping.take_if(|(_, waiting)| waiting.is_empty()) {
+            self.send(ServerFrame::Ack { op_id });
+        }
+    }
+
+    pub fn resolve(&self, command: &mut Command) -> bool {
+        if let Command::Chat {
+            session,
+            command: ChatCommand::Answer { request, .. },
+            ..
+        } = command
+        {
+            let Some(raw) = self.requests.get(&(session.clone(), request.clone())) else {
+                return false;
+            };
+            request.clone_from(raw);
+        }
+        true
+    }
+
+    pub fn event(&mut self, mut event: Event, operation: Option<Operation>) {
+        if !self.client.localize(&mut event) {
+            return;
+        }
+        if let Event::Activity(list) = &event {
+            self.home = list
+                .iter()
+                .filter(|a| a.window.is_some())
+                .map(|a| a.session.clone())
+                .collect();
+        }
+        if let Event::Chat(env) = &mut event {
+            let key = |request: &str| format!("{}:{}:{request}", self.id, env.host);
+            let mut register = |raw: &mut String| {
+                let local = key(raw);
+                self.requests.insert(
+                    (env.session.clone(), local.clone()),
+                    std::mem::replace(raw, local),
+                );
+            };
+            let settled = !matches!(env.event, ChatEvent::RequestSettled { ok: false, .. });
+            match &mut env.event {
+                ChatEvent::Request { card } => register(&mut card.id),
+                ChatEvent::Snapshot { snapshot } => {
+                    for card in &mut snapshot.requests {
+                        register(&mut card.id);
+                    }
+                }
+                ChatEvent::RequestCancelled { request }
+                | ChatEvent::RequestSettled { request, .. } => {
+                    *request = key(request);
+                    if settled {
+                        self.requests
+                            .remove(&(env.session.clone(), request.clone()));
+                    }
+                }
+                ChatEvent::Exit { .. } => {
+                    self.requests.retain(|(id, _), _| id != &env.session);
+                    if let Some((_, waiting)) = &mut self.stopping {
+                        waiting.remove(&env.host);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.send(ServerFrame::Event {
+            operation,
+            event: Box::new(WireEvent(event)),
+        });
+    }
+}

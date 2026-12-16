@@ -46,8 +46,8 @@ fn expected(id: &str, how: Answer, report: &mut Deleted) {
 /// `frames`, else once after both; the report it is left with.
 fn run(a: Answer, b: Answer, b_first: bool, frames: bool) -> Option<Deleted> {
     let (mut data, mut window) = (Data::default(), Deletes::default());
-    window.ask(vec![sid("a")]);
-    window.ask(vec![sid("b")]);
+    window.ask_each(vec![vec![sid("a")]], Vec::new());
+    window.ask_each(vec![vec![sid("b")]], Vec::new());
     let order = if b_first { [("b", b), ("a", a)] } else { [("a", a), ("b", b)] };
     for (id, how) in order {
         data.absorb(answer(id, how));
@@ -90,12 +90,12 @@ fn overlapping_clean_deletes_report_nothing() {
 #[test]
 fn a_new_ask_clears_a_shown_report_and_an_answer_for_another_window_is_not_this_ones() {
     let (mut data, mut window) = (Data::default(), Deletes::default());
-    window.ask(vec![sid("a")]);
+    window.ask_each(vec![vec![sid("a")]], Vec::new());
     data.absorb(answer("a", Answer::Refused));
     data.absorb(answer("elsewhere", Answer::Refused));
     assert_eq!(window.follow(&data.deleted), Vec::<SessionId>::new());
     assert_eq!(window.report().map(|r| r.refused.len()), Some(1), "only this window's refusal");
-    window.ask(vec![sid("b")]);
+    window.ask_each(vec![vec![sid("b")]], Vec::new());
     assert_eq!(window.report(), None, "a new delete clears the last one's report");
     data.absorb(answer("b", Answer::Clean));
     assert_eq!(window.follow(&data.deleted), [sid("b")], "the deleted session leaves the window");
@@ -115,7 +115,7 @@ fn an_answer_to_an_overlapping_delete_from_elsewhere_leaves_this_windows_in_flig
     };
     for foreign_first in [true, false] {
         let (mut data, mut window) = (Data::default(), Deletes::default());
-        window.ask(vec![sid("a"), sid("b")]);
+        window.ask_each(vec![vec![sid("a"), sid("b")]], Vec::new());
         let (first, second) = if foreign_first { (refused(&["a"]), refused(&["a", "b"])) } else { (refused(&["a", "b"]), refused(&["a"])) };
         data.absorb(first);
         window.follow(&data.deleted);

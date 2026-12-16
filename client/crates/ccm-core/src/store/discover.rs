@@ -58,6 +58,7 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
     let id = SessionId::new(s.id.to_string()).map_err(|e| e.to_string())?;
     Ok(SessionRow {
         id,
+        machine: Default::default(),
         title: s.title.clone(),
         project: s.project_label.clone(),
         state: SessionState::Idle,

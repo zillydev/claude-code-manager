@@ -1,0 +1,86 @@
+//! Persistent attachments. Operation ids belong to one connection, revisions to one daemon epoch.
+
+use super::chat::PromptId;
+use super::{Command, CommandCodec, Event, EventCodec, SessionId};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const PROTOCOL: u32 = 2;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireCommand(#[serde(with = "CommandCodec")] pub Command);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireEvent(#[serde(with = "EventCodec")] pub Event);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol_min: u32,
+    pub protocol_max: u32,
+    pub build_id: String,
+}
+
+impl Hello {
+    pub fn compatible(&self) -> bool {
+        (self.protocol_min..=self.protocol_max).contains(&PROTOCOL)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub protocol: u32,
+    pub machine_id: String,
+    pub daemon_epoch: String,
+    pub client_id: u64,
+    pub home: String,
+    pub os: String,
+    pub build_id: String,
+    pub server_now_ms: i64,
+    pub capabilities: Vec<String>,
+    pub config_dir: String,
+    pub status_file: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Attach {
+    /// The local desktop shares this machine's config directory.
+    #[serde(default)]
+    pub local_preferences: bool,
+    pub views: Vec<(u64, SessionId, Option<String>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum ClientFrame {
+    Hello(Hello),
+    Attach(Attach),
+    Ping(u64),
+    Barrier { op_id: u64 },
+    Command { op_id: u64, command: Box<WireCommand> },
+    AckReturned { session: SessionId, prompts: Vec<PromptId> },
+    StopSessions { op_id: u64, sessions: Vec<SessionId> },
+    Detach,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Operation {
+    pub daemon_epoch: String,
+    pub origin_client: u64,
+    pub op_id: u64,
+    pub rev: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum ServerFrame {
+    Welcome(Welcome),
+    Pong(u64),
+    Event { operation: Option<Operation>, event: Box<WireEvent> },
+    Viewed(BTreeMap<SessionId, i64>),
+    Ack { op_id: u64 },
+    Error { op_id: Option<u64>, message: String },
+    Detached,
+}
+
+#[cfg(test)]
+mod tests;

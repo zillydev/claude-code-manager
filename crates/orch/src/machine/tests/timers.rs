@@ -1,5 +1,5 @@
 //! Every deadline on virtual time: quiet warnings, background work against `--idle` and the reaper, the idle TTL, a
-//! stop's escalation, a handshake that never comes, the daemon's idle exit and a retiring daemon.
+//! stop's escalation, a handshake that never comes, the daemon's idle exit and UI attachments.
 
 use ccm_domain::backend::request::RequestSource;
 use ccm_domain::session::Provider;
@@ -570,42 +570,32 @@ fn a_spawn_with_no_handshake_is_refused_at_its_deadline() {
 }
 
 #[test]
-fn a_client_of_another_build_retires_an_idle_daemon_at_once_and_a_busy_one_after_its_turns() {
-    let mut r = Rig::new();
-    let conn = r.request_as("build-b", Request::Hello);
-    assert_eq!(
-        r.replies(conn),
-        [Response::Hello {
-            checks_roots: true,
-            build: "build-a".into(),
-            retiring: true,
-            busy: false
-        }]
-    );
-    assert_eq!(r.m.next_deadline(), Some(0));
-    r.advance(0);
-    assert_eq!(r.exits(), 1, "idle: replaced at once");
-
+fn attached_or_pending_prevents_exit_but_never_suppresses_the_idle_reap() {
     let mut r = Rig::new();
     let s = r.spawned(Provider::Claude, None);
-    r.request_as("build-b", Request::Hello);
-    r.advance(MIN);
-    assert_eq!(
-        (r.exits(), r.closes(&s)),
-        (0, 0),
-        "busy: its turn finishes first"
-    );
     r.ended(&s, "ok");
-    r.advance(0);
-    assert_eq!(r.closes(&s), 1, "then its idle host is ended");
+    r.input(super::Input::Presence {
+        attached: true,
+        pending: false,
+    });
+    r.advance(10 * MIN);
+    assert_eq!(r.closes(&s), 1);
     r.fact(&s, exit(true));
-    r.advance(0);
+    r.advance(2 * MIN);
+    r.input(super::Input::Presence {
+        attached: false,
+        pending: true,
+    });
+    r.advance(2 * MIN);
+    assert_eq!(r.exits(), 0);
+    r.input(super::Input::Presence {
+        attached: false,
+        pending: false,
+    });
+    r.advance(MIN - 1);
+    assert_eq!(r.exits(), 0);
+    r.advance(1);
     assert_eq!(r.exits(), 1);
-    let same = r.request(Request::Hello);
-    assert!(matches!(
-        r.replies(same).as_slice(),
-        [Response::Hello { retiring: true, .. }]
-    ));
 }
 
 #[test]
@@ -627,4 +617,26 @@ fn background_work_reported_after_the_turn_ended_holds_the_host_and_wait_idle() 
         (r.state(&s), r.wakes(idle)),
         (State::Idle, Some((code::DONE, vec![Wake::Done])))
     );
+}
+
+#[test]
+fn persist_disables_only_the_empty_daemon_deadline() {
+    let mut r = Rig::new();
+    r.m = super::Machine::new(
+        super::Timers {
+            persist: true,
+            ..Default::default()
+        },
+        "service".into(),
+        0,
+    );
+    assert_eq!(r.m.next_deadline(), None);
+    let s = r.spawned(Provider::Claude, None);
+    r.ended(&s, "done");
+    r.advance(10 * MIN);
+    assert_eq!(r.closes(&s), 1);
+    r.fact(&s, exit(true));
+    r.advance(5 * MIN);
+    assert_eq!(r.exits(), 0);
+    assert_eq!(r.m.next_deadline(), None);
 }

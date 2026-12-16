@@ -1,5 +1,5 @@
 //! The window commands and links, through the focus `Router`: which windows are open and what each shows, each host's
-//! home window (a closing window's hosts move to one that stays; the last window's close ends them), and which window
+//! home window (a closing window's hosts move to one that stays; a detached host has no home), and which window
 //! a `claude-code-manager://` link opens in.
 
 use ccm_domain::Event;
@@ -42,7 +42,7 @@ impl Step<'_> {
         }
     }
 
-    /// The window is gone: its hosts move home to a window that stays, or, when it was the last, close.
+    /// The window is gone: its hosts move home to a window that stays, or lose their home.
     pub(super) fn window_closed(&mut self, key: &str) {
         if let Some(window) = WindowKey::parse(key) {
             self.router(RouterInput::Closed { window });

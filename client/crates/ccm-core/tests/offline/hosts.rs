@@ -211,6 +211,7 @@ impl Harness {
 pub fn row(id: &SessionId, provider: Provider, cwd: &Path) -> SessionRow {
     SessionRow {
         id: id.clone(),
+        machine: Default::default(),
         title: String::new(),
         project: String::new(),
         state: SessionState::Idle,

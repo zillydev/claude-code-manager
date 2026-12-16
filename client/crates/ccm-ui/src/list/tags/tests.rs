@@ -54,3 +54,11 @@ fn removing_takes_only_that_tag_off() {
     assert_eq!(remove(&doc, &sid(), "bug"), Some(MetaCommand::SetTags { session: sid(), tags: Vec::new() }));
     assert_eq!(remove(&doc, &sid(), "Docs"), None);
 }
+
+#[test]
+fn a_tag_already_on_the_session_in_another_case_is_neither_suggested_nor_added_twice() {
+    let doc = doc();
+    assert_eq!(add(&doc, &sid(), "BUG"), None, "machines merge tags by name in any case");
+    assert!(!names(suggestions(&doc, &sid(), "", false)).contains(&"bug"));
+    assert!(remove(&doc, &sid(), "Bug").is_some_and(|c| matches!(c, MetaCommand::SetTags { tags, .. } if tags.is_empty())));
+}

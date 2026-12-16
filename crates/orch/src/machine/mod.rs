@@ -18,7 +18,7 @@ mod wait;
 
 use std::collections::BTreeMap;
 
-use ccm_domain::backend::chat::SendMode;
+use ccm_domain::backend::chat::{Applied, ChatCommand, SendMode};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::session::Provider;
 
@@ -38,16 +38,31 @@ pub type Millis = u64;
 pub type ConnId = u64;
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct UiChat {
+    pub conn: ConnId,
+    pub session: ccm_domain::SessionId,
+    pub window: String,
+    pub command: ChatCommand,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     /// A verb. A `spawn` carries the id the daemon minted for it; a session the machine does not know is first entered
     /// with `Known`.
     Request {
         conn: ConnId,
-        build: String,
         request: Request,
         minted: Option<String>,
     },
-    /// A session found on disk, which a verb names: cold until a `send` resumes it.
+    Presence {
+        attached: bool,
+        pending: bool,
+    },
+    Ui {
+        chat: Box<UiChat>,
+        picks: Option<Applied>,
+    },
+    /// Cold admission, including a new provider selected after a failed first launch.
     Known {
         session: String,
         provider: Provider,
@@ -81,6 +96,7 @@ pub enum Effect {
         last: bool,
     },
     Host(HostCmd),
+    Ui(Box<UiChat>),
     Journal {
         session: String,
         entry: Entry,
@@ -146,6 +162,13 @@ pub const PARENT_ENV: &str = "CCM_PARENT_SESSION_ID";
 /// forwards), so a worker that spawns sessions of its own names itself their parent.
 pub const SESSION_ENV: &str = "CCM_SESSION_ID";
 
+pub fn session_env(id: &str, parent: Option<&str>) -> Vec<(String, String)> {
+    [(SESSION_ENV.to_owned(), id.to_owned())]
+        .into_iter()
+        .chain(parent.map(|p| (PARENT_ENV.to_owned(), p.to_owned())))
+        .collect()
+}
+
 struct Watcher {
     conn: ConnId,
     sessions: Vec<String>,
@@ -174,8 +197,7 @@ pub struct Machine {
     watchers: Vec<Watcher>,
     spawning: BTreeMap<String, Spawning>,
     closing: Vec<Closing>,
-    /// A client of another build asked: exit once no session is busy.
-    retiring: bool,
+    held: bool,
     /// Since when no host has been warm, for the daemon's own idle exit.
     empty_since: Option<Millis>,
     exited: bool,
@@ -192,8 +214,8 @@ impl Machine {
             watchers: Vec::new(),
             spawning: BTreeMap::new(),
             closing: Vec::new(),
-            retiring: false,
-            empty_since: Some(now),
+            held: false,
+            empty_since: (!timers.persist).then_some(now),
             exited: false,
         }
     }
@@ -203,20 +225,21 @@ impl Machine {
         match input {
             Input::Request {
                 conn,
-                build,
                 request,
                 minted,
             } => {
-                self.met(&build);
                 self.request(conn, request, minted, now, &mut out);
             }
+            Input::Presence { attached, pending } => self.held = attached || pending,
+            Input::Ui { chat, picks } => self.ui(*chat, picks, now, &mut out),
             Input::Known {
                 session,
                 provider,
                 cwd,
             } => {
-                // Journaled, so a restart (or an offline `ls`) knows its provider and folder as a spawned one's.
-                if !self.sessions.contains_key(&session) {
+                let old = self.sessions.get(&session);
+                if old.is_none_or(|s| !s.warm() && (s.provider != provider || s.cwd != cwd)) {
+                    let parent = old.and_then(|s| s.parent.clone());
                     let entry = Entry::Known {
                         provider,
                         cwd: cwd.clone(),
@@ -225,8 +248,9 @@ impl Machine {
                         session: session.clone(),
                         entry,
                     });
-                    self.sessions
-                        .insert(session.clone(), Session::new(session, provider, cwd, now));
+                    let mut admitted = Session::new(session.clone(), provider, cwd, now);
+                    admitted.parent = parent;
+                    self.sessions.insert(session, admitted);
                 }
             }
             Input::Recovered(found) => self.recover(found, now, &mut out),
@@ -235,6 +259,7 @@ impl Machine {
             Input::Tick => self.tick(now, &mut out),
             Input::Gone { conn } => {
                 self.waiters.retain(|w| w.conn != conn);
+                self.closing.retain(|c| c.conn != conn);
                 self.watchers.retain(|w| w.conn != conn);
             }
         }
@@ -257,10 +282,6 @@ impl Machine {
 
     pub fn sessions(&self) -> impl Iterator<Item = &Session> {
         self.sessions.values()
-    }
-
-    pub fn retiring(&self) -> bool {
-        self.retiring
     }
 
     pub fn exited(&self) -> bool {
@@ -287,7 +308,10 @@ impl Machine {
                 None => self.waiters.push(waiter),
             }
         }
-        let warm = self.sessions.values().any(Session::warm) || !self.spawning.is_empty();
+        let warm = self.timers.persist
+            || self.held
+            || self.sessions.values().any(Session::warm)
+            || !self.spawning.is_empty();
         match (warm, self.empty_since) {
             (true, _) => self.empty_since = None,
             (false, None) => self.empty_since = Some(now),

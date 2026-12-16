@@ -52,10 +52,6 @@ impl Rig {
     }
 
     pub fn request(&mut self, request: Request) -> ConnId {
-        self.request_as("build-a", request)
-    }
-
-    pub fn request_as(&mut self, build: &str, request: Request) -> ConnId {
         let conn = self.next_conn;
         self.next_conn += 1;
         let minted = matches!(request, Request::Spawn { .. }).then(|| {
@@ -64,7 +60,6 @@ impl Rig {
         });
         self.input(Input::Request {
             conn,
-            build: build.into(),
             request,
             minted,
         });

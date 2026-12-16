@@ -1,7 +1,6 @@
 //! `send` only queues: while the worker is held inside a slow command, later sends return at once and their answers
 //! follow it in order. A window's close alone reaches the hosts' router at once, so the close guard never waits on it.
 
-use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,7 +17,7 @@ struct Gate {
 }
 
 impl Opener for Gate {
-    fn open_zed(&self, _dir: &Path) -> Result<(), String> {
+    fn open_zed(&self, _target: &str) -> Result<(), String> {
         self.entered.lock().unwrap_or_else(PoisonError::into_inner).send(()).ok();
         let release = self.release.lock().unwrap_or_else(PoisonError::into_inner);
         release.recv_timeout(NEVER).map_err(|e| format!("never released: {e}"))
@@ -74,4 +73,25 @@ fn a_held_worker_never_lets_the_last_windows_close_skip_its_guard() {
 
     release.send(()).unwrap_or_else(|e| panic!("release: {e}"));
     rig.backend.shutdown();
+}
+
+/// A folder listing runs off the worker and still answers with its `~` expanded, and a refusal names the path asked.
+#[test]
+fn a_folder_listing_answers_from_its_own_thread() {
+    let mut rig = Rig::new();
+    let work = rig.dirs().work;
+    for child in ["repo/.git", "plain"] {
+        std::fs::create_dir_all(work.join(child)).unwrap_or_else(|e| panic!("{child}: {e}"));
+    }
+    rig.send(Command::ListDirs { path: "~/work".into() });
+    let Event::DirListing { path, listing } = rig.until("the listing", |e| matches!(e, Event::DirListing { .. })) else { unreachable!() };
+    assert_eq!(path, "~/work");
+    let listing = listing.unwrap_or_else(|e| panic!("listing: {e}"));
+    assert_eq!(listing.path, work.display().to_string());
+    let entries: Vec<_> = listing.entries.iter().map(|e| (e.name.as_str(), e.is_git)).collect();
+    assert_eq!(entries, [("plain", false), ("repo", true)]);
+
+    rig.send(Command::ListDirs { path: "relative".into() });
+    let refused = rig.until("the refusal", |e| matches!(e, Event::DirListing { path, .. } if path == "relative"));
+    assert!(matches!(&refused, Event::DirListing { listing: Err(e), .. } if e.starts_with("relative: ")), "{refused:?}");
 }

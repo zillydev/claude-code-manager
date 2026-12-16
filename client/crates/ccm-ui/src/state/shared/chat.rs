@@ -56,9 +56,9 @@ impl Shared {
             let mut catalog = lock(&self.catalog);
             catalog.now_ms = self.now_ms();
             f(&mut catalog);
-            catalog.take_composer_writes()
+            catalog.take_writes()
         };
-        writes.into_iter().for_each(|w| self.send(Command::Composer(w)));
+        writes.into_iter().for_each(|(machine, w)| self.send_on(&machine, w));
         self.wake_all(None);
     }
 
@@ -192,6 +192,19 @@ impl Shared {
         taken
     }
 
+    /// A partial take-back or a parked image still needs delivery if the connection drops.
+    pub(in crate::state) fn acknowledge_restored(&self, session: &SessionId) {
+        let ids = {
+            let mut catalog = lock(&self.catalog);
+            if !catalog.chat_of(session).is_some_and(|c| c.unclaimed.is_empty() && !c.deliveries.is_empty()) {
+                return;
+            }
+            catalog.chat_mut(session).restored()
+        };
+        let machine = lock(&self.catalog).machine_of(session);
+        self.backend.ack_returned_on(&machine, session, &ids);
+    }
+
     /// The windows showing `session` now.
     fn showing_windows(&self, session: &SessionId) -> BTreeSet<WindowKey> {
         let registry = lock(&self.registry);
@@ -215,6 +228,7 @@ impl Shared {
     pub(in crate::state) fn chat_absorbed(&self) {
         let shown: BTreeSet<SessionId> = lock(&self.registry).windows.values().filter_map(|s| s.showing.clone()).collect();
         let held: Vec<SessionId>;
+        let delivered: Vec<SessionId>;
         let writes = {
             let mut catalog = lock(&self.catalog);
             // A window still showing a session the CLI just renamed shows the new id until it follows the rename.
@@ -236,9 +250,14 @@ impl Shared {
                     catalog.compose(ComposerCommand::SetDraft { key, text });
                 }
             }
-            catalog.take_composer_writes()
+            delivered =
+                catalog.chat.iter().filter(|(_, c)| !c.deliveries.is_empty() && c.unclaimed.is_empty()).map(|(id, _)| id.clone()).collect();
+            catalog.take_writes()
         };
-        writes.into_iter().for_each(|w| self.send(Command::Composer(w)));
+        writes.into_iter().for_each(|(machine, w)| self.send_on(&machine, w));
+        for session in delivered {
+            self.acknowledge_restored(&session);
+        }
         held.iter().for_each(|id| self.release_held(id, None));
     }
 }

@@ -281,8 +281,10 @@ fn a_rekeyed_host_stays_its_windows_and_its_session_starts_again_under_the_new_i
     let again = next(&started);
     assert_eq!((again.spec.session.clone(), again.spec.cwd.clone()), (agys.clone(), h.work()), "the catalog moved too");
     h.cmd(Command::WindowClosed { key: MAIN.into() });
-    h.chat_until(&agys, "the window's host closing", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
-    assert!(again.closed(), "the last window's close ended the rekeyed session's host");
+    assert!(!again.closed());
+    h.chat(&agys, MAIN, ChatCommand::Close { force: true });
+    h.chat_until(&agys, "the host closing", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
+    assert!(again.closed(), "an explicit close ended the rekeyed session's host");
 }
 
 /// A transcript of a hosted session leaves agy's still-generating reply to the live fold only while a turn streams: once

@@ -29,8 +29,8 @@ pub type BranchOf = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 pub trait ReturnedPrompts: Send + Sync {
     /// Appends each session's prompts after any already kept, each under its id where it is known (kept once).
     fn keep(&self, unread: Vec<Unread>) -> io::Result<()>;
-    /// Removes and returns what is kept for `session`, oldest first.
-    fn take(&self, session: &SessionId) -> io::Result<Vec<ReturnedPrompt>>;
+    /// Offers pending deliveries with stable ids until acknowledged.
+    fn delivery(&self, session: &SessionId) -> io::Result<Vec<(PromptId, ReturnedPrompt)>>;
     /// Notes each session's prompts as handed back to a box.
     fn give_back(&self, given: Vec<(SessionId, Vec<PromptId>)>) -> io::Result<()>;
     /// The prompts noted for `session`, oldest first.
@@ -110,8 +110,8 @@ impl ReturnedPrompts for ReturnedStore {
         self.keep_all(unread)
     }
 
-    fn take(&self, session: &SessionId) -> io::Result<Vec<ReturnedPrompt>> {
-        ReturnedStore::take(self, session)
+    fn delivery(&self, session: &SessionId) -> io::Result<Vec<(PromptId, ReturnedPrompt)>> {
+        ReturnedStore::delivery(self, session)
     }
 
     fn give_back(&self, given: Vec<(SessionId, Vec<PromptId>)>) -> io::Result<()> {

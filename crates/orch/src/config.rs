@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub struct OrchConfig {
     /// Holds the daemon's socket (`daemon.sock`): per user, never shared with another user's daemon.
     pub runtime_dir: PathBuf,
-    /// The journal, the live-hosting index and the daemon's own prompt stores.
+    /// The journal, live-hosting index and persistent machine identity.
     pub state_dir: PathBuf,
     /// The Manager's config dir: `config.json`'s `sessions` settings and the session locks the app shares.
     pub config_dir: PathBuf,
@@ -26,7 +26,10 @@ pub struct OrchConfig {
     pub home: Option<PathBuf>,
     /// The PATH each CLI is looked up on and runs with.
     pub path: Option<String>,
-    /// A daemon of another build retires once idle.
+    /// A desktop launch resolves provider exports inside the daemon, outside its command line.
+    #[serde(default)]
+    pub desktop: bool,
+    /// Diagnostic identity, independent of wire compatibility.
     pub build_id: String,
     pub timers: Timers,
 }
@@ -53,6 +56,8 @@ pub struct Timers {
     pub idle_ttl_ms: u64,
     /// How long the daemon runs with no live host before it exits.
     pub daemon_idle_ms: u64,
+    #[serde(default)]
+    pub persist: bool,
     /// How long `stop` lets a CLI honour its interrupt before it ends the host.
     pub stop_grace_ms: u64,
     /// How long `spawn` waits for the CLI's handshake (agy lists its models from the network, about 4 s).
@@ -65,6 +70,7 @@ impl Default for Timers {
             quiet_ms: ms(Duration::from_secs(5 * 60)),
             idle_ttl_ms: ms(Duration::from_secs(10 * 60)),
             daemon_idle_ms: ms(Duration::from_secs(60)),
+            persist: false,
             stop_grace_ms: ms(Duration::from_secs(10)),
             handshake_ms: ms(Duration::from_secs(90)),
         }
@@ -85,12 +91,11 @@ impl OrchConfig {
         let home = var("HOME").map(absolute).transpose()?;
         let roots = ccm_core::real::EnvRoots::resolve(var, home.as_deref())?;
         let config_dir = absolute(ccm_core::persist::ConfigDir::from_process_env().path())?;
-        // SAFETY: getuid(2) takes no arguments and cannot fail.
-        let uid = unsafe { libc::getuid() };
-        let runtime_dir = var("CCM_ORCH_RUNTIME_DIR").map_or_else(
-            || std::env::temp_dir().join(format!("ccm-{uid}")),
-            PathBuf::from,
-        );
+        let runtime_dir = absolute(runtime_dir(
+            var,
+            cfg!(target_os = "linux").then_some(Path::new("/run/user")),
+            &std::env::temp_dir(),
+        ))?;
         let state_dir = absolute(state_dir(var, &config_dir))?;
         Ok(OrchConfig {
             runtime_dir,
@@ -103,6 +108,7 @@ impl OrchConfig {
             codex_root: roots.codex_root,
             home,
             path: var("PATH"),
+            desktop: false,
             build_id: build_id(),
             timers: Timers::default(),
         })
@@ -121,6 +127,7 @@ impl OrchConfig {
             codex_root: dir.join("codex"),
             home: Some(dir.join("home")),
             path: None,
+            desktop: false,
             build_id: "test".to_owned(),
             timers: Timers::default(),
         }
@@ -141,6 +148,16 @@ impl OrchConfig {
             config_dir: comparison_path(&self.config_dir),
             state_dir: comparison_path(&self.state_dir),
         }
+    }
+
+    pub fn prepare_runtime(&self) -> Result<(), String> {
+        self.check_socket()?;
+        ccm_core::transport::local::prepare_runtime(&self.runtime_dir).map_err(|e| {
+            format!(
+                "unsafe or inaccessible CCM_ORCH_RUNTIME_DIR {}: {e}",
+                self.runtime_dir.display()
+            )
+        })
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -187,6 +204,30 @@ fn absolute(path: impl AsRef<Path>) -> Result<PathBuf, String> {
     })
 }
 
+fn runtime_dir(
+    var: impl Fn(&str) -> Option<String>,
+    linux_users: Option<&Path>,
+    temp: &Path,
+) -> PathBuf {
+    if let Some(path) = var("CCM_ORCH_RUNTIME_DIR") {
+        return PathBuf::from(path);
+    }
+    let uid = ccm_core::transport::local::effective_uid();
+    if let Some(users) = linux_users {
+        let user = users.join(uid.to_string());
+        let base = var("XDG_RUNTIME_DIR").map(PathBuf::from).or_else(|| {
+            // A non-PAM SSH session can still share the user manager's private runtime.
+            ccm_core::transport::local::verify_runtime(&user)
+                .ok()
+                .map(|()| user)
+        });
+        if let Some(dir) = base {
+            return dir.join("claude-code-manager");
+        }
+    }
+    temp.join(format!("ccm-{uid}"))
+}
+
 /// The journal's folder: `$CCM_ORCH_STATE_DIR`; else, beside a runtime dir `$CCM_ORCH_RUNTIME_DIR` moved, its own
 /// `<runtime>/state`, so a daemon run apart from the user's (a test, a second instance) never shares or rewrites the
 /// user's journal; else `<config>/orch`. `var` answers only non-empty values.
@@ -222,6 +263,44 @@ pub fn build_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_runtime_uses_override_then_xdg_then_private_user_dir_then_temp() -> std::io::Result<()>
+    {
+        use ccm_core::transport::local::{effective_uid, prepare_runtime};
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir()?;
+        let users = root.path().join("run/user");
+        let temp = root.path().join("tmp");
+        let private = users.join(effective_uid().to_string());
+        let fallback = temp.join(format!("ccm-{}", effective_uid()));
+        let resolve = || runtime_dir(|_| None, Some(&users), &temp);
+        assert_eq!(resolve(), fallback);
+        assert!(
+            !private.exists(),
+            "discovery must never create /run/user entries"
+        );
+        prepare_runtime(&private)?;
+        assert_eq!(resolve(), private.join("claude-code-manager"));
+        let env = |k: &str| (k == "XDG_RUNTIME_DIR").then(|| "/xdg".into());
+        assert_eq!(
+            runtime_dir(env, Some(&users), &temp),
+            Path::new("/xdg/claude-code-manager")
+        );
+        assert_eq!(
+            runtime_dir(|k| Some(k.to_owned()), Some(&users), &temp),
+            Path::new("CCM_ORCH_RUNTIME_DIR")
+        );
+        assert_eq!(runtime_dir(env, None, &temp), fallback);
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755))?;
+        assert_eq!(resolve(), fallback);
+        std::fs::remove_dir(&private)?;
+        let alias = root.path().join("alias");
+        prepare_runtime(&alias)?;
+        symlink(alias, &private)?;
+        assert_eq!(resolve(), fallback);
+        Ok(())
+    }
 
     #[test]
     fn relative_env_roots_in_daemon_config() -> Result<(), Box<dyn std::error::Error>> {

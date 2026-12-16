@@ -1,0 +1,345 @@
+//! Every machine's own documents, as its daemon reported them, and the merged views every window reads: rows newest
+//! first, This Mac's copy winning an id two machines list, and tags merged by name with This Mac's colour first.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use ccm_core::Command;
+use ccm_domain::backend::chat::ChatInfo;
+use ccm_domain::backend::meta::TagDef;
+use ccm_domain::backend::{ComposerDoc, MetaDoc, SessionActivity};
+use ccm_domain::machines::host::Floors;
+use ccm_domain::{MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionRow};
+
+use super::Data;
+
+/// What `This Mac` is called wherever a machine is named.
+pub const THIS_MAC: &str = "This Mac";
+/// A dropped connection reads as connected this long, so a blip never shows.
+pub const QUIET_MS: i64 = 3_000;
+/// After this long without a connection a remote reads as offline.
+pub const GRACE_MS: i64 = 20_000;
+
+/// One machine's documents and the writes it has not answered.
+#[derive(Clone, Debug, Default)]
+pub struct Docs {
+    pub rows: Arc<Vec<SessionRow>>,
+    pub activity: Arc<Vec<SessionActivity>>,
+    pub meta: Arc<MetaDoc>,
+    pub(super) meta_rev: Option<u64>,
+    pub(super) meta_pending: usize,
+    pub composer: Arc<ComposerDoc>,
+    pub(super) composer_pending: usize,
+    pub infos: Arc<BTreeMap<Provider, ChatInfo>>,
+    pub programs: BTreeMap<Provider, Result<String, String>>,
+    pub tools: Arc<Vec<(String, u64)>>,
+    pub warnings: Arc<Vec<String>>,
+    pub(super) floors: Floors,
+    /// Its first list arrived (live or from the offline cache).
+    pub listed: bool,
+    /// Document writes made while it was unreachable, sent once it reconnects.
+    pub(super) outbox: Vec<Command>,
+    /// Drafts and picks sent and not yet answered, oldest first: a dropped connection hands them back to `outbox`.
+    pub(super) inflight: Vec<Command>,
+    /// Connected again, and that kind's stored document not yet in.
+    pub(super) resync_meta: bool,
+    pub(super) resync_composer: bool,
+}
+
+/// A machine as the connection supervisor last described it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Machine {
+    /// `None` until a configured machine first answers and pins its identity.
+    pub id: Option<MachineId>,
+    pub label: String,
+    pub status: MachineStatus,
+    pub home: Option<String>,
+    /// When this app last saw it lose (or never have) its connection, reset on wake.
+    pub down_since: Option<i64>,
+    /// When its daemon last said anything, on this Mac's clock.
+    pub last_seen_ms: Option<i64>,
+}
+
+/// How a machine reads at a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Up,
+    /// Its connection dropped more than `QUIET_MS` ago.
+    Reconnecting,
+    Offline,
+}
+
+impl Machine {
+    pub fn link(&self, now_ms: i64) -> Link {
+        let down = match &self.status {
+            MachineStatus::Connected { .. } => return Link::Up,
+            MachineStatus::Error { kind, .. } if *kind != MachineErrorKind::Unreachable => return Link::Offline,
+            _ => now_ms - self.down_since.unwrap_or(now_ms),
+        };
+        if down < QUIET_MS {
+            Link::Up
+        } else if down < GRACE_MS {
+            Link::Reconnecting
+        } else {
+            Link::Offline
+        }
+    }
+
+    /// When `link` next changes on its own, if it does.
+    pub fn next_change(&self, now_ms: i64) -> Option<i64> {
+        let since = self.down_since.filter(|_| !matches!(self.status, MachineStatus::Connected { .. } | MachineStatus::Error { .. }))?;
+        [since + QUIET_MS, since + GRACE_MS].into_iter().find(|at| *at > now_ms)
+    }
+
+    pub fn rtt_ms(&self) -> Option<u64> {
+        match self.status {
+            MachineStatus::Connected { rtt_ms, .. } => Some(rtt_ms),
+            _ => None,
+        }
+    }
+}
+
+impl Data {
+    /// `machine`'s documents, made on first use.
+    pub(super) fn docs_mut(&mut self, machine: &MachineId) -> &mut Docs {
+        self.docs.entry(machine.clone()).or_default()
+    }
+
+    /// This Mac's stored meta's rev, once loaded.
+    pub fn meta_rev(&self) -> Option<u64> {
+        self.docs.get(&MachineId::Local)?.meta_rev
+    }
+
+    pub fn docs_of(&self, machine: &MachineId) -> Option<&Docs> {
+        self.docs.get(machine)
+    }
+
+    /// This Mac, then the remotes in the order they were configured.
+    pub fn order(&self) -> Vec<MachineId> {
+        let mut order = vec![MachineId::Local];
+        order.extend(self.machines.iter().filter_map(|m| m.id.clone()).filter(|id| *id != MachineId::Local));
+        order.extend(self.docs.keys().filter(|id| !order.contains(id)).cloned().collect::<Vec<_>>());
+        order
+    }
+
+    /// The configured remotes, connected or not.
+    pub fn remotes(&self) -> impl Iterator<Item = &Machine> {
+        self.machines.iter().filter(|m| m.id.as_ref() != Some(&MachineId::Local))
+    }
+
+    pub fn has_remotes(&self) -> bool {
+        self.remotes().next().is_some()
+    }
+
+    pub fn machine(&self, id: &MachineId) -> Option<&Machine> {
+        self.machines.iter().find(|m| m.id.as_ref() == Some(id))
+    }
+
+    /// The name a machine goes by; `This Mac` for the local one.
+    pub fn label_of(&self, id: &MachineId) -> String {
+        match id {
+            MachineId::Local => THIS_MAC.to_owned(),
+            MachineId::Remote(uuid) => self.machine(id).map_or_else(|| uuid.clone(), |m| m.label.clone()),
+        }
+    }
+
+    /// `id` answers this moment, so an action (a send, an answer, a start, a delete) may go to it; unlike `link_of`, no
+    /// grace hides a dropped connection.
+    pub fn connected(&self, id: &MachineId) -> bool {
+        *id == MachineId::Local || self.machine(id).is_some_and(|m| m.rtt_ms().is_some())
+    }
+
+    /// How `id` reads at `now_ms`; This Mac is always up.
+    pub fn link_of(&self, id: &MachineId, now_ms: i64) -> Link {
+        match id {
+            MachineId::Local => Link::Up,
+            remote => self.machine(remote).map_or(Link::Up, |m| m.link(now_ms)),
+        }
+    }
+
+    /// The machine whose daemon owns `session`: the one that lists it, else the one that minted it.
+    pub fn machine_of(&self, session: &SessionId) -> MachineId {
+        self.owners.get(session).or_else(|| self.born.get(session)).cloned().unwrap_or_default()
+    }
+
+    /// Records where `key`'s session lives when no list holds it yet; true when that changed anything.
+    pub(in crate::state) fn locate(&mut self, key: &ccm_domain::SessionKey) -> bool {
+        if self.owners.contains_key(&key.id) || self.born.get(&key.id) == Some(&key.machine) {
+            return false;
+        }
+        self.born.insert(key.id.clone(), key.machine.clone());
+        true
+    }
+
+    /// `machine`'s home folder, which `~` means there.
+    pub fn home_of(&self, machine: &MachineId) -> Option<&str> {
+        match machine {
+            MachineId::Local => self.local_home.as_deref(),
+            remote => self.machine(remote)?.home.as_deref(),
+        }
+    }
+
+    /// A machine's connection moved: what it listed before may be stale, so its folders are asked again.
+    pub(super) fn forget_listings(&mut self, machine: &MachineId) {
+        if self.listings.keys().any(|(m, _)| m == machine) {
+            Arc::make_mut(&mut self.listings).retain(|(m, _), _| m != machine);
+            self.versions.listings += 1;
+        }
+    }
+
+    /// Every machine's home and every remote's name, for showing and reading folders.
+    pub fn places(&self) -> crate::list::projects::Places {
+        let homes = self.order().into_iter().filter_map(|id| Some((id.clone(), self.home_of(&id)?.to_owned()))).collect();
+        let labels = self.remotes().filter_map(|m| Some((m.id.clone()?, m.label.clone()))).collect();
+        crate::list::projects::Places { homes, labels }
+    }
+
+    /// The `ssh` destination `machine` is configured with.
+    pub fn ssh_target(&self, machine: &MachineId) -> Option<&str> {
+        let label = &self.machine(machine)?.label;
+        let machines = &self.settings.as_ref()?.device.machines;
+        machines.iter().find(|m| m.label == *label).map(|m| m.ssh_target.as_str())
+    }
+
+    /// What `provider`'s CLI offers on `machine`.
+    pub fn info_on(&self, machine: &MachineId, provider: Provider) -> Option<&ChatInfo> {
+        self.docs.get(machine)?.infos.get(&provider)
+    }
+
+    /// Takes a supervisor's snapshot: an unpinned machine is matched by its label until it pins.
+    pub(super) fn machine_changed(&mut self, snapshot: MachineSnapshot) {
+        let now = self.now_ms;
+        let machines = Arc::make_mut(&mut self.machines);
+        let at = machines.iter().position(|m| (m.id.is_some() && m.id == snapshot.id) || (m.id.is_none() && m.label == snapshot.label));
+        let was = at.and_then(|at| machines.get(at)).cloned();
+        let down_since = match &snapshot.status {
+            MachineStatus::Connected { .. } => None,
+            MachineStatus::Reconnecting { since_ms, .. } => Some(was.as_ref().and_then(|m| m.down_since).unwrap_or(now).max(*since_ms)),
+            _ => Some(was.as_ref().and_then(|m| m.down_since).unwrap_or(now)),
+        };
+        let home = snapshot.home.or_else(|| was.as_ref().and_then(|m| m.home.clone()));
+        let last_seen_ms = snapshot.last_seen_ms.or_else(|| was.as_ref().and_then(|m| m.last_seen_ms));
+        let machine = Machine { id: snapshot.id, label: snapshot.label, status: snapshot.status, home, down_since, last_seen_ms };
+        match at {
+            Some(at) => machines[at] = machine,
+            None => machines.push(machine),
+        }
+        self.versions.machines += 1;
+    }
+
+    /// The merged activity after a machine's hosts changed; This Mac alone shares its own.
+    pub(super) fn merge_activity(&mut self) {
+        self.activity = match self.local_only() {
+            Some(local) => Arc::clone(&local.activity),
+            None => Arc::new(self.order().iter().filter_map(|id| self.docs.get(id)).flat_map(|d| d.activity.iter().cloned()).collect()),
+        };
+    }
+
+    /// This Mac's documents when no other machine has any, which the merged views then share as they are.
+    fn local_only(&self) -> Option<&Docs> {
+        self.docs.keys().all(|id| *id == MachineId::Local).then(|| self.docs.get(&MachineId::Local)).flatten()
+    }
+
+    /// The merged rows, activity, tools and warnings after a machine's part changed.
+    pub(super) fn merge_lists(&mut self) {
+        if let Some(local) = self.local_only() {
+            let (rows, activity, tools, warnings) =
+                (Arc::clone(&local.rows), Arc::clone(&local.activity), Arc::clone(&local.tools), Arc::clone(&local.warnings));
+            (self.infos, self.programs) = (Arc::clone(&local.infos), local.programs.clone());
+            (self.rows, self.activity, self.tools, self.warnings) = (rows, activity, tools, warnings);
+            self.owners = Arc::default();
+            return;
+        }
+        let order = self.order();
+        let parts: Vec<(&MachineId, &Docs)> = order.iter().filter_map(|id| Some((id, self.docs.get(id)?))).collect();
+        let mut owners = BTreeMap::new();
+        let mut rows = Vec::new();
+        for (id, docs) in &parts {
+            for row in docs.rows.iter() {
+                if !owners.contains_key(&row.id) {
+                    owners.insert(row.id.clone(), (*id).clone());
+                    rows.push(SessionRow { machine: (*id).clone(), ..row.clone() });
+                }
+            }
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.mtime_ms));
+        let activity = parts.iter().flat_map(|(_, d)| d.activity.iter().cloned()).collect();
+        let mut tools: BTreeMap<String, u64> = BTreeMap::new();
+        for (name, n) in parts.iter().flat_map(|(_, d)| d.tools.iter()) {
+            *tools.entry(name.clone()).or_default() += n;
+        }
+        let mut tools: Vec<(String, u64)> = tools.into_iter().collect();
+        tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let warnings = parts
+            .iter()
+            .flat_map(|(id, d)| {
+                let label = (**id != MachineId::Local).then(|| self.label_of(id));
+                d.warnings.iter().map(move |w| label.as_ref().map_or_else(|| w.clone(), |l| format!("{l}: {w}")))
+            })
+            .collect();
+        if let Some(local) = self.docs.get(&MachineId::Local) {
+            self.infos = Arc::clone(&local.infos);
+            self.programs = local.programs.clone();
+        }
+        self.owners = Arc::new(owners);
+        self.rows = Arc::new(rows);
+        self.activity = Arc::new(activity);
+        self.tools = Arc::new(tools);
+        self.warnings = Arc::new(warnings);
+    }
+
+    /// The merged meta and drafts after a machine's document changed.
+    pub(super) fn merge_docs(&mut self) {
+        if let Some(local) = self.local_only() {
+            (self.meta, self.composer) = (Arc::clone(&local.meta), Arc::clone(&local.composer));
+            return;
+        }
+        let order = self.order();
+        let docs: Vec<&Docs> = order.iter().filter_map(|id| self.docs.get(id)).collect();
+        self.meta = Arc::new(merge_meta(docs.iter().map(|d| &*d.meta)));
+        self.composer = Arc::new(merge_composer(docs.iter().map(|d| &*d.composer)));
+    }
+}
+
+/// Every machine's meta in order: a session's own entry from the first that holds it, and each tag once by name
+/// (case-insensitively) in the first machine's colour.
+fn merge_meta<'a>(docs: impl Iterator<Item = &'a MetaDoc>) -> MetaDoc {
+    let mut merged = MetaDoc::default();
+    for doc in docs {
+        for (id, meta) in &doc.sessions {
+            merged.sessions.entry(id.clone()).or_insert_with(|| meta.clone());
+        }
+        for tag in &doc.tags {
+            if !merged.tags.iter().any(|t: &TagDef| t.name.eq_ignore_ascii_case(&tag.name)) {
+                merged.tags.push(tag.clone());
+            }
+        }
+    }
+    merged
+}
+
+fn merge_composer<'a>(docs: impl Iterator<Item = &'a ComposerDoc>) -> ComposerDoc {
+    let mut merged = ComposerDoc::default();
+    for doc in docs {
+        for (key, draft) in &doc.drafts {
+            merged.drafts.entry(key.clone()).or_insert_with(|| draft.clone());
+        }
+        for (key, pick) in &doc.picks {
+            merged.picks.entry(key.clone()).or_insert_with(|| pick.clone());
+        }
+    }
+    merged
+}
+
+/// The tags `tags` names that `doc` lacks by name, each with the colour every window shows it in.
+pub fn unregistered(doc: &MetaDoc, shown: &MetaDoc, tags: &[String]) -> Vec<TagDef> {
+    let lacks = |name: &str| !doc.tags.iter().any(|t| t.name.eq_ignore_ascii_case(name));
+    let mut seen = BTreeSet::new();
+    tags.iter()
+        .filter(|name| lacks(name) && seen.insert(name.to_lowercase()))
+        .filter_map(|name| shown.tags.iter().find(|t| t.name.eq_ignore_ascii_case(name)).cloned())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

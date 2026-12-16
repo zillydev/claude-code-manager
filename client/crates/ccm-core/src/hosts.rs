@@ -13,6 +13,9 @@
 
 mod author;
 mod chat;
+mod delete;
+pub use delete::DELETING;
+pub(crate) use delete::Reservation;
 mod headless;
 mod launch;
 mod probe;
@@ -61,6 +64,7 @@ struct Inner {
     events: EventSink,
     stores: HostStores,
     state: Mutex<State>,
+    released: Condvar,
     closes: Arc<Closes>,
 }
 
@@ -81,7 +85,9 @@ struct Minted {
 /// What the lock guards.
 #[derive(Default)]
 struct State {
+    owners: BTreeMap<SessionId, BTreeMap<ccm_domain::backend::chat::PromptId, u64>>,
     registry: HostRegistry,
+    deleting: BTreeSet<SessionId>,
     router: Router,
     sessions: BTreeMap<SessionId, Session>,
     /// Which session each driver generation belongs to: a rekey moves the session, never the generation.
@@ -114,7 +120,7 @@ impl Hosts {
     /// outlives it in `stores`. Nothing is read until `load_infos`.
     pub fn new(factory: Arc<dyn DriverFactory>, launch: Launch, events: EventSink, stores: HostStores) -> Hosts {
         let state = Mutex::new(State { launch, ..State::default() });
-        Hosts { inner: Arc::new(Inner { factory, events, stores, state, closes: Arc::default() }) }
+        Hosts { inner: Arc::new(Inner { factory, events, stores, state, released: Condvar::new(), closes: Arc::default() }) }
     }
 
     /// Reads each provider's cached info, which snapshots of sessions with none of their own answer until a CLI says
@@ -155,6 +161,10 @@ impl Hosts {
     /// Handles a command that is the host manager's (`NewSession`, `Chat`, the window commands, `OpenUrl`) and hands
     /// any other back.
     pub fn handle(&self, command: Command) -> Option<Command> {
+        self.handle_for(command, None)
+    }
+
+    pub(crate) fn handle_for(&self, command: Command, owner: Option<u64>) -> Option<Command> {
         match command {
             Command::NewSession { cwd, ask } => self.step(|s| s.new_session(cwd, ask)),
             Command::Chat { session, window, command } => {
@@ -164,7 +174,7 @@ impl Hosts {
                 }
                 self.step(|s| {
                     let session = s.current(&session);
-                    s.chat(&session, &window, command)
+                    s.chat(&session, &window, command, owner)
                 })
             }
             Command::WindowOpened { key, window_number } => self.step(|s| s.window_opened(&key, window_number)),
@@ -176,6 +186,17 @@ impl Hosts {
             other => return Some(other),
         }
         None
+    }
+
+    pub(crate) fn windows(&self) -> Vec<String> {
+        self.inner.lock().router.windows().map(ToString::to_string).collect()
+    }
+
+    /// A closing generation stays registered until its driver reports Exit and releases the session lock.
+    pub fn generation(&self, id: &SessionId) -> Option<(u64, ccm_domain::backend::chat::HostPhase)> {
+        let state = self.inner.lock();
+        let slot = state.registry.slot(state.forwards.get(id).unwrap_or(id))?;
+        Some((slot.host, slot.phase))
     }
 
     /// Every session with a host, as `Event::Activity` last named them.
@@ -200,13 +221,12 @@ impl Hosts {
         }
     }
 
-    /// Whether `window` (or, with `None`, the app) may close: blocked while a host the close would end runs or asks the
-    /// user. A window ends hosts only when it is the last one open.
+    /// Application quit accounts for busy hosts even when no window owns them.
     pub fn guard(&self, window: Option<&str>) -> CloseDecision {
         let state = self.inner.lock();
         match window.and_then(WindowKey::parse) {
             Some(key) => state.router.guard(GuardScope::Window(&key)),
-            None => state.router.guard(GuardScope::App),
+            None => ccm_domain::close_decision(state.activity.iter().map(|a| (&a.session, a.state))),
         }
     }
 

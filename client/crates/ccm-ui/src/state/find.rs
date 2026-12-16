@@ -178,6 +178,7 @@ impl State {
     pub fn open_hit(&mut self, at: usize) {
         let Some(hit) = self.find.hits.get(at) else { return };
         let (session, message) = (hit.session.clone(), hit.message_uuid.clone());
+        self.shared.locate(&ccm_domain::SessionKey { machine: hit.machine.clone(), id: session.clone() });
         let term = self.find.submitted.as_deref().map(|q| SearchQuery::parse(q, 0).text).unwrap_or_default();
         self.open_at(&session, message.clone());
         self.find_from_hit(session, message, term);
@@ -203,6 +204,11 @@ impl State {
             projects,
             sessions: self.data.rows.iter().map(|r| (r.id.to_string(), display_name(r, meta.sessions.get(r.id.as_str())).0)).collect(),
             tools: self.data.tools.iter().map(|(name, _)| name.clone()).collect(),
+            machines: if self.data.has_remotes() {
+                std::iter::once(crate::state::catalog::THIS_MAC.to_owned()).chain(self.data.remotes().map(|m| m.label.clone())).collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 

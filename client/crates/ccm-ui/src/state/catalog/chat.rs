@@ -2,6 +2,7 @@
 //! replayed one drops) and folded into its session's `SessionChat`, which every window reads. Window-local state (the
 //! box, its menus, the card's dwell start) lives in `state::chat`; what is folded here is the same in every window.
 
+use ccm_core::Command;
 use ccm_domain::backend::chat::{
     Activity, Applied, BackgroundTask, ChatCommand, ChatEvent, ChatInfo, ChatSnapshot, HostExit, HostPhase, ImageAttachment, PromptId,
     PromptStage, ReturnedPrompt, RunState, STOP_TASK, TurnFailure,
@@ -10,7 +11,7 @@ use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_k
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
 use ccm_domain::machines::queue::{Timed, return_to_box};
 use ccm_domain::machines::request::{LockEffect, LockInput, LockStep, RequestLock};
-use ccm_domain::{Provider, SessionId, WindowKey};
+use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -64,6 +65,8 @@ pub struct SessionChat {
     pub withdrawable: Vec<PromptId>,
     /// Prompts handed back to the composer that no window has put in its box yet.
     pub unclaimed: Vec<Handed>,
+    pub(in crate::state) deliveries: BTreeSet<PromptId>,
+    pub(in crate::state) restored: BTreeSet<PromptId>,
     /// Count of `Returned` events folded.
     pub returns: u64,
     /// The window each prompt's text goes back to: the one that sent it, or that last asked it back.
@@ -187,7 +190,7 @@ impl SessionChat {
                 self.detached = active;
                 self.live.apply(&event);
             }
-            ChatEvent::Returned { returned, prompts } => self.returned(returned, &prompts, now_ms),
+            ChatEvent::Returned { returned, prompts, .. } => self.returned(returned, &prompts, now_ms),
             ChatEvent::Withdrawable { prompts, .. } => self.withdrawable = prompts,
             ChatEvent::CloseRefused { reason } => self.say(reason),
             ChatEvent::Refused { what, reason } => {
@@ -238,6 +241,11 @@ impl SessionChat {
         self.returns += 1;
         for (at, ReturnedPrompt { mut text, images }) in returned.into_iter().enumerate() {
             let prompt = prompts.get(at);
+            if let Some(id) = prompt
+                && (self.restored.contains(id) || !self.deliveries.insert(id.clone()))
+            {
+                continue;
+            }
             if prompt.is_some_and(|p| self.away.remove(p)) {
                 self.timed.push(Timed { text: std::mem::take(&mut text), at_ms: now_ms });
                 if images.is_empty() {
@@ -247,6 +255,12 @@ impl SessionChat {
             let to = prompt.and_then(|p| self.asked.remove(p));
             self.unclaimed.push(Handed { text, images, to });
         }
+    }
+
+    pub(in crate::state) fn restored(&mut self) -> Vec<PromptId> {
+        let done = std::mem::take(&mut self.deliveries);
+        self.restored.extend(done.iter().cloned());
+        done.into_iter().collect()
     }
 
     /// The texts waiting for a box, whichever box they are for.
@@ -346,19 +360,18 @@ impl SessionChat {
 
 impl Data {
     /// The CLI renamed `from`: its fold, its floors' successor and its draft and pick follow it to `to`.
-    pub(super) fn rekey_chat(&mut self, from: &SessionId, to: &SessionId) {
+    pub(super) fn rekey_chat(&mut self, machine: &MachineId, from: &SessionId, to: &SessionId) {
         let chat = Arc::make_mut(&mut self.chat);
         if let Some(fold) = chat.remove(from) {
             chat.insert(to.clone(), fold);
             self.versions.chat += 1;
         }
-        self.chat_floors.forget(from);
-        let (from, to) = (session_key(from), session_key(to));
-        if let Some(pick) = self.composer.picks.get(&from).filter(|_| !self.composer.picks.contains_key(&to)).cloned() {
-            self.compose(ComposerCommand::SetPick { key: to.clone(), pick: Some(pick) });
-            self.compose(ComposerCommand::SetPick { key: from.clone(), pick: None });
-        }
-        self.compose(ComposerCommand::MoveDraft { from, to });
+        let now = self.now_ms;
+        let docs = self.docs_mut(machine);
+        docs.floors.forget(from);
+        docs.composer = Arc::new(docs.composer.rekeyed(from, to, now));
+        self.merge_docs();
+        self.versions.composer += 1;
     }
 
     /// `session`, a new one no file lists whose first prompt never reached its CLI, gives its stored draft and the
@@ -394,7 +407,7 @@ impl Data {
             made.provider = Some(provider);
             self.versions.outcomes += 1;
         }
-        let info = self.infos.get(&provider).cloned();
+        let info = self.info_on(&self.machine_of(session), provider).cloned();
         let chat = self.chat_mut(session);
         chat.folder = Some(cwd.to_owned());
         if !chat.own_info {
@@ -439,29 +452,85 @@ impl Data {
         self.compose(ComposerCommand::SetPick { key, pick: Some(pick) });
     }
 
-    /// `command` applied to the stored drafts and picks at once, and queued for the backend (`take_composer_writes`).
+    /// `machine` dropped: prompts held for a run's pick (`Shared::release_held`) never go out on their own once it is
+    /// back, so each comes back to the box it was sent from.
+    pub(super) fn return_held(&mut self, machine: &MachineId) {
+        let held: Vec<SessionId> =
+            self.chat.iter().filter(|(id, c)| !c.held.is_empty() && self.machine_of(id) == *machine).map(|(id, _)| id.clone()).collect();
+        let now = self.now_ms;
+        for id in held {
+            let chat = self.chat_mut(&id);
+            for (_, command) in std::mem::take(&mut chat.held) {
+                if let ChatCommand::Send { prompt, text, images, .. } = command {
+                    chat.apply(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Cancelled }, now);
+                    let returned = vec![ReturnedPrompt { text, images }];
+                    chat.apply(ChatEvent::Returned { owner: None, returned, prompts: vec![prompt] }, now);
+                }
+            }
+        }
+    }
+
+    /// `machine` reattached: an answer in flight on the dead connection may never have reached its CLI, so its card
+    /// takes answers again rather than waiting for a settle that will not come.
+    pub(super) fn unsettle_answers(&mut self, machine: &MachineId) {
+        let flying: Vec<(SessionId, String)> = self
+            .chat
+            .iter()
+            .filter(|(id, _)| self.machine_of(id) == *machine)
+            .filter_map(|(id, c)| Some((id.clone(), c.lock.in_flight()?.to_owned())))
+            .collect();
+        let now = self.now_ms;
+        for (id, request) in flying {
+            let error = Some("The connection dropped before the answer was confirmed.".to_owned());
+            self.chat_mut(&id).apply(ChatEvent::RequestSettled { request, ok: false, error }, now);
+        }
+    }
+
+    /// `command` applied to the stored drafts and picks at once, on the machine its key belongs to, and queued for
+    /// the backend (`take_writes`). A draft moving between machines (a remote start screen's first send) is set on
+    /// one and cleared on the other.
     pub(in crate::state) fn compose(&mut self, command: ComposerCommand) {
-        self.composer = Arc::new(self.composer.edited(command.clone(), self.now_ms));
-        self.composer_pending += 1;
-        self.composer_out.push(command);
+        if let ComposerCommand::MoveDraft { from, to } = &command
+            && self.composer_machine(from) != self.composer_machine(to)
+        {
+            let text = self.composer.draft(from).to_owned();
+            if !text.is_empty() && self.composer.draft(to).trim().is_empty() {
+                let (from, to) = (from.clone(), to.clone());
+                self.compose(ComposerCommand::SetDraft { key: to, text });
+                self.compose(ComposerCommand::SetDraft { key: from, text: String::new() });
+            }
+            return;
+        }
+        let machine = match &command {
+            ComposerCommand::Load => MachineId::Local,
+            ComposerCommand::SetDraft { key, .. } | ComposerCommand::SetPick { key, .. } | ComposerCommand::MoveDraft { from: key, .. } => {
+                self.composer_machine(key)
+            }
+        };
+        let now = self.now_ms;
+        let docs = self.docs_mut(&machine);
+        docs.composer = Arc::new(docs.composer.edited(command.clone(), now));
+        self.merge_docs();
+        self.write(machine, Command::Composer(command));
         self.versions.composer += 1;
     }
 
-    /// The composer writes folded or made since the last call, for the backend.
-    pub(in crate::state) fn take_composer_writes(&mut self) -> Vec<ComposerCommand> {
-        std::mem::take(&mut self.composer_out)
+    /// The machine a draft or pick key is stored on: a session's own; start screens and defaults stay on This Mac.
+    fn composer_machine(&self, key: &str) -> MachineId {
+        SessionId::new(key.to_owned()).map_or(MachineId::Local, |id| self.machine_of(&id))
     }
 
     /// `info` is what its provider's CLI offers now: every session standing in with its provider's info shows it.
-    pub(super) fn stand_in(&mut self, info: &ChatInfo) {
-        if self.infos.get(&info.provider) != Some(info) {
-            Arc::make_mut(&mut self.infos).insert(info.provider, info.clone());
+    pub(super) fn stand_in(&mut self, machine: &MachineId, info: &ChatInfo) {
+        if self.info_on(machine, info.provider) != Some(info) {
+            Arc::make_mut(&mut self.docs_mut(machine).infos).insert(info.provider, info.clone());
+            self.merge_lists();
             self.versions.infos += 1;
         }
         let standing: Vec<SessionId> = self
             .chat
             .iter()
-            .filter(|(id, fold)| !fold.own_info && self.provider_of(id) == Some(info.provider))
+            .filter(|(id, fold)| !fold.own_info && self.provider_of(id) == Some(info.provider) && self.machine_of(id) == *machine)
             .map(|(id, _)| id.clone())
             .collect();
         for id in standing {
@@ -490,4 +559,4 @@ impl Data {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

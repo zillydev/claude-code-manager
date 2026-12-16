@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use ccm_domain::backend::MetaDoc;
-use ccm_domain::{Provider, SessionId, SessionRow};
+use ccm_domain::{MachineId, Provider, SessionId, SessionRow};
 use rune::TextEdit;
 
 use super::projects::ProjectPick;
@@ -18,6 +18,8 @@ pub struct Filters {
     pub text: TextEdit,
     pub project: Option<ProjectPick>,
     pub provider: Option<Provider>,
+    /// One machine's sessions; offered only while a remote is configured.
+    pub machine: Option<MachineId>,
     /// Any of these tags.
     pub tags: BTreeSet<String>,
     pub window: Option<TimeWindow>,
@@ -33,6 +35,7 @@ impl Filters {
         self.text.text.trim().is_empty()
             && self.project.is_none()
             && self.provider.is_none()
+            && self.machine.is_none()
             && self.tags.is_empty()
             && self.window.is_none()
     }
@@ -41,26 +44,31 @@ impl Filters {
         self.text.clear();
         self.project = None;
         self.provider = None;
+        self.machine = None;
         self.tags.clear();
         self.window = None;
     }
 
-    /// Whether `row` shows, `now_ms` being the time the time filter counts back from.
-    pub fn admits(&self, row: &SessionRow, meta: &MetaDoc, now_ms: i64) -> bool {
+    /// Whether `row` shows, `now_ms` being the time the time filter counts back from; the name box also matches the
+    /// name of the `machine` it runs on, while remotes are configured.
+    pub fn admits(&self, row: &SessionRow, meta: &MetaDoc, machine: Option<&str>, now_ms: i64) -> bool {
         let own = meta.sessions.get(row.id.as_str());
         let words = self.text.text.trim().to_lowercase();
         let named = words.is_empty() || {
             let (name, prompt) = display_name(row, own);
-            [Some(name.as_str()), Some(row.project.as_str()), Some(row.title.as_str()), prompt.as_deref()]
+            [Some(name.as_str()), Some(row.project.as_str()), Some(row.title.as_str()), prompt.as_deref(), machine]
                 .into_iter()
                 .flatten()
                 .any(|field| field.to_lowercase().contains(&words))
         };
-        let tagged = self.tags.is_empty() || own.is_some_and(|m| m.tags.iter().any(|t| self.tags.contains(t)));
+        // Machines merge tags by name in any case, so a remote's `Bug` is the filter's `bug`.
+        let picked = |t: &String| self.tags.iter().any(|f| f.eq_ignore_ascii_case(t));
+        let tagged = self.tags.is_empty() || own.is_some_and(|m| m.tags.iter().any(picked));
         named
             && tagged
             && self.project.as_ref().is_none_or(|p| p.admits(row))
             && self.provider.is_none_or(|p| p == row.provider)
+            && self.machine.as_ref().is_none_or(|m| *m == row.machine)
             && self.window.is_none_or(|w| w.admits(last_turn_ms(row), now_ms))
     }
 }

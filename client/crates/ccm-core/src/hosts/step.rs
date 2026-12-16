@@ -76,6 +76,11 @@ impl<'a> Step<'a> {
             }
         }
         self.sync_pending();
+        self.st.owners.retain(|session, owners| {
+            let Some(s) = self.st.sessions.get(session) else { return false };
+            owners.retain(|prompt, _| s.pended.contains(prompt));
+            !owners.is_empty()
+        });
         self.sync_withdrawable();
         self.save_infos();
         self.activity();
@@ -270,8 +275,7 @@ impl<'a> Step<'a> {
         self.hand_back(session, returned, prompts, open);
     }
 
-    /// `returned` goes to the windows while `open` (and the app is not quitting), else to disk for the next showing;
-    /// either way the windows drop the rows of `prompts` (a prompt agy < 1.5 held never reached the CLI to say so).
+    /// Persist before notification so a client disappearing between enqueue and receipt loses nothing.
     pub(super) fn hand_back(&mut self, session: &SessionId, returned: Vec<ReturnedPrompt>, prompts: Vec<PromptId>, open: bool) {
         for prompt in &prompts {
             self.note(session, ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Cancelled });
@@ -279,13 +283,19 @@ impl<'a> Step<'a> {
         if !prompts.is_empty() {
             self.given_back.push((session.clone(), prompts.clone()));
         }
+        let ids = if prompts.len() == returned.len() { prompts } else { returned.iter().map(|_| super::new_prompt_id()).collect() };
+        self.keep.push((session.clone(), ids.iter().cloned().map(Some).zip(returned.iter().cloned()).collect()));
         if open && !self.st.quitting {
-            self.note(session, ChatEvent::Returned { returned, prompts });
-        } else {
-            // Named one for one where both are known; a lock hands back texts alone.
-            let ids: Vec<Option<PromptId>> =
-                if prompts.len() == returned.len() { prompts.into_iter().map(Some).collect() } else { vec![None; returned.len()] };
-            self.keep.push((session.clone(), ids.into_iter().zip(returned).collect()));
+            let mut recipients = std::collections::BTreeMap::new();
+            for (id, draft) in ids.into_iter().zip(returned) {
+                let owner = self.st.owners.get(session).and_then(|m| m.get(&id)).copied();
+                let (prompts, returned) = recipients.entry(owner).or_insert_with(|| (Vec::new(), Vec::new()));
+                prompts.push(id);
+                returned.push(draft);
+            }
+            for (owner, (prompts, returned)) in recipients {
+                self.note(session, ChatEvent::Returned { owner, returned, prompts });
+            }
         }
     }
 
@@ -299,6 +309,9 @@ impl<'a> Step<'a> {
     fn rekey(&mut self, from: &SessionId, to: &SessionId, host: u64) {
         if self.st.sessions.contains_key(to) || !self.st.registry.rekey(from, to) {
             return;
+        }
+        if let Some(owners) = self.st.owners.remove(from) {
+            self.st.owners.insert(to.clone(), owners);
         }
         if let Some(mut s) = self.st.sessions.remove(from) {
             if let (Some(dir), Some(held)) = (self.st.launch.locks.as_ref(), s.held.take()) {
@@ -336,6 +349,7 @@ impl<'a> Step<'a> {
         self.st.forwards.retain(|_, current| current != session);
         self.settle_told(session, host);
         self.st.registry.release(session, host);
+        self.inner.released.notify_all();
         self.st.generations.remove(&host);
         self.router(RouterInput::HostEnded { session: session.clone() });
         if let Some(s) = self.st.sessions.get_mut(session) {
@@ -367,11 +381,7 @@ impl<'a> Step<'a> {
                 RouterEffect::OpenSession { window, session } => {
                     self.emit(Event::OpenSession { window: window.map(|w| w.to_string()), session });
                 }
-                RouterEffect::ReleaseHosts { sessions, .. } => {
-                    for session in sessions {
-                        self.close(&session, QueueInput::Close);
-                    }
-                }
+                RouterEffect::ReleaseHosts { .. } => {}
             }
         }
     }

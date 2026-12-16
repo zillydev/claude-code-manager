@@ -55,7 +55,8 @@ impl State {
         if self.chat.draft.text != self.chat.saved || self.chat.save.is_some() || self.chat.secret_box.holds() {
             return;
         }
-        let stored = self.data.composer.draft(&key).to_owned();
+        // A rekey earlier in this frame can save a draft after the window copied its catalog.
+        let stored = self.shared.composer_doc().draft(&key).to_owned();
         if stored == self.chat.saved {
             return;
         }

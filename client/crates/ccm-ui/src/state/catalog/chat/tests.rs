@@ -2,6 +2,7 @@
 //! row's text goes to recall, its images to the box); a snapshot rebuilds the session; a host's exit hands back what its
 //! cards kept and ends its phase and activity.
 
+use ccm_domain::MachineId;
 use ccm_domain::backend::chat::{
     Activity, Applied, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, ImageAttachment, ModelChoice,
     PromptId, PromptStage, ReturnedPrompt, RunState,
@@ -22,7 +23,7 @@ fn at(host: u64, seq: u64, event: ChatEvent) -> Event {
     Event::Chat(ChatEnvelope { session: sid("s"), host, seq, event })
 }
 
-fn question(id: &str) -> ChatEvent {
+pub(in crate::state) fn question(id: &str) -> ChatEvent {
     let raw: RawQuestion = serde_json::from_value(serde_json::json!({"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}))
         .unwrap_or_else(|e| panic!("{e}"));
     let Some(card) = claude_question(id, vec![raw], None) else { panic!("no card") };
@@ -48,7 +49,7 @@ fn pid(raw: &str) -> PromptId {
 
 fn returned(texts: &[&str], prompts: &[&str]) -> ChatEvent {
     let returned = texts.iter().map(|t| ReturnedPrompt::from((*t).to_owned())).collect();
-    ChatEvent::Returned { returned, prompts: prompts.iter().map(|p| pid(p)).collect() }
+    ChatEvent::Returned { owner: None, returned, prompts: prompts.iter().map(|p| pid(p)).collect() }
 }
 
 fn shot(n: &str) -> ImageAttachment {
@@ -110,7 +111,7 @@ fn returned_images_wait_for_the_box_and_a_withdrawn_rows_images_are_not_lost_to_
         ReturnedPrompt { text: String::new(), images: vec![shot("b")] },
         ReturnedPrompt { text: "withdrawn".into(), images: vec![shot("c")] },
     ];
-    data.absorb(at(0, 0, ChatEvent::Returned { returned, prompts: vec![pid("p1"), pid("p2"), pid("p3")] }));
+    data.absorb(at(0, 0, ChatEvent::Returned { owner: None, returned, prompts: vec![pid("p1"), pid("p2"), pid("p3")] }));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     let expected = [
         Handed { text: "look".into(), images: vec![shot("a")], to: None },
@@ -126,7 +127,7 @@ fn returned_images_wait_for_the_box_and_a_withdrawn_rows_images_are_not_lost_to_
 fn taking_the_texts_for_a_stored_draft_leaves_the_images_waiting() {
     let mut data = Data::default();
     let returned = vec![ReturnedPrompt { text: "look".into(), images: vec![shot("a")] }, ReturnedPrompt::from("plain".to_owned())];
-    data.absorb(at(0, 0, ChatEvent::Returned { returned, prompts: Vec::new() }));
+    data.absorb(at(0, 0, ChatEvent::Returned { owner: None, returned, prompts: Vec::new() }));
     let chat = data.chat_mut(&sid("s"));
     assert!(chat.unclaimed_text());
     assert_eq!(chat.take_unclaimed_texts(), ["look", "plain"]);
@@ -245,13 +246,14 @@ fn a_crash_mid_reply_ends_the_phase_and_activity_so_no_row_says_writing_under_it
 fn a_rekey_moves_the_fold_and_the_draft_and_pick() {
     let mut data = Data::default();
     data.compose(ComposerCommand::SetDraft { key: session_key(&sid("s")), text: "typed".into() });
+    data.take_writes();
     data.absorb(at(1, 1, ChatEvent::Run { run: RunState::Running }));
     data.absorb(Event::SessionRekeyed { from: sid("s"), to: sid("t") });
     assert!(data.chat_of(&sid("s")).is_none());
     assert_eq!(data.chat_of(&sid("t")).map(|c| c.run), Some(RunState::Running));
     assert_eq!(data.composer.draft("t"), "typed");
-    let writes = data.take_composer_writes();
-    assert!(matches!(writes.last(), Some(ComposerCommand::MoveDraft { from, to }) if from == "s" && to == "t"), "{writes:?}");
+    let writes = data.take_writes();
+    assert!(writes.is_empty(), "only HostEngine writes rekey migrations");
 }
 
 #[test]
@@ -350,4 +352,22 @@ fn an_earlier_changes_settings_leave_a_newer_change_showing_until_its_own() {
     assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), Some(newer.clone()), "ultracode is still on");
     data.absorb(at(1, 4, ChatEvent::Settings(applied("max", false))));
     assert_eq!(data.chat_of(&sid("s")).and_then(|c| c.chosen.clone()), None, "the newer change's own reply");
+}
+
+#[test]
+fn reconnect_accepts_authoritative_documents_and_only_a_new_epoch_resets_floors() {
+    let mut data = Data::default();
+    data.absorb(at(7, 99, ChatEvent::Run { run: RunState::Running }));
+    for changed in [false, true] {
+        data.settings_pending = 2;
+        let local = data.docs_mut(&MachineId::Local);
+        (local.meta_pending, local.composer_pending, local.meta_rev) = (2, 2, Some(88));
+        data.absorb(Event::Reattached { epoch_changed: changed });
+        let local = data.docs_mut(&MachineId::Local);
+        assert_eq!((local.meta_pending, local.composer_pending), (0, 0));
+        assert_eq!(local.meta_rev, (!changed).then_some(88));
+        assert_eq!(data.settings_pending, 0);
+        data.absorb(at(1, 1, ChatEvent::Snapshot { snapshot: Default::default() }));
+        assert_eq!(data.chat_of(&sid("s")).map(|c| c.run), Some(if changed { RunState::Idle } else { RunState::Running }));
+    }
 }

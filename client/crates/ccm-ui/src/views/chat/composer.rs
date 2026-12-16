@@ -12,6 +12,7 @@ use crate::chat::attach::{REMOVE_TOOLTIP, chip_label, is_image_path};
 use crate::chat::button::{Button, CONTEXT_TOOLTIP, Glyph, Look, Role, context_label};
 use crate::chat::model::{CHIP_NAME, CHIP_TOOLTIP};
 use crate::state::State;
+use crate::state::catalog::Link;
 use crate::state::chat::{on_composer_key, on_composer_paste};
 use crate::tokens::chat::{
     ATTACHMENT_THUMB, COMPOSER_MAX_LINES, COMPOSER_MIN_LINES, COMPOSER_RADIUS, KEY_HINT_OPACITY, KEY_ICON, PAPERCLIP_ICON, SEND, SEND_ICON,
@@ -109,6 +110,9 @@ fn attachments(s: &State, t: &Theme) -> Option<El> {
 }
 
 /// The chip and paperclip at the left, the context figure and the action buttons at the right.
+/// The offline draft's note gives way before the model chip.
+const HELD_GIVES_WAY: f32 = 1000.0;
+
 fn toolbar(s: &State, narrow: bool, compact: bool, t: &Theme) -> El {
     let p = t.p;
     let provider = s.chat_provider();
@@ -134,7 +138,11 @@ fn toolbar(s: &State, narrow: bool, compact: bool, t: &Theme) -> El {
         .preserve_focus_on_press(true)
         .on_press(|s: &mut State, tx: &mut Tx| s.pick_images(tx))
         .child(glyph(&PAPERCLIP, PAPERCLIP_ICON).color(p.muted).group_color(p.text));
-    let left = row().key("toolbar-left").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(chip).child(clip);
+    let held = (s.active_link() == Link::Offline).then(|| {
+        let says = text("Draft kept here · never auto-sent on reconnect").key("draft-held").shrink_by(HELD_GIVES_WAY).min_w(size::ZERO);
+        says.truncate().font(t.font.t.meta).color(p.muted)
+    });
+    let left = row().key("toolbar-left").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(chip).child(clip).children(held);
     let context = s
         .active_id()
         .and_then(|id| s.live_context(id))

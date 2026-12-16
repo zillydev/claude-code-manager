@@ -151,10 +151,19 @@ impl From<ProviderArg> for Provider {
     }
 }
 
-/// `ccm _daemon --config <json>`: the daemon a client started.
-pub fn daemon(config: &str) -> Result<ExitCode> {
-    let cfg: OrchConfig = serde_json::from_str(config).context("the daemon's --config")?;
-    daemon::serve_detached(cfg).map_err(|e| anyhow!(e))?;
+pub fn config() -> Result<OrchConfig> {
+    OrchConfig::from_env().map_err(|e| anyhow!(e))
+}
+
+pub fn daemon(serialized: Option<&str>, persist: bool) -> Result<ExitCode> {
+    if let Some(json) = serialized {
+        let cfg: OrchConfig = serde_json::from_str(json).context("the daemon's --config")?;
+        daemon::serve_detached(cfg).map_err(|e| anyhow!(e))?;
+    } else {
+        let mut cfg = config()?;
+        cfg.timers.persist = persist;
+        daemon::serve(cfg, |_| {}).map_err(|e| anyhow!(e))?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -184,21 +193,74 @@ fn json(op: &LiveOp) -> bool {
     }
 }
 
+fn starter(cfg: &OrchConfig) -> Result<impl Fn() -> Command + use<>> {
+    let exe = std::env::current_exe().context("finding this ccm to start its daemon")?;
+    let config = serde_json::to_string(&cfg)?;
+    Ok(move || {
+        let mut command = Command::new(&exe);
+        command
+            .args(["_daemon", "--config", &config])
+            .env_remove("CCM_BRIDGE_READY");
+        command
+    })
+}
+
+/// Resolve the desktop socket only after the daemon verifies the helper's roots and protocol.
+pub fn attach() -> Result<ExitCode> {
+    let mut cfg = config()?;
+    cfg.desktop = true;
+    verify_duplex(&cfg)?;
+    println!("{}", cfg.socket().display());
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn bridge() -> Result<ExitCode> {
+    let cfg = config()?;
+    verify_duplex(&cfg)?;
+    let socket = client::duplex(&cfg)?;
+    if std::env::var_os("CCM_BRIDGE_READY").is_some() {
+        std::io::stdout().write_all(client::BRIDGE_READY)?;
+        std::io::stdout().flush()?;
+    }
+    client::relay(socket)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn verify_duplex(cfg: &OrchConfig) -> Result<()> {
+    let start = starter(cfg)?;
+    let mut responses =
+        client::request(cfg, &Request::Hello, Some(&start)).map_err(|e| anyhow!(e))?;
+    match responses.next().transpose().map_err(|e| anyhow!(e))? {
+        Some(Response::Hello {
+            checks_roots: true,
+            protocol: client::PROTOCOL,
+            duplex: true,
+            ..
+        }) => {}
+        Some(Response::Hello { duplex: true, protocol, .. }) if protocol != client::PROTOCOL => bail!(
+            "Incompatible CCM duplex protocol {protocol}. This client requires {}. Let running sessions finish before restarting the daemon.",client::PROTOCOL
+        ),
+        Some(Response::Hello { busy: true, .. }) => bail!(
+            "An older ccm daemon is running sessions and cannot connect to the desktop app. Check `ccm session ls`, let those sessions finish, then reopen Claude Code Manager."
+        ),
+        Some(Response::Hello { .. }) => bail!(
+            "The running ccm daemon does not support desktop connections. Wait for it to exit, then reopen Claude Code Manager."
+        ),
+        Some(Response::Error { message, .. }) => bail!("{message}"),
+        _ => bail!(client::NO_ANSWER),
+    }
+    Ok(())
+}
+
 fn serve(op: &LiveOp) -> Result<ExitCode> {
-    let cfg = OrchConfig::from_env().map_err(|e| anyhow!(e))?;
+    let cfg = config()?;
     let var = |k: &str| std::env::var(k).ok();
     let json = json(op);
     let (request, starts) = request(op, &var)?;
     if matches!(request, Request::Ls) {
         return ls(&cfg, json);
     }
-    let exe = std::env::current_exe().context("finding this ccm to start its daemon")?;
-    let config = serde_json::to_string(&cfg)?;
-    let starter = move || {
-        let mut command = Command::new(&exe);
-        command.args(["_daemon", "--config", &config]);
-        command
-    };
+    let starter = starter(&cfg)?;
     let responses = client::request(
         &cfg,
         &request,

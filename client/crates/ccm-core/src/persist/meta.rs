@@ -100,6 +100,15 @@ impl MetaStore {
         })
     }
 
+    pub(crate) fn automatic_title(&self, session: ccm_domain::SessionId, title: String) -> io::Result<Stored> {
+        self.update(None, |current| {
+            if current.sessions.get(session.as_str()).is_some_and(|m| m.alias.is_some()) {
+                return current.clone();
+            }
+            edited(current, MetaCommand::SetAlias { session, alias: Some(title) })
+        })
+    }
+
     /// Reads, changes and writes under the lock, so no other change lands between the read and the write. A file that
     /// does not parse is set aside and replaced by `change` of `unparsed`; with no `unparsed` nothing is written over
     /// it. A file that can't be read is never written over.

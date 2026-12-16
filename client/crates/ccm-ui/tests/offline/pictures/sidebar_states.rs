@@ -130,7 +130,7 @@ fn new_folder(app: &mut TestApp, size: (f32, f32)) {
     let items = rt.state.menu_items(Menu::NewSession);
     let at = rt.state.menu.cursor;
     assert!(at > 0, "the default project, not merely the first folder");
-    assert_eq!(items.get(at).map(|i| &i.pick), Some(&Pick::Folder(docs)));
+    assert_eq!(items.get(at).map(|i| &i.pick), Some(&Pick::Folder(ccm_ui::list::projects::Folder::local(docs))));
     assert_eq!(items.get(at).map(|i| i.label.as_str()), Some("docs-site"));
     let ([_, top, _, h], [_, menu_top, _, menu_h]) = (rect(rt, &item_key(at)), rect(rt, "menu"));
     assert!(top >= menu_top && top + h <= menu_top + menu_h, "the highlight is scrolled into view");

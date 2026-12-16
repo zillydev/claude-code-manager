@@ -89,6 +89,15 @@ pub fn default_key(provider: Provider) -> String {
 }
 
 impl ComposerDoc {
+    pub fn rekeyed(&self, from: &SessionId, to: &SessionId, now_ms: i64) -> Self {
+        let (from, to) = (session_key(from), session_key(to));
+        let mut doc = self.edited(ComposerCommand::MoveDraft { from: from.clone(), to: to.clone() }, now_ms);
+        if let Some(pick) = doc.picks.remove(&from) {
+            doc.picks.entry(to).or_insert(pick);
+        }
+        doc
+    }
+
     /// The draft under `key`, or empty.
     pub fn draft(&self, key: &str) -> &str {
         self.drafts.get(key).map_or("", |d| d.text.as_str())

@@ -277,12 +277,19 @@ fn a_slow_codex_archive_holds_up_no_other_command() {
         *release.borrow_mut() = fifo(&dirs.bin, "archive");
         [hold(ARCHIVED, &release.borrow()), archive_flags()].concat()
     });
+    rig.window(crate::MAIN);
     let deleting = rig.seen.len();
     rig.send(Command::Delete { sessions: vec![sid(COMMANDS)] });
     rig.send(Command::Lineage { session: sid(PARENT) });
     let held = at_hold(&release.borrow());
     let first = first_of(&mut rig, "the lineage or the delete", |e| matches!(e, Event::Deleted { .. }));
     assert!(matches!(first, Event::Lineage { .. }), "the lineage is answered while Codex archives: {first:?}");
+    rig.prompt(&sid(COMMANDS), "must not race archive");
+    let refusal = rig.chat_until(&sid(COMMANDS), "the reservation must block a new turn during native archiving", |event| {
+        matches!(event, ChatEvent::Refused { .. })
+    });
+    assert!(matches!(refusal.event,ChatEvent::Refused{reason,..} if reason==ccm_core::hosts::DELETING));
+    assert!(rig.backend.pgid(&sid(COMMANDS)).is_none());
     drop(held);
     let Event::Deleted { sessions, refused, .. } = rig.until("the delete", |e| matches!(e, Event::Deleted { .. })) else { panic!() };
     assert_eq!((sessions, refused), (vec![sid(COMMANDS)], Vec::new()));

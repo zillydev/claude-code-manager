@@ -38,9 +38,9 @@ pub(super) fn typography(s: &State, t: &Theme) -> El {
 
 pub(super) fn behavior(s: &State, t: &Theme) -> El {
     let c = s.config();
-    let home = s.shared().home();
-    let project = ProjectPick::parse(&c.ui.default_project, home);
-    let shown = project.as_ref().map_or_else(|| "None".to_owned(), |p| pick_label(p, &groups(s.rows()), home));
+    let places = s.data().places();
+    let project = ProjectPick::parse(&c.ui.default_project, &places);
+    let shown = project.as_ref().map_or_else(|| "None".to_owned(), |p| pick_label(p, &groups(s.rows()), &places));
     let label = "Default project on launch";
     let project = picker(label, shown, Menu::DefaultProject, project.is_some(), t);
     let mode = appearance::by_id(&c.appearance.default_mode);

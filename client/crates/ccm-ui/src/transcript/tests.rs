@@ -410,3 +410,13 @@ fn a_command_prints_nothing_for_an_empty_output_or_compacts_compacted() {
     assert_eq!(output("/compact-notes", Some("Compacted")), Some("Compacted"), "another command named like it");
     assert_eq!(output("/swarm audit", None), None);
 }
+
+#[test]
+fn a_file_links_line_comes_off_before_its_escapes_are_decoded() {
+    let (cwd, home) = (Some("/work/app"), Some("/Users/me"));
+    let file = |p: &str| Some(Target::File(PathBuf::from(p)));
+    assert_eq!(target("file:///work/app/a%23b.rs#L4", cwd, home), file("/work/app/a#b.rs"), "an escaped # is part of the name");
+    assert_eq!(target("file:///work/app/a%3A12.rs:7", cwd, home), file("/work/app/a:12.rs"));
+    assert_eq!(super::paths::line_in("file:///work/app/a%23b.rs#L4"), Some(4));
+    assert_eq!(super::paths::line_in("src/lib.rs:12:3"), Some(12));
+}

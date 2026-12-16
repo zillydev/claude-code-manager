@@ -98,6 +98,8 @@ impl State {
         let waiting = chat.as_ref().is_some_and(|c| !c.lock.may_close_idle());
         let menu = self.chat.slash.is_some() || self.chat.model.is_some();
         match request_key(p, &self.chat.draft.text, menu)? {
+            // A card's answer cannot reach an unreachable machine; Enter waits rather than strand it in flight.
+            RequestKey::Enter if waiting && !self.reaches_active() => Some(true),
             RequestKey::Enter => match self.shared.composer_enter(&session, &self.key, &self.chat.draft.text, p.repeat) {
                 ComposerEnter::Prompt => None,
                 ComposerEnter::Swallowed => Some(true),

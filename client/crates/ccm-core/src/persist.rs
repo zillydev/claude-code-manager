@@ -8,6 +8,7 @@
 mod composer;
 mod config;
 mod file;
+pub(crate) use file::write_json;
 mod infos;
 mod merge;
 mod meta;

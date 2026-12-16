@@ -335,30 +335,38 @@ pub struct MessageFilters {
     pub skip: usize,
 }
 
-/// The page of results a search is filling.
-pub(crate) struct Hits<'a> {
-    f: &'a MessageFilters,
-    out: Vec<MessageHit>,
-    skipped: usize,
-}
+pub(crate) struct Hits<'a>(&'a mut dyn FnMut(MessageHit) -> bool);
 
 impl Hits<'_> {
-    /// Take a match, past the ones an earlier page already showed; `false` once this page is full.
     pub(crate) fn push(&mut self, hit: MessageHit) -> bool {
-        if self.skipped < self.f.skip {
-            self.skipped += 1;
-            return true;
-        }
-        self.out.push(hit);
-        self.out.len() < self.f.limit
+        (self.0)(hit)
     }
 }
 
-/// The global-find engine: every conversation message in the (already prefiltered) candidate files that passes
-/// the filters, capped at `limit` (second return = truncated). Each file is searched as its provider stores it.
+/// A page in provider traversal order. A full page can have a continuation.
 pub fn search_messages(files: &[SearchFile], f: &MessageFilters) -> (Vec<MessageHit>, bool) {
+    let mut skipped = 0;
+    let mut out = Vec::new();
+    visit_messages(files, f, |hit| {
+        if skipped < f.skip {
+            skipped += 1;
+            return true;
+        }
+        out.push(hit);
+        out.len() < f.limit
+    });
+    let truncated = out.len() >= f.limit;
+    (out, truncated)
+}
+
+/// Visit matches until the callback returns false. The collector owns ordering and pagination.
+pub fn visit_messages(
+    files: &[SearchFile],
+    f: &MessageFilters,
+    mut visit: impl FnMut(MessageHit) -> bool,
+) {
     let query_lower = f.text.to_lowercase();
-    let mut hits = Hits { f, out: Vec::new(), skipped: 0 };
+    let mut hits = Hits(&mut visit);
     for sf in files {
         let more = match (Provider::from_path(&sf.path), &sf.only_uuids) {
             (Provider::Claude, _) => claude::search_file(sf, f, &query_lower, &mut hits),
@@ -370,8 +378,6 @@ pub fn search_messages(files: &[SearchFile], f: &MessageFilters) -> (Vec<Message
             break;
         }
     }
-    let truncated = hits.out.len() >= f.limit;
-    (hits.out, truncated)
 }
 
 /// Discord-style multi-excerpt snippet: a window (~40 chars before / ~70

@@ -18,7 +18,7 @@ use crate::outbox::Outbox;
 use crate::store::{Follower, Generating, SessionFile, Tail};
 use crate::util::lock;
 
-use super::shared::Shared;
+use super::client::Shared;
 
 #[cfg(test)]
 mod tests;
@@ -129,7 +129,7 @@ impl Shared {
     pub(super) fn open_transcript(&self, view: u64, session: &SessionId, branch: Option<&str>) {
         self.views.close(view);
         let Some(row) = self.row(session) else {
-            if self.watch.created(session).is_none() || branch.is_some() {
+            if (self.watch.created(session).is_none() && !self.hosts.is_minted(session)) || branch.is_some() {
                 return self.push([Event::TranscriptFailed { view, error: format!("no session {session} is listed") }]);
             }
             let fresh = Event::Transcript { view, transcript: Transcript::fresh(session.clone(), self.hosts.provider(session)) };

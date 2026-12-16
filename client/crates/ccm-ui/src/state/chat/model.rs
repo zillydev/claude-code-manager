@@ -82,7 +82,7 @@ impl State {
         let provider = self.config().ui.default_new_provider;
         let info: Option<&ChatInfo> = match self.chat_provider() {
             Some(p) if p == provider => self.chat_info(),
-            _ => self.data.infos.get(&provider),
+            _ => self.data.info_on(&self.active_machine(), provider),
         };
         let doc = self.shared.composer_doc();
         (provider, default_text(provider, doc.picks.get(&default_key(provider)), info))

@@ -1,6 +1,6 @@
 //! Hosts across windows: any open window sends to or answers a session's host and becomes its home (the window
 //! `session-status.json` badges it on); showing it never moves it, a closing window's hosts move home to one that stays,
-//! and only the last window's close ends them.
+//! and hosts survive the last window closing.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,7 +54,7 @@ fn a_send_or_answer_from_another_window_reaches_the_host_and_moves_its_home_and_
 }
 
 #[test]
-fn closing_a_window_while_another_stays_keeps_its_hosts_and_moves_them_home_and_the_last_window_ends_them() {
+fn closing_a_window_while_another_stays_keeps_its_hosts_and_moves_them_home_and_the_last_window_leaves_them_running() {
     let (factory, started) = Factory::new();
     let mut h = Harness::new(factory);
     h.window(MAIN);
@@ -76,10 +76,12 @@ fn closing_a_window_while_another_stays_keeps_its_hosts_and_moves_them_home_and_
     let guard = h.hosts.guard(Some(OTHER));
     assert!(matches!(&guard, CloseDecision::Block(r) if r.running.contains(&a)), "the last window asks: {guard:?}");
     h.cmd(Command::WindowClosed { key: OTHER.into() });
+    assert!(!first.closed() && !second.closed());
+    h.hosts.shutdown();
     // Each CLI ends on its own thread, so the two exits arrive in either order.
     let exited = |h: &mut Harness, s: &SessionId| h.chats(s).iter().any(|e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
     let both = ccm_core::timing::poll_until(NEVER, || exited(&mut h, &a) && exited(&mut h, &b));
-    assert!(both && first.closed() && second.closed(), "the last window's close ended both hosts");
+    assert!(both && first.closed() && second.closed(), "explicit shutdown ended both hosts");
 }
 
 #[test]

@@ -96,8 +96,9 @@ const SIGNED_OUT: [&str; 3] = ["Not logged in", "Login expired", "Authentication
 const ACCOUNT: [&str; 6] =
     ["oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error", "cloud_credential_error", "permission_denied"];
 
-/// The notice for a failed turn. `zone` gives the local offset from UTC (minutes) at an epoch ms.
-pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn Fn(i64) -> i32) -> Notice {
+/// The notice for a failed turn. `zone` gives the local offset from UTC (minutes) at an epoch ms; `ssh` is a remote
+/// session's SSH destination, where signing in happens.
+pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn Fn(i64) -> i32, ssh: Option<&str>) -> Notice {
     let w = provider.who();
     let kind = f.kind.as_str();
     match kind {
@@ -112,10 +113,13 @@ pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn 
     }
     let auth = kind == "authentication_failed";
     if auth && (provider == Provider::Agy || SIGNED_OUT.iter().any(|s| f.message.trim_start().starts_with(s))) {
-        let how = match provider {
-            Provider::Claude => "run claude in a terminal and type /login there",
-            Provider::Agy => "run agy in a terminal and sign in there",
-            Provider::Codex => "run codex login in a terminal",
+        let how = match (provider, ssh) {
+            (Provider::Claude, None) => "run claude in a terminal and type /login there".to_owned(),
+            (Provider::Agy, None) => "run agy in a terminal and sign in there".to_owned(),
+            (Provider::Codex, None) => "run codex login in a terminal".to_owned(),
+            (Provider::Claude, Some(to)) => format!("run ssh -t {to} claude and type /login there"),
+            (Provider::Agy, Some(to)) => format!("run ssh -t {to} agy and sign in there"),
+            (Provider::Codex, Some(to)) => format!("run ssh -t {to} codex login"),
         };
         return Notice::new(Tone::Danger, format!("{w} wasn't signed in. To sign in, {how}."), Vec::new());
     }

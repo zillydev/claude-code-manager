@@ -194,7 +194,7 @@ impl State {
         let c = self.config();
         Some(match menu {
             Menu::DefaultProject => {
-                let selected = ProjectPick::parse(&c.ui.default_project, self.shared.home());
+                let selected = ProjectPick::parse(&c.ui.default_project, &self.data.places());
                 self.project_items(&self.data.rows, selected.as_ref(), query, "None", Pick::DefaultProject)
             }
             Menu::DefaultMode => {
@@ -216,7 +216,8 @@ impl State {
     pub(super) fn pick_setting(&mut self, pick: &Pick) -> bool {
         match pick {
             Pick::DefaultProject(project) => {
-                let setting = project.as_ref().map(ProjectPick::setting).unwrap_or_default();
+                let places = self.data.places();
+                let setting = project.as_ref().map(|p| p.setting(&places)).unwrap_or_default();
                 self.save_settings(|c| c.ui.default_project = setting);
             }
             Pick::DefaultMode(id) => self.save_settings(|c| (*id).clone_into(&mut c.appearance.default_mode)),

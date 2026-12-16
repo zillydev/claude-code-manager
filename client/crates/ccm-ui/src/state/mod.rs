@@ -67,6 +67,7 @@ pub use windows::{poll, setup};
 use crate::list::filter::last_turn_ms;
 use crate::list::tier::{self, Tier};
 use crate::list::{Filters, Sort};
+use crate::tokens::glyphs::Status;
 
 /// `Event::Failed`'s `what` for Open in Zed.
 pub const ZED_FAILURE: &str = "open in zed";
@@ -80,6 +81,8 @@ pub struct State {
     window_focused: bool,
     /// The project filter seeded from Settings' default, until the list says whether that project still has sessions.
     default_unchecked: bool,
+    /// A default project on a remote this window does not know by name yet.
+    default_pending: Option<String>,
     /// When the time filter next lets a listed row go, by the backend's clock.
     relist_at: Option<i64>,
     /// The native chrome last asked for, from Settings' theme.
@@ -130,6 +133,8 @@ pub struct State {
     transcript: TranscriptView,
     /// Why the last link this window was handed was refused, until dismissed or another session shows.
     link_refused: Option<String>,
+    /// A remote file sent to Zed, copied as `<machine>:<path>` should Zed fail after the failure count it saw.
+    zed_fallback: Option<(String, u64)>,
     /// The session's id went to the clipboard: for a moment, its `copy` says so.
     copied: Option<moment::Moment<()>>,
     /// The forks this window asked for, and why the last one failed.
@@ -142,6 +147,8 @@ pub struct State {
     pub view_stats: ViewStats,
     /// The chat pane's box, menus and lines in this window.
     pub chat: chat::ChatPane,
+    /// How each remote machine reads, as of this window's last poll.
+    links: BTreeMap<ccm_domain::MachineId, catalog::Link>,
 }
 
 /// The session `State::held` keeps among the unread, and its `turn_mark` when held: any turn since lets it go.
@@ -160,6 +167,7 @@ impl State {
             window_number: None,
             window_focused: false,
             default_unchecked: false,
+            default_pending: None,
             relist_at: None,
             scheme: None,
             seen_windows: 0,
@@ -191,12 +199,14 @@ impl State {
             list_scroll: session_list::ListScroll::default(),
             transcript: TranscriptView::default(),
             link_refused: None,
+            zed_fallback: None,
             copied: None,
             fork: fork::Forking::default(),
             capture: capture::Capture::default(),
             id_copied: None,
             view_stats: ViewStats::default(),
             chat: chat::ChatPane::default(),
+            links: BTreeMap::new(),
         };
         state.refresh();
         state
@@ -370,7 +380,6 @@ impl State {
         }
     }
 
-    /// Stops the backend: `on_quit` calls it in every open window, so `RealBackend::shutdown` is idempotent.
     pub fn shutdown(&mut self) {
         self.shared.backend().shutdown();
     }
@@ -402,8 +411,13 @@ impl State {
             self.held = None;
         }
         let (rows, meta, now) = (&self.data.rows, &self.data.meta, self.shared.now_ms());
-        let mut visible: Vec<usize> =
-            rows.iter().enumerate().filter(|(_, r)| self.filters.admits(r, meta, now)).map(|(at, _)| at).collect();
+        let labels: BTreeMap<&ccm_domain::MachineId, String> = if self.data.has_remotes() {
+            rows.iter().map(|r| &r.machine).collect::<BTreeSet<_>>().into_iter().map(|m| (m, self.data.label_of(m))).collect()
+        } else {
+            BTreeMap::new()
+        };
+        let admits = |r: &SessionRow| self.filters.admits(r, meta, labels.get(&r.machine).map(String::as_str), now);
+        let mut visible: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| admits(r)).map(|(at, _)| at).collect();
         self.relist_at = self
             .filters
             .window
@@ -445,6 +459,47 @@ impl State {
     }
 
     fn status_tier(&self, row: &SessionRow) -> Tier {
-        Tier::of(status(row, self.data.activity_of(&row.id), self.data.unread(row)))
+        Tier::of(self.row_status(row))
+    }
+
+    /// A row's dot: an offline machine's last-known Running or Waiting session is a ring in the rest, an unread reply
+    /// still unread.
+    pub fn row_status(&self, row: &SessionRow) -> Status {
+        let live = status(row, self.data.activity_of(&row.id), self.data.unread(row));
+        match live {
+            Status::Running | Status::Waiting if self.offline(&row.machine) => {
+                if self.data.unread(row) {
+                    Status::Unread
+                } else {
+                    Status::Offline
+                }
+            }
+            live => live,
+        }
+    }
+
+    /// How `machine` reads in this window; This Mac is always up.
+    pub fn link_of(&self, machine: &ccm_domain::MachineId) -> catalog::Link {
+        self.links.get(machine).copied().unwrap_or(catalog::Link::Up)
+    }
+
+    pub fn offline(&self, machine: &ccm_domain::MachineId) -> bool {
+        self.link_of(machine) == catalog::Link::Offline
+    }
+
+    /// Takes each remote's link at the backend's clock; true when one moved, so the list regroups. The next change on
+    /// its own is when the window wakes again.
+    fn follow_links(&mut self, tx: &mut rune::Tx) -> bool {
+        let now = self.shared.now_ms();
+        let links: BTreeMap<_, _> = self.data.remotes().filter_map(|m| Some((m.id.clone()?, m.link(now)))).collect();
+        if let Some(next) = self.data.remotes().filter_map(|m| m.next_change(now)).min() {
+            tx.wake_after(std::time::Duration::from_millis((next - now).unsigned_abs()));
+        }
+        if links == self.links {
+            return false;
+        }
+        self.links = links;
+        self.relist();
+        true
     }
 }

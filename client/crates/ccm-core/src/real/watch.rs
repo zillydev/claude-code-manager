@@ -1,19 +1,18 @@
 //! What the backend learns from the host manager's own events, read without calling back into `Hosts` (its sink runs
-//! under the hosts' lock): the latest `Activity` (a delete awaits a closed host's end on it), when each host stopped
+//! under the hosts' lock): the latest `Activity`, when each host stopped
 //! (an unfinished turn its file kept is not running after), the sessions `NewSession` minted (the status file names a
 //! hosted session discovery has not listed yet), and a wake for the poller.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
-use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Mutex, MutexGuard};
 
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::{ChatEvent, HostPhase};
 use ccm_domain::{Event, SessionId};
 
 use crate::hosts::Clock;
-use crate::util::{lock, wait};
+use crate::util::lock;
 
 /// What the poller wakes for.
 pub(super) enum Wake {
@@ -24,7 +23,6 @@ pub(super) enum Wake {
 
 pub(super) struct HostWatch {
     seen: Mutex<Seen>,
-    changed: Condvar,
     poller: Mutex<Sender<Wake>>,
     clock: Clock,
 }
@@ -40,14 +38,14 @@ struct Seen {
 
 impl HostWatch {
     pub(super) fn new(poller: Sender<Wake>, clock: Clock) -> HostWatch {
-        HostWatch { seen: Mutex::default(), changed: Condvar::new(), poller: Mutex::new(poller), clock }
+        HostWatch { seen: Mutex::default(), poller: Mutex::new(poller), clock }
     }
 
     fn lock(&self) -> MutexGuard<'_, Seen> {
         lock(&self.seen)
     }
 
-    /// Notes what `events` say about hosts; a changed activity list wakes the poller and every waiter, and a session a
+    /// Notes what `events` say about hosts; a changed activity list wakes the poller, and a session a
     /// CLI named wakes the poller, so the list reads the name at once rather than at its next poll.
     pub(super) fn observe(&self, events: &[Event]) {
         let mut seen = self.lock();
@@ -82,9 +80,6 @@ impl HostWatch {
             }
         }
         drop(seen);
-        if changed {
-            self.changed.notify_all();
-        }
         if changed || named {
             self.wake(Wake::Poke);
         }
@@ -103,19 +98,6 @@ impl HostWatch {
     pub(super) fn created(&self, session: &SessionId) -> Option<String> {
         self.lock().created.get(session).cloned()
     }
-
-    /// Waits until no host of `sessions` is listed or `deadline` passes; those still listed then.
-    pub(super) fn wait_gone(&self, sessions: &[SessionId], deadline: Instant) -> Vec<SessionId> {
-        let mut seen = self.lock();
-        loop {
-            let left: Vec<SessionId> = sessions.iter().filter(|s| seen.activity.iter().any(|a| &a.session == *s)).cloned().collect();
-            let rest = deadline.saturating_duration_since(Instant::now());
-            if left.is_empty() || rest.is_zero() {
-                return left;
-            }
-            seen = wait(&self.changed, seen, rest);
-        }
-    }
 }
 
 /// The open windows as the status file's read tracking needs them: the session each shows, and which one has focus.
@@ -128,6 +110,14 @@ pub(super) struct Windows {
 }
 
 impl Windows {
+    pub(super) fn rekey(&mut self, from: &SessionId, to: &SessionId) {
+        for id in self.shows.values_mut() {
+            if id == from {
+                *id = to.clone();
+            }
+        }
+    }
+
     /// The session the focused window shows.
     pub(super) fn read(&self) -> Option<&SessionId> {
         self.shows.get(self.focused.as_ref()?)

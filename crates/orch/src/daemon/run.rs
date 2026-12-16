@@ -4,7 +4,7 @@
 //! `ls`'s memory and disk) it reads here, so the machine stays pure.
 
 use std::collections::BTreeMap;
-use std::os::unix::net::UnixStream;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -15,12 +15,17 @@ use claude_code_manager_core::store::paths::Roots;
 use super::conn::{Msg, Reply};
 use super::disk;
 use super::host::{Host, Reduce};
+use super::ui::Peer;
 use crate::clock::Clock;
 use crate::config::OrchConfig;
 use crate::journal::{Index, Journal, Live};
 use crate::lock::DaemonLocks;
-use crate::machine::{ConnId, Effect, Input, Machine, rows};
+use crate::machine::{ConnId, Effect, Input, Machine, UiChat, rows};
 use crate::protocol::{Envelope, Listing, Request, Response, line};
+use ccm_domain::{
+    Command, Event,
+    backend::{ChatCommand, ChatEvent, wire::*},
+};
 
 pub struct Daemon {
     cfg: OrchConfig,
@@ -30,6 +35,8 @@ pub struct Daemon {
     journal: Journal,
     roots: Roots,
     replies: BTreeMap<ConnId, Sender<Reply>>,
+    peers: BTreeMap<ConnId, Peer>,
+    rev: u64,
     index: Option<Index>,
     reduce: Reduce,
     _held: DaemonLocks,
@@ -58,6 +65,8 @@ impl Daemon {
             journal,
             roots,
             replies: BTreeMap::new(),
+            peers: BTreeMap::new(),
+            rev: 0,
             index: None,
             reduce: Reduce::default(),
             _held: held,
@@ -68,7 +77,7 @@ impl Daemon {
 
     pub fn run(mut self, rx: &Receiver<Msg>) {
         loop {
-            self.pump();
+            self.pump(None);
             if self.machine.exited() {
                 break;
             }
@@ -83,7 +92,28 @@ impl Daemon {
             match msg {
                 None => break,
                 Some(Msg::Wake) => {}
+                Some(Msg::Attach {
+                    conn,
+                    attach,
+                    input,
+                    reply,
+                    socket,
+                    epoch,
+                }) => {
+                    let peer = Peer::attach(&self.host.engine, conn, reply, input, socket, epoch);
+                    let peer = self.peers.entry(conn).or_insert(peer);
+                    peer.restore(&self.host.engine, attach);
+                    self.pump(Some(conn));
+                }
+                Some(Msg::Ui { conn }) => {
+                    if let Some((frame, size)) =
+                        self.peers.get(&conn).and_then(|peer| peer.input.pop())
+                    {
+                        self.ui(conn, frame, size)
+                    }
+                }
                 Some(Msg::Gone { conn }) => {
+                    self.peers.remove(&conn);
                     self.replies.remove(&conn);
                     self.step(Input::Gone { conn });
                 }
@@ -96,6 +126,10 @@ impl Daemon {
                     self.request(conn, envelope);
                 }
             }
+            self.step(Input::Presence {
+                attached: !self.peers.is_empty(),
+                pending: self.host.engine.pending(),
+            });
             if self
                 .machine
                 .next_deadline()
@@ -108,17 +142,206 @@ impl Daemon {
     }
 
     /// Feeds the machine every queued hosts event, and what those effects make the hosts say in turn.
-    fn pump(&mut self) {
+    fn pump(&mut self, origin: Option<ConnId>) {
         loop {
-            let events = self.host.drain();
+            let events = self.host.engine.drain();
             if events.is_empty() {
-                return;
+                break;
             }
-            for event in events {
+            for mut event in events {
+                // The CLI routing key never owns a desktop link.
+                if let Event::OpenSession { window, .. } = &mut event
+                    && window.as_deref() == Some(super::host::WINDOW)
+                {
+                    *window = origin
+                        .and_then(|id| self.peers.get(&id))
+                        .and_then(|peer| peer.client.primary_window());
+                }
+                let commit = matches!(
+                    event,
+                    Event::Meta { .. } | Event::Composer { .. } | Event::Settings(_)
+                );
+                if commit {
+                    self.rev += 1;
+                }
+                for (id, peer) in &mut self.peers {
+                    let recipient = match &event {
+                        Event::SessionCreated { .. }
+                        | Event::LinkRefused { .. }
+                        | Event::OpenSession { window: None, .. } => Some(*id) == origin,
+                        Event::Chat(e) if matches!(e.event, ChatEvent::Snapshot { .. }) => {
+                            Some(*id) == origin
+                        }
+                        Event::Chat(e) if let ChatEvent::Returned { owner, .. } = &e.event => owner
+                            .map_or_else(|| peer.home.contains(&e.session), |client| client == *id),
+                        _ => true,
+                    };
+                    if recipient {
+                        // Client zero owns daemon-authored edits such as rekeys and automatic titles.
+                        let operation = commit.then(|| Operation {
+                            daemon_epoch: peer.epoch.clone(),
+                            origin_client: 0,
+                            op_id: 0,
+                            rev: self.rev,
+                        });
+                        peer.event(event.clone(), operation);
+                    }
+                }
                 for input in self.reduce.inputs(event) {
                     self.step(input);
                 }
             }
+        }
+        if let Some(viewed) = self.host.engine.viewed_update() {
+            for peer in self.peers.values() {
+                peer.send(ServerFrame::Viewed(viewed.clone()));
+            }
+        }
+        self.answers(None);
+        for peer in self.peers.values_mut() {
+            peer.complete_stop();
+        }
+    }
+
+    fn answers(&mut self, origin: Option<(ConnId, u64)>) {
+        let mut broadcast = Vec::new();
+        for (id, peer) in &mut self.peers {
+            for event in peer.client.drain() {
+                if let Event::Failed { what, error } = &event
+                    && matches!(
+                        what.as_str(),
+                        "save settings" | "meta" | "composer" | "device preferences"
+                    )
+                    && let Some((_, op_id)) = origin.filter(|(c, _)| c == id)
+                {
+                    peer.fail(op_id, error.clone());
+                    continue;
+                }
+                if matches!(
+                    event,
+                    Event::Meta { .. } | Event::Composer { .. } | Event::Settings(_)
+                ) && let Some((client, op_id)) = origin.filter(|(c, _)| c == id)
+                {
+                    self.rev += 1;
+                    let op = Operation {
+                        daemon_epoch: peer.epoch.clone(),
+                        origin_client: client,
+                        op_id,
+                        rev: self.rev,
+                    };
+                    broadcast.push((event, op));
+                } else {
+                    peer.event(event, None);
+                }
+            }
+        }
+        for (event, op) in broadcast {
+            for peer in self.peers.values_mut() {
+                peer.event(event.clone(), Some(op.clone()));
+            }
+        }
+    }
+
+    fn ui(&mut self, conn: ConnId, frame: ClientFrame, size: usize) {
+        let Some(peer) = self.peers.get_mut(&conn) else {
+            return;
+        };
+        match frame {
+            ClientFrame::Barrier { op_id } => peer.send(ServerFrame::Ack { op_id }),
+            ClientFrame::Ping(nonce) => peer.send(ServerFrame::Pong(nonce)),
+            ClientFrame::Detach => {
+                let reply = peer.reply.clone();
+                self.peers.remove(&conn);
+                self.step(Input::Gone { conn });
+                reply.try_send(ServerFrame::Detached).ok();
+            }
+            ClientFrame::AckReturned { session, prompts } => {
+                if let Err(e) = self.host.engine.acknowledge(&session, &prompts) {
+                    peer.send(ServerFrame::Error {
+                        op_id: None,
+                        message: e.to_string(),
+                    });
+                }
+            }
+            ClientFrame::StopSessions { op_id, sessions } => {
+                for session in peer.begin_stop(&self.host.engine, op_id, sessions) {
+                    self.step(Input::Ui {
+                        chat: Box::new(UiChat {
+                            conn,
+                            session,
+                            window: String::new(),
+                            command: ChatCommand::Close { force: true },
+                        }),
+                        picks: None,
+                    });
+                }
+            }
+            ClientFrame::Command { op_id, command } => {
+                let mut command = command.0;
+                if !peer.resolve(&mut command) {
+                    return peer.fail(op_id, "stale request".into());
+                }
+                if let Command::Chat {
+                    session,
+                    window,
+                    command,
+                } = command
+                {
+                    if matches!(
+                        command,
+                        ChatCommand::Send { .. } | ChatCommand::Answer { .. }
+                    ) && !peer.client.has_window(&window)
+                    {
+                        return peer.fail(op_id, "the sending window is not attached".into());
+                    }
+                    let hosts = self.host.engine.hosts();
+                    let session = hosts.current(&session);
+                    if matches!(command, ChatCommand::Send { .. }) && hosts.deleting(&session) {
+                        return peer.fail(op_id, ccm_core::hosts::DELETING.into());
+                    }
+                    let existing = self.machine.session(session.as_str());
+                    let mut picks = None;
+                    if matches!(command, ChatCommand::Send { .. })
+                        && existing.is_none_or(|s| !s.warm())
+                        && let Some((provider, cwd, selection)) = hosts.admission(&session)
+                    {
+                        picks = Some(selection);
+                        hosts.set_env(
+                            &session,
+                            crate::machine::session_env(
+                                session.as_str(),
+                                existing.and_then(|s| s.parent.as_deref()),
+                            ),
+                        );
+                        self.step(Input::Known {
+                            session: session.as_str().into(),
+                            provider,
+                            cwd,
+                        });
+                    }
+                    self.step(Input::Ui {
+                        chat: Box::new(UiChat {
+                            conn,
+                            session,
+                            window,
+                            command,
+                        }),
+                        picks,
+                    });
+                } else if !peer.client.received(command, size) {
+                    peer.disconnect();
+                    return;
+                }
+                self.answers(Some((conn, op_id)));
+                self.pump(Some(conn));
+                if let Some(peer) = self.peers.get(&conn) {
+                    peer.send(ServerFrame::Ack { op_id });
+                }
+            }
+            ClientFrame::Hello(_) | ClientFrame::Attach(_) => peer.send(ServerFrame::Error {
+                op_id: None,
+                message: "already attached".into(),
+            }),
         }
     }
 
@@ -136,6 +359,21 @@ impl Daemon {
                     response,
                     last,
                 } => self.reply(conn, response, last),
+                Effect::Ui(chat) => {
+                    let UiChat {
+                        conn,
+                        session,
+                        window,
+                        command,
+                    } = *chat;
+                    if let Some(peer) = self.peers.get_mut(&conn) {
+                        peer.client.send(Command::Chat {
+                            session,
+                            window,
+                            command,
+                        });
+                    }
+                }
                 Effect::Host(cmd) => self.host.execute(cmd),
                 Effect::Journal { session, entry } => {
                     if let Err(err) = self.journal.append(&session, now, entry) {
@@ -179,11 +417,16 @@ impl Daemon {
     /// A request, with every session it names that the machine does not know found on disk first.
     fn request(&mut self, conn: ConnId, envelope: Envelope) {
         let Envelope {
-            build,
+            build: _,
+            protocol_min,
+            protocol_max,
             roots,
             mut request,
         } = envelope;
-        // A legacy hello can retire an idle daemon, but no verb may use unverified stores.
+        if protocol_min.max(crate::protocol::LINE_MIN) > protocol_max.min(crate::protocol::LINE_MAX)
+        {
+            return self.reply(conn, Response::error("incompatible CCM protocol"), true);
+        }
         match roots {
             Some(roots) if *roots != self.cfg.session_roots() => {
                 return self.reply(conn, Response::error(
@@ -227,7 +470,6 @@ impl Daemon {
         let minted = matches!(request, Request::Spawn { .. }).then(uuid);
         self.step(Input::Request {
             conn,
-            build,
             request,
             minted,
         });
@@ -236,6 +478,12 @@ impl Daemon {
     /// What must be refused before the machine sees it: a spawn in a folder that is not there, and a send that would
     /// resume a session another process (the app) hosts now.
     fn refusal(&self, request: &Request) -> Option<Response> {
+        if let Request::Send { session, .. } = request
+            && let Ok(id) = ccm_domain::SessionId::new(self.machine.current(session))
+            && self.host.engine.hosts().deleting(&id)
+        {
+            return Some(Response::error(ccm_core::hosts::DELETING));
+        }
         match request {
             Request::Spawn { cwd, .. } if !std::path::Path::new(cwd).is_dir() => {
                 Some(Response::error(format!("{cwd} is not a folder")))
@@ -313,7 +561,7 @@ impl Daemon {
             })
             .ok();
         self.stop.store(true, Ordering::SeqCst);
-        UnixStream::connect(self.cfg.socket()).ok();
+        ccm_core::transport::local::connect_socket(&self.cfg.socket()).ok();
         if let Some(accepting) = self.accepting.take() {
             accepting.join().ok();
         }

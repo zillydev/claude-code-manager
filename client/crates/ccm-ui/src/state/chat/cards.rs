@@ -14,7 +14,7 @@ use crate::state::State;
 impl State {
     /// One input on the shown session's head card; false when the card did not take it.
     pub(super) fn card_input(&mut self, input: LockInput) -> bool {
-        let Some(session) = self.active.clone() else { return false };
+        let Some(session) = self.active.clone().filter(|_| self.reaches_active()) else { return false };
         let step = self.shared.lock_input(&session, &self.key, input);
         let handled = step.handled;
         self.lock_effects(step);

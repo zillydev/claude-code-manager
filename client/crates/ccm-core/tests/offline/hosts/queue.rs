@@ -80,6 +80,7 @@ fn a_closed_window_keeps_their_images_on_disk_until_taken() {
     let mut h = Harness::new(factory);
     let (s, _host, back) = images_behind(&mut h, &started);
     h.cmd(Command::WindowClosed { key: MAIN.into() });
+    h.chat(&s, MAIN, ChatCommand::Close { force: true });
     h.chat_until(&s, "the exit", |e| matches!(e, ChatEvent::Exit { .. }));
     assert!(h.returned_prompts(&s).is_empty(), "no window to hand them to");
     h.window("window#2");
@@ -103,12 +104,17 @@ fn a_closed_window_keeps_them_on_disk_until_taken() {
     let mut h = Harness::new(factory);
     let (s, host) = three_behind(&mut h, &started);
     h.cmd(Command::WindowClosed { key: MAIN.into() });
+    h.chat(&s, MAIN, ChatCommand::Close { force: true });
     h.chat_until(&s, "the exit", |e| matches!(e, ChatEvent::Exit { .. }));
     assert!(host.closed() && h.returned_texts(&s).is_empty(), "no window to hand them to");
     h.window("window#2");
     h.chat(&s, "window#2", ChatCommand::TakeReturned);
     assert_eq!(h.returned_texts(&s), THREE);
-    assert!(h.returned.take(&s).unwrap_or_else(|e| panic!("{e}")).is_empty(), "taken once");
+    let entries = h.returned.delivery(&s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(entries.len(), THREE.len(), "offering a prompt must not consume it");
+    let ids: Vec<_> = entries.into_iter().map(|(id, _)| id).collect();
+    h.returned.acknowledge(&s, &ids).unwrap_or_else(|e| panic!("{e}"));
+    assert!(h.returned.delivery(&s).unwrap_or_else(|e| panic!("{e}")).is_empty());
 }
 
 #[test]
@@ -135,6 +141,7 @@ fn a_held_prompt_on_an_old_agy_is_kept_on_disk_when_its_window_closes() {
     h.send(&s, MAIN, "held");
     assert_eq!(host.prompts().len(), 1, "an Agy that never named its version cannot be steered");
     h.cmd(Command::WindowClosed { key: MAIN.into() });
+    h.chat(&s, MAIN, ChatCommand::Close { force: true });
     h.chat_until(&s, "the exit", |e| matches!(e, ChatEvent::Exit { .. }));
     assert_eq!(returned_texts(&h.returned.take(&s).unwrap_or_else(|e| panic!("{e}"))), ["held"]);
 }

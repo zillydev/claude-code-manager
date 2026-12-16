@@ -77,6 +77,9 @@ impl State {
 
     /// A row's Stop: `Stopping…` until the task leaves the list.
     pub fn stop_task(&mut self, id: &str) {
+        if !self.reaches_active() {
+            return;
+        }
         let now = self.shared.now_ms();
         let Some(open) = self.chat.tasks.as_mut() else { return };
         open.panel.stopping(id, now);

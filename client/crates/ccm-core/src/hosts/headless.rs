@@ -1,16 +1,25 @@
-//! What a client with no windows (the `ccm session` daemon) asks of the host manager besides `Command::Chat`: a new
-//! session started under an id it chose, a session found on disk, the environment a session's CLI starts with, and the
-//! id a rekeyed session goes by now. Its `Command::Chat`s come from one window it opens and never closes, so the
-//! router never releases its hosts.
+//! CLI starts and the catalog details the daemon uses to admit a first UI prompt.
 
 use std::path::PathBuf;
 
+use ccm_domain::backend::chat::Applied;
 use ccm_domain::session::{Provider, SessionId};
 
 use super::session::Session;
 use super::{Hosts, Minted};
 
 impl Hosts {
+    pub fn is_minted(&self, id: &SessionId) -> bool {
+        self.inner.lock().minted.contains_key(id)
+    }
+
+    pub fn admission(&self, id: &SessionId) -> Option<(Provider, String, Applied)> {
+        let state = self.inner.lock();
+        let (provider, cwd) = state.catalog.get(id).cloned()?;
+        let picks = state.sessions.get(id).map(|s| s.wants.applied(provider)).unwrap_or_default();
+        Some((provider, cwd?, picks))
+    }
+
     /// A new session in `cwd` on `provider` under `session`, as `NewSession` then `SetProvider` make one: its CLI has
     /// written nothing yet, so its first start starts it fresh (Agy and Codex then rekey it to their own id).
     pub fn mint(&self, session: SessionId, provider: Provider, cwd: String) {

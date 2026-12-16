@@ -8,8 +8,8 @@ use rune::{El, col, row, text};
 use super::dock;
 use crate::state::State;
 use crate::state::chat::Start;
-use crate::tokens::glyphs::FOLDER;
 use crate::tokens::glyphs::chat::GIT_BRANCH;
+use crate::tokens::glyphs::{FOLDER, SERVER};
 use crate::tokens::{Theme, radii, size};
 use crate::views::parts::{button, glyph, hard_scrolling};
 
@@ -66,6 +66,7 @@ fn heading(f: &Start, t: &Theme) -> El {
             .child(text(says.to_owned()).key("value").shrink().truncate().font(t.font.mono_control).color(ink))
     };
     let mut facts = row().key("start-facts").w_full().flex_wrap().gap(t.space.md).pt(t.space.xs).center_y();
+    facts = facts.children(f.machine.as_deref().map(|m| fact("start-machine", &SERVER, m, p.muted)));
     facts = facts.child(fact("start-folder", &FOLDER, &f.folder, p.muted));
     facts = facts.children(f.branch.as_deref().map(|b| fact("start-branch", &GIT_BRANCH, b, p.accent)));
     col().key("start-facts-col").pb(t.space.md).child(title).child(facts)

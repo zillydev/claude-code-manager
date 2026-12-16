@@ -8,7 +8,7 @@ use crate::session::Provider;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Config {
+pub struct DevicePreferences {
     pub version: u32,
     /// `github-dark`, `light` or `system`.
     pub theme: String,
@@ -16,19 +16,39 @@ pub struct Config {
     pub ui: UiConfig,
     pub appearance: AppearanceConfig,
     pub integrations: Integrations,
-    pub sessions: SessionsConfig,
+    pub machines: Vec<super::MachineConfig>,
 }
 
-impl Default for Config {
-    fn default() -> Config {
-        Config {
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    #[serde(flatten)]
+    pub device: DevicePreferences,
+    pub sessions: SessionSettings,
+}
+
+impl std::ops::Deref for Config {
+    type Target = DevicePreferences;
+    fn deref(&self) -> &Self::Target {
+        &self.device
+    }
+}
+impl std::ops::DerefMut for Config {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.device
+    }
+}
+
+impl Default for DevicePreferences {
+    fn default() -> Self {
+        Self {
             version: 1,
             theme: "github-dark".to_owned(),
             typography: Typography::default(),
             ui: UiConfig::default(),
             appearance: AppearanceConfig::default(),
             integrations: Integrations::default(),
-            sessions: SessionsConfig::default(),
+            machines: Vec::new(),
         }
     }
 }
@@ -37,6 +57,13 @@ pub const FONT_SIZE_RANGE: (u32, u32) = (12, 18);
 pub const SIDEBAR_WIDTH_RANGE: (u32, u32) = (200, 600);
 
 impl Config {
+    pub fn pin_conflict(&self, target: &str, id: &str) -> Option<String> {
+        self.machines
+            .iter()
+            .find(|m| m.ssh_target != target && m.id.as_deref().is_some_and(|pin| pin.eq_ignore_ascii_case(id)))
+            .map(|m| format!("Machine identity {id} is already pinned to {} ({})", m.label, m.ssh_target))
+    }
+
     /// Brings out-of-range numbers back in range, as load does.
     pub fn clamped(mut self) -> Config {
         self.typography.font_size = self.typography.font_size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1);
@@ -122,7 +149,8 @@ pub struct Integrations {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SessionsConfig {
+pub struct SessionSettings {
+    pub claude_binary_path: String,
     pub even_more_dangerously_skip_permissions: bool,
     pub agy: AgyConfig,
     pub codex: CodexConfig,

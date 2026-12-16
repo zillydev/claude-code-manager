@@ -55,6 +55,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_millis(left.unsigned_abs()));
         }
     }
+    changed |= s.follow_links(tx);
+    changed |= s.follow_zed_fallback(tx);
     s.follow_list(tx);
     changed
 }
@@ -149,6 +151,9 @@ impl State {
             self.seen_active();
         }
         self.check_default_project();
+        if now.machines != was.machines && self.open_menu_kind() == Some(super::Menu::Browse) {
+            self.relist_browsed();
+        }
         let listed = now.sessions != was.sessions || now.meta != was.meta;
         if listed || seeded.is_some() {
             self.relist();
@@ -173,17 +178,40 @@ impl State {
     /// A window's first settings: its sidebar and project filter start from them.
     fn seed(&mut self, ui: &UiConfig) {
         self.sidebar.seed(ui);
-        self.filters.project = ProjectPick::parse(&ui.default_project, self.shared.home());
-        self.default_unchecked = self.filters.project.is_some();
+        self.default_pending = Some(ui.default_project.clone()).filter(|s| !s.is_empty());
+        self.default_unchecked = self.default_pending.is_some();
+        self.resolve_default();
     }
 
-    /// Once the list is in, a default project with no sessions left is dropped, so a stale default never empties it.
+    /// The default project once the machine it names is known; true when the filter took it.
+    fn resolve_default(&mut self) -> bool {
+        let Some(pick) = self.default_pending.as_ref().and_then(|s| ProjectPick::parse(s, &self.data.places())) else { return false };
+        self.filters.project = Some(pick);
+        self.default_pending = None;
+        true
+    }
+
+    /// Once the machine owning it has listed, a default project with no sessions left is dropped, so a stale default
+    /// never empties the list; a remote that has not answered yet never costs the user their default.
     fn check_default_project(&mut self) {
-        if !self.default_unchecked || self.data.versions.sessions == 0 {
+        if !self.default_unchecked {
+            return;
+        }
+        if self.resolve_default() {
+            self.relist();
+        }
+        let Some(pick) = self.filters.project.as_ref() else { return };
+        let listed = |m: &ccm_domain::MachineId| self.data.docs_of(m).is_some_and(|d| d.listed);
+        let owners_listed = match pick {
+            ProjectPick::Dir(folder) => listed(&folder.machine),
+            // A configured remote that has not answered yet has no id, and may hold the name's only sessions.
+            ProjectPick::Name(_) => self.data.order().iter().all(listed) && self.data.remotes().all(|m| m.id.is_some()),
+        };
+        if !owners_listed {
             return;
         }
         self.default_unchecked = false;
-        if self.filters.project.as_ref().is_some_and(|p| !self.data.rows.iter().any(|r| p.admits(r))) {
+        if !self.data.rows.iter().any(|r| pick.admits(r)) {
             self.filters.project = None;
             self.relist();
         }
@@ -204,6 +232,12 @@ impl State {
         }
     }
 
+    /// The remote session a `…://session/<id>` link names, when a remote machine lists it.
+    fn remote_link(&self, url: &str) -> Option<SessionId> {
+        let ccm_domain::DeepLink::Session(id) = ccm_domain::DeepLink::parse(url).ok()?;
+        (self.data.machine_of(&id) != ccm_domain::MachineId::Local && self.data.row(&id).is_some()).then_some(id)
+    }
+
     fn heard(&mut self, event: WindowEvent) {
         match event {
             WindowEvent::OpenSession { session, new_window: true } => {
@@ -213,9 +247,16 @@ impl State {
                 self.select(&session);
                 self.shared.focus(&self.key);
             }
-            WindowEvent::LinkRefused { url, reason } => self.link_refused = Some(format!("{url}: {reason}")),
+            WindowEvent::LinkRefused { url, reason } => match self.remote_link(&url) {
+                // This Mac's router knows only its own sessions; a remote one the list holds opens here.
+                Some(session) => {
+                    self.select(&session);
+                    self.shared.focus(&self.key);
+                }
+                None => self.link_refused = Some(format!("{url}: {reason}")),
+            },
             WindowEvent::Show { session } => self.select(&session),
-            WindowEvent::AskQuit(reason) => self.ask(Closing::App, reason),
+            WindowEvent::AskQuit(reason, remotes) => self.ask(Closing::App(remotes), reason),
             WindowEvent::FindResults(page) => self.found(page),
             WindowEvent::FindRefused(errors) => self.find_refused(errors),
             WindowEvent::Transcript { view, transcript } => self.transcript_opened(view, *transcript),

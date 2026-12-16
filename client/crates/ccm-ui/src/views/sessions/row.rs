@@ -8,8 +8,8 @@
 //! a Hebrew or Arabic title never mirrors the row around it. A right-click or the ⋯ a hover reveals over the row's
 //! right edge opens the session's actions; the ⋯ takes no width from the row.
 
-use ccm_domain::SessionRow;
 use ccm_domain::lineage::parent_of;
+use ccm_domain::{MachineId, SessionRow};
 use rune::{El, Tx, col, el, row, text};
 
 use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_provider, name_text};
@@ -18,21 +18,25 @@ use crate::list::filter::last_turn_ms;
 use crate::list::time::ago;
 use crate::state::row_menu::more_key;
 use crate::state::session_list::row_key;
-use crate::state::{MenuAnchor, State, TitleStatus, display_name, row_model_label, row_tokens_label, status, title_status};
+use crate::state::{MenuAnchor, State, TitleStatus, display_name, row_model_label, row_tokens_label, title_status};
 use crate::tokens::glyphs::{CIRCLE_CHECK, FORK, FORKED_FROM, MORE, NOTE, Status};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, Tone, opacity, radii, size};
 
+/// The machine's caption shrinks this many times faster than the project, so it is gone before the project truncates.
+const MACHINE_GIVES_WAY: f32 = 1000.0;
+
 pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     let (name, prompt) = display_name(r, s.data().meta.sessions.get(r.id.as_str()));
     let (open, picked) = (s.active_id() == Some(&r.id), s.is_picked(&r.id));
-    let status = status(r, s.activity(&r.id), s.data().unread(r));
+    let status = s.row_status(r);
     if s.renaming() == Some(&r.id) {
         return renaming_row(s, r, name, status, (open, picked), t);
     }
     let font = if status == Status::Unread { t.font.item_strong } else { t.font.item };
     let retitle = title_status(s.data(), &r.id);
-    let ink = if retitle.as_ref().is_some_and(|r| !r.failed) { t.p.muted } else { t.p.text };
+    let dim = retitle.as_ref().is_some_and(|r| !r.failed) || s.offline(&r.machine);
+    let ink = if dim { t.p.muted } else { t.p.text };
     let body = col().w_full().pl(t.space.lg).child(row().w_full().child(name_text(name.clone(), "title", font).color(ink)));
     let body = match (retitle, prompt) {
         (Some(retitle), _) => body.child(title_status_line(retitle, t)),
@@ -89,14 +93,28 @@ fn renaming_row(s: &State, r: &SessionRow, name: String, status: Status, (open, 
 }
 
 /// The status gutter (`pl-4`: the dot `left-1.5` in it, the check `left-0.5`), the provider's mark and the project in
-/// the accent, and the time since the last turn.
+/// the accent (muted while its machine is offline), a remote's quiet `· <machine>` that gives way first, and the time
+/// since the last turn.
 fn head(s: &State, r: &SessionRow, status: Status, picked: bool, t: &Theme) -> El {
-    let project = giving_way(text(r.project.clone()), &r.project, t).key("project").font(t.font.control_strong).color(t.p.accent);
+    let (ink, tone) = if s.offline(&r.machine) { (t.p.muted, Tone::Muted) } else { (t.p.accent, Tone::Accent) };
+    let remote = r.machine != MachineId::Local;
+    // Beside a caption the project's floor would leave a gap after a short name; the caption gives way first anyway.
+    let project = if remote {
+        text(r.project.clone()).shrink().truncate().min_w(size::ZERO)
+    } else {
+        giving_way(text(r.project.clone()), &r.project, t)
+    };
+    let project = project.key("project").font(t.font.control_strong).color(ink);
+    let machine = remote.then(|| {
+        let says = format!("· {}", s.data().label_of(&r.machine));
+        text(says).key("machine").font(t.font.caption).color(t.p.muted).shrink_by(MACHINE_GIVES_WAY).min_w(size::ZERO).truncate()
+    });
+    let named = row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(mono_provider(r.provider, tone, t)).child(project);
     row()
         .w_full()
         .center_y()
         .child(row().w(t.space.lg).child(gutter(status, picked, t)))
-        .child(row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(mono_provider(r.provider, Tone::Accent, t)).child(project))
+        .child(named.children(machine))
         .child(el().grow(size::FILL).min_w(t.space.sm))
         .child(text(ago(s.shared().now_ms(), last_turn_ms(r))).key("updated").font(t.font.caption).color(t.p.muted))
 }

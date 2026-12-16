@@ -8,6 +8,8 @@ use crate::session::{Provider, SessionId};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transcript {
+    #[serde(default)]
+    pub machine: crate::MachineId,
     pub session: SessionId,
     /// `None` for a session `NewSession` minted that has no provider yet.
     #[serde(default)]
@@ -191,6 +193,7 @@ impl Transcript {
     /// A session `NewSession` minted that has no file yet: nothing to show.
     pub fn fresh(session: SessionId, provider: Option<Provider>) -> Transcript {
         Transcript {
+            machine: Default::default(),
             session,
             provider,
             title: String::new(),

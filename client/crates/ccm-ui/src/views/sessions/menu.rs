@@ -8,12 +8,15 @@
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Direction, El, Side, Tx, col, el, row, text};
 
-use super::super::parts::{button, field, glyph, hairline, hard_scrolling, menu_surface};
+use super::super::parts::{boxed, button, field, glyph, hairline, hard_scrolling, input, menu_surface};
 use crate::state::menus::{FILTER_ROW, header_at, item_key, on_menu_key, rule_at};
 use crate::state::{Menu, MenuItem, Pick, State};
-use crate::tokens::glyphs::CHECK;
+use crate::tokens::glyphs::{CHECK, FOLDER};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, ems, radii, size};
+
+/// A row's detail (a machine, a branch) shrinks to its floor this many times faster than its label, so the label stays whole longest.
+const DETAIL_GIVES_WAY: f32 = 1000.0;
 
 pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     let items = s.menu_items(menu);
@@ -40,7 +43,9 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
         surface.min_w(t.em(ems::MENU_MIN)).max_w(size::MENU_MAX_W)
     };
     let mut surface = menu_surface(surface, t).on_key_preview(on_menu_key);
-    if let Some(placeholder) = menu.search() {
+    if menu == Menu::Browse {
+        surface = surface.child(path_field(s, t));
+    } else if let Some(placeholder) = menu.search() {
         surface = surface.child(search(s, placeholder, t));
     }
     if items.is_empty() {
@@ -48,6 +53,9 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
         surface = surface.child(row().w_full().px(t.space.md).py(t.space.xs + t.space.xxs).child(empty));
     }
     surface = surface.child(list);
+    if menu == Menu::Browse {
+        surface = surface.child(hairline(t)).child(browse_hints(s, t));
+    }
     if menu == Menu::Tags {
         let on = s.menu.show_archived;
         let toggle = button(
@@ -85,6 +93,37 @@ fn section_head(at: usize, name: &str, t: &Theme) -> El {
     if at == 0 { section.child(head) } else { section.pt(t.space.xs).child(hairline(t)).child(head) }
 }
 
+/// The browser's path on its machine, in mono, the machine named at the field's right.
+fn path_field(s: &State, t: &Theme) -> El {
+    let machine = s.menu.browsing.as_ref().map(|m| s.data().label_of(m)).unwrap_or_default();
+    let input = input(&s.menu.query, t.font.mono_control, "menu-query", "Folder path", "~/path", t)
+        .single_line()
+        .grow(size::FILL)
+        .min_w(size::ZERO)
+        .on_edit(|s: &mut State| &mut s.menu.query)
+        .on_input_change(|s: &mut State, _tx: &mut Tx| s.menu_query_changed())
+        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused));
+    let says = text(machine).key("browse-machine").shrink().truncate().font(t.font.caption).color(t.p.muted);
+    let line = boxed(row().w_full().pr(t.space.sm).gap(t.space.sm).center_y().child(input).child(says), t);
+    let inset = t.space.xs + t.space.xxs;
+    col().w_full().child(col().w_full().px(inset).pb(inset).child(line)).child(hairline(t))
+}
+
+/// What the browser's keys do, under its list.
+fn browse_hints(s: &State, t: &Theme) -> El {
+    let machine = s.menu.browsing.as_ref().map(|m| s.data().label_of(m)).unwrap_or_default();
+    let line = |key: &str, says: String| text(says).key(key).wrap().w_full().font(t.font.caption).color(t.p.muted);
+    col()
+        .key("browse-hints")
+        .w_full()
+        .px(t.space.md)
+        .py(t.space.xs + t.space.xxs)
+        .gap(t.space.xxs)
+        .child(line("browse-hint-keys", "↵ Enter folder, then ↵ again to start".to_owned()))
+        .child(line("browse-hint-edit", "Tab complete · ⌫ up · Esc back to + New".to_owned()))
+        .child(line("browse-hint-home", format!("~ expands against {machine} $HOME")))
+}
+
 /// The query field over the items, ruled off from them.
 fn search(s: &State, placeholder: &str, t: &Theme) -> El {
     let input = field(&s.menu.query, t.font.control, "menu-query", placeholder, placeholder, t)
@@ -97,15 +136,22 @@ fn search(s: &State, placeholder: &str, t: &Theme) -> El {
 }
 
 fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme) -> El {
-    let role = if matches!(item.pick, Pick::Folder(_) | Pick::OtherFolder) { "menuitem" } else { "menuitemcheckbox" };
+    let plain = matches!(item.pick, Pick::Folder(_) | Pick::OtherFolder | Pick::Browse(_) | Pick::Enter(_) | Pick::Note);
+    let role = if plain { "menuitem" } else { "menuitemcheckbox" };
     let pick = item.pick.clone();
     let line = row().key(item_key(at)).label(item.label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).gap(t.space.sm);
-    let mut line = button(if menu == Menu::Mode { line } else { line.center_y() })
-        .role(role)
-        .checked(item.checked)
-        .hover_fill(t.p.hover)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.pick(menu, pick.clone(), tx))
-        .child(check(item.checked, t));
+    let line = if menu == Menu::Mode { line } else { line.center_y() };
+    let lead = if matches!(item.pick, Pick::Enter(_)) { glyph(&FOLDER, size::META_ICON).color(t.p.muted) } else { check(item.checked, t) };
+    // An offline machine's row stays readable in muted ink and takes no press.
+    let mut line = if item.enabled {
+        button(line).hover_fill(t.p.hover).on_press(move |s: &mut State, tx: &mut Tx| s.pick(menu, pick.clone(), tx))
+    } else {
+        line.disabled(true)
+    }
+    .role(role)
+    .checked(item.checked)
+    .child(lead);
+    let ink = if item.enabled { t.p.text } else { t.p.muted };
     // A row whose label is its whole folder gets the folder as a tooltip only while the label is cut.
     let echo = item.help.as_deref() == Some(item.label.as_str());
     if let Some(help) = item.help.as_ref().filter(|_| !echo) {
@@ -114,7 +160,7 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
     if let Some(stored) = &item.tag_color {
         line = line.child(el().key("swatch").size(size::SWATCH, size::SWATCH).radius(radii::PILL).fill(t.p.tag(stored, &item.label)));
     }
-    let label = text(item.label.clone()).key("label").dir(Direction::Auto).shrink().truncate().font(t.font.detail).color(t.p.text);
+    let label = text(item.label.clone()).key("label").dir(Direction::Auto).shrink().truncate().font(t.font.detail).color(ink);
     let label = if echo { label.help_when_truncated(item.label.clone()) } else { label };
     if menu == Menu::Mode {
         let detail = item.detail.clone().unwrap_or_default();
@@ -124,9 +170,11 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
         line = line.child(label);
     }
     if let Some(detail) = item.detail.as_ref().filter(|_| menu != Menu::Mode) {
-        line = line
-            .child(el().grow(size::FILL))
-            .child(text(detail.clone()).key("detail").shrink().truncate().font(t.font.caption).color(t.p.muted_on(highlighted)));
+        // The browser's Start row names its machine in the accent, with the Return that takes it.
+        let starts = menu == Menu::Browse && matches!(item.pick, Pick::Folder(_)) && highlighted;
+        let (says, ink) = if starts { (format!("{detail} ↵"), t.p.accent) } else { (detail.clone(), t.p.muted_on(highlighted)) };
+        let says = text(says).key("detail").shrink_by(DETAIL_GIVES_WAY).min_w(t.min_text_w()).truncate().font(t.font.caption).color(ink);
+        line = line.child(el().grow(size::FILL)).child(says);
     }
     if highlighted { line.fill(t.p.highlight) } else { line }
 }

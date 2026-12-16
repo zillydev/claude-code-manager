@@ -53,7 +53,12 @@ pub(crate) fn daemon(cfg: &OrchConfig) -> Result<DaemonLocks, String> {
         LockError::Io(e) => format!("could not lock {}: {e}", cfg.runtime_dir.display()),
     })?;
     let dir = &cfg.state_dir;
-    std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
     let state = if identity(dir)? == identity(&cfg.runtime_dir)? {
         None
     } else {

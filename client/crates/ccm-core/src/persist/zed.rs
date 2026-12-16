@@ -1,5 +1,5 @@
-//! Opening a project folder in a new Zed window (`zed -n <dir>`), behind `Opener` so tests and headless runs record
-//! the effect instead of launching Zed.
+//! Opening a project folder, or a remote one by `ssh://` URL, in a new Zed window (`zed -n <target>`), behind `Opener`
+//! so tests and headless runs record the effect instead of launching Zed.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -12,17 +12,17 @@ use crate::util::lock;
 
 /// Opens a folder in Zed.
 pub trait Opener: Send + Sync {
-    /// Opens `dir`, an existing directory, in a new Zed window; the error says why it did not.
-    fn open_zed(&self, dir: &Path) -> Result<(), String>;
+    /// Opens `target`, an existing directory or an `ssh://` URL, in a new Zed window; the error says why it did not.
+    fn open_zed(&self, target: &str) -> Result<(), String>;
 }
 
-/// Answers `Command::OpenInZed`: a folder that is gone is refused before `opener` is asked.
+/// Answers `Command::OpenInZed`: a local folder that is gone is refused before `opener` is asked. An `ssh://` target
+/// names a path on another machine, so only Zed's remote connection can check it.
 pub fn open_in_zed(opener: &dyn Opener, dir: &str) -> Result<(), String> {
-    let path = Path::new(dir);
-    if !path.is_dir() {
+    if !dir.starts_with("ssh://") && !Path::new(dir).is_dir() {
         return Err(format!("{dir} no longer exists"));
     }
-    opener.open_zed(path)
+    opener.open_zed(dir)
 }
 
 /// The Zed CLI: the app bundle's under `system_root` (`/` outside tests), then under `home`, then `zed` in each
@@ -62,10 +62,10 @@ impl ZedOpener {
 }
 
 impl Opener for ZedOpener {
-    fn open_zed(&self, dir: &Path) -> Result<(), String> {
+    fn open_zed(&self, target: &str) -> Result<(), String> {
         let cli = self.cli().ok_or("Zed isn't installed: no Zed.app in /Applications or ~/Applications, and no zed on PATH")?;
         let mut command = Command::new(&cli);
-        command.arg("-n").arg(dir);
+        command.arg("-n").arg(target);
         let Spawned { group, stdin, stdout, stderr } =
             ChildGroup::spawn(command, |_| {}).map_err(|e| format!("couldn't run {}: {e}", cli.display()))?;
         drop(stdin);
@@ -79,7 +79,7 @@ impl Opener for ZedOpener {
         }
         // The group is killed once the CLI exits, so stderr closes; a descendant that left the group could hold it.
         let text = drained.recv_timeout(timing::KILL_REAP).unwrap_or_default();
-        Err(format!("Zed couldn't open {}: {}", dir.display(), text.trim()))
+        Err(format!("Zed couldn't open {target}: {}", text.trim()))
     }
 }
 
@@ -95,7 +95,7 @@ fn drain(mut stdout: impl Read + Send + 'static, mut stderr: impl Read + Send + 
     Ok(rx)
 }
 
-/// Records each open as `("zed", dir)` and opens nothing: tests and headless runs use it.
+/// Records each open as `("zed", target)` and opens nothing: tests and headless runs use it.
 #[derive(Debug, Default)]
 pub struct RecordingOpener {
     effects: Mutex<Vec<(String, String)>>,
@@ -114,8 +114,8 @@ impl RecordingOpener {
 }
 
 impl Opener for RecordingOpener {
-    fn open_zed(&self, dir: &Path) -> Result<(), String> {
-        lock(&self.effects).push(("zed".to_owned(), dir.display().to_string()));
+    fn open_zed(&self, target: &str) -> Result<(), String> {
+        lock(&self.effects).push(("zed".to_owned(), target.to_owned()));
         Ok(())
     }
 }

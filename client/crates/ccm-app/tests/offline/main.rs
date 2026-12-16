@@ -8,6 +8,9 @@ mod support;
 
 mod baselines;
 mod chat;
+mod daemon;
 mod guards;
 mod live_dry;
+#[path = "../../src/local.rs"]
+mod local;
 mod walks;

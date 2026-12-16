@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod contract;
+mod management;
 mod walk;
 
 use std::io::Write;
@@ -33,6 +34,10 @@ impl Env {
         std::fs::write(&claude, script).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         Env { dir }
+    }
+
+    pub fn runtime(&self){
+        claude_code_manager_orch::OrchConfig::in_dir(self.dir.path()).prepare_runtime().unwrap();
     }
 
     pub fn path(&self, sub: &str) -> PathBuf {

@@ -6,6 +6,7 @@
 
 mod backend;
 mod live;
+mod local;
 mod platform;
 mod sandbox;
 
@@ -64,6 +65,9 @@ fn main() {
         Ok(backend) => backend,
         Err(err) => {
             eprintln!("ccm-app: {err}");
+            if !rune::is_headless() {
+                rune::MessageDialog::error("Claude Code Manager couldn’t connect").detail(err).show();
+            }
             std::process::exit(1);
         }
     };

@@ -132,6 +132,9 @@ impl SessionState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRow {
     pub id: SessionId,
+    /// The machine whose daemon listed it; `MultiBackend` stamps remote rows.
+    #[serde(default)]
+    pub machine: crate::MachineId,
     /// What the CLI calls it: its rename, else its generated title, else its latest typed prompt (`naming`).
     /// The user's alias lives in session meta and wins over this in views.
     pub title: String,

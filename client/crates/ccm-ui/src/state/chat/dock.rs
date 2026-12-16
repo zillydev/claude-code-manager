@@ -15,6 +15,7 @@ use crate::chat::notice::{Notice, exit_notice, turn_notice};
 use crate::list::filter::last_turn_ms;
 use crate::list::paths::abbreviate;
 use crate::list::time::ago;
+use crate::state::catalog::Link;
 use crate::state::transcript::Thumb;
 use crate::state::{State, display_name};
 use crate::tokens::Theme;
@@ -36,8 +37,10 @@ pub struct Queued {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
     pub project: String,
-    /// The folder, `~` for home.
+    /// The folder, `~` for its machine's home.
     pub folder: String,
+    /// A remote's name; This Mac's start screen names none.
+    pub machine: Option<String>,
     pub branch: Option<String>,
     /// The folder's latest sessions: id, name, and how long ago they last moved.
     pub recent: Vec<(SessionId, String, String)>,
@@ -62,7 +65,32 @@ impl State {
         let has_text = self.box_has_content();
         let answering = self.chat_answering();
         let running = self.chat().is_some_and(|c| c.busy());
-        button::button(button::role(running, has_text, answering.as_ref()), has_text, answering.as_ref())
+        let shown = button::button(button::role(running, has_text, answering.as_ref()), has_text, answering.as_ref());
+        Button { enabled: shown.enabled && self.reaches_active(), ..shown }
+    }
+
+    /// How the shown session's machine reads; This Mac, or no session, is always up.
+    pub fn active_link(&self) -> Link {
+        self.active.as_ref().map_or(Link::Up, |id| self.link_of(&self.data.machine_of(id)))
+    }
+
+    /// The shown session's machine answers this moment (no display grace): only then do sends and card answers go
+    /// out. The box stays typable.
+    pub fn reaches_active(&self) -> bool {
+        self.active.as_ref().is_none_or(|id| self.data.connected(&self.data.machine_of(id)))
+    }
+
+    /// The shown remote session's machine name, while it reads as out of reach.
+    pub fn unreached_machine(&self) -> Option<String> {
+        let id = self.active.as_ref()?;
+        (self.active_link() != Link::Up).then(|| self.data.label_of(&self.data.machine_of(id)))
+    }
+
+    /// The offline notice's Retry: reconnect the shown session's machine now.
+    pub fn retry_machine(&mut self) {
+        if let Some(id) = &self.active {
+            self.shared.backend().retry_machine(&self.data.machine_of(id));
+        }
     }
 
     /// The buttons beside the primary one as they draw now: Interrupt and Steer beside Queue, glyphs alone if `compact`.
@@ -108,7 +136,11 @@ impl State {
         let backend = self.shared.backend();
         let zone = |ms: i64| backend.utc_offset_min(ms);
         match (&chat.failure, &chat.exit) {
-            (Some(f), _) => Some(turn_notice(f, provider, self.shared.now_ms(), &zone)),
+            (Some(f), _) => {
+                let machine = self.active.as_ref().map(|id| self.data.machine_of(id)).unwrap_or_default();
+                let ssh = self.data.ssh_target(&machine).filter(|_| machine != ccm_domain::MachineId::Local);
+                Some(turn_notice(f, provider, self.shared.now_ms(), &zone, ssh))
+            }
             (None, Some(exit)) => exit_notice(exit, chat.returned, provider),
             (None, None) => None,
         }
@@ -137,14 +169,17 @@ impl State {
         let branch = self.active.as_ref().and_then(|id| self.data.created.get(id)?.branch.clone());
         let project = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(cwd).to_owned();
         let now = self.shared.now_ms();
-        let mut here: Vec<_> = self.data.rows.iter().filter(|r| r.cwd.as_deref() == Some(cwd)).collect();
+        let machine = self.active.as_ref().map(|id| self.data.machine_of(id)).unwrap_or_default();
+        let mut here: Vec<_> = self.data.rows.iter().filter(|r| r.machine == machine && r.cwd.as_deref() == Some(cwd)).collect();
         here.sort_by_key(|r| std::cmp::Reverse(last_turn_ms(r)));
         let recent = here
             .into_iter()
             .take(RECENT_SESSIONS)
             .map(|r| (r.id.clone(), display_name(r, self.data.meta.sessions.get(r.id.as_str())).0, ago(now, last_turn_ms(r))))
             .collect();
-        Some(Start { project, folder: abbreviate(cwd, self.shared.home()), branch, recent })
+        let folder = abbreviate(cwd, self.data.home_of(&machine));
+        let machine = (machine != ccm_domain::MachineId::Local).then(|| self.data.label_of(&machine));
+        Some(Start { project, folder, machine, branch, recent })
     }
 
     /// A recent session on the start screen opens here.

@@ -2,7 +2,6 @@
 //! written as the app quits still landing, a crashed run's pending prompts handed back on the next start, each
 //! provider's info cached after a turn, and a new session told its folder's branch.
 
-use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -65,7 +64,7 @@ struct Gate {
 }
 
 impl Opener for Gate {
-    fn open_zed(&self, _dir: &Path) -> Result<(), String> {
+    fn open_zed(&self, _target: &str) -> Result<(), String> {
         self.entered.lock().unwrap_or_else(PoisonError::into_inner).send(()).ok();
         let release = self.release.lock().unwrap_or_else(PoisonError::into_inner);
         release.recv_timeout(NEVER).map_err(|e| format!("never released: {e}"))

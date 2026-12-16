@@ -16,20 +16,28 @@ use crate::store::{DiscoverCache, Roots, Store, branch_of};
 use crate::util::lock;
 
 use super::catalog::Catalog;
+use super::client::Shared;
 use super::config::RealConfig;
+use super::engine::HostBatch;
 use super::executable::Search;
 use super::poller::Status;
 use super::programs::{Programs, RealFactory, STORE_ROOTS, scrubbed};
-use super::views::Views;
-use super::watch::{HostWatch, Wake, Windows};
+use super::watch::{HostWatch, Wake};
 use super::zone::OffsetAt;
+use std::sync::Weak;
 
-pub(super) struct Shared {
-    pub(super) outbox: Arc<Outbox>,
+pub(super) struct Runtime {
+    pub(super) broadcast: Arc<Outbox>,
+    pub(super) clients: Mutex<Vec<Weak<Shared>>>,
+    pub(super) titles: Mutex<std::collections::BTreeMap<ccm_domain::SessionId, super::worker::Title>>,
+    pub(super) pending_work: std::sync::atomic::AtomicUsize,
+    pub(super) wake: crate::Waker,
     pub(super) store: Store,
     pub(super) hosts: Hosts,
     pub(super) meta: MetaStore,
     pub(super) composer: ComposerStore,
+    /// A new key may appear in a draft reply only after SessionRekeyed is queued.
+    pub(super) composer_keys: Mutex<std::collections::BTreeMap<String, String>>,
     pub(super) returned: ReturnedStore,
     pub(super) pending: PendingStore,
     pub(super) settings: ConfigStore,
@@ -38,37 +46,37 @@ pub(super) struct Shared {
     pub(super) programs: Arc<Programs>,
     pub(super) opener: Arc<dyn Opener>,
     pub(super) catalog: Catalog,
-    pub(super) views: Arc<Views>,
     pub(super) watch: Arc<HostWatch>,
-    pub(super) windows: Mutex<Windows>,
     pub(super) status: Mutex<Status>,
     pub(super) offset_at: OffsetAt,
     pub(super) clock: Clock,
     /// `shutdown` began: nothing new is read or published.
     pub(super) stopping: AtomicBool,
+    /// The queue the hosts' events wait in until observed, for a barrier behind them.
+    pub(super) host_events: Sender<HostBatch>,
 }
 
 impl Shared {
     /// Builds everything without touching disk or starting a process; `init` (on the worker) reads what it needs.
-    pub(super) fn new(cfg: RealConfig, poller: Sender<Wake>) -> Shared {
-        let outbox = Arc::new(Outbox::default());
-        let watch = Arc::new(HostWatch::new(poller, Arc::clone(&cfg.clock)));
-        let views = Arc::new(Views::default());
+    pub(super) fn new(
+        cfg: RealConfig,
+        poller: Sender<Wake>,
+        host_events: Sender<HostBatch>,
+        factory: Option<Arc<dyn DriverFactory>>,
+        owner: &str,
+        wake: crate::Waker,
+    ) -> Shared {
         let sink: EventSink = {
-            let (outbox, watch, views) = (Arc::clone(&outbox), Arc::clone(&watch), Arc::clone(&views));
-            Arc::new(move |events: Vec<Event>| {
-                watch.observe(&events);
-                let ended: Vec<ccm_domain::SessionId> = events
-                    .iter()
-                    .filter_map(|e| if let Event::Chat(env) = e { Some(env) } else { None })
-                    .filter(|env| super::views::ends_stream(&env.event))
-                    .map(|env| env.session.clone())
-                    .collect();
-                outbox.push(events);
-                ended.iter().for_each(|session| views.refresh(session));
+            let (events, wake) = (host_events.clone(), wake.clone());
+            Arc::new(move |batch| {
+                events.send(HostBatch::Events(batch)).ok();
+                wake();
             })
         };
-        let programs = programs(&cfg, Search::APP);
+        let outbox = Arc::new(Outbox::default());
+        outbox.add_waker(wake.clone());
+        let watch = Arc::new(HostWatch::new(poller, Arc::clone(&cfg.clock)));
+        let programs = programs(&cfg, if owner == APP_OWNER { Search::APP } else { Search::CLI });
         let returned = ReturnedStore::new(cfg.config_dir.returned_json());
         let pending = PendingStore::new(cfg.config_dir.pending_json());
         let stores = HostStores {
@@ -78,19 +86,24 @@ impl Shared {
             branch_of: Arc::new(branch_of),
             clock: Arc::clone(&cfg.clock),
         };
-        let factory = Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) });
-        let hosts = Hosts::new(factory, launch(&cfg, APP_OWNER), sink, stores);
+        let factory = factory.unwrap_or_else(|| Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) }));
+        let hosts = Hosts::new(factory, launch(&cfg, owner), sink, stores);
         let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()), codex: Some(cfg.codex_root.clone()) };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
         let store = match cfg.open_cache {
             Some(open_cache) => Store::new(roots, cache).with_open_cache(open_cache),
             None => Store::new(roots, cache),
         };
-        Shared {
-            outbox,
+        let runtime = Arc::new(Runtime {
+            broadcast: outbox.clone(),
+            clients: Mutex::default(),
+            titles: Mutex::default(),
+            pending_work: Default::default(),
+            wake,
             store,
             hosts,
             meta: MetaStore::new(cfg.config_dir.meta_json()),
+            composer_keys: Mutex::default(),
             composer: ComposerStore::new(cfg.config_dir.composer_json()),
             returned,
             pending,
@@ -99,19 +112,23 @@ impl Shared {
             programs,
             opener: cfg.opener,
             catalog: Catalog::default(),
-            views,
             watch,
-            windows: Mutex::default(),
-            status: Mutex::new(Status::new(StatusPublisher::new(cfg.config_dir.status_json(cfg.dev_build)))),
+            status: Mutex::new(Status::new(
+                StatusPublisher::new(cfg.config_dir.status_json(cfg.dev_build)),
+                cfg.config_dir.path().join("viewed.json"),
+            )),
             offset_at: cfg.local_offset,
             clock: cfg.clock,
             stopping: AtomicBool::new(false),
-        }
+            host_events,
+        });
+        Shared { runtime, outbox, windows: Mutex::default(), views: Arc::default() }
     }
 
     /// The worker's first job: the login environment (asked once, off the hosts' lock), the settings, the meta sweep, the
     /// prompts a crashed run left pending handed back (before any send can write more) and the cached chat info.
     pub(super) fn init(&self) {
+        lock(&self.status).load();
         self.programs.login.vars();
         self.use_settings(self.settings.load());
         if let Err(err) = self.meta.startup_sweep() {
@@ -140,6 +157,17 @@ impl Shared {
 
     pub(super) fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Waits until every host event queued before now has been observed (a closed host's `Exit` among them), until
+    /// `deadline`; false when it passed or nothing observes the queue any more.
+    pub(super) fn host_barrier(&self, deadline: std::time::Instant) -> bool {
+        let (ack, observed) = std::sync::mpsc::channel();
+        if self.host_events.send(HostBatch::Barrier(ack)).is_err() {
+            return false;
+        }
+        (self.wake)();
+        observed.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).is_ok()
     }
 
     pub(super) fn push(&self, events: impl IntoIterator<Item = Event>) {
@@ -173,6 +201,7 @@ fn programs(cfg: &RealConfig, search: Search) -> Arc<Programs> {
     Arc::new(Programs {
         search,
         claude: cfg.claude_binary.clone(),
+        claude_path: Mutex::default(),
         agy: Mutex::new(String::new()),
         codex: Mutex::new(String::new()),
         agy_home: cfg.agy_home.clone(),
@@ -183,6 +212,7 @@ fn programs(cfg: &RealConfig, search: Search) -> Arc<Programs> {
 
 /// What `settings` changes in how CLIs start: Agy's and Codex's binaries, permissions and modes, Claude's bypass.
 fn configure(programs: &Programs, launch: &mut Launch, settings: &Config) {
+    lock(&programs.claude_path).clone_from(&settings.sessions.claude_binary_path);
     *lock(&programs.agy) = settings.sessions.agy.binary_path.clone();
     *lock(&programs.codex) = settings.sessions.codex.binary_path.clone();
     launch.claude_skip_permissions = settings.sessions.even_more_dangerously_skip_permissions;

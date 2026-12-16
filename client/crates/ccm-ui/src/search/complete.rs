@@ -22,6 +22,14 @@ pub const OPERATORS: [(&str, &str); 10] = [
     ("session", "a session's id or name"),
 ];
 
+/// `machine:`, offered only while a remote machine is configured.
+pub const MACHINE_OPERATOR: (&str, &str) = ("machine", "This Mac or a remote's name");
+
+/// The operators offered: `machine:` first while any remote is configured.
+pub fn operators_offered(remotes: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    remotes.then_some(&MACHINE_OPERATOR).into_iter().chain(OPERATORS.iter())
+}
+
 /// The byte range of the token the caret is in (an empty range at the caret between tokens).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -53,6 +61,8 @@ pub struct Sources {
     pub projects: Vec<String>,
     pub sessions: Vec<(String, String)>,
     pub tools: Vec<String>,
+    /// Every machine's name, This Mac first; empty with no remote configured.
+    pub machines: Vec<String>,
 }
 
 /// The token around byte `caret` of `text`: runs of non-space, a `"` holding spaces until the next `"`.
@@ -83,7 +93,7 @@ pub fn popup(text: &str, caret: usize, sources: &Sources) -> Option<(Popup, Span
     let span = token_at(text, caret);
     let typed = text.get(span.start..caret.clamp(span.start, span.end))?;
     let Some((key, value)) = typed.split_once(':') else {
-        let list = operators(typed);
+        let list = operators(typed, !sources.machines.is_empty());
         return (!list.is_empty()).then_some((Popup::List(list), span));
     };
     let key = KEYS.into_iter().find(|k| k.eq_ignore_ascii_case(key))?;
@@ -95,13 +105,12 @@ pub fn popup(text: &str, caret: usize, sources: &Sources) -> Option<(Popup, Span
 }
 
 /// The operators a word could become; none for an empty word.
-fn operators(word: &str) -> Vec<Suggestion> {
+fn operators(word: &str, remotes: bool) -> Vec<Suggestion> {
     let word = word.to_ascii_lowercase();
     if word.is_empty() {
         return Vec::new();
     }
-    OPERATORS
-        .iter()
+    operators_offered(remotes)
         .filter(|(key, _)| key.starts_with(&word))
         .map(|(key, says)| Suggestion { label: format!("{key}:"), detail: Some((*says).to_owned()), insert: format!("{key}:") })
         .collect()
@@ -123,6 +132,7 @@ fn values(key: &'static str, typed: &str, sources: &Sources) -> Vec<Suggestion> 
             sources.sessions.iter().map(|(id, name)| (name.clone(), short_id(id).to_owned(), Some(short_id(id).to_owned()))).collect()
         }
         "tool" => named(&sources.tools),
+        "machine" | "host" => named(&sources.machines),
         _ => Vec::new(),
     };
     let typed = typed.to_lowercase();

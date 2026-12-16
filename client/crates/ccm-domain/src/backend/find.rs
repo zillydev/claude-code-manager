@@ -16,6 +16,8 @@ pub struct FindPage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindHit {
+    #[serde(default)]
+    pub machine: crate::MachineId,
     pub session: SessionId,
     /// The message line the hit is in; the transcript opens at its turn.
     pub message_uuid: String,

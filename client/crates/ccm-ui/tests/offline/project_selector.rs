@@ -80,7 +80,7 @@ fn a_project_name_two_folders_share_splits_into_its_folders_under_its_name() {
     }
     let item = menu_item(rt, &srv);
     click(rt, &item);
-    assert_eq!(rt.state.filters.project, Some(ProjectPick::Dir(srv.clone())));
+    assert_eq!(rt.state.filters.project, Some(ProjectPick::Dir(ccm_ui::list::projects::Folder::local(srv.clone()))));
     assert_eq!(elements(rt).text("project-label").map(str::to_owned), Some(format!("core · {srv}")));
 }
 
@@ -176,9 +176,10 @@ fn open_in_zed_shows_only_while_the_filter_names_one_folder() {
 #[test]
 fn the_default_project_from_settings_filters_a_new_window() {
     let docs = work(&TestApp::read_only(), "docs-site");
-    for (setting, pick) in
-        [("name:core".to_owned(), ProjectPick::Name("core".into())), (format!("dir:{docs}"), ProjectPick::Dir(docs.clone()))]
-    {
+    for (setting, pick) in [
+        ("name:core".to_owned(), ProjectPick::Name("core".into())),
+        (format!("dir:{docs}"), ProjectPick::Dir(ccm_ui::list::projects::Folder::local(docs.clone()))),
+    ] {
         let default = setting.clone();
         let app = tall(inbox().settings(move |c| c.ui.default_project = default));
         let rt = &app.rt;

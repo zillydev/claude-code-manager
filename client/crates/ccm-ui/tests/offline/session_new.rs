@@ -101,7 +101,11 @@ fn under_all_projects_new_offers_the_folders_on_the_default_project() {
     let items = app.rt.state.menu_items(Menu::NewSession);
     let at = app.rt.state.menu.cursor;
     assert!(at > 0, "not merely the first folder: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
-    assert_eq!(items.get(at).map(|i| &i.pick), Some(&Pick::Folder(docs.clone())), "Settings' default project, highlighted");
+    assert_eq!(
+        items.get(at).map(|i| &i.pick),
+        Some(&Pick::Folder(ccm_ui::list::projects::Folder::local(docs.clone()))),
+        "Settings' default project, highlighted"
+    );
     assert_eq!(items.get(at).map(|i| i.label.as_str()), Some("docs-site"), "on its row under Projects, which reads by name");
     assert!(elements(&app.rt).has(&ccm_ui::state::menus::item_key(at)), "drawn");
     press(&mut app.rt, Key::Enter, Mods::default());
@@ -186,7 +190,7 @@ fn a_picked_project_that_names_no_one_folder_lists_only_its_folders_on_its_newes
     let items = app.rt.state.menu_items(menu);
     assert!(items.iter().all(|i| i.section.is_none()), "nor a header over the recent folders");
     let core_folders = |f: &String| app.rt.state.rows().iter().any(|r| core.admits(r) && r.cwd.as_ref() == Some(f));
-    let folders: Vec<&String> = items.iter().filter_map(|i| if let Pick::Folder(f) = &i.pick { Some(f) } else { None }).collect();
+    let folders: Vec<&String> = items.iter().filter_map(|i| if let Pick::Folder(f) = &i.pick { Some(&f.path) } else { None }).collect();
     assert!(folders.len() > 1 && folders.iter().all(|f| core_folders(f)), "core's folders alone: {folders:?}");
     assert_eq!(highlighted(&app.rt), Some(shown(&app.rt, &newest)), "core's newest, never Settings' default project");
 }

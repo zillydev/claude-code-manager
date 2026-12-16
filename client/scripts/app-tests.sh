@@ -57,4 +57,13 @@ fi
 # support::spawn refuses to start ccm-app without CCM_APP_TESTS, so a bare `cargo test -p ccm-app` fails instead of
 # skipping these checks; support::bare hands every run CCM_REQUIRE_HEADLESS, on which ccm-app refuses to start unless
 # Rune sees the run as headless, so a malformed test flag never opens a window.
-CCM_APP_TESTS=1 CCM_REQUIRE_HEADLESS=1 exec cargo test -p ccm-app --locked ${args[@]+"${args[@]}"}
+# Exercise the same helper used by the bundle, built from this checkout's root lockfile.
+helper="$(cargo build --manifest-path "$CLIENT/../Cargo.toml" -p claude-code-manager-cli --bin ccm --locked --message-format=json-render-diagnostics | python3 -I -c '
+import json,sys
+for line in sys.stdin:
+    m=json.loads(line)
+    if m.get("reason")=="compiler-artifact" and m["target"]["name"]=="ccm" and m.get("executable"):
+        print(m["executable"])
+')"
+[[ -x "$helper" ]] || { echo "app-tests: cargo did not report the ccm helper" >&2; exit 1; }
+CCM_TEST_HELPER="$helper" CCM_APP_TESTS=1 CCM_REQUIRE_HEADLESS=1 exec cargo test -p ccm-app --locked ${args[@]+"${args[@]}"}

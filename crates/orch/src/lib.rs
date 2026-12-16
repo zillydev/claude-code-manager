@@ -8,7 +8,9 @@ pub mod daemon;
 pub mod journal;
 pub mod lock;
 pub mod machine;
+pub mod machines;
 pub mod protocol;
+pub mod service;
 
 pub use config::OrchConfig;
 

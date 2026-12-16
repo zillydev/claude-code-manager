@@ -258,6 +258,9 @@ fn a_closed_windows_unread_prompt_is_kept_on_disk() {
     rig.chat_until(&s, "the queued prompt", |e| *e == ChatEvent::Prompt { prompt: queued.clone(), stage: PromptStage::Queued });
     let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("a running CLI"));
     rig.send(Command::WindowClosed { key: MAIN.into() });
+    assert_eq!(rig.backend.pgid(&s), Some(pgid), "closing a window must leave the host alive");
+    assert!(matches!(rig.backend.guard(None), ccm_domain::CloseDecision::Block(_)), "quit still accounts for hosts with no window");
+    rig.chat(&s, ccm_domain::backend::ChatCommand::Close { force: true });
     rig.chat_until(&s, "the closed host's end", |e| matches!(e, ChatEvent::Exit { .. }));
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));

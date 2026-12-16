@@ -1,0 +1,409 @@
+mod documents;
+mod link;
+mod retry;
+use super::{
+    ConnectError, Timing, TransportConnector,
+    replay::{ImageKey, Pending, Replay},
+};
+use crate::transport::{Connection, Transport, framing};
+use crate::{
+    Backend, Command, DataPaths, Event, Waker, real, timing,
+    util::{lock, thread, wait},
+};
+use ccm_domain::{
+    CloseDecision, SessionId,
+    backend::{SessionActivity, chat::PromptId, wire::*},
+    close_decision,
+};
+use ccm_domain::{MachineConfig, MachineErrorKind, MachineId, MachineSnapshot, MachineStatus};
+use link::Endpoint;
+use std::collections::BTreeMap;
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{self, SyncSender},
+};
+use std::time::{Duration, Instant};
+
+pub struct DaemonBackend {
+    paths: DataPaths,
+    shared: Arc<ConnectionSupervisor>,
+}
+
+pub struct ConnectionSupervisor {
+    endpoint: Endpoint,
+    timing: Timing,
+    hello: Hello,
+    local_preferences: bool,
+    next: AtomicU64,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+struct Link {
+    tx: SyncSender<ClientFrame>,
+    close: Waker,
+}
+
+#[derive(Default)]
+struct State {
+    welcome: Option<Welcome>,
+    generation: u64,
+    retries: u32,
+    since: Option<i64>,
+    /// The last connection's `server_now - local_now`, kept while offline.
+    clock_offset_ms: i64,
+    immediate: bool,
+    probing: bool,
+    snapshot: Option<MachineSnapshot>,
+    link: Option<Link>,
+    replay: Replay,
+    events: Vec<(Option<Operation>, Event)>,
+    wakers: Vec<Waker>,
+    viewed: BTreeMap<SessionId, i64>,
+    viewed_changed: bool,
+    activity: Vec<SessionActivity>,
+    documents: documents::Documents,
+    sends: BTreeMap<u64, Pending>,
+    replies: BTreeMap<u64, Option<Result<(), String>>>,
+    quitting: bool,
+    ended: bool,
+}
+
+impl State {
+    fn dispatch_reads(&mut self) {
+        if !self.quitting
+            && let Some(link) = &self.link
+        {
+            self.replay.dispatch(&link.tx);
+        }
+    }
+
+    fn failed(&mut self, what: &str, error: String) {
+        self.events.push((None, Event::Failed { what: what.into(), error }));
+    }
+    fn restore(&mut self, pending: Pending, reason: &str) {
+        self.events.extend(pending.returned(reason).map(|e| (None, e)));
+    }
+}
+
+fn notify(wakers: Vec<Waker>) {
+    for wake in wakers {
+        wake();
+    }
+}
+
+impl ConnectionSupervisor {
+    fn id(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn receive(&self, generation: u64, frame: ServerFrame) -> bool {
+        let mut s = lock(&self.state);
+        if s.generation != generation || s.link.is_none() {
+            return false;
+        }
+        match frame {
+            ServerFrame::Welcome(_) | ServerFrame::Detached => return false,
+            ServerFrame::Event { event, operation } => {
+                if s.events.len() >= 8192 {
+                    s.events.retain(|(_, e)| {
+                        matches!(e, Event::ImageRead { .. } | Event::AttachmentRead { .. })
+                            || matches!(e,Event::Chat(c) if matches!(c.event,ccm_domain::backend::ChatEvent::Returned{..}))
+                    });
+                    return false;
+                }
+                if let Some(snapshot) = &mut s.snapshot {
+                    snapshot.last_seen_ms = Some((self.timing.now)());
+                }
+                match &event.0 {
+                    Event::ImageRead { .. } | Event::AttachmentRead { .. } => {
+                        s.replay.answered(&event.0);
+                        s.dispatch_reads();
+                    }
+                    Event::Activity(list) => s.activity.clone_from(list),
+                    Event::SessionRekeyed { from, to } => {
+                        s.replay.rekey(from, to);
+                        for pending in s.sends.values_mut().filter(|p| p.session == *from) {
+                            pending.session.clone_from(to);
+                        }
+                    }
+                    _ => {}
+                }
+                s.events.push((operation, event.0));
+            }
+            ServerFrame::Viewed(viewed) => {
+                s.viewed = viewed;
+                s.viewed_changed = true;
+            }
+            ServerFrame::Pong(0) => s.retries = 0,
+            ServerFrame::Pong(nonce) | ServerFrame::Ack { op_id: nonce } => {
+                s.sends.remove(&nonce);
+                if let Some(slot) = s.replies.get_mut(&nonce).filter(|slot| slot.is_none()) {
+                    *slot = Some(Ok(()));
+                }
+            }
+            ServerFrame::Error { op_id, message } => {
+                if let Some(id) = op_id {
+                    if let Some(answer) = s.replay.refused(id, &message) {
+                        s.events.push((None, answer));
+                        s.dispatch_reads();
+                    }
+                    if let Some(pending) = s.sends.remove(&id) {
+                        s.restore(pending, &message);
+                    }
+                    if let Some(slot) = s.replies.get_mut(&id).filter(|slot| slot.is_none()) {
+                        *slot = Some(Err(message.clone()));
+                    }
+                }
+                let what = op_id.map_or("daemon", |id| s.documents.failed(id));
+                s.failed(what, message);
+            }
+        }
+        self.changed.notify_all();
+        let wakers = s.wakers.clone();
+        drop(s);
+        notify(wakers);
+        true
+    }
+
+    fn lost(self: &Arc<Self>, generation: u64, why: String) {
+        let mut s = lock(&self.state);
+        if generation != s.generation {
+            return;
+        }
+        let Some(link) = s.link.take() else { return };
+        s.replay.interrupted();
+        for slot in s.replies.values_mut().filter(|v| v.is_none()) {
+            *slot = Some(Err(why.clone()));
+        }
+        for (_, pending) in std::mem::take(&mut s.sends) {
+            s.restore(pending, "Delivery is uncertain. Check the transcript before sending again.");
+        }
+        let retry = !s.quitting;
+        s.ended = !retry;
+        if retry {
+            s.since = Some((self.timing.now)());
+            s.offline(why);
+        }
+        let wakers = s.wakers.clone();
+        self.changed.notify_all();
+        drop(s);
+        (link.close)();
+        drop(link);
+        notify(wakers);
+        if retry {
+            let shared = self.clone();
+            if let Err(e) = thread("ccm-reattach", move || shared.retry(false)) {
+                self.give_up(e.to_string());
+            }
+        }
+    }
+
+    fn give_up(&self, reason: String) {
+        let mut s = lock(&self.state);
+        if s.quitting || s.link.is_some() {
+            return;
+        }
+        s.ended = true;
+        s.failed("reattach", reason);
+        self.changed.notify_all();
+        let wakers = s.wakers.clone();
+        drop(s);
+        notify(wakers);
+    }
+
+    fn queue(self: &Arc<Self>, frame: ClientFrame) -> u64 {
+        let mut s = lock(&self.state);
+        let generation = s.generation;
+        if let ClientFrame::Command { op_id, command } = &frame {
+            s.replay.observe(&command.0);
+            if s.link.is_some() {
+                s.documents.sent(*op_id, &command.0);
+            }
+            if let Some(pending) = Pending::from(&command.0) {
+                s.sends.insert(*op_id, pending);
+            }
+        }
+        if s.quitting && !matches!(frame, ClientFrame::Detach) || s.link.is_none() {
+            if let ClientFrame::Command { op_id, command } = frame {
+                if let Some(pending) = s.sends.remove(&op_id) {
+                    s.restore(pending, "Disconnected. Send again after reconnecting.");
+                } else if !s.quitting {
+                    match command.0 {
+                        Command::WindowOpened { .. }
+                        | Command::WindowClosed { .. }
+                        | Command::WindowListening { .. }
+                        | Command::WindowFocused { .. }
+                        | Command::WindowBlurred { .. }
+                        | Command::WindowShows { .. }
+                        | Command::OpenTranscript { .. }
+                        | Command::CloseTranscript { .. }
+                        | Command::LoadSessions => {}
+                        Command::ListDirs { path } => {
+                            s.events.push((None, Event::DirListing { path, listing: Err("disconnected".into()) }))
+                        }
+                        _ => s.failed("daemon", "disconnected".into()),
+                    }
+                }
+            }
+            let wakers = s.wakers.clone();
+            drop(s);
+            notify(wakers);
+        } else if let Some(link) = &s.link
+            && link.tx.try_send(frame).is_err()
+        {
+            drop(s);
+            self.lost(generation, "daemon write queue unavailable".into());
+        }
+        generation
+    }
+}
+
+impl DaemonBackend {
+    pub fn connect<T: Transport + Clone + 'static>(transport: &T, build_id: String, attach: Attach) -> Result<Self, String> {
+        let state = State { replay: Replay::new(&attach), ..State::default() };
+        let shared = Arc::new(ConnectionSupervisor {
+            endpoint: Endpoint::Local(Arc::new(transport.clone())),
+            timing: Timing::default(),
+            hello: Hello { protocol_min: PROTOCOL, protocol_max: PROTOCOL, build_id },
+            local_preferences: attach.local_preferences,
+            next: AtomicU64::new(1),
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+        });
+        let welcome = shared.start(Some(attach)).map_err(|e| e.message)?;
+        let paths = DataPaths { config_dir: welcome.config_dir.into(), status_file: welcome.status_file.into() };
+        Ok(Self { paths, shared })
+    }
+
+    pub fn welcome(&self) -> Welcome {
+        lock(&self.shared.state).welcome.clone().unwrap_or_else(|| unreachable!("a connected backend has completed Hello"))
+    }
+
+    fn request(&self, frame: impl FnOnce(u64) -> ClientFrame, timeout: Duration) -> Result<(), String> {
+        let id = self.shared.id();
+        let frame = frame(id);
+        let ping = matches!(frame, ClientFrame::Ping(_));
+        lock(&self.shared.state).replies.insert(id, None);
+        let generation = self.shared.queue(frame);
+        let deadline = Instant::now() + timeout;
+        let mut s = lock(&self.shared.state);
+        while s.link.is_some() && s.generation == generation && s.replies.get(&id) == Some(&None) && Instant::now() < deadline {
+            s = wait(&self.shared.changed, s, deadline.saturating_duration_since(Instant::now()));
+        }
+        let result = s.replies.remove(&id).flatten().unwrap_or_else(|| Err("no acknowledgement from daemon".into()));
+        drop(s);
+        if ping && let Err(why) = &result {
+            self.shared.lost(generation, why.clone());
+        }
+        result
+    }
+
+    pub fn ping(&self) -> Result<(), String> {
+        if self.welcome().capabilities.iter().any(|c| c == "barrier") {
+            self.request(|op_id| ClientFrame::Barrier { op_id }, Duration::from_secs(3))
+        } else {
+            self.request(ClientFrame::Ping, Duration::from_secs(3))
+        }
+    }
+    pub fn send_with_id(&self, command: Command) -> u64 {
+        let op_id = self.shared.id();
+        let key = match command {
+            Command::ReadImage { path } => ImageKey::Transcript(path),
+            Command::ReadAttachment { path } => ImageKey::Attachment(path),
+            other => {
+                self.shared.queue(ClientFrame::Command { op_id, command: Box::new(WireCommand(other)) });
+                return op_id;
+            }
+        };
+        let mut state = lock(&self.shared.state);
+        state.replay.read(op_id, key);
+        state.dispatch_reads();
+        op_id
+    }
+    pub fn drain_with_operations(&self) -> Vec<(Option<Operation>, Event)> {
+        let mut s = lock(&self.shared.state);
+        let mut events = std::mem::take(&mut s.events);
+        if let Some(w) = s.welcome.clone() {
+            events.retain(|(op, event)| s.documents.accept(&w, op.as_ref(), event));
+        }
+        events
+    }
+}
+
+impl Backend for DaemonBackend {
+    fn send(&self, command: Command) {
+        self.send_with_id(command);
+    }
+    fn drain(&self) -> Vec<Event> {
+        self.drain_with_operations().into_iter().map(|(_, event)| event).collect()
+    }
+    fn add_waker(&self, waker: Waker) {
+        lock(&self.shared.state).wakers.push(waker)
+    }
+    fn guard(&self, window: Option<&str>) -> CloseDecision {
+        if window.is_some() {
+            return CloseDecision::Allow;
+        }
+        close_decision(lock(&self.shared.state).activity.iter().map(|a| (&a.session, a.state)))
+    }
+    fn now_ms(&self) -> i64 {
+        crate::util::now_ms()
+    }
+    fn utc_offset_min(&self, at_ms: i64) -> i32 {
+        real::offset_at_instant(at_ms.div_euclid(1000), &*real::os_offset_at())
+    }
+    fn paths(&self) -> &DataPaths {
+        &self.paths
+    }
+    fn viewed(&self) -> BTreeMap<SessionId, i64> {
+        lock(&self.shared.state).viewed.clone()
+    }
+    fn initial_documents_queued(&self) -> bool {
+        true
+    }
+    fn take_viewed_update(&self) -> Option<BTreeMap<SessionId, i64>> {
+        let mut s = lock(&self.shared.state);
+        std::mem::take(&mut s.viewed_changed).then(|| s.viewed.clone())
+    }
+    fn shutdown(&self) {
+        self.detach()
+    }
+    fn detach(&self) {
+        let mut state = lock(&self.shared.state);
+        if state.quitting {
+            return;
+        }
+        state.quitting = true;
+        self.shared.changed.notify_all();
+        if state.link.is_none() {
+            return;
+        }
+        let generation = state.generation;
+        drop(state);
+        self.shared.queue(ClientFrame::Detach);
+        let deadline = Instant::now() + timing::EXIT_AFTER_FLUSH;
+        let mut s = lock(&self.shared.state);
+        while !s.ended && Instant::now() < deadline {
+            s = wait(&self.shared.changed, s, deadline.saturating_duration_since(Instant::now()));
+        }
+        drop(s);
+        self.shared.lost(generation, "detach timed out".into());
+    }
+    fn ack_returned(&self, session: &SessionId, prompts: &[PromptId]) {
+        self.shared.queue(ClientFrame::AckReturned { session: session.clone(), prompts: prompts.to_vec() });
+    }
+    fn stop_sessions(&self, sessions: &[SessionId]) -> Result<(), String> {
+        self.request(|op_id| ClientFrame::StopSessions { op_id, sessions: sessions.to_vec() }, timing::HOST_END)
+    }
+}
+
+impl Drop for DaemonBackend {
+    fn drop(&mut self) {
+        self.detach();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -5,8 +5,8 @@
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-use ccm_domain::backend::TitleFailure;
 use ccm_domain::backend::chat::ImageAttachment;
+use ccm_domain::backend::{ComposerCommand, TitleFailure};
 use ccm_domain::lineage::build_tree;
 use ccm_domain::{Command, Event, SessionId};
 use claude_code_manager_core::image_file;
@@ -16,20 +16,44 @@ use crate::persist::open_in_zed;
 use crate::store::SessionFile;
 use crate::util::{lock, thread};
 
-use super::shared::Shared;
+use super::client::Shared;
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Title {
+    Armed,
+    Asking,
+    Done,
+}
 
 pub(super) enum Job {
     Command(Box<Command>),
+    Detach,
+    Ack(SessionId, Vec<ccm_domain::backend::chat::PromptId>),
+    Delete(Arc<Shared>, crate::hosts::Reservation, super::engine::Work, Option<super::client::Charge>),
+    Client(Arc<Shared>, Box<Command>, Option<super::engine::Work>, Option<super::client::Charge>),
     /// Ends the worker once the commands sent before it are done.
     Stop,
 }
 
 /// Runs `jobs` until `Job::Stop`, then says so on `done`.
 pub(super) fn run(shared: &Arc<Shared>, jobs: &Receiver<Job>, done: &Sender<()>) {
-    shared.init();
     for job in jobs {
         match job {
             Job::Command(command) => shared.handle(*command),
+            Job::Delete(client, reserved, _work, _charge) => client.delete(reserved),
+            Job::Client(client, command, _work, _charge) => client.handle(*command),
+            Job::Detach => {
+                shared.views.close_all();
+                for key in shared.hosts.windows() {
+                    shared.hosts.handle(Command::WindowClosed { key: key.clone() });
+                    shared.handle(Command::WindowClosed { key });
+                }
+            }
+            Job::Ack(session, prompts) => {
+                if let Err(e) = shared.returned.acknowledge(&session, &prompts) {
+                    shared.failed("acknowledge returned", e.to_string());
+                }
+            }
             Job::Stop => break,
         }
     }
@@ -59,26 +83,46 @@ impl Shared {
             return;
         };
         // Once the quit began, only what writes the user's own data still runs.
-        if self.stopping() && !matches!(command, Command::Meta(_) | Command::Composer(_) | Command::SaveSettings(_)) {
+        if self.stopping()
+            && !matches!(
+                command,
+                Command::Meta(_) | Command::Composer(_) | Command::SaveSettings(_) | Command::SaveSessions(_) | Command::SaveDevice(_)
+            )
+        {
             return;
         }
         match command {
             Command::LoadSessions => self.refresh(true),
             Command::OpenTranscript { view, session, branch } => self.open_transcript(view, &session, branch.as_deref()),
             Command::CloseTranscript { view } => self.views.close(view),
-            Command::GlobalFind { query, page } => self.global_find(&query, page),
+            Command::GlobalFind { query, page } => self.global_find(&query, page, None),
+            Command::FindOnMachine { request_id, query, page, after, before } => {
+                self.global_find(&query, page, Some((request_id, after, before)))
+            }
+            // Each child costs a `.git` probe and a branch read, which a slow disk must not charge to every other command.
+            Command::ListDirs { path } => self.off_worker("ccm-dirs", move |shared| {
+                let listing = super::dirs::list(&path, shared.programs.home.as_deref()).map_err(|e| format!("{path}: {e}"));
+                shared.push([Event::DirListing { path, listing }]);
+            }),
             Command::Meta(meta) => match self.meta.apply(meta) {
                 Ok(stored) => self.push([Event::Meta { rev: stored.rev, doc: stored.doc }]),
                 Err(error) => self.failed("meta", error.to_string()),
             },
-            Command::Composer(composer) => match self.composer.apply(composer, self.now_ms()) {
-                Ok(stored) => self.push([Event::Composer { rev: stored.rev, doc: stored.doc }]),
-                Err(error) => self.failed("composer", error.to_string()),
-            },
+            Command::Composer(composer) => self.apply_composer(composer),
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),
             Command::Fork { session, at_message, ask } => self.fork(&session, &at_message, ask),
-            Command::RegenerateTitle { session, ask, automatic } => self.regenerate_title(session, ask, automatic),
-            Command::Delete { sessions } => self.delete(sessions),
+            Command::RegenerateTitle { session, ask, automatic } => {
+                let managed = lock(&self.titles).contains_key(&session);
+                if automatic && managed {
+                    self.push([Event::TitleRegenerated { session, ask, title: Err(TitleFailure::OptedOut) }]);
+                } else {
+                    if managed {
+                        lock(&self.titles).insert(session.clone(), Title::Done);
+                    }
+                    self.regenerate_title(session, Some(ask), automatic);
+                }
+            }
+            Command::Delete { sessions } => self.delete(self.hosts.reserve_delete(sessions)),
             Command::Lineage { session } => {
                 // Lists a session written a moment ago before the tree is built.
                 self.row(&session);
@@ -90,27 +134,78 @@ impl Shared {
                 self.use_settings(config.clone());
                 self.push([Event::Settings(config)].into_iter().chain(self.programs.found()));
             }
-            Command::SaveSettings(config) => match self.settings.save(config) {
-                Ok(saved) => {
-                    self.use_settings(saved.clone());
-                    self.push([Event::Settings(saved)].into_iter().chain(self.programs.found()));
-                    self.watch.wake(super::watch::Wake::Poke);
+            cmd @ (Command::SaveSettings(_) | Command::SaveDevice(_) | Command::SaveSessions(_) | Command::PinMachine { .. }) => {
+                match self.settings.update(|config| {
+                    match cmd {
+                        Command::SaveSessions(sessions) => config.sessions = sessions,
+                        Command::SaveDevice(mut device) => {
+                            // The CLI may change the device roster while a settings window is open.
+                            device.machines = std::mem::take(&mut config.device.machines);
+                            config.device = device;
+                        }
+                        Command::PinMachine { target, id } => {
+                            if let Some(message) = config.pin_conflict(&target, &id) {
+                                return Err(std::io::Error::other(message));
+                            }
+                            let machine = config
+                                .machines
+                                .iter_mut()
+                                .find(|m| m.ssh_target == target)
+                                .ok_or_else(|| std::io::Error::other("unknown machine"))?;
+                            if machine.id.as_ref().is_some_and(|old| old != &id) {
+                                return Err(std::io::Error::other("machine identity mismatch"));
+                            }
+                            machine.id = Some(id);
+                        }
+                        Command::SaveSettings(all) => *config = all,
+                        _ => unreachable!(),
+                    }
+                    Ok(())
+                }) {
+                    Ok(saved) => {
+                        self.use_settings(saved.clone());
+                        self.push([Event::Settings(saved)].into_iter().chain(self.programs.found()));
+                        self.watch.wake(super::watch::Wake::Poke);
+                    }
+                    Err(error) => self.failed("save settings", error.to_string()),
                 }
-                Err(error) => self.failed("save settings", error.to_string()),
-            },
+            }
             Command::OpenInZed { dir } => {
                 if let Err(error) = open_in_zed(&*self.opener, &dir) {
                     self.failed("open in zed", error);
                 }
             }
-            Command::ReadImage { path } => {
+            Command::ReadAttachment { ref path } | Command::ReadImage { ref path } => {
+                let local = matches!(command, Command::ReadAttachment { .. });
+                let path = path.clone();
                 let read = image_file::read_image_at(&path, self.programs.home.as_deref(), image_file::MAX_IMAGE_BYTES);
                 let read = read.map(|i| ImageAttachment { media_type: i.media_type, base64: i.data });
-                self.push([Event::ImageRead { path, read }]);
+                self.push([if local { Event::AttachmentRead { path, read } } else { Event::ImageRead { path, read } }]);
             }
             // Only what is read changes, which `Windows` took above.
             Command::WindowBlurred { .. } => {}
             other => self.failed(&format!("{other:?}"), "the host manager did not take it"),
+        }
+    }
+
+    fn apply_composer(&self, mut command: ComposerCommand) {
+        let keys = lock(&self.composer_keys);
+        let resolve = |key: &mut String| {
+            if let Some(current) = keys.get(key) {
+                key.clone_from(current);
+            }
+        };
+        match &mut command {
+            ComposerCommand::SetDraft { key, .. } | ComposerCommand::SetPick { key, .. } => resolve(key),
+            ComposerCommand::MoveDraft { from, to } => {
+                resolve(from);
+                resolve(to);
+            }
+            ComposerCommand::Load => {}
+        }
+        match self.composer.apply(command, self.now_ms()) {
+            Ok(stored) => self.push([Event::Composer { rev: stored.rev, doc: stored.doc }]),
+            Err(error) => self.failed("composer", error.to_string()),
         }
     }
 
@@ -121,30 +216,53 @@ impl Shared {
         self.push([Event::MessagePreviews { session, previews }]);
     }
 
-    /// Reads `session`'s slice and asks Claude on a thread of their own, so a long session never holds up the worker
-    /// (a Stop, a transcript switch, the login shell's first probe) and the model is never waited on here. An
-    /// `automatic` ask reads nothing while Claude's titling is switched off.
-    fn regenerate_title(&self, session: SessionId, ask: u64, automatic: bool) {
-        let answered = move |session: SessionId, title| Event::TitleRegenerated { session, ask, title };
+    pub(super) fn regenerate_title(self: &Arc<Self>, session: SessionId, ask: Option<u64>, automatic: bool) {
         let Some(row) = self.row(&session) else {
             let why = format!("no session {session} is listed");
-            return self.push([answered(session, Err(TitleFailure::Failed(why)))]);
+            return self.title_result(session, ask, Err(TitleFailure::Failed(why)));
         };
-        let (slicer, hosts, outbox) = (self.store.title_slicer(), self.hosts.clone(), Arc::clone(&self.outbox));
+        let pending = self.work();
+        let shared = self.clone();
+        let slicer = self.store.title_slicer();
+        let meta = self.meta.clone();
         let started = thread("ccm-title-slice", move || {
-            if automatic && hosts.titles_opted_out(&row.id) {
-                return outbox.push([answered(row.id, Err(TitleFailure::OptedOut))]);
-            }
-            let description = match slicer.slice(&SessionFile::from(&row), row.lineage.fork_boundary.as_deref()) {
-                Ok(Some(description)) => description,
-                Ok(None) => return outbox.push([answered(row.id, Err(TitleFailure::TooShort))]),
-                Err(why) => return outbox.push([answered(row.id, Err(TitleFailure::Failed(why)))]),
-            };
             let id = row.id.clone();
-            hosts.regenerate_title(&row.id, description, Box::new(move |title| outbox.push([answered(id, title)])));
+            let hosts = shared.hosts.clone();
+            let done = move |title| {
+                let _pending = pending;
+                shared.title_result(id, ask, title);
+            };
+            if automatic && (hosts.titles_opted_out(&row.id) || (ask.is_none() && crate::persist::aliased(meta.path(), [row.id.as_str()])))
+            {
+                return done(Err(TitleFailure::OptedOut));
+            }
+            match slicer.slice(&SessionFile::from(&row), row.lineage.fork_boundary.as_deref()) {
+                Ok(Some(description)) => hosts.regenerate_title(&row.id, description, Box::new(done)),
+                Ok(None) => done(Err(TitleFailure::TooShort)),
+                Err(why) => done(Err(TitleFailure::Failed(why))),
+            }
         });
-        if let Err(err) = started {
-            self.push([answered(session, Err(TitleFailure::Failed(format!("could not start a thread to read it: {err}"))))]);
+        if let Err(e) = started {
+            self.title_result(session, ask, Err(TitleFailure::Failed(e.to_string())));
+        }
+    }
+
+    fn title_result(&self, session: SessionId, ask: Option<u64>, title: Result<String, TitleFailure>) {
+        if let Some(ask) = ask {
+            return self.push([Event::TitleRegenerated { session, ask, title }]);
+        }
+        let mut titles = lock(&self.titles);
+        if titles.get(&session) != Some(&Title::Asking) {
+            return;
+        }
+        let next = if matches!(title, Err(TitleFailure::TooShort)) { Title::Armed } else { Title::Done };
+        titles.insert(session.clone(), next);
+        drop(titles);
+        if let Ok(title) = title {
+            match self.meta.automatic_title(session, title) {
+                Ok(stored) => self.broadcast.push([Event::Meta { rev: stored.rev, doc: stored.doc }]),
+                Err(e) => self.failed("automatic title", e.to_string()),
+            }
         }
     }
 
@@ -176,7 +294,8 @@ impl Shared {
 
     /// Answers a fork of `session`, listing a fork that was made first.
     fn forked(&self, session: &SessionId, ask: u64, made: Result<SessionId, String>) {
-        if made.is_ok() {
+        if let Ok(id) = &made {
+            lock(&self.titles).insert(id.clone(), Title::Armed);
             self.refresh(false);
         }
         self.push([Event::Forked { from: session.clone(), ask, made }]);
@@ -185,16 +304,17 @@ impl Shared {
     /// Runs `work` on a thread named `name`, so a CLI's one-shot run never holds up the commands behind it; when no
     /// thread starts, it runs here.
     pub(super) fn off_worker(self: &Arc<Self>, name: &str, work: impl FnOnce(&Shared) + Send + 'static) {
-        let slot = Arc::new(Mutex::new(Some(work)));
+        let pending = self.work();
+        let slot = Arc::new(Mutex::new(Some((work, pending))));
         let (taken, shared) = (Arc::clone(&slot), Arc::clone(self));
         let started = thread(name, move || {
             let work = lock(&taken).take();
-            if let Some(work) = work {
+            if let Some((work, _pending)) = work {
                 work(&shared);
             }
         });
         let unstarted = if started.is_err() { lock(&slot).take() } else { None };
-        if let Some(work) = unstarted {
+        if let Some((work, _pending)) = unstarted {
             work(self);
         }
     }

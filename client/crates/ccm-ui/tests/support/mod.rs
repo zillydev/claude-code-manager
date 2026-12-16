@@ -8,6 +8,7 @@
 
 pub mod commands;
 pub mod fixtures;
+pub mod fleet;
 pub mod replay;
 pub mod screenshots;
 #[path = "../../../ccm-core/tests/shared/append.rs"]
@@ -56,6 +57,8 @@ pub const SCALE: f32 = 2.0;
 pub struct TestApp {
     pub rt: Runtime<State>,
     pub backend: Arc<RealBackend>,
+    /// The remote machines a `Seed` added, behind the backend the app runs on.
+    pub fleet: Option<Arc<fleet::Fleet>>,
     /// Where the fixtures lie: `claude/` (Claude's root) and `agy-home/`.
     pub root: PathBuf,
     /// Each fixture session's id by its fixture's name.
@@ -98,6 +101,7 @@ pub struct Seed {
     clock: i64,
     mounted: bool,
     draw: Option<ccm_ui::state::capture::Draw>,
+    remotes: Vec<fleet::Remote>,
 }
 
 /// Which session a seeded `Replay` plays for, before the ids are known.
@@ -124,6 +128,7 @@ impl Seed {
             clock: NOW_MS,
             mounted: true,
             draw: None,
+            remotes: Vec::new(),
         }
     }
 
@@ -241,8 +246,16 @@ impl Seed {
         self
     }
 
+    /// Remote machines beside This Mac, each configured in Settings and served from a store of its own (`fleet`).
+    pub fn remotes(mut self, remotes: Vec<fleet::Remote>) -> Seed {
+        let configs: Vec<_> = remotes.iter().map(fleet::Remote::config).collect();
+        self.settings.push(Box::new(move |c| c.device.machines = configs));
+        self.remotes = remotes;
+        self
+    }
+
     pub fn start(self) -> TestApp {
-        let Seed { size, dark, store, settings, meta, files, plays, login, clock, mounted, draw } = self;
+        let Seed { size, dark, store, settings, meta, files, plays, login, clock, mounted, draw, remotes } = self;
         let appends = plays.iter().any(|(_, play)| play.appends());
         assert!(
             !(appends && matches!(store, Store::Shared { .. })),
@@ -335,13 +348,38 @@ impl Seed {
         backend.add_waker(Arc::new(move || {
             tx.send(()).ok();
         }));
+        let fleet = (!remotes.is_empty()).then(|| {
+            let clock = Arc::clone(&clock);
+            fleet::Fleet::new(
+                Arc::clone(&backend),
+                &remotes,
+                clock.load(Ordering::Relaxed),
+                Arc::new(move || clock.load(Ordering::Relaxed)),
+            )
+        });
+        let serving: Arc<dyn ccm_core::Backend> = match &fleet {
+            Some(fleet) => fleet.clone(),
+            None => backend.clone(),
+        };
         let app = match draw {
-            Some(draw) => ccm_ui::app_drawing(Arc::clone(&backend), draw),
-            None => ccm_ui::app(Arc::clone(&backend)),
+            Some(draw) => ccm_ui::app_drawing(serving, draw),
+            None => ccm_ui::app(serving),
         };
         let rt = strict(app, size, dark);
-        let mut app =
-            TestApp { rt, backend, root, ids, config, clock, holds, holding: BTreeMap::new(), wakes, _config: config_dir, _copy: copy };
+        let mut app = TestApp {
+            rt,
+            backend,
+            fleet,
+            root,
+            ids,
+            config,
+            clock,
+            holds,
+            holding: BTreeMap::new(),
+            wakes,
+            _config: config_dir,
+            _copy: copy,
+        };
         // A launch's window comes up with focus, as on the desktop; a second window has it only once a case gives it.
         app.rt.window_focus(true);
         if mounted {
@@ -351,7 +389,7 @@ impl Seed {
                 let data = rt.state.data();
                 let composer = data.versions.composer > 0;
                 data.settings.is_some()
-                    && data.meta_rev.is_some()
+                    && data.versions.meta > 0
                     && data.programs.len() == 2
                     && composer
                     && (empty || !data.rows.is_empty())

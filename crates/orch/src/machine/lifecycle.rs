@@ -1,6 +1,6 @@
 //! A host's life around the verbs: the spawn handshake (where a model or effort the CLI does not list is refused), a
 //! start that failed, and every deadline (a handshake that never came, a stop the CLI ignored, an idle host's TTL, the
-//! daemon's own idle exit and a retiring daemon's exit), plus the sessions a restarted daemon finds in its journal.
+//! daemon's own idle exit), plus the sessions a restarted daemon finds in its journal.
 
 use ccm_domain::backend::chat::{ModelChoice, split_unlisted};
 
@@ -101,22 +101,11 @@ impl Machine {
         for id in idle {
             self.end(&id, Entry::Reaped, out);
         }
-        if self.retiring && !self.busy() {
-            let warm: Vec<String> = self
-                .sessions
-                .values()
-                .filter(|s| s.warm() && !s.closing)
-                .map(|s| s.id.clone())
-                .collect();
-            for id in warm {
-                self.end(&id, Entry::Retired, out);
-            }
-        }
         let warm = self.sessions.values().any(Session::warm) || !self.spawning.is_empty();
         let idle_out = self
             .empty_since
             .is_some_and(|since| since.saturating_add(self.timers.daemon_idle_ms) <= now);
-        if !warm && !self.exited && (idle_out || self.retiring) {
+        if !self.held && !warm && !self.exited && idle_out {
             self.exited = true;
             out.push(Effect::Exit);
         }
@@ -155,20 +144,15 @@ impl Machine {
             .values()
             .filter_map(|s| s.reap_at(self.timers.idle_ttl_ms));
         let warm = self.sessions.values().any(Session::warm) || !self.spawning.is_empty();
-        let exit = self.empty_since.filter(|_| !warm).map(|since| {
-            if self.retiring {
-                since
-            } else {
-                since.saturating_add(self.timers.daemon_idle_ms)
-            }
-        });
-        let retire = (self.retiring && !self.busy() && warm).then_some(0);
+        let exit = self
+            .empty_since
+            .filter(|_| !warm && !self.held)
+            .map(|since| since.saturating_add(self.timers.daemon_idle_ms));
         waits
             .chain(spawns)
             .chain(stops)
             .chain(reaps)
             .chain(exit)
-            .chain(retire)
             .min()
     }
 

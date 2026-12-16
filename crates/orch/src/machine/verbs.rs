@@ -4,10 +4,12 @@
 use super::record::Entry;
 use super::session::Session;
 use super::wait::Waiter;
-use super::{
-    Closing, ConnId, Effect, HostCmd, Machine, Millis, PARENT_ENV, SESSION_ENV, Spawning, Watcher,
-};
+use super::{Closing, ConnId, Effect, HostCmd, Machine, Millis, Spawning, Watcher, session_env};
 use crate::protocol::{AnswerSpec, Request, Response, State, WaitSpec};
+use ccm_domain::{
+    Provider,
+    backend::chat::{ChatCommand, SendMode},
+};
 
 impl Machine {
     pub(super) fn request(
@@ -38,7 +40,7 @@ impl Machine {
                 let mut s = Session::new(id.clone(), provider, cwd.clone(), now);
                 (s.model, s.effort, s.parent) = (model.clone(), effort.clone(), parent.clone());
                 let mut said = Vec::new();
-                s.send(false, now, &mut said);
+                s.send(SendMode::Queue, now, &mut said);
                 self.sessions.insert(id.clone(), s);
                 self.spawning.insert(
                     id.clone(),
@@ -58,10 +60,7 @@ impl Machine {
                     session: id.clone(),
                     entry,
                 });
-                let env = [(SESSION_ENV.to_owned(), id.clone())]
-                    .into_iter()
-                    .chain(parent.map(|p| (PARENT_ENV.to_owned(), p)))
-                    .collect();
+                let env = session_env(&id, parent.as_deref());
                 out.push(Effect::Host(HostCmd::Start {
                     session: id.clone(),
                     provider,
@@ -118,7 +117,6 @@ impl Machine {
         }
     }
 
-    /// A client of another build makes this daemon retire: at once when idle, else once its busy sessions are done.
     fn hello(&mut self, conn: ConnId, out: &mut Vec<Effect>) {
         reply(
             out,
@@ -126,17 +124,65 @@ impl Machine {
             Response::Hello {
                 checks_roots: true,
                 build: self.build.clone(),
-                retiring: self.retiring,
+                retiring: false,
+                duplex: true,
+                protocol: ccm_domain::backend::wire::PROTOCOL,
                 busy: self.busy(),
             },
         );
     }
 
-    /// Notes that a client of `build` spoke; another build than this daemon's retires it.
-    pub(super) fn met(&mut self, build: &str) {
-        if build != self.build {
-            self.retiring = true;
+    pub(super) fn ui(
+        &mut self,
+        chat: super::UiChat,
+        picks: Option<ccm_domain::backend::chat::Applied>,
+        now: Millis,
+        out: &mut Vec<Effect>,
+    ) {
+        let id = self.current(chat.session.as_str()).to_owned();
+        if let Some(s) = self.sessions.get_mut(&id) {
+            if let Some(picks) = picks {
+                s.model = picks.model;
+                s.effort = picks.effort;
+            }
+            match &chat.command {
+                ChatCommand::Send { text, mode, .. } => {
+                    let mut said = vec![];
+                    let action = s.send(*mode, now, &mut said);
+                    out.push(Effect::Journal {
+                        session: id.clone(),
+                        entry: Entry::Sent {
+                            prompt: cap(text),
+                            action,
+                            model: s.model.clone(),
+                            effort: s.effort.clone(),
+                        },
+                    });
+                    self.said(&id, said, now, out);
+                }
+                ChatCommand::Answer { request, .. } => {
+                    if let Some(card) = s.cards.iter().find(|card| card.id == *request) {
+                        out.push(Effect::Journal {
+                            session: id.clone(),
+                            entry: Entry::Answered {
+                                request: s.request_id(card),
+                            },
+                        });
+                    }
+                }
+                ChatCommand::Stop => {
+                    self.stop(chat.conn, &id, now, out);
+                    return;
+                }
+                ChatCommand::SetModel { model } => s.model.clone_from(model),
+                ChatCommand::SetEffort { effort } => s.effort.clone_from(effort),
+                ChatCommand::Close { force } if *force || s.cards.is_empty() => {
+                    s.closing = s.warm()
+                }
+                _ => {}
+            }
         }
+        out.push(Effect::Ui(Box::new(chat)));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -163,7 +209,12 @@ impl Machine {
         }
         let cold = !s.warm();
         let mut said = Vec::new();
-        let action = s.send(now_flag, now, &mut said);
+        let mode = match (s.provider, now_flag) {
+            (Provider::Agy, _) | (Provider::Codex, true) => SendMode::Steer,
+            (Provider::Claude, true) => SendMode::Interrupt,
+            (_, false) => SendMode::Queue,
+        };
+        let action = s.send(mode, now, &mut said);
         let sent = Entry::Sent {
             prompt: cap(&prompt),
             action,
@@ -183,10 +234,7 @@ impl Machine {
                 cwd: s.cwd.clone(),
                 model: s.model.clone(),
                 effort: s.effort.clone(),
-                env: [(SESSION_ENV.to_owned(), id.clone())]
-                    .into_iter()
-                    .chain(s.parent.clone().map(|p| (PARENT_ENV.to_owned(), p)))
-                    .collect(),
+                env: session_env(&id, s.parent.as_deref()),
                 prompt: prompt.clone(),
             }
         } else {

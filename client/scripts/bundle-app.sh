@@ -84,7 +84,7 @@ configs="$(python3 -I "$CLIENT/scripts/cargo_facts.py" "$CLIENT" configs)" || fa
 [[ -z "$configs" ]] || fail "a cargo config sets a profile or rustflags; the bundle is the plain release profile: $configs"
 
 # Rune ends the process without Drop by default (rune quit.rs:120-131): main asks for an orderly exit before the app
-# runs, and every window's on_quit stops the backend, which ends each CLI's process group and removes the status file.
+# runs, and the final on_quit flush releases the connection once every window has stored its drafts.
 main="$CLIENT/crates/ccm-app/src/main.rs"
 orderly="$(grep -n '^    rune::orderly_exit();$' "$main" | head -1 | cut -d: -f1 || true)"
 runs="$(grep -n '^    app.run();$' "$main" | head -1 | cut -d: -f1 || true)"
@@ -93,7 +93,7 @@ runs="$(grep -n '^    app.run();$' "$main" | head -1 | cut -d: -f1 || true)"
 grep -q '\.on_quit(state::on_quit)' "$CLIENT/crates/ccm-ui/src/lib.rs" ||
   fail "ccm_ui::app must install .on_quit(state::on_quit), the hook that stops the backend"
 grep -q '^    s\.shutdown();$' <<<"$(sed -n '/^pub fn on_quit(/,/^}/p' "$CLIENT/crates/ccm-ui/src/state/hooks.rs")" ||
-  fail "state::on_quit must call s.shutdown(), which ends every CLI's process group"
+  fail "state::on_quit must call s.shutdown(), after the last window flush"
 
 cd "$CLIENT"
 set +e
@@ -105,15 +105,21 @@ set -e
 $(tail -20 <<<"$teardown")"
 
 # The executable cargo itself reports building, wherever a target dir or config puts it.
-artifacts="$(cargo build -p ccm-app --release --locked --message-format=json-render-diagnostics)" || fail "the release build failed (above)"
-bin="$(python3 -I -c '
+build_executable() {
+  local manifest="$1" package="$2" binary="$3" artifacts path
+  artifacts="$(cargo build --manifest-path "$manifest" -p "$package" --bin "$binary" --release --locked --message-format=json-render-diagnostics)" || fail "the release build failed (above)"
+  path="$(python3 -I -c '
 import json, sys
 for line in sys.stdin:
     m = json.loads(line) if line.startswith("{") else {}
-    if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "ccm-app" and "bin" in m["target"]["kind"]:
+    if m.get("reason") == "compiler-artifact" and m["target"]["name"] == sys.argv[1] and "bin" in m["target"]["kind"]:
         print(m.get("executable") or "")
-' <<<"$artifacts" | tail -1)"
-[[ -n "$bin" && -f "$bin" && -x "$bin" ]] || fail "cargo reported no ccm-app executable (got '${bin:-nothing}')"
+' "$binary" <<<"$artifacts" | tail -1)"
+  [[ -n "$path" && -f "$path" && -x "$path" ]] || fail "cargo reported no $binary executable (got '${path:-nothing}')"
+  printf '%s\n' "$path"
+}
+bin="$(build_executable "$CLIENT/Cargo.toml" ccm-app ccm-app)"
+helper="$(build_executable "$CLIENT/../Cargo.toml" claude-code-manager-cli ccm)"
 
 # A release Rune compiles its headless tooling out, so the binary must refuse a test run at main's first line, before
 # it touches AppKit. It is run only once it is seen to carry the refusal, and under a deadline.
@@ -144,6 +150,9 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
 cp "$bin" "$stage/Contents/MacOS/$EXECUTABLE"
+cp "$helper" "$stage/Contents/MacOS/ccm"
+codesign --force --sign - "$stage/Contents/MacOS/ccm" || fail "signing the ccm helper failed"
+codesign --verify --strict "$stage/Contents/MacOS/ccm" || fail "the ccm helper does not verify"
 cp "$ICON" "$stage/Contents/Resources/AppIcon.icns"
 schemes="$(printf '<string>%s</string>' "${SCHEMES[@]}")"
 cat >"$stage/Contents/Info.plist" <<PLIST

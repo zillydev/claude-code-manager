@@ -85,7 +85,6 @@ fn a_forks_first_own_turn_names_it_quietly_from_that_turn_alone() {
     let lines = dir.path().join("own.jsonl");
     let mut app = app(Seed::new(), &lines);
     let fork = fork(&mut app);
-    assert!(app.rt.state.data().armed(&fork), "armed by the fork");
     own_turn(&mut app, &fork, &lines);
     app.pump_until("the fork's title", |rt| {
         assert!(!elements(rt).has("session-title-status") && !elements(rt).has("title-status"), "never shown while out");
@@ -99,7 +98,7 @@ fn a_forks_first_own_turn_names_it_quietly_from_that_turn_alone() {
     assert!(!asked[0].contains(&opening), "and not its parent's: {}", asked[0]);
     assert!(asked[0].contains("\"persist\":false"), "{}", asked[0]);
     let data = app.rt.state.data();
-    assert!(!data.armed(&fork) && !data.title_out(&fork), "done with it");
+    assert!(!data.retitling(&fork), "done with it");
     assert_eq!(elements(&app.rt).text("session-name"), Some(RECORDED), "the header names it");
 }
 
@@ -115,7 +114,7 @@ fn with_claudes_titling_switched_off_a_fork_is_never_asked_and_regenerate_title_
         let data = rt.state.data();
         let ended = rt.state.activity(&fork).is_some_and(|a| a.state == SessionState::Idle)
             && data.row(&fork).and_then(|r| r.latest_prompt.as_deref()) == Some(OWN_PROMPT);
-        ended && !data.armed(&fork) && !data.title_out(&fork)
+        ended && !data.retitling(&fork)
     });
     app.settle();
     assert_eq!(asks(&app), Vec::<String>::new(), "no Claude was asked");

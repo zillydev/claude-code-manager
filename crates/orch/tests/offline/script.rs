@@ -21,9 +21,19 @@ pub struct Scripted {
     inputs: Arc<Mutex<Vec<DriverInput>>>,
     closed: Arc<AtomicBool>,
     closes: Arc<(Mutex<bool>, Condvar)>,
+    exit_gate: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
 }
 
 impl Scripted {
+    pub fn hold_exit(&self) -> mpsc::Sender<()> {
+        let (release, gate) = mpsc::channel();
+        *self
+            .exit_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(gate);
+        release
+    }
+
     /// Blocks until the hosts ended this CLI (a close, the idle TTL, a stop's escalation).
     pub fn await_closed(&self) {
         let (closed, changed) = &*self.closes;
@@ -181,6 +191,7 @@ impl Factory {
             inputs: Arc::clone(&inputs),
             closed: Arc::clone(&closed),
             closes,
+            exit_gate: Arc::default(),
         };
         self.started
             .lock()
@@ -222,6 +233,15 @@ impl ChatDriver for Driver {
     /// Ends the CLI as a real driver's close does: its `Exit` (closed) follows.
     fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {
+            let gate = self
+                .host
+                .exit_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(gate) = gate {
+                gate.recv_timeout(NEVER).ok();
+            }
             self.host.exit();
             let (closed, changed) = &*self.host.closes;
             *closed.lock().unwrap_or_else(PoisonError::into_inner) = true;

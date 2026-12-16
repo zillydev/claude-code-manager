@@ -5,6 +5,8 @@
 pub mod chat;
 pub mod composer;
 pub mod find;
+pub mod machine;
+pub use machine::*;
 pub mod meta;
 pub mod preview;
 pub mod request;
@@ -12,6 +14,7 @@ pub mod settings;
 pub mod status;
 pub mod title;
 pub mod transcript;
+pub mod wire;
 
 use serde::{Deserialize, Serialize};
 
@@ -38,9 +41,20 @@ pub struct SessionActivity {
     pub window: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "cmd", rename_all = "snake_case")]
-pub enum Command {
+// Share the variant definitions so a domain addition cannot silently miss the duplex codec.
+macro_rules! backend_message {
+    ($name:ident, $remote:literal, $codec:ident, $tag:literal, { $($body:tt)* }) => {
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = $tag, rename_all = "snake_case")]
+        pub enum $name { $($body)* }
+
+        #[derive(Serialize, Deserialize)]
+        #[serde(remote = $remote, tag = "type", content = "data")]
+        enum $codec { $($body)* }
+    };
+}
+
+backend_message!(Command, "Command", CommandCodec, "cmd", {
     /// Discover every session (both providers), answered by `Event::Sessions`, `Event::Warnings` and `Event::Tools`. The
     /// backend also sends them on its own whenever discovery changes (a new file, a rename) and `Activity` whenever a
     /// session's state changes.
@@ -78,6 +92,7 @@ pub enum Command {
         query: String,
         page: u32,
     },
+    FindOnMachine { request_id:u64, query:String,page:u32, after:Option<i64>,before:Option<i64> },
     Meta(MetaCommand),
     /// Drafts and model picks (`<config>/composer.json`); answered, like every write, by `Event::Composer`.
     Composer(ComposerCommand),
@@ -113,7 +128,9 @@ pub enum Command {
         session: SessionId,
     },
     LoadSettings,
-    /// Replaces the whole settings document (last writer wins); every window hears `Event::Settings`.
+    PinMachine { target:String, id:String },
+    SaveDevice(settings::DevicePreferences),
+    SaveSessions(settings::SessionSettings),
     SaveSettings(Config),
     /// A window opened (`key` is its `label#nonce`); `window_number` is the OS window id once known.
     WindowOpened {
@@ -149,16 +166,23 @@ pub enum Command {
     OpenInZed {
         dir: String,
     },
-    /// The image file at `path` (absolute, or `~/…` against the user's home) that a reply names; answered by
-    /// `Event::ImageRead`.
+    ListDirs { path: String },
+    /// Device-local composer attachment. Never forwarded to a remote session.
+    ReadAttachment { path: String },
+    /// A transcript file on the session's machine.
     ReadImage {
         path: String,
     },
-}
+});
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum Event {
+backend_message!(Event, "Event", EventCodec, "event", {
+    Machine(MachineSnapshot),
+    MachineEvent { machine:MachineId, operation:Option<wire::Operation>, payload:Box<wire::WireEvent> },
+    DirListing { path:String, listing:Result<DirListing,String> },
+    AttachmentRead { path:String, read:Result<chat::ImageAttachment,String> },
+    MachineFind { request_id:u64, result:Result<FindPage,Vec<String>> },
+    /// The connection's first authoritative documents and snapshots follow this boundary.
+    Reattached { epoch_changed:bool },
     /// The whole session list, most recently changed first.
     Sessions(Vec<SessionRow>),
     /// Which sessions have a live host and what each is doing; sent whenever one changes.
@@ -272,7 +296,7 @@ pub enum Event {
         what: String,
         error: String,
     },
-}
+});
 
 #[cfg(test)]
 mod tests;

@@ -99,6 +99,7 @@ fn open_claude(file: &SessionFile, branch: Option<&str>) -> Result<Opened, Strin
     let compact = turns::compact_summaries(&session.events);
     let shown = turns::map_all(&rendered.turns, &compact);
     let transcript = Transcript {
+        machine: Default::default(),
         session: session_id(&rendered.id)?,
         provider: Some(Provider::Claude),
         title: rendered.title.clone(),
@@ -114,6 +115,7 @@ fn open_claude(file: &SessionFile, branch: Option<&str>) -> Result<Opened, Strin
 /// A session rendered whole, and the tail that renders it whole again.
 fn whole(file: &SessionFile, rendered: &RenderedSession, tail: fn(RenderTail) -> Tail) -> Result<Opened, String> {
     let transcript = Transcript {
+        machine: Default::default(),
         session: session_id(&rendered.id)?,
         provider: Some(file.provider),
         title: rendered.title.clone(),

@@ -1,8 +1,8 @@
-//! The Open tab (⌘4): "N open" with Close idle over a hairline, then a
-//! bordered card for every CLI the app runs, this window's first. A card says its session's name with its ✕, then its
-//! CLI's mark, project and whose window it runs in; a green dot shows beside the name while it runs a turn. A press
-//! opens the session here, or for another window's CLI shows it there and brings that window forward. "This window"
-//! and "Other windows" head the cards only while both kinds are listed.
+//! The Open tab (⌘4): "N open" with Close idle over a hairline, then a bordered card for every CLI the app runs on a
+//! machine that answers, this window's first. A card says its session's name with its ✕, then its CLI's mark, project
+//! and whose window it runs in; a green dot shows while it runs a turn, an amber one while it waits. "This window" and
+//! "Other windows" head the cards while both kinds are listed; with a remote configured the cards group under each
+//! machine's name instead and say what each host is doing.
 
 use ccm_domain::SessionState;
 use ccm_domain::backend::chat::HostPhase;
@@ -22,15 +22,20 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
             .padding(t.space.lg)
             .child(text("No CLI runs in any window.").key("hosts-empty").wrap().font(t.font.control).color(t.p.muted))
     } else {
+        let by_machine = s.data().has_remotes();
         let mixed = hosts.iter().any(|h| h.here) && hosts.iter().any(|h| !h.here);
         let mut list = col().key("hosts").w_full().padding(t.space.sm).gap(t.space.xs);
         for (at, h) in hosts.iter().enumerate() {
-            if mixed && (at == 0 || hosts[at - 1].here != h.here) {
+            if by_machine && (at == 0 || hosts[at - 1].machine != h.machine) {
+                list = list.child(machine_group(s, &h.machine, at > 0, t));
+            } else if !by_machine && mixed && (at == 0 || hosts[at - 1].here != h.here) {
                 list = list.child(group(h.here, at > 0, t));
             }
-            list = list.child(card(s, h, t));
+            list = list.child(card(s, h, by_machine, t));
         }
-        list
+        let note = "Offline remotes are omitted from Open & badge count.";
+        let offline = s.data().remotes().any(|m| m.id.as_ref().is_some_and(|id| s.offline(id)));
+        list.children(offline.then(|| text(note).key("hosts-offline").wrap().w_full().pt(t.space.xs).font(t.font.caption).color(t.p.muted)))
     };
     let scroller = col().key("open-list").w_full().grow(size::FILL).min_h(size::ZERO).child(body);
     col().child(head(s, hosts.len(), t)).child(hairline(t)).child(scrolling(scroller, t))
@@ -78,14 +83,26 @@ fn group(here: bool, later: bool, t: &Theme) -> El {
     if later { line.pt(t.space.sm) } else { line }
 }
 
-/// A CLI's card: the running dot's gutter, its session's name and ✕, then its mark, project and window.
-fn card(s: &State, h: &OpenHost, t: &Theme) -> El {
+/// A machine's caption over its hosts' cards, while a remote is configured.
+fn machine_group(s: &State, machine: &ccm_domain::MachineId, later: bool, t: &Theme) -> El {
+    let says = s.data().label_of(machine).to_uppercase();
+    let line = row().w_full().px(t.space.xxs).child(text(says).key("group-machine").font(t.font.caption).color(t.p.muted));
+    if later { line.pt(t.space.sm) } else { line }
+}
+
+/// A CLI's card: the running or waiting dot's gutter, its session's name and ✕, then its mark, project and window
+/// (grouped by machine: what it is doing, and another window only when it lives in one).
+fn card(s: &State, h: &OpenHost, by_machine: bool, t: &Theme) -> El {
     let host = h.host;
     let listed = s.data().row(&host.session);
     let name = s.data().name_of(&host.session);
     let settling = matches!(host.phase, HostPhase::Starting | HostPhase::Closing);
     let gutter = row().w(size::OPEN_GUTTER).h_full().center();
-    let gutter = if host.state == SessionState::Running { gutter.child(dot(Status::Running, size::ROW_DOT, t)) } else { gutter };
+    let gutter = match host.state {
+        SessionState::Running => gutter.child(dot(Status::Running, size::ROW_DOT, t)),
+        SessionState::AwaitingInput => gutter.child(dot(Status::Waiting, size::ROW_DOT, t)),
+        SessionState::Idle => gutter,
+    };
     let to_close = host.session.clone();
     let close = button(
         row()
@@ -113,11 +130,22 @@ fn card(s: &State, h: &OpenHost, t: &Theme) -> El {
         facts = facts.child(mono_provider(r.provider, Tone::Muted, t)).child(project);
         whose.push_str("· ");
     }
+    if by_machine {
+        whose.push_str(match host.state {
+            SessionState::Running => "Running",
+            SessionState::AwaitingInput => "Waiting for you",
+            SessionState::Idle => "Idle",
+        });
+        if h.home.is_some() && !h.here {
+            whose.push_str(" · ");
+        }
+    }
     let from = whose.len();
-    whose.push_str(match (&h.home, h.here) {
-        (_, true) => "this window",
-        (Some(_), false) => "other window",
-        (None, false) => "no window",
+    whose.push_str(match (&h.home, h.here, by_machine) {
+        (_, true, false) => "this window",
+        (Some(_), false, _) => "other window",
+        (None, false, false) => "no window",
+        _ => "",
     });
     // Another window's name is underlined as a link to that window.
     let spans = if h.home.is_some() && !h.here { vec![Span::new(from, whose.len()).underline(t.p.muted)] } else { Vec::new() };

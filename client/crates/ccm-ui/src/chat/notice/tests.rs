@@ -39,7 +39,7 @@ fn fail(kind: &str, status: Option<u16>, message: &str) -> TurnFailure {
 }
 
 fn notice(f: &TurnFailure, provider: Provider) -> Notice {
-    turn_notice(f, provider, now(), &utc)
+    turn_notice(f, provider, now(), &utc, None)
 }
 
 #[test]
@@ -226,4 +226,13 @@ fn edit_puts_the_prompts_back_ahead_of_the_draft_once() {
     assert_eq!(edit_into("", &texts), ("one\n\ntwo".to_string(), 8));
     assert_eq!(Action::Retry.tooltip().as_deref(), Some("Send “continue”"));
     assert_eq!(Action::Edit.tooltip().as_deref(), Some("Edit in the box (↑)"));
+}
+
+#[test]
+fn a_remote_session_signs_in_over_ssh() {
+    let f = fail("authentication_failed", None, "Not logged in");
+    let n = turn_notice(&f, Provider::Claude, now(), &utc, Some("omarchy"));
+    assert_eq!(n.text, "Claude wasn't signed in. To sign in, run ssh -t omarchy claude and type /login there.");
+    let n = turn_notice(&f, Provider::Codex, now(), &utc, Some("dev@box"));
+    assert!(n.text.ends_with("run ssh -t dev@box codex login."), "{}", n.text);
 }

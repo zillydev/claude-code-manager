@@ -1,8 +1,12 @@
 //! The `ccm` CLI: what the `session-read` and `session-run` skills drive.
 //! `session` reads one conversation and runs live ones (`live`); `sessions` asks across all of them.
 
+mod daemon;
 mod live;
+mod machines;
+mod roots;
 mod sessions;
+use roots::roots_from;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -58,11 +62,27 @@ enum Command {
         #[command(subcommand)]
         op: sessions::SessionsOp,
     },
-    /// The `ccm session` daemon itself, started by the live verbs.
-    #[command(name = "_daemon", hide = true)]
+    /// Inspect the daemon or manage its Linux user service.
     Daemon {
+        #[command(subcommand)]
+        op: daemon::Op,
+    },
+    /// Configure SSH machines for the desktop app.
+    Machine {
+        #[command(subcommand)]
+        op: machines::Op,
+    },
+    #[command(name = "_attach", hide = true)]
+    Attach,
+    #[command(name = "_bridge", hide = true)]
+    Bridge,
+    /// The session daemon, foreground under systemd or detached on demand.
+    #[command(name = "_daemon", hide = true)]
+    Serve {
         #[arg(long)]
-        config: String,
+        config: Option<String>,
+        #[arg(long, conflicts_with = "config")]
+        persist: bool,
     },
 }
 
@@ -519,24 +539,6 @@ fn last_reply(doc: &Doc) -> Option<String> {
     (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
 
-/// The roots to read. Naming one root leaves every other provider out unless its root was named too,
-/// by flag or by its environment variable: a fixture root must not pull in the user's real sessions.
-fn roots_from(mut roots: Roots, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::io::Result<Roots> {
-    if roots.is_empty() {
-        return Roots::from_env();
-    }
-    if roots.claude.is_none() {
-        roots.claude = paths::claude_root_from(env("CLAUDE_CONFIG_DIR"), None)?;
-    }
-    if roots.agy.is_none() {
-        roots.agy = paths::AgyOverrides::from_env(&env)?.store(None);
-    }
-    if roots.codex.is_none() {
-        roots.codex = paths::codex_root_from(env("CODEX_HOME"), None)?;
-    }
-    Ok(roots)
-}
-
 /// Runs `ccm`. A command line it cannot read exits 2 as clap's do, but 64 for a live verb, whose 2 means a session
 /// awaits input.
 pub fn run() -> Result<ExitCode> {
@@ -549,7 +551,11 @@ pub fn run() -> Result<ExitCode> {
         Err(err) => err.exit(),
     };
     match &cli.command {
-        Some(Command::Daemon { config }) => return live::daemon(config),
+        Some(Command::Machine { op }) => return machines::run(op),
+        Some(Command::Attach) => return live::attach(),
+        Some(Command::Daemon { op }) => return daemon::run(op),
+        Some(Command::Serve { config, persist }) => return live::daemon(config.as_deref(), *persist),
+        Some(Command::Bridge) => return live::bridge(),
         Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op),
         _ => {}
     }
@@ -562,7 +568,7 @@ pub fn run() -> Result<ExitCode> {
     match &cli.command {
         Some(Command::Session { op }) => session(&roots, op)?,
         Some(Command::Sessions { op }) => sessions::run(&roots, cli.cache_dir.as_deref(), op)?,
-        Some(Command::Daemon { .. }) => {}
+        Some(Command::Daemon { .. } | Command::Serve { .. } | Command::Attach | Command::Bridge | Command::Machine { .. }) => {}
         None => {
             // Bare invocation. There is no interactive mode here — the desktop app is
             // the interface — so show what this binary can do instead of doing nothing.

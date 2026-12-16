@@ -13,28 +13,22 @@ use crate::driver::NativeCall;
 use crate::store::{Deleted, SessionFile};
 use crate::timing;
 
-use super::shared::Shared;
+use super::client::Shared;
 
 /// Why a busy session is not deleted.
 pub const BUSY: &str = "its CLI is working or waiting for you; stop it first";
 
 impl Shared {
-    pub(super) fn delete(self: &Arc<Self>, sessions: Vec<SessionId>) {
-        let activity = self.hosts.activity();
-        let mut refused: Vec<(SessionId, String)> = Vec::new();
+    pub(super) fn delete(self: &Arc<Self>, mut reserved: crate::hosts::Reservation) {
+        let mut refused = std::mem::take(&mut reserved.refused);
         let mut closing = Vec::new();
         let mut files = Vec::new();
-        for session in sessions {
-            let host = activity.iter().find(|a| a.session == session);
-            if host.is_some_and(|h| h.state.is_busy()) {
-                refused.push((session, BUSY.to_owned()));
-                continue;
-            }
-            let Some(row) = self.row(&session) else {
+        for session in &reserved.sessions {
+            let Some(row) = self.row(session) else {
                 refused.push((session.clone(), format!("no session {session} is listed")));
                 continue;
             };
-            if let Some(host) = host {
+            if let Some(host) = self.hosts.activity().iter().find(|a| a.session == *session) {
                 let window = host.window.clone().unwrap_or_default();
                 let close = Command::Chat { session: session.clone(), window, command: ChatCommand::Close { force: false } };
                 self.hosts.handle(close);
@@ -42,7 +36,12 @@ impl Shared {
             }
             files.push(SessionFile::from(&row));
         }
-        let lingering = self.watch.wait_gone(&closing, Instant::now() + timing::HOST_END);
+        let deadline = Instant::now() + timing::HOST_END;
+        let lingering = self.hosts.wait_gone(&closing, deadline);
+        // A closed host's `Exit` can still wait in the host queue; the answer follows it, natively archived ones too.
+        if !closing.is_empty() && !self.stopping() {
+            self.host_barrier(deadline);
+        }
         files.retain(|f| {
             let stays = lingering.contains(&f.id);
             if stays {
@@ -59,6 +58,7 @@ impl Shared {
             deleted.warnings.push(format!("the deleted sessions' tags and notes stay: {error}"));
         }
         if native.is_empty() {
+            drop(reserved);
             return self.deleted(deleted);
         }
         self.off_worker("ccm-native-archive", move |shared| {
@@ -68,6 +68,7 @@ impl Shared {
                     Err(why) => deleted.refused.push((file.id, why)),
                 }
             }
+            drop(reserved);
             shared.deleted(deleted);
         });
     }
@@ -78,6 +79,7 @@ impl Shared {
         if let Err(error) = self.returned.forget_sessions(&deleted.sessions) {
             deleted.warnings.push(format!("the deleted sessions' handed-back prompts stay noted: {error}"));
         }
+        crate::util::lock(&self.titles).retain(|id, _| !deleted.sessions.contains(id));
         self.push([Event::Deleted { sessions: deleted.sessions, refused: deleted.refused, warnings: deleted.warnings }]);
         self.refresh(false);
     }
@@ -94,7 +96,7 @@ impl Shared {
             return Ok(());
         }
         let saved = self.meta.save(&stored.doc, next)?;
-        self.push([Event::Meta { rev: saved.rev, doc: saved.doc }]);
+        self.broadcast.push([Event::Meta { rev: saved.rev, doc: saved.doc }]);
         Ok(())
     }
 }

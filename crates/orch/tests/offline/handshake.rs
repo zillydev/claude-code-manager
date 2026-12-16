@@ -7,7 +7,7 @@ use claude_code_manager_orch::protocol::{Request, Response};
 use crate::{NEVER, OrchConfig, Rig};
 
 #[test]
-fn different_roots_refuse_hello_before_a_different_build_can_retire_the_daemon() {
+fn different_roots_refuse_hello_even_when_the_build_differs() {
     let rig = Rig::start();
     let mut other = rig.cfg.clone();
     other.build_id = "newer".into();
@@ -38,7 +38,7 @@ fn a_legacy_client_cannot_use_a_store_without_naming_its_roots() {
 fn a_busy_legacy_daemon_cannot_verify_roots() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = OrchConfig::in_dir(dir.path());
-    std::fs::create_dir(&cfg.runtime_dir).unwrap();
+    cfg.prepare_runtime().unwrap();
     let listener = UnixListener::bind(cfg.socket()).unwrap();
     let daemon = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -59,7 +59,7 @@ fn a_busy_legacy_daemon_cannot_verify_roots() {
 }
 
 #[test]
-fn a_client_of_another_build_replaces_an_idle_daemon() {
+fn compatible_builds_share_an_idle_daemon() {
     let mut rig = Rig::start();
     let mut other = rig.cfg.clone();
     other.build_id = "newer".into();
@@ -73,9 +73,69 @@ fn a_client_of_another_build_replaces_an_idle_daemon() {
         Response::Hello {
             checks_roots: true,
             build: "test".into(),
-            retiring: true,
+            retiring: false,
+            duplex: true,
+            protocol: 2,
             busy: false
         }
     );
+    rig.advance(60_000);
     rig.exited();
+}
+
+#[test]
+fn incompatible_protocol_ranges_refuse_both_transports_without_retiring_the_daemon() {
+    use ccm_core::transport::framing;
+    use ccm_domain::backend::wire::{ClientFrame, Hello, PROTOCOL, ServerFrame};
+    let mut rig = Rig::start();
+    let mut socket = UnixStream::connect(rig.socket()).unwrap();
+    socket.set_read_timeout(Some(NEVER)).unwrap();
+    socket.write_all(framing::PREFACE).unwrap();
+    let hello = Hello {
+        protocol_min: PROTOCOL + 1,
+        protocol_max: PROTOCOL + 2,
+        build_id: rig.cfg.build_id.clone(),
+    };
+    framing::write(&mut socket, &ClientFrame::Hello(hello)).unwrap();
+    assert!(
+        matches!(framing::read(&mut socket).unwrap(),ServerFrame::Error{message,..} if message.contains("protocol"))
+    );
+    let mut socket = UnixStream::connect(rig.socket()).unwrap();
+    socket.set_read_timeout(Some(NEVER)).unwrap();
+    let envelope = serde_json::json!({"build":rig.cfg.build_id,"protocol_min":PROTOCOL+1,"protocol_max":PROTOCOL+2,"request":{"op":"hello"}});
+    writeln!(socket, "{envelope}").unwrap();
+    assert!(
+        matches!(serde_json::from_reader(socket).unwrap(),Response::Error{message,..} if message.contains("protocol"))
+    );
+    rig.advance(60_000);
+    rig.exited();
+}
+
+#[test]
+fn v1_is_supported_only_on_the_line_transport() {
+    use ccm_core::transport::framing;
+    use ccm_domain::backend::wire::{ClientFrame, Hello, ServerFrame};
+    let rig = Rig::start();
+    let mut stream = UnixStream::connect(rig.socket()).unwrap();
+    stream.set_read_timeout(Some(NEVER)).unwrap();
+    stream.write_all(framing::PREFACE).unwrap();
+    framing::write(
+        &mut stream,
+        &ClientFrame::Hello(Hello {
+            protocol_min: 1,
+            protocol_max: 1,
+            build_id: "old".into(),
+        }),
+    )
+    .unwrap();
+    assert!(
+        matches!(framing::read(&mut stream).unwrap(),ServerFrame::Error{message,..} if message.contains("incompatible"))
+    );
+    let mut stream = UnixStream::connect(rig.socket()).unwrap();
+    stream.set_read_timeout(Some(NEVER)).unwrap();
+    writeln!(stream,"{}",serde_json::json!({"build":"old","protocol_min":1,"protocol_max":1,"request":{"op":"hello"}})).unwrap();
+    assert!(matches!(
+        serde_json::from_reader(stream).unwrap(),
+        Response::Hello { protocol: 2, .. }
+    ));
 }

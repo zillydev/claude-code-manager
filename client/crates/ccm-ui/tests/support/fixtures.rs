@@ -512,3 +512,31 @@ pub fn copy_tree(from: &Path, to: &Path) {
         if path.is_dir() { copy_tree(&path, &dest) } else { copy(&path, &dest) }
     }
 }
+
+/// Store fixture `name` written under `root` as a new session `id` run in `cwd` (made on disk), its turns shifted so the
+/// newest lands at `newest_ms`: a remote machine's session for `fleet`.
+pub fn clone_session(name: &str, root: &Path, id: &str, cwd: &Path, newest_ms: i64) {
+    let templates = store_templates();
+    let Some(tpl) = templates.sessions.iter().find(|t| t.name == name) else { panic!("no store fixture {name}") };
+    let shift = newest_ms - tpl.newest_ms.unwrap_or(newest_ms);
+    let mut text = String::new();
+    for line in tpl.raw_text.lines() {
+        let Ok(mut value) = serde_json::from_str::<Value>(line) else { continue };
+        if let Some(at) = value["timestamp"].as_str().and_then(epoch_ms) {
+            value["timestamp"] = Value::String(iso(at + shift));
+        }
+        if value["sessionId"].is_string() {
+            value["sessionId"] = Value::String(id.to_owned());
+        }
+        if value["cwd"].is_string() {
+            value["cwd"] = Value::String(cwd.display().to_string());
+        }
+        let _ = writeln!(text, "{value}");
+    }
+    std::fs::create_dir_all(cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
+    let at = root.join("claude/projects").join(project_dir(&cwd.display().to_string())).join(format!("{id}.jsonl"));
+    std::fs::create_dir_all(at.parent().unwrap_or(root)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&at, text).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+    let opened = std::fs::File::options().write(true).open(&at);
+    opened.and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_millis(newest_ms.unsigned_abs()))).unwrap_or_else(|e| panic!("{e}"));
+}

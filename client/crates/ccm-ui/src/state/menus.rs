@@ -7,14 +7,16 @@ use std::collections::BTreeSet;
 
 use ccm_domain::appearance::MODES;
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::{Provider, SessionRow};
+use ccm_domain::{MachineId, Provider, SessionRow};
+
+use crate::list::projects::Folder;
 use rune::{Align, FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
 use super::State;
+use super::catalog::THIS_MAC;
 use super::keys;
 use super::overlays::Surface;
 use super::settings::FontKind;
-use crate::list::paths::{abbreviate, absolute, recent_matching};
 use crate::list::projects::{self, choices, groups};
 use crate::list::{ProjectPick, TimeWindow};
 
@@ -27,8 +29,12 @@ pub enum Menu {
     Tags,
     Time,
     Provider,
+    /// The machine filter, while a remote is configured.
+    Machine,
     /// The folders "+ New" offers to start a session in.
     NewSession,
+    /// A remote machine's folders, from "+ New": the query is a path on it (`MenuState::browsing`).
+    Browse,
     /// The shown session's appearance mode, under the session header's trigger.
     Mode,
     /// Settings' pickers.
@@ -45,7 +51,8 @@ impl Menu {
             Menu::Tags => "filter-tags",
             Menu::Time => "filter-time",
             Menu::Provider => "filter-provider",
-            Menu::NewSession => "new-session",
+            Menu::Machine => "filter-machine",
+            Menu::NewSession | Menu::Browse => "new-session",
             Menu::Mode => "header-mode",
             Menu::DefaultProject => "settings-default-project",
             Menu::DefaultMode => "settings-default-mode",
@@ -60,7 +67,9 @@ impl Menu {
             Menu::Tags => "Tags",
             Menu::Time => "Updated within",
             Menu::Provider => "Provider",
+            Menu::Machine => "Machine",
             Menu::NewSession => "New session in",
+            Menu::Browse => "Browse a remote machine",
             Menu::Mode => "Appearance mode",
             Menu::DefaultProject => "Default project",
             Menu::DefaultMode => "Default appearance mode",
@@ -75,7 +84,8 @@ impl Menu {
             Menu::Project | Menu::DefaultProject => Some("Filter projects"),
             Menu::Tags => Some("Filter tags"),
             Menu::NewSession => Some("Filter folders, or type a path"),
-            Menu::Time | Menu::Provider | Menu::Mode | Menu::DefaultMode | Menu::Font(_) => None,
+            Menu::Browse => Some("A folder, or ~/path"),
+            Menu::Time | Menu::Provider | Menu::Machine | Menu::Mode | Menu::DefaultMode | Menu::Font(_) => None,
         }
     }
 
@@ -88,7 +98,7 @@ impl Menu {
     /// The filter row's menus, which span the row under it, so a long name never
     /// carries one past the sidebar.
     pub fn spans_row(self) -> bool {
-        matches!(self, Menu::Project | Menu::Tags | Menu::Time | Menu::Provider | Menu::NewSession)
+        matches!(self, Menu::Project | Menu::Tags | Menu::Time | Menu::Provider | Menu::Machine | Menu::NewSession | Menu::Browse)
     }
 
     /// The menus whose list stops growing at `ems::MENU_LIST` (`max-h-64`) and scrolls past it.
@@ -107,7 +117,16 @@ pub enum Pick {
     Window(Option<TimeWindow>),
     /// The provider filter; `None` lists both CLIs.
     Provider(Option<Provider>),
-    Folder(String),
+    /// The machine filter; `None` lists every machine.
+    Machine(Option<MachineId>),
+    /// Start a new session in a folder on its machine.
+    Folder(Folder),
+    /// Browse a remote machine's folders in place of the menu.
+    Browse(MachineId),
+    /// A remote folder to go into, its path absolute.
+    Enter(String),
+    /// A line that only says something (a listing on its way, why it failed).
+    Note,
     /// The shown session's appearance mode, by id.
     Mode(&'static str),
     /// The folder dialog.
@@ -134,11 +153,27 @@ pub struct MenuItem {
     pub divider: bool,
     /// The row's tooltip.
     pub help: Option<String>,
+    /// An offline machine's row is shown but neither pressed nor reached by the keys.
+    pub enabled: bool,
 }
 
 impl MenuItem {
     pub(super) fn new(pick: Pick, label: impl Into<String>, checked: bool) -> MenuItem {
-        MenuItem { pick, label: label.into(), detail: None, checked, tag_color: None, section: None, divider: false, help: None }
+        MenuItem {
+            pick,
+            label: label.into(),
+            detail: None,
+            checked,
+            tag_color: None,
+            section: None,
+            divider: false,
+            help: None,
+            enabled: true,
+        }
+    }
+
+    pub(super) fn enabled(self, enabled: bool) -> MenuItem {
+        MenuItem { enabled, ..self }
     }
 
     pub(super) fn detail(self, detail: Option<String>) -> MenuItem {
@@ -152,6 +187,9 @@ pub struct MenuState {
     pub query: TextEdit,
     pub cursor: usize,
     pub show_archived: bool,
+    /// The remote `Menu::Browse` lists folders of, and the folders already asked of it.
+    pub browsing: Option<MachineId>,
+    pub asked: BTreeSet<(MachineId, String)>,
 }
 
 /// What the provider filter's menu and trigger call `provider`.
@@ -168,11 +206,11 @@ pub fn provider_filter_label(provider: Option<Provider>) -> &'static str {
 const ARCHIVED: &str = "Archived";
 
 /// The new-session menu's headers over its recent folders and its projects.
-const RECENT: &str = "Recent";
+pub(super) const RECENT: &str = "Recent";
 pub(super) const PROJECTS: &str = "Projects";
 
 /// The most recent folders a new-session menu offers.
-const RECENT_FOLDERS: usize = 8;
+pub(super) const RECENT_FOLDERS: usize = 8;
 
 /// An item row's key.
 pub fn item_key(at: usize) -> String {
@@ -218,9 +256,10 @@ impl State {
         })
     }
 
-    /// The query changed: the highlight goes back to the first item.
+    /// The query changed: the highlight goes back to the first item, and a browsed folder not yet listed is asked for.
     pub fn menu_query_changed(&mut self) {
         self.menu.cursor = 0;
+        self.want_listing();
     }
 
     pub fn toggle_archived_tags(&mut self) {
@@ -248,13 +287,28 @@ impl State {
                 .chain(Provider::ALL.map(Some))
                 .map(|p| MenuItem::new(Pick::Provider(p), provider_filter_label(p), self.filters.provider == p))
                 .collect(),
+            Menu::Machine => self.machine_items(),
             Menu::NewSession => self.folder_items(&query),
+            Menu::Browse => self.browse_items(),
             Menu::Mode => MODES
                 .iter()
                 .map(|m| MenuItem::new(Pick::Mode(m.id), m.name, m.id == self.mode().id).detail(Some(m.description.to_owned())))
                 .collect(),
             settings => self.settings_menu_items(settings, &query).unwrap_or_default(),
         }
+    }
+
+    /// The machine filter's items: every machine, This Mac, then each remote, an offline one saying so.
+    fn machine_items(&self) -> Vec<MenuItem> {
+        let on = self.filters.machine.as_ref();
+        let all = MenuItem::new(Pick::Machine(None), "All machines", on.is_none());
+        let here = MenuItem::new(Pick::Machine(Some(MachineId::Local)), THIS_MAC, on == Some(&MachineId::Local));
+        let remotes = self.data.remotes().filter_map(|m| {
+            let id = m.id.clone()?;
+            let offline = self.offline(&id).then(|| "offline".to_owned());
+            Some(MenuItem::new(Pick::Machine(Some(id.clone())), m.label.clone(), on == Some(&id)).detail(offline))
+        });
+        [all, here].into_iter().chain(remotes).collect()
     }
 
     /// The tag filter's items for `query`: the picked tags pinned (archived or not, so a picked
@@ -279,48 +333,6 @@ impl State {
         items
     }
 
-    /// The new-session menu's items for `query`: a typed path to start in, the recent folders (under a project filter,
-    /// its own), and, while no project filter points anywhere, every project as a project selector would list it, each
-    /// started in its folder; then the folder dialog.
-    fn folder_items(&self, query: &str) -> Vec<MenuItem> {
-        let home = self.shared.home();
-        let typed = self.menu.query.text.trim();
-        let path = (typed.starts_with('/') || typed.starts_with('~')).then(|| absolute(typed, home)).flatten();
-        let mut items: Vec<MenuItem> =
-            path.map(|p| MenuItem::new(Pick::Folder(p.clone()), format!("Start in {}", abbreviate(&p, home)), false)).into_iter().collect();
-        let projects = if self.filters.project.is_none() { self.project_folders(query) } else { Vec::new() };
-        let recent_section = (!projects.is_empty()).then(|| RECENT.to_owned());
-        let scope = self.filters.project.as_ref();
-        let rows = self.data.rows.iter().filter(|r| scope.is_none_or(|p| p.admits(r)));
-        let recent = recent_matching(rows, query, home, RECENT_FOLDERS).into_iter().map(|f| (abbreviate(&f, home), f));
-        items.extend(recent.map(|(shown, f)| MenuItem {
-            section: recent_section.clone(),
-            help: Some(f.clone()),
-            ..MenuItem::new(Pick::Folder(f), shown, false)
-        }));
-        items.extend(projects);
-        items.push(MenuItem::new(Pick::OtherFolder, "Other folder…", false));
-        items
-    }
-
-    /// Every project `query` keeps (by name, or by folder once it holds `/`) under the Projects header: by its name, or
-    /// by name and folder where folders share the name, the whole folder its tooltip.
-    fn project_folders(&self, query: &str) -> Vec<MenuItem> {
-        let home = self.shared.home();
-        let all = groups(&self.data.rows);
-        let split: BTreeSet<&str> = all.iter().filter(|g| g.cwds.len() > 1).map(|g| g.name.as_str()).collect();
-        let mut items = Vec::new();
-        for g in projects::matching(&all, query) {
-            for cwd in &g.cwds {
-                let label =
-                    if split.contains(g.name.as_str()) { format!("{} · {}", g.name, abbreviate(cwd, home)) } else { g.name.clone() };
-                let item = MenuItem::new(Pick::Folder(cwd.clone()), label, false);
-                items.push(MenuItem { section: Some(PROJECTS.to_owned()), help: Some(cwd.clone()), ..item });
-            }
-        }
-        items
-    }
-
     /// The project selector's items for `query` over `rows`' projects: `none` (unless filtered out by typing) and every
     /// project, the selected one pinned on top even when `rows` lack it.
     pub(super) fn project_items(
@@ -332,17 +344,24 @@ impl State {
         pick: impl Fn(Option<ProjectPick>) -> Pick,
     ) -> Vec<MenuItem> {
         let offered = projects::offered(&groups(&self.data.rows), groups(rows), selected);
-        choices(&offered, selected, query, none, self.shared.home())
+        choices(&offered, selected, query, none, &self.data.places())
             .into_iter()
             .map(|c| {
                 let checked = c.pick.as_ref() == selected;
-                MenuItem { section: c.section, divider: c.divider, help: c.folder, ..MenuItem::new(pick(c.pick), c.label, checked) }
+                let item = MenuItem::new(pick(c.pick), c.label, checked).detail(c.detail);
+                MenuItem { section: c.section, divider: c.divider, help: c.folder, ..item }
             })
             .collect()
     }
 
-    /// Takes `pick` from `menu`; every pick but a tag's closes it.
+    /// Takes `pick` from `menu`; every pick but a tag's, a browse step's or a note closes it.
     pub fn pick(&mut self, menu: Menu, pick: Pick, tx: &mut Tx) {
+        match pick {
+            Pick::Browse(machine) => return self.browse(machine),
+            Pick::Enter(path) => return self.enter_folder(&path),
+            Pick::Note => return,
+            _ => {}
+        }
         if !matches!(pick, Pick::Tag(_)) {
             self.close_menu();
         }
@@ -354,13 +373,14 @@ impl State {
             Pick::Tag(tag) => self.toggle_tag(&tag),
             Pick::Window(window) => self.set_window(window),
             Pick::Provider(provider) => self.set_provider(provider),
+            Pick::Machine(machine) => self.set_machine(machine),
             Pick::Mode(id) => self.set_mode(id),
             Pick::Folder(folder) => {
-                if menu == Menu::NewSession {
-                    self.new_session(&folder);
+                if matches!(menu, Menu::NewSession | Menu::Browse) {
+                    self.new_session_on(&folder.machine, &folder.path);
                 }
             }
-            Pick::DefaultProject(_) | Pick::DefaultMode(_) | Pick::Font(..) => {}
+            Pick::DefaultProject(_) | Pick::DefaultMode(_) | Pick::Font(..) | Pick::Browse(_) | Pick::Enter(_) | Pick::Note => {}
             Pick::OtherFolder => {
                 if menu != Menu::NewSession {
                     return;
@@ -408,16 +428,30 @@ pub(super) fn navigate(
     }
 }
 
-/// A filter or folder menu's `on_key_preview`.
+/// A filter or folder menu's `on_key_preview`: the highlight steps over rows that cannot be picked.
 pub fn on_menu_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(menu) = s.open_menu_kind() else { return keys::on_preview(s, ev, tx) };
+    if menu == Menu::Browse && browse::on_key(s, ev, tx) {
+        return true;
+    }
     let items = s.menu_items(menu);
-    navigate(s, ev, tx, items.len(), item_key, |s, at, tx| {
-        if let Some(item) = items.into_iter().nth(at) {
-            s.pick(menu, item.pick, tx);
+    let was = s.menu.cursor;
+    let took = navigate(s, ev, tx, items.len(), item_key, |s, at, tx| {
+        if let Some(item) = items.get(at).filter(|i| i.enabled) {
+            s.pick(menu, item.pick.clone(), tx);
         }
-    })
+    });
+    if s.menu.cursor != was && items.get(s.menu.cursor).is_some_and(|i| !i.enabled) {
+        let down = s.menu.cursor > was;
+        let next = |at: &usize| items.get(*at).is_some_and(|i| i.enabled);
+        let found = if down { (s.menu.cursor..items.len()).find(next) } else { (0..s.menu.cursor).rev().find(next) };
+        s.menu.cursor = found.unwrap_or(was);
+        tx.scroll_into_view(item_key(s.menu.cursor));
+    }
+    took
 }
 
+mod browse;
+mod folders;
 #[cfg(test)]
 mod tests;

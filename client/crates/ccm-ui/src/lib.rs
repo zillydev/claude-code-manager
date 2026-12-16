@@ -1,4 +1,4 @@
-//! Claude Code Manager's Rune views, design tokens and window wiring over `ccm_core::RealBackend`: tests point it at
+//! Claude Code Manager's Rune views, design tokens and window wiring over `ccm_core::Backend`: tests point it at
 //! fixture folders and recorded CLIs and drive the views under Rune's virtual clock.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -16,7 +16,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use ccm_core::RealBackend;
+use ccm_core::Backend;
 use ccm_domain::window::MAIN_LABEL;
 use ccm_domain::{SessionId, WindowKey};
 pub use rune;
@@ -29,12 +29,12 @@ pub const RUNE_REV: &str = "d863b17d";
 
 /// The app on `backend`: its first window, keyed `main#<nonce>`, whose `on_ready` hands its native handle to the
 /// shared registry. The binary runs it; tests call `headless_runtime` on it.
-pub fn app(backend: Arc<RealBackend>) -> App<State> {
+pub fn app(backend: Arc<dyn Backend>) -> App<State> {
     app_drawing(backend, views::transcript::capture::render)
 }
 
 /// `app` with Copy as image drawn by `draw`.
-pub fn app_drawing(backend: Arc<RealBackend>, draw: state::capture::Draw) -> App<State> {
+pub fn app_drawing(backend: Arc<dyn Backend>, draw: state::capture::Draw) -> App<State> {
     let shared = Shared::new(backend, draw);
     let key = shared.open_window(MAIN_LABEL, None);
     let (registry, ready) = (Arc::clone(&shared), key.clone());

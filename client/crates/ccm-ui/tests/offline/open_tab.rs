@@ -25,9 +25,10 @@ fn host_shown(rt: &Runtime<State>, id: &str) -> bool {
 }
 
 #[test]
-fn each_live_host_shows_its_provider_name_window_and_a_dot_only_while_it_runs() {
-    let question = (hosting(Seed::new(), "inbox/dark", Replay::new("claude-wire/question"), AwaitingInput), "inbox/dark", "claude", false);
-    for (mut app, name, provider, running) in [(busy(Seed::new(), "inbox/login"), "inbox/login", "claude", true), question] {
+fn each_live_host_shows_its_provider_name_window_and_a_dot_while_it_runs_or_waits() {
+    let question =
+        (hosting(Seed::new(), "inbox/dark", Replay::new("claude-wire/question"), AwaitingInput), "inbox/dark", "claude", "waiting for you");
+    for (mut app, name, provider, dot) in [(busy(Seed::new(), "inbox/login"), "inbox/login", "claude", "running"), question] {
         cmd(&mut app.rt, '4');
         let host = format!("host:{}", app.id(name));
         let title = app.listed(name).title;
@@ -36,7 +37,7 @@ fn each_live_host_shows_its_provider_name_window_and_a_dot_only_while_it_runs() 
         assert_eq!(tree.label_in(&host, "provider"), Some(provider), "{name}");
         assert_eq!(tree.text_in(&host, "name"), Some(title.as_str()), "{name}");
         assert_eq!(tree.text_in(&host, "window"), Some("· this window"), "{name}");
-        assert_eq!(tree.label_in(&host, "status"), running.then_some("running"), "{name}: a dot only while a turn runs");
+        assert_eq!(tree.label_in(&host, "status"), Some(dot), "{name}: green while a turn runs, amber while it waits");
         assert!(!tree.has("group-here") && !tree.has("group-others"), "{name}: one window's cards need no caption");
         let close_idle = app.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("close-idle"));
         assert!(close_idle.is_some_and(|e| !e.focusable), "{name}: no idle host, so Close idle is disabled");
@@ -80,6 +81,7 @@ fn closing_a_busy_host_asks_first_and_close_anyway_forces_it() {
         click(&mut app.rt, &format!("host:{id}/close"));
         let tree = elements(&app.rt);
         assert_eq!(tree.text("guard-title"), Some("End this session's CLI?"), "{name}");
+        assert_eq!(crate::support::focused(&app.rt).as_deref(), Some("guard-cancel"));
         assert_eq!(tree.text_in(&format!("blocked:{id}"), "doing"), Some(doing), "{name}");
         app.rt.frame(0.0);
         assert!(host_shown(&app.rt, &id), "{name}: nothing closes before the user confirms");

@@ -49,12 +49,13 @@ pub fn target(dest: &str, cwd: Option<&str>, home: Option<&str>) -> Option<Targe
     if other_scheme(dest) {
         return None;
     }
+    // A line or anchor comes off before decoding, so an escaped `%23` or `%3A` stays part of the file's name.
     let local = match strip_scheme(dest, "file://") {
-        Some(rest) => unescape(local_file(rest)?),
+        Some(rest) => unescape(without_lines(local_file(rest)?)),
         None if dest.contains("://") => return None,
-        None => dest.to_owned(),
+        None => without_lines(dest).to_owned(),
     };
-    let path = expand(without_lines(&local), home);
+    let path = expand(&local, home);
     if path.is_empty() || path.starts_with('~') {
         return None;
     }
@@ -63,6 +64,16 @@ pub fn target(dest: &str, cwd: Option<&str>, home: Option<&str>) -> Option<Targe
     }
     let cwd = cwd.map(str::trim).filter(|c| c.starts_with('/'))?;
     Some(Target::File(PathBuf::from(cwd).join(path.trim_start_matches("./"))))
+}
+
+/// The first line a file link names: its `#L12` anchor or its `:12`, `:12:3` or `:12-20` suffix.
+pub fn line_in(dest: &str) -> Option<u32> {
+    let digits = |s: &str| s.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok());
+    if let Some((_, anchor)) = dest.trim().split_once('#') {
+        return digits(anchor.strip_prefix('L')?);
+    }
+    let dest = dest.trim();
+    digits(dest.get(without_lines(dest).len()..)?.strip_prefix(':')?)
 }
 
 /// `dest` after `scheme`, matched in any case as a browser does.

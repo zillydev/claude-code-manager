@@ -15,14 +15,16 @@ use crate::persist::{Holder, HostedSession, Outside, Probed, StatusInputs, Statu
 use crate::store::External;
 use crate::util::lock;
 
-use super::shared::Shared;
+use super::client::Shared;
 use super::watch::Wake;
 
 /// The status file and what it is built from beside the hosts.
 pub(super) struct Status {
     publisher: StatusPublisher,
     /// When the user last looked at each session, epoch ms: a reply newer than that is unread.
-    last_viewed: BTreeMap<SessionId, i64>,
+    pub(super) dirty: bool,
+    pub(super) last_viewed: BTreeMap<SessionId, i64>,
+    path: std::path::PathBuf,
     /// When each hosted session was first seen hosted, epoch ms.
     started: BTreeMap<SessionId, i64>,
     /// What the last probe found of sessions no host here runs, and when hosts here ended.
@@ -34,9 +36,26 @@ pub(super) struct Status {
 }
 
 impl Status {
-    pub(super) fn new(publisher: StatusPublisher) -> Status {
+    pub(super) fn load(&mut self) {
+        if let Ok(bytes) = std::fs::read(&self.path) {
+            match serde_json::from_slice(&bytes) {
+                Ok(map) => self.last_viewed = map,
+                Err(e) => eprintln!("ccm-core: reading {}: {e}", self.path.display()),
+            }
+        }
+    }
+    fn save(&mut self) {
+        self.dirty = true;
+        if let Err(e) = crate::persist::write_json(&self.path, &self.last_viewed) {
+            eprintln!("ccm-core: writing {}: {e}", self.path.display());
+        }
+    }
+
+    pub(super) fn new(publisher: StatusPublisher, path: std::path::PathBuf) -> Status {
         Status {
             publisher,
+            path,
+            dirty: false,
             last_viewed: BTreeMap::new(),
             started: BTreeMap::new(),
             outside: Outside::default(),
@@ -75,6 +94,9 @@ impl Shared {
         self.probe();
         self.refresh(false);
         self.follow_listed();
+        for client in self.attached() {
+            client.follow_listed();
+        }
         self.publish(&self.rows());
     }
 
@@ -116,8 +138,29 @@ impl Shared {
     pub(super) fn viewed(&self, sessions: &[SessionId]) {
         let now = self.now_ms();
         let mut status = lock(&self.status);
+        let mut changed = false;
         for session in sessions {
-            status.last_viewed.insert(session.clone(), now);
+            if status.last_viewed.get(session).is_none_or(|t| *t < now) {
+                status.last_viewed.insert(session.clone(), now);
+                changed = true;
+            }
+        }
+        if changed {
+            status.save();
+        }
+    }
+
+    pub(super) fn rekey_read(&self, from: &SessionId, to: &SessionId) {
+        let mut status = lock(&self.status);
+        if let Some(t) = status.last_viewed.remove(from) {
+            let seen = status.last_viewed.entry(to.clone()).or_insert(t);
+            *seen = (*seen).max(t);
+            status.save();
+        }
+        drop(status);
+        lock(&self.windows).rekey(from, to);
+        for client in self.attached() {
+            lock(&client.windows).rekey(from, to);
         }
     }
 
@@ -128,7 +171,8 @@ impl Shared {
         // Asked ahead of the status lock: a hosted session no list holds yet runs on the provider `SetProvider` named.
         let providers: BTreeMap<SessionId, Provider> =
             activity.iter().filter_map(|a| Some((a.session.clone(), self.hosts.provider(&a.session)?))).collect();
-        let read = lock(&self.windows).read().cloned();
+        let mut read: Vec<_> = lock(&self.windows).read().cloned().into_iter().collect();
+        read.extend(self.attached().iter().filter_map(|client| lock(&client.windows).read().cloned()));
         let now = self.now_ms();
         let mut status = lock(&self.status);
         if status.done {
@@ -140,8 +184,13 @@ impl Shared {
         }
         // The session a focused window shows never turns unread under the user's eyes; one in a window nobody is
         // looking at (behind another app, on another Space) does.
-        if let Some(session) = read {
-            status.last_viewed.insert(session, now);
+        for session in read {
+            let t = rows.iter().find(|r| r.id == session).map_or(now, |r| r.last_event_ms.unwrap_or(r.mtime_ms));
+            if status.last_viewed.get(&session).is_none_or(|seen| *seen < t) {
+                status.last_viewed.insert(session, now.max(t));
+                status.save();
+                (self.wake)();
+            }
         }
         let hosted: Vec<HostedSession> = activity
             .iter()

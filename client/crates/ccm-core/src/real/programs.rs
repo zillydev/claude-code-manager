@@ -160,6 +160,7 @@ pub fn scrubbed(inherited: impl IntoIterator<Item = String>) -> Vec<String> {
 pub(super) struct Programs {
     pub(super) search: Search,
     pub(super) claude: Option<PathBuf>,
+    pub(super) claude_path: Mutex<String>,
     /// Settings → Sessions → Antigravity's binary path; empty looks agy up.
     pub(super) agy: Mutex<String>,
     /// Settings → Sessions → Codex's binary path; empty looks codex up.
@@ -179,7 +180,7 @@ impl Programs {
 
     fn find(&self, provider: Provider) -> Result<Found, String> {
         let explicit = match provider {
-            Provider::Claude => self.claude.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            Provider::Claude => self.claude.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| lock(&self.claude_path).clone()),
             Provider::Agy => {
                 self.agy_home.as_ref().map_err(Clone::clone)?;
                 lock(&self.agy).clone()

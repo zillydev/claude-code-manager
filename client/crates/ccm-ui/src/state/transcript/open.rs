@@ -11,10 +11,11 @@ use ccm_domain::backend::chat::TurnOutcome;
 use ccm_domain::backend::transcript::{Transcript, TranscriptDelta};
 use ccm_domain::find::query::LocalDateTime;
 use ccm_domain::marks::{RefKind, derived_refs};
-use ccm_domain::{SessionId, SessionRow};
+use ccm_domain::{MachineId, SessionId, SessionRow};
 use rune::Tx;
 
 use super::{FoldKey, Landing, Sources, TranscriptView};
+use crate::list::projects::Folder;
 use crate::search::calendar::clock;
 use crate::state::catalog::SessionChat;
 use crate::state::moment::{self, Moment};
@@ -60,11 +61,13 @@ impl State {
             Some((view, session)) => self.transcript.opening(*view, session.clone(), branch.is_some()),
             None => self.transcript.closing(),
         };
+        // The close routes by the view's machine, which releasing the view forgets.
         if let Some(old) = old {
-            self.shared.release_view(old);
             self.shared.send(Command::CloseTranscript { view: old });
+            self.shared.release_view(old);
         }
         if let Some((view, session)) = next {
+            self.shared.view_on(view, &session);
             self.shared.send(Command::OpenTranscript { view, session, branch });
         }
         if let Some(left) = left {
@@ -75,8 +78,8 @@ impl State {
     /// The window closes: its view with it.
     pub(in crate::state) fn close_transcript(&mut self) {
         if let Some(old) = self.transcript.closing() {
-            self.shared.release_view(old);
             self.shared.send(Command::CloseTranscript { view: old });
+            self.shared.release_view(old);
         }
     }
 
@@ -164,14 +167,17 @@ impl State {
             });
             said.clone()
         };
-        let (find, cwd, pictures) = (self.find_bar.query(), data.row(&id).and_then(|r| r.cwd.as_deref()), &data.pictures);
+        let empty = std::collections::BTreeMap::new();
+        let machine = self.transcript().map(|t| t.machine.clone());
+        let (find, cwd, pictures) =
+            (self.find_bar.query(), data.row(&id).and_then(|r| r.cwd.as_deref()), data.pictures.get(&machine).unwrap_or(&empty));
         let (running, opening) = (self.session_running(), self.turn_opening());
         let sources =
             Sources { mode, derived: &derived, bookmarks, lineage, chip: &chip, clock: &clock, find, cwd, pictures, running, opening };
         let wanted = self.transcript.rebuild(&sources);
         self.transcript.clocks = clocks.into_inner();
-        if !wanted.is_empty() {
-            self.shared.want_pictures(wanted);
+        if machine.is_some() && !wanted.is_empty() {
+            self.shared.want_pictures(machine, wanted);
         }
         if self.transcript.relocate_miss() {
             self.shared.wake(&self.key);
@@ -320,14 +326,43 @@ impl State {
     }
 
     /// A link pressed in a reply: a web link opens in the browser, a file (a path in inline code or a link to one) shows
-    /// selected in Finder, resolved against the session's folder. A link Rune refuses does nothing, as in a browser.
+    /// selected in Finder, resolved against the session's folder; a remote session's file opens in Zed over SSH at its
+    /// line, never in Finder. A link Rune refuses does nothing, as in a browser.
     pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        let machine = self.transcript.session().map(|id| self.data.machine_of(id)).unwrap_or_default();
         let cwd = self.transcript.session().and_then(|id| self.data.row(id)).and_then(|r| r.cwd.as_deref());
-        match paths::target(url, cwd, self.shared.home()) {
-            Some(Target::Web(url)) => tx.open_url(&url).ok(),
-            Some(Target::File(path)) => tx.reveal_path(path).ok(),
-            None => None,
-        };
+        match paths::target(url, cwd, self.data.home_of(&machine)) {
+            Some(Target::Web(url)) => drop(tx.open_url(&url)),
+            Some(Target::File(path)) if machine == MachineId::Local => drop(tx.reveal_path(path)),
+            Some(Target::File(path)) => self.open_remote_file(machine, path.display().to_string(), paths::line_in(url), tx),
+            None => {}
+        }
+    }
+
+    /// Opens a remote file in Zed over SSH; should Zed be missing (or the machine have no SSH destination), its
+    /// `<machine>:<path>` goes to the clipboard instead.
+    fn open_remote_file(&mut self, machine: MachineId, path: String, line: Option<u32>, tx: &mut Tx) {
+        let named = format!("{}:{path}", self.data.label_of(&machine));
+        if self.data.ssh_target(&machine).is_none() {
+            tx.copy(named.clone());
+            self.link_refused = Some(format!("Copied {named}"));
+            return;
+        }
+        self.zed_fallback = Some((named, self.data.versions.failure));
+        self.open_folder_in_zed(&Folder { machine, path }, line);
+    }
+
+    /// Zed answered a remote file's open with a failure: the file's `<machine>:<path>` goes to the clipboard.
+    pub(in crate::state) fn follow_zed_fallback(&mut self, tx: &mut Tx) -> bool {
+        let Some((named, seen)) = self.zed_fallback.clone() else { return false };
+        if self.data.versions.failure == seen {
+            return false;
+        }
+        self.zed_fallback = None;
+        let Some(failure) = self.data.failure.as_ref().filter(|f| f.what == crate::state::ZED_FAILURE) else { return false };
+        tx.copy(named.clone());
+        self.link_refused = Some(format!("{} Copied {named} instead.", failure.error));
+        true
     }
 }
 

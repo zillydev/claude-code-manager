@@ -11,7 +11,7 @@ use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Tx, col, row, text};
 
 use super::parts::{boxed, button, field_clear, field_line, hairline, input};
-use crate::search::complete::{OPERATORS, Popup};
+use crate::search::complete::{Popup, operators_offered};
 use crate::search::pills::pills;
 use crate::state::State;
 use crate::state::find::on_find_key;
@@ -43,7 +43,7 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
     let boxed_field = if s.find.focused() { boxed(boxed_field, t).border(size::BORDER, t.p.accent) } else { boxed(boxed_field, t) };
     let mut head = col().key("find-head").w_full().padding(t.space.sm).gap(t.space.sm).child(boxed_field);
     if s.find.shows_legend() {
-        head = head.child(legend(t));
+        head = head.child(legend(s.data().has_remotes(), t));
     }
     // Suggestions at the caret take the pills' place while they show.
     let suggesting = matches!(s.find_popup(), Some((Popup::List(_), _)));
@@ -88,8 +88,8 @@ fn query_pills(said: Vec<String>, t: &Theme) -> El {
 }
 
 /// Every operator and what it narrows to, in a bordered box; a press adds it to the query.
-fn legend(t: &Theme) -> El {
-    let rows = OPERATORS.iter().map(|(key, says)| {
+fn legend(remotes: bool, t: &Theme) -> El {
+    let rows = operators_offered(remotes).map(|(key, says)| {
         let op = *key;
         button(row().key(format!("legend:{op}")).label(format!("Add {op}:")).w_full().px(t.space.xs).py(t.space.xxs).gap(t.space.sm))
             .radius(radii::CONTROL)

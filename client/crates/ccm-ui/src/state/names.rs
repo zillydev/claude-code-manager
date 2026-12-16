@@ -19,8 +19,7 @@ pub struct TitleStatus {
 
 pub fn title_status(data: &Data, session: &SessionId) -> Option<TitleStatus> {
     Some(match data.retitle(session)? {
-        Retitle::Asking { quiet: true, .. } => return None,
-        Retitle::Asking { quiet: false, .. } => TitleStatus { says: "Regenerating title…".to_owned(), failed: false },
+        Retitle::Asking { .. } => TitleStatus { says: "Regenerating title…".to_owned(), failed: false },
         Retitle::Failed(why) => TitleStatus { says: format!("Couldn't regenerate: {why}"), failed: true },
     })
 }
@@ -57,7 +56,7 @@ pub fn state_status(state: SessionState) -> Status {
 /// names a model, else what its file says the last reply ran on; `None` when neither names one.
 pub fn row_model_label(data: &Data, row: &SessionRow) -> Option<String> {
     let chat = data.chat_of(&row.id).filter(|c| c.hosted());
-    let info = chat.and_then(|c| c.info.as_ref()).or_else(|| data.infos.get(&row.provider));
+    let info = chat.and_then(|c| c.info.as_ref()).or_else(|| data.info_on(&row.machine, row.provider));
     let models = info.map(|i| i.models.as_slice()).unwrap_or_default();
     let named = |m: &Option<String>| m.as_deref().is_some_and(|m| !m.is_empty() && m != DEFAULT_ID);
     let shown = match chat.map(|c| &c.settings).filter(|a| named(&a.model)) {

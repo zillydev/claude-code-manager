@@ -6,22 +6,38 @@ use ccm_domain::backend::find::FindPage;
 
 use crate::store::search_request;
 
-use super::shared::Shared;
+use super::client::Shared;
 
 impl Shared {
-    pub(super) fn global_find(&self, query: &str, page: u32) {
-        let parsed = search_request(query, page, &*self.offset_at, || {
-            self.meta.load().map(|s| s.doc).map_err(|e| format!("reading the tags and bookmarks: {e}"))
-        });
+    pub(super) fn global_find(&self, query: &str, page: u32, resolved: Option<(u64, Option<i64>, Option<i64>)>) {
+        let parsed = search_request(
+            query,
+            page,
+            |at| if resolved.is_some() { 0 } else { (self.offset_at)(at) },
+            || self.meta.load().map(|s| s.doc).map_err(|e| format!("reading the tags and bookmarks: {e}")),
+        );
         let found = match parsed {
-            Ok(Some(request)) => {
+            Ok(Some(mut request)) => {
+                if let Some((_, after, before)) = resolved {
+                    request.newest_first = true;
+                    request.after = after;
+                    request.before = before;
+                }
                 // Finds in a session written since the last pass too.
                 self.refresh(false);
                 self.store.search(&self.rows(), &request)
             }
             Ok(None) => FindPage { query: query.to_owned(), page, hits: Vec::new(), truncated: false },
-            Err(errors) => return self.push([Event::FindRefused { errors }]),
+            Err(errors) => {
+                return self.push([match resolved {
+                    Some((request_id, ..)) => Event::MachineFind { request_id, result: Err(errors) },
+                    None => Event::FindRefused { errors },
+                }]);
+            }
         };
-        self.push([Event::FindResults(found)]);
+        self.push([match resolved {
+            Some((request_id, ..)) => Event::MachineFind { request_id, result: Ok(found) },
+            None => Event::FindResults(found),
+        }]);
     }
 }

@@ -1,0 +1,172 @@
+//! Subscriptions and unanswered file reads survive reconnect. A queued send can already be ambiguous.
+use ccm_domain::{
+    Command, Event, SessionId,
+    backend::{
+        ChatCommand, ChatEnvelope, ChatEvent,
+        chat::{PromptId, PromptStage, ReturnedPrompt},
+        wire::{Attach, ClientFrame, WireCommand},
+    },
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+struct Window {
+    number: Option<i64>,
+    listening: bool,
+    showing: Option<SessionId>,
+}
+#[derive(Default)]
+pub(super) struct Replay {
+    windows: BTreeMap<String, Window>,
+    focused: Option<String>,
+    views: BTreeMap<u64, (SessionId, Option<String>)>,
+    waiting: BTreeMap<ImageKey, u64>,
+    active: BTreeMap<u64, ImageKey>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ImageKey {
+    Attachment(String),
+    Transcript(String),
+}
+
+impl ImageKey {
+    fn command(&self) -> Command {
+        match self {
+            Self::Attachment(path) => Command::ReadAttachment { path: path.clone() },
+            Self::Transcript(path) => Command::ReadImage { path: path.clone() },
+        }
+    }
+
+    fn matches(&self, answer: &Event) -> bool {
+        match (self, answer) {
+            (Self::Attachment(key), Event::AttachmentRead { path, .. }) | (Self::Transcript(key), Event::ImageRead { path, .. }) => {
+                key == path
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Replay {
+    pub(super) fn read(&mut self, id: u64, key: ImageKey) {
+        if !self.active.values().any(|k| k == &key) {
+            self.waiting.entry(key).or_insert(id);
+        }
+    }
+
+    pub(super) fn interrupted(&mut self) {
+        self.waiting.extend(std::mem::take(&mut self.active).into_iter().map(|(id, key)| (key, id)));
+    }
+
+    pub(super) fn answered(&mut self, event: &Event) {
+        self.active.retain(|_, key| !key.matches(event));
+    }
+
+    pub(super) fn refused(&mut self, id: u64, message: &str) -> Option<Event> {
+        Some(match self.active.remove(&id)? {
+            ImageKey::Attachment(path) => Event::AttachmentRead { path, read: Err(message.into()) },
+            ImageKey::Transcript(path) => Event::ImageRead { path, read: Err(message.into()) },
+        })
+    }
+
+    pub(super) fn dispatch(&mut self, tx: &std::sync::mpsc::SyncSender<ClientFrame>) {
+        // Three maximum-size images (20 MiB each before base64) leave room in the 128 MiB peer budget.
+        while self.active.len() < 3
+            && let Some((key, op_id)) = self.waiting.pop_first()
+        {
+            let frame = ClientFrame::Command { op_id, command: Box::new(WireCommand(key.command())) };
+            if tx.try_send(frame).is_err() {
+                self.waiting.insert(key, op_id);
+                break;
+            }
+            self.active.insert(op_id, key);
+        }
+    }
+
+    pub(super) fn new(attach: &Attach) -> Self {
+        Self { views: attach.views.iter().map(|(view, id, branch)| (*view, (id.clone(), branch.clone()))).collect(), ..Self::default() }
+    }
+
+    pub(super) fn observe(&mut self, cmd: &Command) {
+        match cmd {
+            Command::WindowOpened { key, window_number } => self.windows.entry(key.clone()).or_default().number = *window_number,
+            Command::WindowListening { key } => self.windows.entry(key.clone()).or_default().listening = true,
+            Command::WindowShows { key, session } => self.windows.entry(key.clone()).or_default().showing.clone_from(session),
+            Command::WindowFocused { key } => self.focused = Some(key.clone()),
+            Command::WindowBlurred { key } | Command::WindowClosed { key } => {
+                self.focused.take_if(|k| k == key);
+                if matches!(cmd, Command::WindowClosed { .. }) {
+                    self.windows.remove(key);
+                }
+            }
+            Command::OpenTranscript { view, session, branch } => {
+                self.views.insert(*view, (session.clone(), branch.clone()));
+            }
+            Command::CloseTranscript { view } => {
+                self.views.remove(view);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn rekey(&mut self, from: &SessionId, to: &SessionId) {
+        for id in self.windows.values_mut().filter_map(|w| w.showing.as_mut()).chain(self.views.values_mut().map(|(id, _)| id)) {
+            if id == from {
+                id.clone_from(to);
+            }
+        }
+    }
+
+    pub(super) fn commands(&self) -> Vec<Command> {
+        let mut out = Vec::new();
+        let mut visible = BTreeSet::new();
+        for (key, w) in &self.windows {
+            out.push(Command::WindowOpened { key: key.clone(), window_number: w.number });
+            if w.listening {
+                out.push(Command::WindowListening { key: key.clone() });
+            }
+            if let Some(id) = &w.showing {
+                visible.insert(id);
+                out.push(Command::WindowShows { key: key.clone(), session: Some(id.clone()) });
+            }
+        }
+        if let Some(key) = &self.focused {
+            out.push(Command::WindowFocused { key: key.clone() });
+        }
+        for (&view, (id, branch)) in &self.views {
+            out.push(Command::OpenTranscript { view, session: id.clone(), branch: branch.clone() });
+            visible.insert(id);
+        }
+        for session in visible {
+            for command in [ChatCommand::Snapshot, ChatCommand::TakeReturned] {
+                out.push(Command::Chat { session: session.clone(), window: String::new(), command });
+            }
+        }
+        out
+    }
+}
+
+pub(super) struct Pending {
+    pub session: SessionId,
+    id: PromptId,
+    draft: ReturnedPrompt,
+}
+
+impl Pending {
+    pub(super) fn from(cmd: &Command) -> Option<Self> {
+        let Command::Chat { session, command: ChatCommand::Send { prompt, text, images, .. }, .. } = cmd else { return None };
+        Some(Self { session: session.clone(), id: prompt.clone(), draft: ReturnedPrompt { text: text.clone(), images: images.clone() } })
+    }
+
+    pub(super) fn returned(self, reason: &str) -> impl Iterator<Item = Event> {
+        let Self { session, id, draft } = self;
+        [
+            ChatEvent::Prompt { prompt: id.clone(), stage: PromptStage::Cancelled },
+            ChatEvent::Returned { owner: None, returned: vec![draft], prompts: vec![id] },
+            ChatEvent::Refused { what: "send".into(), reason: reason.into() },
+        ]
+        .into_iter()
+        .map(move |event| Event::Chat(ChatEnvelope { session: session.clone(), host: 0, seq: 0, event }))
+    }
+}

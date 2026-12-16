@@ -28,6 +28,10 @@ impl State {
     /// The box sent in `mode` with no card to answer: `/model` and `/effort` open the menu, a refused command says why on
     /// the line, anything else is sent. Returns the prompt sent, if one was.
     pub fn submit_as(&mut self, mode: SendMode, anyway: bool) -> Option<PromptId> {
+        // An unreachable machine's draft stays in the box, never queued to go out on reconnect.
+        if !self.reaches_active() {
+            return None;
+        }
         // A waiting card owns the box (`QueueKey::Swallow`), so no path (a single-line secret's Shift+Enter) sends it.
         if self.chat().is_some_and(|c| !c.lock.may_close_idle()) {
             return None;
@@ -45,6 +49,14 @@ impl State {
         }
         if !anyway && let Verdict::Refuse(refusal) = verdict(&text, self.chat_commands().as_ref(), provider) {
             self.chat.line = Some(Line { text: refusal.text, send_anyway: refusal.send_anyway });
+            return None;
+        }
+        let images = self.chat.attachments.iter().map(|a| &a.image);
+        if !ccm_core::transport::framing::prompt_fits(self.active.as_ref()?, self.key.to_string(), &text, mode, images) {
+            self.chat.line = Some(Line {
+                text: "Message exceeds 32 MiB after encoding. Shorten the text or remove an image.".into(),
+                send_anyway: false,
+            });
             return None;
         }
         let images = std::mem::take(&mut self.chat.attachments).into_iter().map(|a| a.image).collect();
@@ -137,7 +149,7 @@ impl State {
     /// Image files dropped on the pane or chosen in the panel: the backend reads them, and each attaches once read.
     pub fn attach_files(&mut self, paths: Vec<std::path::PathBuf>) {
         let paths: Vec<String> = paths.into_iter().map(|p| p.display().to_string()).collect();
-        self.shared.want_pictures(paths.iter().cloned().collect());
+        self.shared.want_pictures(None, paths.iter().cloned().collect());
         self.chat.files.extend(paths);
         self.chat_files();
     }
@@ -147,7 +159,7 @@ impl State {
         let files = std::mem::take(&mut self.chat.files);
         for path in files {
             let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
-            match self.data.pictures.get(&path).cloned() {
+            match self.data.pictures.get(&None).and_then(|m| m.get(&path)).cloned() {
                 Some(Picture::Read(image)) => {
                     use base64::Engine;
                     let bytes = base64::engine::general_purpose::STANDARD.decode(&image.base64).unwrap_or_default();

@@ -10,7 +10,7 @@ use ccm_domain::{Event, SessionId, SessionRow};
 use crate::persist::Outside;
 use crate::util::lock;
 
-use super::shared::Shared;
+use super::client::Shared;
 
 #[derive(Default)]
 pub(super) struct Catalog {
@@ -68,7 +68,7 @@ impl Shared {
             listing.sent_tools = Some(listing.tools.clone());
         }
         if !events.is_empty() {
-            self.push(events);
+            self.broadcast.push(events);
         }
     }
 

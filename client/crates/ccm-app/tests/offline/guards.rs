@@ -18,7 +18,7 @@ fn held(_: &Path) -> Replay {
 }
 
 #[test]
-fn close_and_quit_requests_ask_while_a_host_runs_and_go_ahead_when_idle() {
+fn window_close_never_asks_and_quit_only_asks_while_busy() {
     let runs = render_all(&[
         Job::walk_tall("close-busy", BUSY, "close-request-busy.json"),
         Job::walk_tall("close-idle", IDLE, "close-request.json"),
@@ -26,15 +26,14 @@ fn close_and_quit_requests_ask_while_a_host_runs_and_go_ahead_when_idle() {
         Job::walk_tall("quit-idle", IDLE, "quit-request.json"),
     ]);
     let [close_busy, close_idle, quit_busy, quit_idle] = <[_; 4]>::try_from(runs).unwrap_or_else(|_| panic!("four jobs, four runs"));
-    assert_eq!(close_busy.tree.text("guard-title"), Some("Close this window?"));
-    let blocked = format!("blocked:{}", close_busy.ids["inbox/login"]);
-    let name = close_busy.tree.text_in(&blocked, "name").unwrap_or_default();
+    assert!(!close_busy.tree.has("guard"));
+    let blocked = format!("blocked:{}", quit_busy.ids["inbox/login"]);
+    let name = quit_busy.tree.text_in(&blocked, "name").unwrap_or_default();
     assert!(name.starts_with("The login test fails"), "the blocked session by its name: {name:?}");
     assert!(!close_idle.tree.has("guard"), "an idle window closes without asking");
     // Rune runs on_close only on an allowed close, and on_close takes the window's key out of the open set (⌘4 shows it).
     assert_eq!(close_idle.tree.label("open-head"), Some("0 open, no window"));
-    assert_eq!(close_busy.tree.label("open-head"), Some("1 open, 1 window"), "⌘4 reached the window through the dialog's preview");
-    assert_eq!(close_busy.tree.label_in(&blocked, "provider"), Some("claude"), "each blocked session by its CLI's mark");
+    assert_eq!(close_busy.tree.label("open-head"), Some("1 open, no window"), "a closed window leaves the running host");
     assert_eq!(quit_busy.tree.text("guard-title"), Some("Quit Claude Code Manager?"));
     // The backend stops once either way: at on_quit for an allowed quit, else when the run ends.
     let shutdowns = |run: &crate::support::Run| run.stderr.lines().filter(|l| l.starts_with(SHUT_DOWN)).count();
@@ -42,11 +41,11 @@ fn close_and_quit_requests_ask_while_a_host_runs_and_go_ahead_when_idle() {
 }
 
 #[test]
-fn the_dialog_dismisses_on_escape_and_on_its_anyway_button() {
+fn the_quit_dialog_dismisses_on_escape_cancel_and_keep_running() {
     let runs = render_all(&[
-        Job::walk_tall("close-escape", BUSY, "close-escape-busy.json"),
-        Job::walk_tall("close-anyway", BUSY, "close-anyway-busy.json"),
-        Job::walk_tall("quit-anyway", BUSY, "quit-anyway-busy.json"),
+        Job::walk_tall("quit-escape", BUSY, "quit-escape-busy.json"),
+        Job::walk_tall("quit-cancel", BUSY, "quit-cancel-busy.json"),
+        Job::walk_tall("quit-keep", BUSY, "quit-keep-busy.json"),
     ]);
     // A headless run ignores Tx::close_window and Tx::quit (rune app.rs:1263-1267), so the window stays and its tree shows
     // the dialog gone; in process the walk ends in rt.shell_request.

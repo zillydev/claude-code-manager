@@ -1,5 +1,5 @@
 //! The open session's Details popover under the header's Details button: each fact on a line under its dim label, only
-//! when it is known (its CLI, its id with `copy` always, its file and folder cut in their middle, branch, the CLI's
+//! when it is known (its CLI, a remote's machine and connection, its id with `copy` always, its file and folder cut in their middle, branch, the CLI's
 //! version, the session it was forked from, models with their efforts, context size, lifetime tokens, and its length
 //! and event count from the transcript's stats), then the session's note in a band of its own. A press outside or
 //! Escape closes it.
@@ -9,7 +9,11 @@ use rune::text::measure;
 use rune::{Align, El, Side, Span, Tx, col, rich, row, text};
 
 use super::parts::{menu_surface, mono_provider, small_button};
+use ccm_domain::MachineId;
+
 use crate::list::paths::abbreviate;
+use crate::list::time::ago;
+use crate::state::catalog::Link;
 use crate::state::{State, keys};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, Tone, radii, size};
@@ -28,18 +32,18 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let id =
         text(r.id.to_string()).key("details-session").shrink().truncate().min_w(t.min_text_w()).font(t.font.mono_control).color(p.text);
     let cli = text(r.provider.who()).key("details-provider").font(t.font.control).color(p.text);
-    let mut lines = vec![
-        ("cli", row().gap(t.space.xs).center_y().child(mono_provider(r.provider, Tone::Muted, t)).child(cli)),
-        ("session", row().gap(t.space.sm).center_y().child(id).child(copy)),
-    ];
+    let mut lines = vec![("cli", row().gap(t.space.xs).center_y().child(mono_provider(r.provider, Tone::Muted, t)).child(cli))];
+    lines.extend(machine(s, &r.machine, t).map(|m| ("machine", m)));
+    lines.push(("session", row().gap(t.space.sm).center_y().child(id).child(copy)));
+    let home = s.data().home_of(&r.machine);
     if !r.file_path.is_empty() {
-        let file = abbreviate(&r.file_path, s.shared().home());
+        let file = abbreviate(&r.file_path, home);
         lines.push(("file", text(file).key("details-file").truncate_middle().w_full().font(t.font.mono_control).color(p.text)));
     }
     if let Some(cwd) = &r.cwd {
         lines.push((
             "cwd",
-            text(abbreviate(cwd, s.shared().home())).key("details-cwd").truncate_middle().w_full().font(t.font.mono_control).color(p.text),
+            text(abbreviate(cwd, home)).key("details-cwd").truncate_middle().w_full().font(t.font.mono_control).color(p.text),
         ));
     }
     if let Some(branch) = &r.git_branch {
@@ -99,6 +103,28 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
 }
 
 /// A figure in the text colour, then what it is, dim.
+/// A remote session's machine and how its connection stands: connected with its round trip in the accent, else when
+/// it last synced; none for This Mac.
+fn machine(s: &State, id: &MachineId, t: &Theme) -> Option<El> {
+    if *id == MachineId::Local {
+        return None;
+    }
+    let data = s.data();
+    let m = data.machine(id);
+    let label = data.label_of(id);
+    let now = s.shared().now_ms();
+    let (says, ink) = match (s.link_of(id), m.and_then(|m| m.rtt_ms())) {
+        (Link::Up, Some(rtt)) => (format!("{label} · connected ({rtt} ms)"), t.p.accent),
+        (Link::Offline, _) | (_, None) => {
+            let seen =
+                m.and_then(|m| m.last_seen_ms).map_or_else(|| "never synced".to_owned(), |at| format!("last synced {} ago", ago(now, at)));
+            (format!("{label} · {seen}"), t.p.muted)
+        }
+        (Link::Reconnecting, _) => (format!("{label} · reconnecting…"), t.p.muted),
+    };
+    Some(text(says).key("details-machine").truncate().w_full().font(t.font.control).color(ink))
+}
+
 fn pair(key: &str, says: String, what: &str, t: &Theme) -> El {
     let figure = text(says).key(key).font(t.font.control).color(t.p.text);
     row().w_full().flex_wrap().gap(t.space.md).child(figure).child(text(what.to_owned()).font(t.font.control).color(t.p.muted))

@@ -50,6 +50,10 @@ impl ComposerStore {
         }
     }
 
+    pub(crate) fn rekey(&self, from: &ccm_domain::SessionId, to: &ccm_domain::SessionId, now_ms: i64) -> io::Result<StoredComposer> {
+        self.update(|doc| doc.rekeyed(from, to, now_ms))
+    }
+
     /// Reads, changes and writes under the lock, so no other change lands between the read and the write.
     fn update(&self, change: impl FnOnce(&ComposerDoc) -> ComposerDoc) -> io::Result<StoredComposer> {
         let mut rev = file::hold(&self.rev);

@@ -24,10 +24,20 @@ pub mod code {
     pub const USAGE: i32 = 64;
 }
 
+pub const LINE_MIN: u32 = 1;
+pub const LINE_MAX: u32 = 2;
+fn legacy_protocol() -> u32 {
+    LINE_MIN
+}
+
 /// Each verb uses a fresh connection, so the daemon accepting it must check the roots again after hello.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub build: String,
+    #[serde(default = "legacy_protocol")]
+    pub protocol_min: u32,
+    #[serde(default = "legacy_protocol")]
+    pub protocol_max: u32,
     #[serde(default)]
     pub roots: Option<Box<SessionRoots>>,
     pub request: Request,
@@ -134,9 +144,13 @@ pub enum Response {
         /// Older daemons ignore the roots in the envelope.
         #[serde(default)]
         checks_roots: bool,
-        /// The daemon is of another build than the client and will exit once its sessions are idle.
+        #[serde(default)]
+        protocol: u32,
+        #[serde(default)]
+        duplex: bool,
+        /// Kept for clients that wait for a legacy daemon to exit.
         retiring: bool,
-        /// A turn, question or background work keeps it: a retiring daemon that is not busy exits at once.
+        /// A turn, question or background work keeps it busy.
         #[serde(default)]
         busy: bool,
     },

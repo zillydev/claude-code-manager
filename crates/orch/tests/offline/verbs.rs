@@ -39,7 +39,7 @@ fn last_prompt(host: &Scripted) -> ccm_domain::backend::chat::PromptId {
         .unwrap()
 }
 
-fn watch_session(rig: &Rig, s: &str) -> claude_code_manager_orch::client::Responses {
+pub(super) fn watch_session(rig: &Rig, s: &str) -> claude_code_manager_orch::client::Responses {
     let mut watch = rig.open(Request::Watch {
         sessions: vec![s.to_owned()],
         tools_only: false,
@@ -857,7 +857,7 @@ fn a_resumed_worker_hears_its_own_session_and_its_parent_again() {
     }
 }
 
-fn claude_session_file(cfg: &OrchConfig, cwd: &str, id: &str) {
+pub(super) fn claude_session_file(cfg: &OrchConfig, cwd: &str, id: &str) {
     let line = |kind: &str, n: u32, message: serde_json::Value| {
         serde_json::json!({ "type": kind, "uuid": format!("00000000-0000-4000-8000-{n:012}"), "sessionId": id,
             "cwd": cwd, "timestamp": "2026-12-13T10:00:00Z", "isSidechain": false, "message": message })

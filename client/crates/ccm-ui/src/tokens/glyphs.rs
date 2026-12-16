@@ -51,6 +51,11 @@ pub static SESSIONS_TAB: Icon = thin_icon!(
 );
 /// The Bookmarks tab: a bookmark ribbon.
 pub static BOOKMARK: Icon = thin_icon!("bookmark", r#"<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>"#);
+/// The Machine filter: a server.
+pub static SERVER: Icon = thin_icon!(
+    "server",
+    r#"<rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M7 7h.01"/><path d="M7 17h.01"/>"#
+);
 /// The Find tab: a magnifier.
 pub static FIND: Icon = thin_icon!("find", r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#);
 /// The Open tab: a terminal in a square.
@@ -216,6 +221,8 @@ pub enum Status {
     /// A finished reply not yet read: accent.
     Unread,
     Idle,
+    /// Running or waiting when its machine went offline: a hollow muted ring.
+    Offline,
 }
 
 impl Status {
@@ -224,7 +231,7 @@ impl Status {
             Status::Running => Some(p.working),
             Status::Waiting => Some(p.warning),
             Status::Unread => Some(p.accent),
-            Status::Idle => None,
+            Status::Idle | Status::Offline => None,
         }
     }
 
@@ -234,6 +241,7 @@ impl Status {
             Status::Waiting => "waiting for you",
             Status::Unread => "unread",
             Status::Idle => "idle",
+            Status::Offline => "offline",
         }
     }
 }

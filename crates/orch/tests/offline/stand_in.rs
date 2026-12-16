@@ -38,7 +38,7 @@ fn daemon() {
     }
 }
 
-/// Each "CLI" is `sh` writing its environment to `<cwd>/env.txt`, then reading stdin until its group ends.
+/// Each "CLI" is `sh` writing its environment to `<cwd>/env.txt`, saying `ready`, then reading stdin until its group ends.
 struct Shells;
 
 struct Shell {
@@ -56,7 +56,7 @@ impl DriverFactory for Shells {
     ) -> Result<Box<dyn ChatDriver>, DriverError> {
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", "env > env.txt; read _"])
+            .args(["-c", "env > env.txt; echo ready; read _"])
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)));
         for key in &spec.env_remove {
@@ -77,8 +77,15 @@ impl DriverFactory for Shells {
             said(ChatEvent::Exit { exit });
         })
         .map_err(|e| DriverError::Spawn(e.to_string()))?;
-        // From a thread of its own, as a real driver's reader reports: the hosts call `start` under their lock.
+        // From a thread of its own, as a real driver's reader reports: the hosts call `start` under their lock. It reports
+        // only once `env.txt` is whole; a shell that ended first says so through `Exit` alone.
+        let stdout = spawned.stdout;
         std::thread::spawn(move || {
+            let mut ready = String::new();
+            if !matches!(std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut ready), Ok(n) if n > 0)
+            {
+                return;
+            }
             sink(ChatEvent::Info {
                 info: ChatInfo {
                     provider,
@@ -311,7 +318,7 @@ fn one_directory_can_host_both_socket_and_state_even_through_a_symlink() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = OrchConfig::in_dir(dir.path());
         if alias {
-            std::fs::create_dir(&cfg.runtime_dir).unwrap();
+            cfg.prepare_runtime().unwrap();
             std::os::unix::fs::symlink(&cfg.runtime_dir, &cfg.state_dir).unwrap();
         } else {
             cfg.state_dir.clone_from(&cfg.runtime_dir);

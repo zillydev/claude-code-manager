@@ -190,3 +190,17 @@ fn a_queued_prompt_edited_while_a_secret_owns_the_box_waits_for_the_card_and_is_
     app.pump_until("the edited prompt in the plain box", move |rt| rt.find("chat-card").is_none() && box_text(rt) == two);
     assert!(!app.rt.state.chat.draft.is_secure());
 }
+
+#[test]
+fn a_draft_entered_before_the_thread_rekey_survives_the_same_frame_composer_reload() {
+    let mut app = seed(secret_question().hold("asked", "item/tool/requestUserInput")).start();
+    let minted = first_send(&mut app, QUESTION_PROMPT);
+    app.rt.state.shared().hold_events_for_test(true);
+    app.hold("asked");
+    type_text(&mut app.rt, "draft kept");
+    assert_eq!(box_text(&app.rt), "draft kept");
+    app.rt.state.shared().hold_events_for_test(false);
+    app.pump_until("the new thread id", |rt| rt.state.active_id().is_some_and(|id| *id != minted));
+    assert_eq!(box_text(&app.rt), "draft kept", "reloading after rekey must use the draft the current frame just stored");
+    app.release("asked");
+}

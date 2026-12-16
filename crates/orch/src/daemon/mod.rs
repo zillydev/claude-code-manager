@@ -5,9 +5,10 @@
 mod conn;
 pub mod disk;
 pub mod host;
+mod queues;
 mod run;
+mod ui;
 
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,9 +17,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use ccm_core::driver::DriverFactory;
-use ccm_core::hosts::HostStores;
-use ccm_core::persist::{ConfigDir, ConfigStore, InfoStore, PendingStore, ReturnedStore};
-use ccm_core::real::{EnvRoots, LoginEnv, RealConfig, host_kit, wall_clock};
+
+use ccm_core::persist::ConfigDir;
+use ccm_core::real::{EnvRoots, HostEngine, LoginEnv, RealConfig, os_offset_at};
 
 use crate::clock::Clock;
 use crate::config::OrchConfig;
@@ -52,9 +53,7 @@ pub fn start(
     factory: Option<Arc<dyn DriverFactory>>,
 ) -> Result<Handle, String> {
     cfg.check_socket()?;
-    std::fs::create_dir_all(&cfg.runtime_dir)
-        .map_err(|e| format!("could not make {}: {e}", cfg.runtime_dir.display()))?;
-    std::fs::set_permissions(&cfg.runtime_dir, std::fs::Permissions::from_mode(0o700)).ok();
+    cfg.prepare_runtime()?;
     let held = crate::lock::daemon(&cfg)?;
     let socket = cfg.socket();
     // The lock is ours, so a socket file left here is a dead daemon's.
@@ -64,13 +63,28 @@ pub fn start(
 
     let (tx, rx) = channel::<Msg>();
     let wake = tx.clone();
-    let kit = kit(&cfg);
-    let host = host::Host::new(
-        factory.unwrap_or(kit.factory),
-        kit.launch,
-        stores(&cfg),
-        Arc::new(move || drop(wake.send(Msg::Wake))),
+    let time = clock.clone();
+    let mut real = real(
+        &cfg,
+        Arc::new(move || i64::try_from(time.now()).unwrap_or(i64::MAX)),
     );
+    real.local_offset = os_offset_at();
+    if factory.is_none() {
+        real.cache_dir = Some(cfg.state_dir.join("cache"));
+        real.poll_interval = Some(ccm_core::timing::DISCOVERY_POLL);
+        real.opener = Arc::new(ccm_core::persist::ZedOpener::new(
+            cfg.home.clone(),
+            real.login_env.path(),
+        ));
+    }
+    let engine = HostEngine::daemon(
+        real,
+        factory,
+        crate::lock::OWNER,
+        Arc::new(move || drop(wake.send(Msg::Wake))),
+    )?;
+    let hello = ui::identity(&cfg, &engine)?;
+    let host = host::Host::new(engine);
     let ticks = tx.clone();
     clock.on_advance(Box::new(move || drop(ticks.send(Msg::Wake))));
     let journal = Journal::new(&cfg.state_dir);
@@ -78,7 +92,7 @@ pub fn start(
     let recovered = machine.step(clock.now(), Input::Recovered(journal.load()));
 
     let stop = Arc::new(AtomicBool::new(false));
-    let accepting = accept_thread(listener, tx, Arc::clone(&stop))?;
+    let accepting = accept_thread(listener, tx, Arc::clone(&stop), hello, clock.clone())?;
     let mut daemon = run::Daemon::new(cfg, clock, machine, host, journal, held, stop, accepting);
     daemon.execute(recovered);
     let thread = std::thread::Builder::new()
@@ -130,15 +144,16 @@ fn accept_thread(
     listener: UnixListener,
     tx: Sender<Msg>,
     stop: Arc<AtomicBool>,
+    hello: ccm_domain::backend::wire::Welcome,
+    clock: Arc<dyn Clock>,
 ) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("ccm-orch-accept".into())
-        .spawn(move || conn::accept(listener, tx, stop))
+        .spawn(move || conn::accept(listener, tx, stop, hello, clock))
         .map_err(|e| format!("could not start the daemon's accept thread: {e}"))
 }
 
-/// The app's own factory and launch (its CLI lookup, settings and session locks), over `cfg`'s roots.
-fn kit(cfg: &OrchConfig) -> ccm_core::real::HostKit {
+fn real(cfg: &OrchConfig, clock: ccm_core::hosts::Clock) -> RealConfig {
     let roots = EnvRoots {
         claude_root: cfg.claude_root.clone(),
         claude_config_dir: cfg.claude_config_dir.clone(),
@@ -147,19 +162,16 @@ fn kit(cfg: &OrchConfig) -> ccm_core::real::HostKit {
         codex_root: cfg.codex_root.clone(),
     };
     let config_dir = ConfigDir::new(&cfg.config_dir);
-    let settings = ConfigStore::new(config_dir.config_json()).peek();
-    let login = Arc::new(LoginEnv::with_path(cfg.path.clone()));
-    let real = RealConfig::headless(roots, config_dir, cfg.home.clone(), login, wall_clock());
-    host_kit(&real, &settings, crate::lock::OWNER)
-}
-
-/// The daemon's own prompt stores and provider cache, apart from the app's.
-fn stores(cfg: &OrchConfig) -> HostStores {
-    HostStores {
-        returned: Arc::new(ReturnedStore::new(cfg.state_dir.join("returned.json"))),
-        pending: Arc::new(PendingStore::new(cfg.state_dir.join("pending.json"))),
-        infos: Arc::new(InfoStore::new(cfg.state_dir.join("chat-info.json"))),
-        branch_of: Arc::new(ccm_core::store::branch_of),
-        clock: wall_clock(),
-    }
+    let login = if cfg.desktop {
+        let login = LoginEnv::login_shell();
+        if login.path().is_some() {
+            login
+        } else {
+            LoginEnv::with_path(cfg.path.clone())
+        }
+    } else {
+        LoginEnv::with_path(cfg.path.clone())
+    };
+    let login = Arc::new(login);
+    RealConfig::headless(roots, config_dir, cfg.home.clone(), login, clock)
 }

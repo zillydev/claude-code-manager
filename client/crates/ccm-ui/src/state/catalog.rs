@@ -2,19 +2,20 @@
 //! the shared lock, each part with its own version, so a window copies it (cheap `Arc` clones) only when a part it
 //! has not seen changed. Bookmark previews are asked for from here too, so windows never ask twice.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use ccm_core::Command;
 use ccm_core::persist::edited;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
-use ccm_domain::backend::{ComposerCommand, ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
+use ccm_domain::backend::{ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
 use ccm_domain::lineage::LineageNode;
-use ccm_domain::machines::host::Floors;
-use ccm_domain::{Event, Provider, SessionId, SessionRow};
+use ccm_domain::{DirListing, Event, MachineId, Provider, SessionId, SessionRow};
 
 use super::names::display_name;
 use crate::list::unread::{self, Viewed};
 pub use chat::{Handed, SessionChat};
+pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
 pub use pictures::Picture;
 pub use retitle::Retitle;
 
@@ -41,6 +42,8 @@ pub struct Versions {
     pub failure: u64,
     pub viewed: u64,
     pub titles: u64,
+    pub machines: u64,
+    pub listings: u64,
 }
 
 /// `Event::Failed`'s `what` for message previews.
@@ -51,6 +54,8 @@ pub const SETTINGS_FAILURE: &str = "save settings";
 pub const META_FAILURE: &str = "meta";
 /// `Event::Failed`'s `what` for a drafts or picks write.
 const COMPOSER_FAILURE: &str = "composer";
+/// A connection's own failures, which its machine's status shows rather than the failure banner.
+const CONNECTION_FAILURES: [&str; 3] = ["daemon", "reattach", "machine"];
 /// The failure an `Event::TranscriptFailed` shows.
 const OPEN_FAILURE: &str = "open transcript";
 /// How many fork answers the catalog keeps for their windows to find: more than ever wait at once.
@@ -86,6 +91,7 @@ impl std::fmt::Display for Failure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Created {
     pub ask: u64,
+    pub machine: MachineId,
     pub provider: Option<Provider>,
     pub cwd: String,
     pub branch: Option<String>,
@@ -107,24 +113,33 @@ pub struct Data {
     pub warnings: Arc<Vec<String>>,
     /// Every tool the sessions called, most used first.
     pub tools: Arc<Vec<(String, u64)>>,
-    /// The stored meta with this app's writes not yet answered already applied.
+    /// Every machine's meta merged (`machines`), with this app's writes not yet answered already applied.
     pub meta: Arc<MetaDoc>,
-    /// The stored meta's rev; an older one arriving late never replaces a newer.
-    pub meta_rev: Option<u64>,
-    /// Meta loads and writes sent and not yet answered; `meta` already holds their edits, so only the last answer
-    /// replaces it.
-    meta_pending: usize,
     /// `None` until the first `Settings`: nothing may save settings before then, or it would overwrite the file.
     pub settings: Option<Arc<Config>>,
     /// Saves sent and not yet answered; `settings` already holds the newest, so only the last answer replaces it.
     settings_pending: usize,
-    /// The program new sessions of a provider whose binary Settings names run under the stored settings, or why none
-    /// would; absent until the backend says.
+    /// The program new sessions of a provider whose binary Settings names run under This Mac's stored settings, or
+    /// why none would; absent until the backend says.
     pub programs: BTreeMap<Provider, Result<String, String>>,
+    /// Each machine's own documents, which `rows`, `activity`, `meta` and `composer` merge.
+    docs: BTreeMap<MachineId, Docs>,
+    /// The configured machines' connections, This Mac's included once its daemon says.
+    pub machines: Arc<Vec<Machine>>,
+    /// Which machine lists each session.
+    owners: Arc<BTreeMap<SessionId, MachineId>>,
+    /// Sessions a machine minted (new, forked, rekeyed) before any list holds them.
+    born: BTreeMap<SessionId, MachineId>,
+    /// This Mac's home folder.
+    pub local_home: Option<String>,
+    /// Remote folder listings by machine and the path asked.
+    pub listings: Arc<BTreeMap<(MachineId, String), Result<DirListing, String>>>,
+    /// Document writes to send, each to its machine.
+    writes: Vec<(MachineId, Command)>,
     /// Per session, per message uuid: only bookmarked messages'.
     pub previews: Arc<BTreeMap<SessionId, BTreeMap<String, Preview>>>,
     /// The image files replies name, by path: asked for once app-wide.
-    pub pictures: Arc<BTreeMap<String, Picture>>,
+    pub pictures: Arc<BTreeMap<Option<ccm_domain::MachineId>, BTreeMap<String, Picture>>>,
     pub lineage: Arc<BTreeMap<SessionId, Vec<LineageNode>>>,
     /// The last `DELETES_KEPT` delete answers, numbered from 1 in the order they came, so a window reads every one
     /// that came since it last looked even when several fold between two of its frames.
@@ -132,7 +147,7 @@ pub struct Data {
     /// Every new session no list holds yet, by id (its new one once the CLI renames it), until a list holds it, it is
     /// deleted, or the window that showed it leaves it before any prompt went to it.
     pub created: Arc<BTreeMap<SessionId, Created>>,
-    /// What each provider's CLI last said it offers (`Event::ProviderInfo`).
+    /// What each provider's CLI on This Mac last said it offers (`Event::ProviderInfo`); `info_on` reads a remote's.
     pub infos: Arc<BTreeMap<Provider, ChatInfo>>,
     /// This app's `NewSession` asks not yet answered.
     asked: BTreeSet<u64>,
@@ -140,13 +155,10 @@ pub struct Data {
     pub forked: Arc<BTreeMap<u64, Result<SessionId, String>>>,
     /// Sessions the CLI renamed, old id to new.
     pub rekeyed: Arc<BTreeMap<SessionId, SessionId>>,
-    /// Every session's host events, folded once (`chat::SessionChat`) past the floors that drop stale ones.
+    /// Every session's host events, folded once (`chat::SessionChat`) past each machine's floors that drop stale ones.
     pub chat: Arc<BTreeMap<SessionId, Arc<SessionChat>>>,
-    chat_floors: Floors,
-    /// The stored drafts and picks with this app's writes not yet answered already applied.
+    /// Every machine's drafts and picks merged, with this app's writes not yet answered already applied.
     pub composer: Arc<ComposerDoc>,
-    composer_pending: usize,
-    composer_out: Vec<ComposerCommand>,
     /// The backend's clock as the last drain read it, which folded events are stamped with.
     pub(super) now_ms: i64,
     /// The last command that failed; a fresh session list clears it.
@@ -157,63 +169,127 @@ pub struct Data {
     pub titles: Arc<BTreeMap<SessionId, Retitle>>,
     /// Titles answered and not yet stored as aliases, which the shared state sends once the fold is done.
     named: Vec<(SessionId, String)>,
-    /// Forks this app run made, until their first model turn ends (`retitle`); never stored, so a restart never asks.
-    armed: HashSet<SessionId>,
-    /// Armed forks whose turn ended, for the shared state to ask quietly once the fold is done.
-    quiet_wanted: Vec<SessionId>,
     pub versions: Versions,
 }
 
 impl Data {
     /// Folds `event` in, or hands it back when it is addressed to a window (a link's target, a transcript view's).
     pub(super) fn absorb(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::MachineEvent { machine, payload, .. } => self.absorb_on(&machine, payload.0),
+            Event::Machine(snapshot) => {
+                let up = matches!(snapshot.status, ccm_domain::MachineStatus::Connected { .. });
+                let id = snapshot.id.clone();
+                let was = id.as_ref().is_some_and(|id| self.connected(id));
+                self.machine_changed(snapshot);
+                if let Some(id) = id.filter(|_| was != up) {
+                    self.forget_listings(&id);
+                    // The connection's authoritative documents follow; held writes go out on top of each.
+                    if up {
+                        let docs = self.docs_mut(&id);
+                        (docs.resync_meta, docs.resync_composer) = (true, true);
+                    } else {
+                        self.return_held(&id);
+                    }
+                }
+                None
+            }
+            event => self.absorb_on(&MachineId::Local, event),
+        }
+    }
+
+    /// `absorb` for an event `machine`'s daemon sent.
+    fn absorb_on(&mut self, machine: &MachineId, event: Event) -> Option<Event> {
         let v = &mut self.versions;
         match event {
+            Event::Reattached { epoch_changed } => {
+                let docs = self.docs_mut(machine);
+                docs.meta_pending = 0;
+                docs.composer_pending = 0;
+                // Drafts the dead connection never answered go again, ahead of what waited offline. A meta write is not
+                // replayed: a bookmark toggle sent twice would undo itself.
+                let lost = std::mem::take(&mut docs.inflight);
+                docs.outbox.splice(0..0, lost);
+                if epoch_changed {
+                    docs.floors = ccm_domain::machines::host::Floors::new();
+                    docs.meta_rev = None;
+                }
+                docs.activity = Arc::default();
+                if *machine == MachineId::Local {
+                    self.settings_pending = 0;
+                }
+                self.unsettle_answers(machine);
+                self.merge_activity();
+                self.versions.activity += 1;
+            }
             Event::Sessions(rows) => {
-                if v.sessions == 0 {
-                    self.viewed = Arc::new(unread::seed(&rows));
-                    v.viewed += 1;
+                if !self.docs.get(machine).is_some_and(|d| d.listed) {
+                    let mut seeded = unread::seed(&rows);
+                    seeded.extend(Arc::unwrap_or_clone(std::mem::take(&mut self.viewed)));
+                    self.viewed = Arc::new(seeded);
+                    self.versions.viewed += 1;
                 }
                 self.forget_missing_previews(&rows);
                 self.forget_created(|id| rows.iter().any(|r| r.id == *id));
+                for row in &rows {
+                    self.born.remove(&row.id);
+                }
+                let docs = self.docs_mut(machine);
+                docs.rows = Arc::new(rows);
+                docs.listed = true;
+                self.merge_lists();
                 let v = &mut self.versions;
-                self.rows = Arc::new(rows);
                 v.sessions += 1;
                 if self.failure.take().is_some() {
                     v.failure += 1;
                 }
             }
             Event::Activity(activity) => {
-                self.activity = Arc::new(activity);
-                v.activity += 1;
+                self.docs_mut(machine).activity = Arc::new(activity);
+                self.merge_activity();
+                self.versions.activity += 1;
             }
             Event::Warnings(warnings) => {
-                self.warnings = Arc::new(warnings);
-                v.warnings += 1;
+                self.docs_mut(machine).warnings = Arc::new(warnings);
+                self.merge_lists();
+                self.versions.warnings += 1;
             }
             Event::Tools { tools } => {
-                self.tools = Arc::new(tools);
-                v.tools += 1;
+                self.docs_mut(machine).tools = Arc::new(tools);
+                self.merge_lists();
+                self.versions.tools += 1;
             }
             Event::Program { provider, found } => {
-                self.programs.insert(provider, found);
-                v.programs += 1;
+                self.docs_mut(machine).programs.insert(provider, found);
+                self.merge_lists();
+                self.versions.programs += 1;
             }
-            Event::ProviderInfo { info } => self.stand_in(&info),
+            Event::ProviderInfo { info } => self.stand_in(machine, &info),
             Event::Meta { rev, doc } => {
-                self.meta_pending = self.meta_pending.saturating_sub(1);
-                if self.meta_pending == 0 && self.meta_rev.is_none_or(|seen| rev >= seen) {
-                    self.meta = Arc::new(doc);
-                    self.meta_rev = Some(rev);
-                    v.meta += 1;
+                let docs = self.docs_mut(machine);
+                docs.meta_pending = docs.meta_pending.saturating_sub(1);
+                if docs.meta_pending == 0 && docs.meta_rev.is_none_or(|seen| rev >= seen) {
+                    let doc = docs.outbox.iter().fold(doc, |doc, w| match w {
+                        Command::Meta(command) => edited(&doc, command.clone()),
+                        _ => doc,
+                    });
+                    docs.meta = Arc::new(doc);
+                    docs.meta_rev = Some(rev);
+                    if std::mem::take(&mut docs.resync_meta) {
+                        self.flush_outbox(machine, |c| matches!(c, Command::Meta(_)));
+                    }
+                    self.merge_docs();
+                    self.versions.meta += 1;
                     self.drop_unmarked_previews();
                 }
             }
             Event::Settings(config) => {
-                self.settings_pending = self.settings_pending.saturating_sub(1);
-                if self.settings_pending == 0 {
-                    self.settings = Some(Arc::new(config));
-                    v.settings += 1;
+                if *machine == MachineId::Local {
+                    self.settings_pending = self.settings_pending.saturating_sub(1);
+                    if self.settings_pending == 0 {
+                        self.settings = Some(Arc::new(config));
+                        v.settings += 1;
+                    }
                 }
             }
             Event::MessagePreviews { session, previews } => {
@@ -223,10 +299,13 @@ impl Data {
                 known.values_mut().filter(|p| **p == Preview::Asked).for_each(|p| *p = Preview::Missing);
                 v.previews += 1;
             }
-            Event::ImageRead { path, read } => {
-                Arc::make_mut(&mut self.pictures).insert(path, read.map_or_else(Picture::Missing, Picture::Read));
-                v.pictures += 1;
+            Event::ImageRead { path, read } => self.picture(Some(machine.clone()), path, read),
+            Event::AttachmentRead { path, read } => self.picture(None, path, read),
+            Event::DirListing { path, listing } => {
+                Arc::make_mut(&mut self.listings).insert((machine.clone(), path), listing);
+                v.listings += 1;
             }
+            Event::Machine(_) | Event::MachineEvent { .. } | Event::MachineFind { .. } => {}
             Event::Lineage { session, nodes } => {
                 Arc::make_mut(&mut self.lineage).insert(session, nodes);
                 v.lineage += 1;
@@ -246,13 +325,15 @@ impl Data {
             Event::SessionCreated { session, cwd, branch, ask } => {
                 // Every ask is this app's own (`asking`), so one it never made answers nothing here.
                 if self.asked.remove(&ask) {
-                    Arc::make_mut(&mut self.created).insert(session, Created { ask, provider: None, cwd, branch, sent: false });
+                    self.born.insert(session.clone(), machine.clone());
+                    let made = Created { ask, machine: machine.clone(), provider: None, cwd, branch, sent: false };
+                    Arc::make_mut(&mut self.created).insert(session, made);
                     v.outcomes += 1;
                 }
             }
             Event::Forked { ask, made, .. } => {
-                if let Ok(fork) = &made {
-                    self.arm_title(fork.clone());
+                if let Ok(id) = &made {
+                    self.born.insert(id.clone(), machine.clone());
                 }
                 let forked = Arc::make_mut(&mut self.forked);
                 forked.insert(ask, made);
@@ -262,7 +343,8 @@ impl Data {
                 self.versions.outcomes += 1;
             }
             Event::SessionRekeyed { from, to } => {
-                self.rekey_chat(&from, &to);
+                self.born.insert(to.clone(), machine.clone());
+                self.rekey_chat(machine, &from, &to);
                 self.rekey_title(&from, &to);
                 if self.created.contains_key(&from) {
                     let created = Arc::make_mut(&mut self.created);
@@ -281,22 +363,19 @@ impl Data {
                 self.versions.outcomes += 1;
             }
             Event::Chat(envelope) => {
-                if self.chat_floors.admit(&envelope) {
+                if self.docs_mut(machine).floors.admit(&envelope) {
                     let ultracode = match &envelope.event {
                         ChatEvent::Settings(applied) => applied.ultracode,
                         _ => None,
                     };
                     let unspawned = matches!(&envelope.event, ChatEvent::Exit { exit } if exit.spawn_failed);
-                    let model_turn = matches!(&envelope.event, ChatEvent::TurnEnded { local: false, .. });
                     let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());
                     let before = SessionChat::moves_host_facts(&envelope.event).then(|| session.host_facts());
                     session.apply(envelope.event, self.now_ms);
+                    let v = &mut self.versions;
                     v.chat += 1;
                     if before.is_some_and(|b| b != session.host_facts()) {
                         v.hosts += 1;
-                    }
-                    if model_turn {
-                        self.model_turn_ended(&envelope.session);
                     }
                     self.follow_ultracode(&envelope.session, ultracode);
                     if unspawned {
@@ -305,10 +384,23 @@ impl Data {
                 }
             }
             Event::Composer { doc, .. } => {
-                self.composer_pending = self.composer_pending.saturating_sub(1);
-                if self.composer_pending == 0 {
-                    self.composer = Arc::new(doc);
-                    v.composer += 1;
+                let now = self.now_ms;
+                let docs = self.docs_mut(machine);
+                docs.composer_pending = docs.composer_pending.saturating_sub(1);
+                if !docs.inflight.is_empty() {
+                    docs.inflight.remove(0);
+                }
+                if docs.composer_pending == 0 {
+                    let doc = docs.outbox.iter().fold(doc, |doc, w| match w {
+                        Command::Composer(command) => doc.edited(command.clone(), now),
+                        _ => doc,
+                    });
+                    docs.composer = Arc::new(doc);
+                    if std::mem::take(&mut docs.resync_composer) {
+                        self.flush_outbox(machine, |c| matches!(c, Command::Composer(_)));
+                    }
+                    self.merge_docs();
+                    self.versions.composer += 1;
                 }
             }
             Event::Failed { what, error } => {
@@ -320,14 +412,20 @@ impl Data {
                 if what == SETTINGS_FAILURE {
                     self.settings_pending = self.settings_pending.saturating_sub(1);
                 }
+                let docs = self.docs_mut(machine);
                 if what == META_FAILURE {
-                    self.meta_pending = self.meta_pending.saturating_sub(1);
+                    docs.meta_pending = docs.meta_pending.saturating_sub(1);
                 }
                 if what == COMPOSER_FAILURE {
-                    self.composer_pending = self.composer_pending.saturating_sub(1);
+                    docs.composer_pending = docs.composer_pending.saturating_sub(1);
+                    if !docs.inflight.is_empty() {
+                        docs.inflight.remove(0);
+                    }
                 }
-                self.failure = Some(Failure { what, error });
-                v.failure += 1;
+                if !CONNECTION_FAILURES.contains(&what.as_str()) {
+                    self.failure = Some(Failure { what, error });
+                    self.versions.failure += 1;
+                }
             }
             Event::TranscriptFailed { view, error } => {
                 self.failure = Some(Failure { what: OPEN_FAILURE.into(), error: error.clone() });
@@ -353,19 +451,88 @@ impl Data {
         self.versions.settings += 1;
     }
 
-    /// A meta load or write was sent: every window shows its edit at once, and an edit made before the answer builds on
-    /// it.
-    pub(super) fn sending_meta(&mut self, command: &MetaCommand) {
+    /// A meta load or write is going out: every window shows its edit at once, and an edit made before the answer
+    /// builds on it. A remote machine registers a tag it lacks in the colour every window already shows it in.
+    pub(super) fn sending_meta(&mut self, command: MetaCommand) {
         // An alias written by any other hand than the title's own answer ends a title still out for it.
-        if let MetaCommand::SetAlias { session, .. } = command {
+        if let MetaCommand::SetAlias { session, .. } = &command {
             self.end_title(session, false);
         }
-        if *command != MetaCommand::Load {
-            self.meta = Arc::new(edited(&self.meta, command.clone()));
+        let machine = self.meta_machine(&command);
+        let docs = self.docs_mut(&machine);
+        let command = match command {
+            MetaCommand::SetTags { session, tags } => {
+                let own = Arc::clone(&docs.meta);
+                let missing = machines::unregistered(&own, &self.meta, &tags);
+                if missing.is_empty() {
+                    MetaCommand::SetTags { session, tags }
+                } else {
+                    let mut next = MetaDoc::clone(&own);
+                    next.tags.extend(missing);
+                    next.sessions.entry(session.to_string()).or_default().tags = tags;
+                    MetaCommand::Save { base: MetaDoc::clone(&own), next }
+                }
+            }
+            command => command,
+        };
+        let docs = self.docs_mut(&machine);
+        if command != MetaCommand::Load {
+            docs.meta = Arc::new(edited(&docs.meta, command.clone()));
+            self.merge_docs();
             self.versions.meta += 1;
             self.drop_unmarked_previews();
         }
-        self.meta_pending += 1;
+        self.write(machine, Command::Meta(command));
+    }
+
+    /// The machine a meta command writes to: its session's, This Mac's for a load.
+    fn meta_machine(&self, command: &MetaCommand) -> MachineId {
+        match command {
+            MetaCommand::Load => MachineId::Local,
+            MetaCommand::SetAlias { session, .. }
+            | MetaCommand::SetNote { session, .. }
+            | MetaCommand::SetTags { session, .. }
+            | MetaCommand::ToggleBookmark { session, .. }
+            | MetaCommand::SetMode { session, .. }
+            | MetaCommand::Rekey { to: session, .. } => self.machine_of(session),
+            MetaCommand::Save { base, next } => {
+                let moved = next.sessions.iter().find(|(id, m)| base.sessions.get(*id) != Some(*m)).map(|(id, _)| id);
+                moved.and_then(|id| SessionId::new(id.clone()).ok()).map_or(MachineId::Local, |id| self.machine_of(&id))
+            }
+        }
+    }
+
+    /// Sends a document write to `machine` now, or holds it there until it reconnects.
+    pub(super) fn write(&mut self, machine: MachineId, command: Command) {
+        let up = self.connected(&machine);
+        let docs = self.docs_mut(&machine);
+        if !up {
+            docs.outbox.push(command);
+            return;
+        }
+        match &command {
+            Command::Meta(_) => docs.meta_pending += 1,
+            Command::Composer(_) => {
+                docs.composer_pending += 1;
+                docs.inflight.push(command.clone());
+            }
+            _ => {}
+        }
+        self.writes.push((machine, command));
+    }
+
+    /// `machine` reconnected and sent its stored document: the writes of that kind it missed go out in order.
+    fn flush_outbox(&mut self, machine: &MachineId, kind: impl Fn(&Command) -> bool) {
+        let (held, kept) = std::mem::take(&mut self.docs_mut(machine).outbox).into_iter().partition(kind);
+        self.docs_mut(machine).outbox = kept;
+        for command in held {
+            self.write(machine.clone(), command);
+        }
+    }
+
+    /// The writes to send, each with its machine.
+    pub(super) fn take_writes(&mut self) -> Vec<(MachineId, Command)> {
+        std::mem::take(&mut self.writes)
     }
 
     /// The host activity of `session`, if one runs.
@@ -384,7 +551,7 @@ impl Data {
 
     /// A tag's stored colour, empty for a tag the registry lacks.
     pub fn tag_color(&self, tag: &str) -> &str {
-        self.meta.tags.iter().find(|d| d.name == tag).map_or("", |d| d.color.as_str())
+        self.meta.tags.iter().find(|d| d.name.eq_ignore_ascii_case(tag)).map_or("", |d| d.color.as_str())
     }
 
     /// A window asks for a new session under `ask`.
@@ -504,6 +671,7 @@ impl Data {
 }
 
 mod chat;
+mod machines;
 mod pictures;
 mod retitle;
 #[cfg(test)]

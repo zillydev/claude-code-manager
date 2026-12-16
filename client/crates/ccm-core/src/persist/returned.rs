@@ -125,6 +125,48 @@ impl ReturnedStore {
         file::write_json(&self.path, &kept)
     }
 
+    /// Assign durable delivery ids even to legacy text-only entries before offering them to a client.
+    pub fn delivery(&self, session: &SessionId) -> io::Result<Vec<(PromptId, ReturnedPrompt)>> {
+        let _held = file::hold(&self.lock);
+        let (mut kept, _) = self.read()?;
+        let Some(texts) = kept.get_mut(session.as_str()) else { return Ok(Vec::new()) };
+        let mut changed = false;
+        let mut result = Vec::new();
+        for entry in texts {
+            let message = entry.clone().into_returned();
+            let id = match entry.prompt() {
+                Some(id) => id.clone(),
+                None => {
+                    changed = true;
+                    let id = crate::hosts::new_prompt_id();
+                    *entry = (Some(id.clone()), message.clone()).into();
+                    id
+                }
+            };
+            result.push((id, message));
+        }
+        if changed {
+            file::write_json(&self.path, &kept)?;
+        }
+        Ok(result)
+    }
+
+    /// Only the offered ids are consumed, so a late or repeated acknowledgement cannot lose a newer prompt.
+    pub fn acknowledge(&self, session: &SessionId, prompts: &[PromptId]) -> io::Result<()> {
+        let _held = file::hold(&self.lock);
+        let (mut kept, _) = self.read()?;
+        let Some(texts) = kept.get_mut(session.as_str()) else { return Ok(()) };
+        let before = texts.len();
+        texts.retain(|t| t.prompt().is_none_or(|p| !prompts.contains(p)));
+        if before == texts.len() {
+            return Ok(());
+        }
+        if texts.is_empty() {
+            kept.remove(session.as_str());
+        }
+        if kept.is_empty() { file::remove_if_present(&self.path) } else { file::write_json(&self.path, &kept) }
+    }
+
     /// Removes and returns the prompts kept for `session`, oldest first; the file goes once nothing is kept in it.
     pub fn take(&self, session: &SessionId) -> io::Result<Vec<ReturnedPrompt>> {
         let _held = file::hold(&self.lock);

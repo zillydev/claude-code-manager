@@ -4,11 +4,15 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod agy;
+pub mod backend;
+pub use backend::Backend;
 pub mod claude;
 pub mod codex;
 pub mod driver;
 pub mod hosts;
 pub mod line_driver;
+pub mod multi;
+pub use multi::MultiBackend;
 mod outbox;
 pub mod persist;
 pub mod process;
@@ -19,6 +23,7 @@ pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod timing;
+pub mod transport;
 mod util;
 
 use std::path::PathBuf;

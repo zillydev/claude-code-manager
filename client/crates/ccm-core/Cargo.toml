@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 libc.workspace = true
+glob.workspace = true
 rusqlite.workspace = true
 
 # Plays a recorded CLI trace for tests (`tests/fixtures/*-wire/`); the app never runs it.

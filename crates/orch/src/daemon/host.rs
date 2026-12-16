@@ -1,49 +1,24 @@
-//! The daemon's side of ccm-core's `Hosts`: the one manager the app also runs, so wire protocols, mid-turn queue policy
-//! and the request lock exist once. The daemon drives it from one window it opens and never closes (so the router never
-//! releases a host), carries out the machine's `HostCmd`s as `Command::Chat`s, and reduces what the hosts report to
-//! the machine's facts.
-
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
-
-use ccm_core::driver::DriverFactory;
-use ccm_core::hosts::{EventSink, HostStores, Hosts, Launch, new_prompt_id};
+//! CLI effects and host facts over the engine shared by all attachments.
+use ccm_core::hosts::new_prompt_id;
+use ccm_core::real::HostEngine;
 use ccm_domain::backend::chat::{
     BlockKind, ChatCommand, ChatEvent, PromptStage, RunState, SendMode,
 };
 use ccm_domain::session::SessionId;
 use ccm_domain::{Command, Event, ansi};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::{Fact, HostCmd, Input};
 
-/// The window every command comes from.
-const WINDOW: &str = "ccm-session#1";
+/// CLI verbs share one routing key outside the UI nonce range.
+pub(super) const WINDOW: &str = "ccm-session#1";
 
 pub struct Host {
-    hosts: Hosts,
-    heard: Arc<Mutex<VecDeque<Event>>>,
+    pub engine: HostEngine,
 }
-
 impl Host {
-    /// Hosts over `factory` and `launch`; `wake` is called (under the hosts' lock, so it only signals) whenever events
-    /// are queued for `drain`.
-    pub fn new(
-        factory: Arc<dyn DriverFactory>,
-        launch: Launch,
-        stores: HostStores,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Host {
-        let heard: Arc<Mutex<VecDeque<Event>>> = Arc::default();
-        let queue = Arc::clone(&heard);
-        let sink: EventSink = Arc::new(move |events: Vec<Event>| {
-            queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend(events);
-            wake();
-        });
-        let hosts = Hosts::new(factory, launch, sink, stores);
-        hosts.load_infos();
+    pub fn new(engine: HostEngine) -> Self {
+        let hosts = engine.hosts();
         for command in [
             Command::WindowOpened {
                 key: WINDOW.into(),
@@ -53,27 +28,17 @@ impl Host {
         ] {
             hosts.handle(command);
         }
-        Host { hosts, heard }
+        Self { engine }
     }
-
-    /// The events reported since the last drain, oldest first.
-    pub fn drain(&self) -> Vec<Event> {
-        self.heard
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect()
-    }
-
     pub fn pgid(&self, session: &str) -> Option<i32> {
         SessionId::new(session)
             .ok()
-            .and_then(|s| self.hosts.pgid(&s))
+            .and_then(|s| self.engine.hosts().pgid(&s))
     }
 
     /// Ends every host and waits (bounded) for their CLIs to exit.
     pub fn shutdown(&self) {
-        self.hosts.shutdown();
+        self.engine.shutdown();
     }
 
     pub fn execute(&self, cmd: HostCmd) {
@@ -90,8 +55,8 @@ impl Host {
                 let Ok(id) = SessionId::new(&session) else {
                     return;
                 };
-                self.hosts.mint(id.clone(), provider, cwd);
-                self.hosts.set_env(&id, env);
+                self.engine.hosts().mint(id.clone(), provider, cwd);
+                self.engine.hosts().set_env(&id, env);
                 self.settings(&id, model, effort);
                 self.send(&id, prompt, SendMode::Queue);
             }
@@ -107,10 +72,10 @@ impl Host {
                 let Ok(id) = SessionId::new(&session) else {
                     return;
                 };
-                if self.hosts.provider(&id).is_none() {
-                    self.hosts.know(id.clone(), provider, cwd);
+                if self.engine.hosts().provider(&id).is_none() {
+                    self.engine.hosts().know(id.clone(), provider, cwd);
                 }
-                self.hosts.set_env(&id, env);
+                self.engine.hosts().set_env(&id, env);
                 self.settings(&id, model, effort);
                 self.send(&id, prompt, SendMode::Queue);
             }
@@ -169,7 +134,7 @@ impl Host {
         let Ok(session) = SessionId::new(session) else {
             return;
         };
-        self.hosts.handle(Command::Chat {
+        self.engine.hosts().handle(Command::Chat {
             session,
             window: WINDOW.into(),
             command,

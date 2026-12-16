@@ -54,6 +54,7 @@ pub(super) fn dot(status: Status, edge: f32, t: &Theme) -> El {
     let slot = el().key("status").label(status.label()).size(edge, edge).radius(radii::PILL);
     match status.color(t.p) {
         Some(c) => slot.fill(c),
+        None if status == Status::Offline => slot.border(size::RING, t.p.muted),
         None => slot,
     }
 }

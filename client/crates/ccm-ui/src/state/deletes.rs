@@ -33,11 +33,14 @@ pub struct Deletes {
 }
 
 impl Deletes {
-    /// A delete of `sessions` is sent: a report the earlier ones left goes, and their answers still to come merge into
-    /// the next.
-    pub fn ask(&mut self, sessions: Vec<SessionId>) {
-        self.pending.push(sessions);
+    /// One delete across machines, each machine's part answered on its own (`batches`), and `skipped` sessions refused
+    /// here (an offline machine's) without asking: the earlier report goes once and every part merges into the next.
+    pub fn ask_each(&mut self, batches: Vec<Vec<SessionId>>, skipped: Vec<(SessionId, String)>) {
         self.answered = None;
+        self.pending.extend(batches.into_iter().filter(|b| !b.is_empty()));
+        if !skipped.is_empty() {
+            self.merge(&Deleted { refused: skipped, ..Deleted::default() });
+        }
     }
 
     /// Reads the catalog's answers past the last one read: each naming exactly the sessions of a delete in flight ends

@@ -402,6 +402,8 @@ pub enum ChatEvent {
     /// onto its attachments. `prompts` names each one's prompt where the host knows it (one per returned prompt, in
     /// order), so it goes to the box that sent or asked for it; prompts kept on disk name none.
     Returned {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<u64>,
         returned: Vec<ReturnedPrompt>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prompts: Vec<PromptId>,

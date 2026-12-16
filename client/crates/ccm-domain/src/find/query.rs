@@ -15,7 +15,7 @@ use crate::session::Provider;
 use tokens::Token;
 
 /// The operator keys, matched case-insensitively. Any other `key:value` is free text.
-pub const KEYS: [&str; 10] = ["in", "from", "before", "after", "tag", "is", "tool", "has", "session", "provider"];
+pub const KEYS: [&str; 12] = ["machine", "host", "in", "from", "before", "after", "tag", "is", "tool", "has", "session", "provider"];
 
 /// Whether `epoch_secs` falls inside `after` (inclusive) .. `before` (exclusive); an unset bound admits everything.
 pub fn in_window(after: Option<i64>, before: Option<i64>, epoch_secs: i64) -> bool {
@@ -44,6 +44,7 @@ impl Role {
 pub struct SearchQuery {
     /// Free words and phrases joined by single spaces, unknown `key:value` tokens included verbatim.
     pub text: String,
+    pub machine: Option<String>,
     /// `in:`: a case-insensitive substring of the project label.
     pub project: Option<String>,
     /// `from:user` or `from:assistant`.
@@ -99,6 +100,7 @@ impl SearchQuery {
         !self.text.is_empty()
             || self.bookmarked
             || self.has_link
+            || self.machine.is_some()
             || self.project.is_some()
             || self.role.is_some()
             || self.tool.is_some()
@@ -120,6 +122,7 @@ impl SearchQuery {
         let lower = value.to_lowercase();
         let owned = (!value.is_empty()).then(|| value.to_string());
         match key.as_str() {
+            "machine" | "host" => self.machine = owned,
             "in" => self.project = owned,
             "session" => self.session = owned,
             "tool" => self.tool = owned,

@@ -46,6 +46,7 @@ fn tools_agy_program_and_find_hits_round_trip() {
     let codex = Event::Program { provider: crate::Provider::Codex, found: Ok("/opt/homebrew/bin/codex".into()) };
     assert_eq!(round_trip(&codex).1["provider"], "codex");
     let hit = super::FindHit {
+        machine: Default::default(),
         session: sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"),
         message_uuid: "m".into(),
         role: "assistant".into(),

@@ -31,12 +31,15 @@ pub struct OpenHost<'a> {
     pub home: Option<WindowKey>,
     /// Whether this window is its home.
     pub here: bool,
+    pub machine: ccm_domain::MachineId,
 }
 
 impl State {
-    /// The live hosts: this window's first, then the other windows' oldest window first, then any homed in no open window;
-    /// within each window, the ones running a turn first, then the most recent turn first.
+    /// The live hosts of every machine that answers, This Mac's first: this window's first, then the other windows'
+    /// oldest window first, then any homed in no open window; within each window, the ones running a turn first, then
+    /// the most recent turn first.
     pub fn open_hosts(&self) -> Vec<OpenHost<'_>> {
+        let machines = self.data.order();
         let open = self.shared.open_keys();
         let home = |h: &SessionActivity| h.window.as_deref().and_then(WindowKey::parse).filter(|k| open.contains(k));
         let rank = |k: &Option<WindowKey>| match k {
@@ -52,16 +55,19 @@ impl State {
             .filter(|h| is_live(h))
             .map(|host| {
                 let home = home(host);
-                OpenHost { here: home.as_ref() == Some(&self.key), home, host }
+                OpenHost { here: home.as_ref() == Some(&self.key), home, host, machine: self.data.machine_of(&host.session) }
             })
+            .filter(|o| !self.offline(&o.machine))
             .collect();
-        live.sort_by_key(|o| (rank(&o.home), o.host.state != SessionState::Running, std::cmp::Reverse(last_turn(o.host))));
+        let machine = |o: &OpenHost<'_>| machines.iter().position(|m| *m == o.machine).unwrap_or(machines.len());
+        live.sort_by_key(|o| (machine(o), rank(&o.home), o.host.state != SessionState::Running, std::cmp::Reverse(last_turn(o.host))));
         live
     }
 
     /// The Open tab's badge: how many CLIs the app runs ("99+" past 99) and whether any is mid-turn; `None` for none.
     pub fn open_badge(&self) -> Option<(String, bool)> {
-        let live: Vec<&SessionActivity> = self.data.activity.iter().filter(|h| is_live(h)).collect();
+        let reachable = |h: &&SessionActivity| !self.offline(&self.data.machine_of(&h.session));
+        let live: Vec<&SessionActivity> = self.data.activity.iter().filter(|h| is_live(h)).filter(reachable).collect();
         let working = live.iter().any(|h| h.state == SessionState::Running);
         match live.len() {
             0 => None,

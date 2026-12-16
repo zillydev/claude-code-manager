@@ -23,6 +23,7 @@ mod open_tab;
 mod pictures;
 mod project_selector;
 mod real_fixtures;
+mod remote;
 mod render;
 mod resize;
 mod retitle;

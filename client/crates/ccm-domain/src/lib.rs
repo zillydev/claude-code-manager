@@ -21,6 +21,7 @@ pub mod rows;
 pub mod session;
 pub mod window;
 
+pub use backend::machine::*;
 pub use backend::{Command, Event};
 pub use deep_link::{DeepLink, DeepLinkError};
 pub use session::{InvalidSessionId, LineageRefs, Provider, SessionId, SessionRow, SessionState};

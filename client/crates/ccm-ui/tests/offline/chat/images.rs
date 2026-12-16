@@ -145,3 +145,26 @@ fn an_image_alone_steers_with_cmd_enter_and_interrupts_with_ctrl_enter() {
     let rows = app.rt.state.chat_queued();
     assert!(rows.iter().any(|q| q.text.is_empty() && q.sending), "held for after the stop: {rows:?}");
 }
+
+#[test]
+fn the_encoded_send_limit_preserves_the_draft_and_all_attachments() {
+    let mut app = hosting(Seed::new(), "claude-wire/turn-reply");
+    let mut bytes = base64::engine::general_purpose::STANDARD.decode(PNG).unwrap_or_else(|e| panic!("{e}"));
+    bytes.resize(12 * 1024 * 1024, 0);
+    let files: Vec<_> = ["first.png", "second.png"]
+        .map(|name| {
+            let path = app.root.join(name);
+            std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("{e}"));
+            path
+        })
+        .into();
+    let [x, y, w, h] = rect(&app.rt, "composer-box");
+    app.rt.drop_files(files, Some((x + w / 2., y + h / 2.)));
+    attached(&mut app, 2);
+    type_text(&mut app.rt, "keep this draft");
+    enter(&mut app.rt);
+    assert_eq!(super::box_text(&app.rt), "keep this draft");
+    assert_eq!(app.rt.state.chat.attachments.len(), 2);
+    assert!(elements(&app.rt).texts_under("chat-line").iter().any(|t| t.contains("32 MiB")));
+    assert!(app.backend.pgid(&app.sid(HOSTED)).is_none());
+}

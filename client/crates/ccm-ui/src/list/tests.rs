@@ -9,7 +9,7 @@ use ccm_domain::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 use super::filter::{Column, Filters, Sort, range};
 use super::lineage::child_counts;
 use super::paths::{abbreviate, absolute, expand, recent_folders, recent_matching};
-use super::projects::{ProjectChoice, ProjectGroup, ProjectPick, choices, groups, matching, offered, pick_label};
+use super::projects::{Folder, Places, ProjectChoice, ProjectGroup, ProjectPick, choices, groups, matching, offered, pick_label};
 use super::tier::{self, Tier};
 use super::time::{DAY_MS, HOUR_MS, MINUTE_MS, TimeWindow, ago};
 use super::unread::{is_unread, seed};
@@ -26,6 +26,7 @@ fn id(n: u32) -> SessionId {
 fn row(n: u32, project: &str, cwd: Option<&str>, provider: Provider, ago_ms: i64) -> SessionRow {
     SessionRow {
         id: id(n),
+        machine: Default::default(),
         title: format!("Session {n}"),
         project: project.to_owned(),
         state: SessionState::Idle,
@@ -54,7 +55,7 @@ fn rows() -> Vec<SessionRow> {
 }
 
 fn admitted(f: &Filters, rows: &[SessionRow], meta: &MetaDoc) -> Vec<u32> {
-    rows.iter().filter(|r| f.admits(r, meta, NOW)).filter_map(|r| r.id.as_str()[1..].parse().ok()).collect()
+    rows.iter().filter(|r| f.admits(r, meta, None, NOW)).filter_map(|r| r.id.as_str()[1..].parse().ok()).collect()
 }
 
 #[test]
@@ -90,7 +91,7 @@ fn each_filter_narrows_and_together_they_intersect() {
     f.project = Some(ProjectPick::Name("web".into()));
     assert_eq!(admitted(&f, &rows, &meta), [3]);
     f.tags.clear();
-    f.project = Some(ProjectPick::Dir("/Users/me/code/web".into()));
+    f.project = Some(ProjectPick::Dir(Folder::local("/Users/me/code/web")));
     assert_eq!(admitted(&f, &rows, &meta), [1, 4]);
     f.project = None;
     f.text.replace_text("cache");
@@ -232,18 +233,22 @@ fn children_count_forks_and_copies_under_their_parent() {
 
 #[test]
 fn the_default_project_setting_names_a_project_or_a_folder() {
-    assert_eq!(ProjectPick::parse("name:web", HOME), Some(ProjectPick::Name("web".into())));
-    assert_eq!(ProjectPick::parse("dir:~/code/web", HOME), Some(ProjectPick::Dir("/Users/me/code/web".into())));
+    assert_eq!(ProjectPick::parse("name:web", &Places::local(HOME)), Some(ProjectPick::Name("web".into())));
+    assert_eq!(ProjectPick::parse("dir:~/code/web", &Places::local(HOME)), Some(ProjectPick::Dir(Folder::local("/Users/me/code/web"))));
     for none in ["", "name:", "web", "path:/x"] {
-        assert_eq!(ProjectPick::parse(none, HOME), None, "{none:?}");
+        assert_eq!(ProjectPick::parse(none, &Places::local(HOME)), None, "{none:?}");
     }
-    for pick in [ProjectPick::Name("web".into()), ProjectPick::Dir("/srv/web".into())] {
-        assert_eq!(ProjectPick::parse(&pick.setting(), HOME), Some(pick), "Settings stores what it reads back");
+    for pick in [ProjectPick::Name("web".into()), ProjectPick::Dir(Folder::local("/srv/web"))] {
+        assert_eq!(
+            ProjectPick::parse(&pick.setting(&Places::local(HOME)), &Places::local(HOME)),
+            Some(pick),
+            "Settings stores what it reads back"
+        );
     }
 }
 
 fn group(name: &str, cwds: &[&str]) -> ProjectGroup {
-    ProjectGroup { name: name.into(), cwds: cwds.iter().map(|c| (*c).to_owned()).collect() }
+    ProjectGroup { name: name.into(), cwds: cwds.iter().map(|c| Folder::local(*c)).collect() }
 }
 
 /// Each row's label, section and whether a rule sits above it.
@@ -259,9 +264,9 @@ fn projects_group_by_name_in_name_order_with_their_folders_sorted_once() {
         ["Zed", "api", "beta"].iter().enumerate().map(|(n, p)| row(n as u32, p, None, Provider::Claude, 0)).collect();
     let order: Vec<String> = groups(&named).into_iter().map(|g| g.name).collect();
     assert_eq!(order, ["api", "beta", "Zed"], "case-insensitively, as localeCompare orders them");
-    assert_eq!(ProjectPick::Name("api".into()).folder(&rows).as_deref(), Some("/Users/me/code/api"));
+    assert_eq!(ProjectPick::Name("api".into()).folder(&rows).map(|f| f.path).as_deref(), Some("/Users/me/code/api"));
     assert_eq!(ProjectPick::Name("web".into()).folder(&rows), None, "two folders");
-    assert_eq!(ProjectPick::Dir("/srv/web".into()).folder(&rows).as_deref(), Some("/srv/web"));
+    assert_eq!(ProjectPick::Dir(Folder::local("/srv/web")).folder(&rows).map(|f| f.path).as_deref(), Some("/srv/web"));
 }
 
 #[test]
@@ -269,7 +274,7 @@ fn a_session_without_a_folder_neither_splits_its_project_nor_drops_it() {
     let rows =
         [row(1, "web", Some("/x"), Provider::Claude, 0), row(2, "web", None, Provider::Claude, 0), row(3, "api", None, Provider::Agy, 0)];
     assert_eq!(groups(&rows), [group("api", &[]), group("web", &["/x"])]);
-    let listed = choices(&groups(&rows), None, "", "All projects", HOME);
+    let listed = choices(&groups(&rows), None, "", "All projects", &Places::local(HOME));
     let api = &listed[1];
     assert_eq!((api.pick.clone(), api.folder.as_deref(), api.section.as_deref()), (Some(ProjectPick::Name("api".into())), None, None));
     assert_eq!(listed[2].pick, Some(ProjectPick::Name("web".into())), "one folder and none is no collision");
@@ -284,38 +289,38 @@ fn a_plain_word_matches_names_only_and_a_slash_searches_folders() {
     assert_eq!(matching(&all, "srv"), [], "a plain word never searches folders");
     assert_eq!(matching(&all, "/SRV"), [group("web", &["/srv/web"])], "a path narrows its group to the folders holding it");
     assert_eq!(matching(&all, ""), all);
-    let typed = choices(&all, None, "/srv", "All projects", HOME);
+    let typed = choices(&all, None, "/srv", "All projects", &Places::local(HOME));
     assert_eq!(rows_of(&typed), [("/srv/web", Some("web"), false)], "the one folder a path keeps, still under its name");
-    assert_eq!(typed[0].pick, Some(ProjectPick::Dir("/srv/web".into())), "so the pick names that folder alone");
+    assert_eq!(typed[0].pick, Some(ProjectPick::Dir(Folder::local("/srv/web"))), "so the pick names that folder alone");
 }
 
 #[test]
 fn a_unique_project_lists_its_name_and_a_shared_one_its_folders_under_its_name() {
-    let listed = choices(&groups(&rows()), None, "", "All projects", HOME);
+    let listed = choices(&groups(&rows()), None, "", "All projects", &Places::local(HOME));
     assert_eq!(
         rows_of(&listed),
         [("All projects", None, false), ("api", None, false), ("~/code/web", Some("web"), false), ("/srv/web", Some("web"), false)]
     );
     let folders: Vec<Option<&str>> = listed.iter().map(|c| c.folder.as_deref()).collect();
     assert_eq!(folders, [None, Some("/Users/me/code/api"), Some("/Users/me/code/web"), Some("/srv/web")], "each tooltip whole");
-    assert_eq!(listed[2].pick, Some(ProjectPick::Dir("/Users/me/code/web".into())));
+    assert_eq!(listed[2].pick, Some(ProjectPick::Dir(Folder::local("/Users/me/code/web"))));
     let all = groups(&rows());
-    assert_eq!(pick_label(&ProjectPick::Dir("/srv/web".into()), &all, HOME), "web · /srv/web");
-    assert_eq!(pick_label(&ProjectPick::Dir("/Users/me/code/api".into()), &all, HOME), "~/code/api");
-    assert_eq!(pick_label(&ProjectPick::Name("api".into()), &all, HOME), "api");
+    assert_eq!(pick_label(&ProjectPick::Dir(Folder::local("/srv/web")), &all, &Places::local(HOME)), "web · /srv/web");
+    assert_eq!(pick_label(&ProjectPick::Dir(Folder::local("/Users/me/code/api")), &all, &Places::local(HOME)), "~/code/api");
+    assert_eq!(pick_label(&ProjectPick::Name("api".into()), &all, &Places::local(HOME)), "api");
 }
 
 #[test]
 fn the_pick_moves_to_the_top_without_its_section_and_rules_off_the_rest() {
     let all = groups(&rows());
-    let srv = ProjectPick::Dir("/srv/web".into());
-    let listed = choices(&all, Some(&srv), "", "All projects", HOME);
+    let srv = ProjectPick::Dir(Folder::local("/srv/web"));
+    let listed = choices(&all, Some(&srv), "", "All projects", &Places::local(HOME));
     assert_eq!(
         rows_of(&listed),
         [("/srv/web", None, false), ("All projects", None, true), ("api", None, false), ("~/code/web", Some("web"), false)]
     );
-    assert!(!choices(&all, None, "", "All projects", HOME)[0].divider, "none picked: the list as it is");
-    let typed = choices(&all, Some(&srv), "/", "All projects", HOME);
+    assert!(!choices(&all, None, "", "All projects", &Places::local(HOME))[0].divider, "none picked: the list as it is");
+    let typed = choices(&all, Some(&srv), "/", "All projects", &Places::local(HOME));
     assert_eq!(rows_of(&typed), [("/srv/web", None, false), ("api", None, true), ("~/code/web", Some("web"), false)]);
 }
 
@@ -325,7 +330,7 @@ fn narrowing_keeps_the_pick_merged_into_its_project() {
     let web = group("web", &["/Users/me/code/web"]);
     let api = ProjectPick::Name("api".into());
     assert_eq!(offered(&all, vec![web.clone()], Some(&api)), [group("api", &["/Users/me/code/api"]), web.clone()]);
-    let srv = ProjectPick::Dir("/srv/web".into());
+    let srv = ProjectPick::Dir(Folder::local("/srv/web"));
     assert_eq!(offered(&all, vec![web.clone()], Some(&srv)), [group("web", &["/Users/me/code/web", "/srv/web"])], "sorted in");
     assert_eq!(offered(&all, vec![web.clone()], None), std::slice::from_ref(&web));
     assert_eq!(offered(&all, vec![web.clone()], Some(&ProjectPick::Name("gone".into()))), [web]);
@@ -336,4 +341,36 @@ fn time_windows_count_back_from_now() {
     assert!(TimeWindow::Day.admits(NOW - DAY_MS, NOW));
     assert!(!TimeWindow::Day.admits(NOW - DAY_MS - 1, NOW));
     assert_eq!(TimeWindow::ALL.map(TimeWindow::label), ["Last 24 hours", "Last 7 days", "Last 30 days"]);
+}
+
+#[test]
+fn a_tag_filter_admits_a_session_tagged_in_another_case() {
+    let mut meta = MetaDoc::default();
+    meta.sessions.insert(id(1).to_string(), SessionMeta { tags: vec!["Bug".into()], ..SessionMeta::default() });
+    let f = Filters { tags: ["bug".to_owned()].into(), ..Filters::default() };
+    assert!(f.admits(&row(1, "web", None, Provider::Claude, 0), &meta, None, NOW));
+}
+
+#[test]
+fn a_remote_default_project_names_its_machine_even_when_the_label_holds_a_colon() {
+    let places = Places {
+        homes: [(remote("lab"), "/home/z".to_owned())].into(),
+        labels: [(remote("lab"), "lab".to_owned()), (remote("lab:2"), "lab:2".to_owned())].into(),
+    };
+    let dir = |machine: &str, path: &str| Some(ProjectPick::Dir(Folder { machine: remote(machine), path: path.into() }));
+    assert_eq!(ProjectPick::parse("dir@lab:2:/srv/web", &places), dir("lab:2", "/srv/web"), "the longest known label");
+    assert_eq!(ProjectPick::parse("dir@lab:~/web", &places), dir("lab", "/home/z/web"), "~ is that machine's home");
+    assert_eq!(ProjectPick::parse("dir@gone:/x", &places), None, "a machine not known yet names nothing");
+    let pick = ProjectPick::Dir(Folder { machine: remote("lab:2"), path: "/a:b".into() });
+    assert_eq!(ProjectPick::parse(&pick.setting(&places), &places), Some(pick), "Settings stores what it reads back");
+}
+
+fn remote(label: &str) -> ccm_domain::MachineId {
+    ccm_domain::MachineId::Remote(format!("id-{label}"))
+}
+
+#[test]
+fn a_zed_ssh_target_encodes_what_would_end_its_path_and_never_doubles_the_scheme() {
+    assert_eq!(super::paths::ssh_url("omarchy", "/home/z/my dir/a#b?.rs", Some(3)), "ssh://omarchy/home/z/my%20dir/a%23b%3F.rs:3");
+    assert_eq!(super::paths::ssh_url("ssh://dev@box/", "/srv/100%", None), "ssh://dev@box/srv/100%25");
 }

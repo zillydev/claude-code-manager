@@ -108,6 +108,11 @@ fn bookmarked_finds_only_the_marked_messages() {
 #[test]
 fn pages_of_two_hundred_continue_where_the_last_stopped() {
     let (_tmp, rows, _) = fixture();
+    let sorted = |page| find(&rows, SearchRequest { newest_first: true, page, ..text("needle") });
+    let (recent, older) = (sorted(0), sorted(1));
+    assert_eq!((recent.hits.len(), older.hits.len()), (200, 50));
+    assert!(recent.hits.iter().chain(&older.hits).map(|h| std::cmp::Reverse(h.at_ms)).is_sorted(), "sort candidates before slicing pages");
+    assert_eq!(recent.hits[0].snippet, "needle 249");
     let first = find(&rows, text("needle"));
     assert_eq!((first.hits.len(), first.truncated), (200, true));
     let second = find(&rows, SearchRequest { page: 1, ..text("needle") });

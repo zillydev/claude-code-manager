@@ -17,6 +17,29 @@ pub fn absolute(path: &str, home: Option<&str>) -> Option<String> {
     Some(expand(path, home)).filter(|p| p.starts_with('/'))
 }
 
+/// Zed's `ssh://<target>/<path>[:line]` for a file or folder on a remote: a configured `ssh://` prefix is not doubled,
+/// and each path component is percent-encoded so a `#`, `?`, `%` or space never ends the path early.
+pub fn ssh_url(target: &str, path: &str, line: Option<u32>) -> String {
+    let target = target.strip_prefix("ssh://").unwrap_or(target).trim_end_matches('/');
+    let encoded: Vec<String> = path.trim_start_matches('/').split('/').map(encode).collect();
+    let at = line.map(|l| format!(":{l}")).unwrap_or_default();
+    format!("ssh://{target}/{}{at}", encoded.join("/"))
+}
+
+fn encode(component: &str) -> String {
+    let mut out = String::with_capacity(component.len());
+    for c in component.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            ' ' => out.push_str("%20"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// `path` with `home` at its start shown as `~`.
 pub fn abbreviate(path: &str, home: Option<&str>) -> String {
     let Some(home) = home.map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) else { return path.to_owned() };

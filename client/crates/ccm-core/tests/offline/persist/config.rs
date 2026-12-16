@@ -42,7 +42,10 @@ fn a_missing_file_is_created_with_defaults_and_a_save_round_trips() {
     let store = ConfigStore::new(ConfigDir::new(dir.path()).config_json());
     assert_eq!(store.load(), Config::default());
     assert_eq!(names_in(dir.path()), ["config.json"]);
-    let mut config = Config { theme: "light".to_owned(), ..Config::default() };
+    let mut config = Config {
+        device: ccm_domain::backend::settings::DevicePreferences { theme: "light".into(), ..Default::default() },
+        ..Default::default()
+    };
     config.sessions.agy.binary_path = "~/bin/agy".to_owned();
     (config.sessions.codex.binary_path, config.sessions.codex.sandbox) = ("/opt/homebrew/bin/codex".to_owned(), true);
     config.integrations.publish_status = true;

@@ -113,7 +113,9 @@ fn an_image_only_prompt_draws_its_images_under_its_head_with_no_empty_bubble() {
 
 /// Pumps until every image file the open transcript asked for came back, then lets their pictures decode and draw.
 pub fn read_named(app: &mut TestApp) {
-    app.pump_until("the named image files' reads", |rt| rt.state.data().pictures.values().all(|p| !matches!(p, Picture::Asked)));
+    app.pump_until("the named image files' reads", |rt| {
+        rt.state.data().pictures.values().flat_map(|m| m.values()).all(|p| !matches!(p, Picture::Asked))
+    });
     app.rt.state.transcript_view().images.wait();
     settle(&mut app.rt);
 }
@@ -149,7 +151,8 @@ fn image_files_a_reply_lists_draw_as_thumbnails_under_the_list_above_the_next_pa
     open(&mut app, LINKS);
     read_named(&mut app);
     let rt = &mut app.rt;
-    let read: Vec<&String> = rt.state.data().pictures.iter().filter(|(_, p)| matches!(p, Picture::Read(_))).map(|(path, _)| path).collect();
+    let read: Vec<&String> =
+        rt.state.data().pictures.values().flatten().filter(|(_, p)| matches!(p, Picture::Read(_))).map(|(path, _)| path).collect();
     let names: Vec<&str> = read.iter().filter_map(|p| p.rsplit_once('/')).map(|(_, name)| name).collect();
     assert_eq!(names, ["bare.png", "link shot.png"], "the link's href decoded without its fragment, and the bare path, read");
     let strips = reply_strips(rt, LINKS_ITEM);
@@ -225,7 +228,7 @@ fn relative_image_paths_draw_their_files_and_example_paths_stay_text() {
     open(&mut app, RELATIVE);
     read_named(&mut app);
     let rt = &mut app.rt;
-    let pictures = &rt.state.data().pictures;
+    let pictures = &rt.state.data().pictures[&Some(ccm_domain::MachineId::Local)];
     let read = |file: &str| pictures.iter().find(|(p, _)| p.ends_with(&format!("/work/{file}"))).map(|(_, pic)| pic);
     for file in ["shots/bare.png", "shots/link shot.png"] {
         assert!(matches!(read(file), Some(Picture::Read(_))), "{file} read in the session's folder: {:?}", pictures.keys());

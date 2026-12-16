@@ -75,7 +75,7 @@ pub(super) fn read_doc<T: DeserializeOwned>(path: &Path) -> io::Result<OnDisk<T>
 }
 
 /// Writes `doc` as pretty JSON beside `path` and renames it over, so a reader sees the old file or the new one.
-pub(super) fn write_json(path: &Path, doc: &impl Serialize) -> io::Result<()> {
+pub(crate) fn write_json(path: &Path, doc: &impl Serialize) -> io::Result<()> {
     let json = serde_json::to_string_pretty(doc).map_err(|e| io::Error::other(e.to_string()))?;
     write_atomic(path, json.as_bytes())
 }

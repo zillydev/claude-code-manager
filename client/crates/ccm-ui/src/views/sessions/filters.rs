@@ -10,7 +10,7 @@ use crate::chat::NEW_BUTTON;
 use crate::list::projects::{groups, pick_label};
 use crate::state::menus::{FILTER_ROW, provider_filter_label};
 use crate::state::{Menu, State};
-use crate::tokens::glyphs::{CLOCK, CLOSE, COLLAPSE, LAYERS, SETTINGS, ZED};
+use crate::tokens::glyphs::{CLOCK, CLOSE, COLLAPSE, LAYERS, SERVER, SETTINGS, ZED};
 use crate::tokens::{Theme, Tone, radii, size};
 
 /// The name box's key.
@@ -27,7 +27,12 @@ pub(super) fn bar(s: &State, t: &Theme) -> El {
 
 /// The name box, with a ✕ at its right while it holds text that empties it and leaves the other filters set.
 fn name_box(s: &State, t: &Theme) -> El {
-    let field = input(&s.filters.text, t.font.control, FILTER_FIELD, "Filter sessions by name or project", "Filter sessions…", t)
+    let (label, hint) = if s.data().has_remotes() {
+        ("Filter sessions by name, project or machine", "Filter sessions, projects, machines…")
+    } else {
+        ("Filter sessions by name or project", "Filter sessions…")
+    };
+    let field = input(&s.filters.text, t.font.control, FILTER_FIELD, label, hint, t)
         .single_line()
         .grow(size::FILL)
         .min_w(size::ZERO)
@@ -82,11 +87,24 @@ fn controls(s: &State, t: &Theme) -> El {
             .child(
                 boxed_trigger(Menu::Provider, &format!("Provider: {}", provider_filter_label(f.provider)), f.provider.is_some(), t)
                     .child(provider),
-            );
+            )
+            .children(machine(s, t));
     if !f.is_empty() {
         line = line.child(tool("filters-clear", "Clear every filter", &CLOSE, t).help("Clear every filter").on_press(State::clear_filters));
     }
     line
+}
+
+/// The machine filter's trigger, only while a remote is configured: its server glyph in the accent while set.
+fn machine(s: &State, t: &Theme) -> Option<El> {
+    let data = s.data();
+    if !data.has_remotes() {
+        return None;
+    }
+    let set = s.filters.machine.as_ref();
+    let says = set.map_or_else(|| "All machines".to_owned(), |m| data.label_of(m));
+    let icon = glyph(&SERVER, size::FILTER_ICON).color(if set.is_some() { t.p.accent } else { t.p.muted });
+    Some(boxed_trigger(Menu::Machine, &format!("Machine: {says}"), set.is_some(), t).child(icon))
 }
 
 /// "+ New" filled in the accent, its hover a wash over the fill.
@@ -101,9 +119,9 @@ fn new_session(t: &Theme) -> El {
 /// The project selector, and Open in Zed beside it while the filter names exactly one folder; one unit, so a wrap
 /// never parts them.
 fn project(s: &State, t: &Theme) -> El {
-    let home = s.shared().home();
+    let places = s.data().places();
     let set = s.filters.project.is_some();
-    let label = s.filters.project.as_ref().map_or_else(|| "All projects".to_owned(), |p| pick_label(p, &groups(s.rows()), home));
+    let label = s.filters.project.as_ref().map_or_else(|| "All projects".to_owned(), |p| pick_label(p, &groups(s.rows()), &places));
     let folder = s.filter_folder();
     let widest = if folder.is_some() { size::PICKER_BESIDE_ZED_W } else { size::PICKER_MAX_W };
     let picker = boxed_trigger(Menu::Project, "Project filter", set, t)
@@ -113,7 +131,7 @@ fn project(s: &State, t: &Theme) -> El {
     let unit = row().key("project-unit").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(picker);
     match folder {
         Some(folder) => {
-            let zed = boxed(row().key("open-in-zed").label(format!("Open {folder} in Zed")), false, t)
+            let zed = boxed(row().key("open-in-zed").label(format!("Open {} in Zed", places.show(&folder))), false, t)
                 .on_press(State::open_in_zed)
                 .child(glyph(&ZED, size::FILTER_ICON).color(t.p.muted));
             unit.child(zed)

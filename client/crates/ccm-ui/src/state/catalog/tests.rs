@@ -60,6 +60,7 @@ fn window_events_come_back_for_routing() {
     let mut data = Data::default();
     let s = sid("s");
     let transcript = Transcript {
+        machine: Default::default(),
         session: s.clone(),
         provider: Some(Provider::Claude),
         title: String::new(),
@@ -86,7 +87,7 @@ fn the_newest_meta_rev_wins() {
     let mut data = Data::default();
     data.absorb(Event::Meta { rev: 3, doc: meta("new") });
     data.absorb(Event::Meta { rev: 2, doc: meta("stale") });
-    assert_eq!((data.meta_rev, data.meta.sessions["s"].note.as_deref()), (Some(3), Some("new")));
+    assert_eq!((data.meta_rev(), data.meta.sessions["s"].note.as_deref()), (Some(3), Some("new")));
     data.absorb(Event::Meta { rev: 3, doc: meta("same rev, rewritten") });
     assert_eq!(data.meta.sessions["s"].note.as_deref(), Some("same rev, rewritten"));
 }
@@ -135,6 +136,7 @@ fn a_new_session_left_unsent_goes_but_one_a_prompt_went_to_stays_until_listed() 
 pub(in crate::state) fn row(id: &str) -> SessionRow {
     SessionRow {
         id: sid(id),
+        machine: Default::default(),
         title: id.to_owned(),
         project: "p".into(),
         state: SessionState::Idle,
@@ -206,16 +208,16 @@ fn a_missing_preview_is_asked_again_once_its_file_changes() {
 fn a_meta_write_shows_at_once_and_only_the_last_answer_replaces_it() {
     use ccm_domain::backend::MetaCommand;
     let mut data = Data::default();
-    data.sending_meta(&MetaCommand::Load);
+    data.sending_meta(MetaCommand::Load);
     data.absorb(Event::Meta { rev: 1, doc: MetaDoc::default() });
     let tags = |data: &Data| data.meta.sessions.get("s").map(|m| m.tags.clone()).unwrap_or_default();
-    data.sending_meta(&MetaCommand::SetTags { session: sid("s"), tags: vec!["a".into()] });
+    data.sending_meta(MetaCommand::SetTags { session: sid("s"), tags: vec!["a".into()] });
     assert_eq!(tags(&data), ["a"], "shown before the backend answers");
-    data.sending_meta(&MetaCommand::SetTags { session: sid("s"), tags: vec!["a".into(), "b".into()] });
+    data.sending_meta(MetaCommand::SetTags { session: sid("s"), tags: vec!["a".into(), "b".into()] });
     data.absorb(Event::Meta { rev: 2, doc: marked_tags(&["a"]) });
     assert_eq!(tags(&data), ["a", "b"], "the first answer does not undo the second edit");
     data.absorb(Event::Meta { rev: 3, doc: marked_tags(&["a", "b"]) });
-    assert_eq!((tags(&data), data.meta_rev), (vec!["a".to_owned(), "b".to_owned()], Some(3)));
+    assert_eq!((tags(&data), data.meta_rev()), (vec!["a".to_owned(), "b".to_owned()], Some(3)));
 }
 
 fn marked_tags(tags: &[&str]) -> MetaDoc {
@@ -243,9 +245,10 @@ fn a_removed_bookmark_drops_its_preview() {
 fn a_save_shows_at_once_and_only_the_last_answer_replaces_it() {
     let mut data = Data::default();
     data.absorb(Event::Settings(Config::default()));
-    let with = |size: u32| Config {
-        typography: ccm_domain::backend::settings::Typography { font_size: size, ..Default::default() },
-        ..Config::default()
+    let with = |size: u32| {
+        let mut config = Config::default();
+        config.typography.font_size = size;
+        config
     };
     data.saving(with(15));
     data.saving(with(16));
@@ -300,7 +303,7 @@ fn a_regenerated_title_goes_out_as_the_alias_once_and_a_failure_stays_to_be_read
     assert_eq!(data.retitle(&s), Some(&Retitle::Failed("timed out".into())));
     assert!(!data.end_title(&sid("other"), true));
     data.asking_title(&s, 3);
-    assert_eq!(data.retitle(&s), Some(&Retitle::Asking { ask: 3, quiet: false }), "a retry replaces the failure");
+    assert_eq!(data.retitle(&s), Some(&Retitle::Asking { ask: 3 }), "a retry replaces the failure");
     assert!(!data.end_title(&s, true), "the menu opening leaves one still out");
     retitled(&mut data, &s, 3, Err(TitleFailure::SignedOut));
     assert!(data.end_title(&s, true), "the menu opening reads the failure away");
@@ -311,7 +314,7 @@ fn a_regenerated_title_goes_out_as_the_alias_once_and_a_failure_stays_to_be_read
 fn an_answer_for_an_ask_a_rename_a_delete_or_a_newer_ask_ended_is_dropped() {
     let (mut data, s) = (Data::default(), sid("s"));
     data.asking_title(&s, 1);
-    data.sending_meta(&MetaCommand::SetAlias { session: s.clone(), alias: Some("Mine".into()) });
+    data.sending_meta(MetaCommand::SetAlias { session: s.clone(), alias: Some("Mine".into()) });
     assert_eq!(data.retitle(&s), None, "the typed alias ends the ask");
     retitled(&mut data, &s, 1, Ok("Late"));
     assert_eq!(data.take_named(), Vec::new(), "its answer is dropped");
@@ -321,7 +324,7 @@ fn an_answer_for_an_ask_a_rename_a_delete_or_a_newer_ask_ended_is_dropped() {
     data.asking_title(&s, 3);
     retitled(&mut data, &s, 2, Ok("Older"));
     assert_eq!(data.take_named(), Vec::new(), "the older ask's answer is dropped");
-    assert_eq!(data.retitle(&s), Some(&Retitle::Asking { ask: 3, quiet: false }), "and the newer ask stands");
+    assert_eq!(data.retitle(&s), Some(&Retitle::Asking { ask: 3 }), "and the newer ask stands");
 
     data.absorb(Event::Deleted { sessions: vec![s.clone()], refused: Vec::new(), warnings: Vec::new() });
     assert_eq!(data.retitle(&s), None, "a delete clears it");
@@ -329,7 +332,7 @@ fn an_answer_for_an_ask_a_rename_a_delete_or_a_newer_ask_ended_is_dropped() {
     assert_eq!(data.retitle(&s), None, "and a late failure finds nothing to mark");
 
     let other = sid("o");
-    data.sending_meta(&MetaCommand::SetAlias { session: other.clone(), alias: Some("x".into()) });
+    data.sending_meta(MetaCommand::SetAlias { session: other.clone(), alias: Some("x".into()) });
     data.asking_title(&s, 4);
     data.absorb(Event::SessionRekeyed { from: s.clone(), to: sid("t") });
     retitled(&mut data, &sid("t"), 4, Ok("Followed"));
@@ -348,6 +351,6 @@ fn a_title_answered_in_the_batch_that_deletes_its_session_is_never_stored() {
 
     data.asking_title(&s, 3);
     retitled(&mut data, &s, 3, Ok("Late"));
-    data.sending_meta(&MetaCommand::SetAlias { session: s.clone(), alias: Some("Mine".into()) });
+    data.sending_meta(MetaCommand::SetAlias { session: s.clone(), alias: Some("Mine".into()) });
     assert_eq!(data.take_named(), Vec::new(), "a typed alias in the same frame wins over one answered but not stored");
 }

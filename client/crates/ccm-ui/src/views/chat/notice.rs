@@ -1,4 +1,4 @@
-//! The notices over the box: unboxed lines in their tone, wrapping, each followed by its buttons (the first action
+//! The notices over the box (an offline machine's first, with Retry): unboxed lines in their tone, wrapping, each followed by its buttons (the first action
 //! filled, the rest bordered); under a failure's words, what the CLI said, dim, its whole text on hover, the buttons
 //! centred beside both. The line under a refused send or key sits here too.
 
@@ -6,12 +6,18 @@ use rune::{El, Tx, col, row, text};
 
 use crate::chat::notice::{Action, Notice};
 use crate::state::State;
+use crate::state::catalog::Link;
 use crate::tokens::{Theme, Tone, radii, size};
 use crate::views::parts::button;
 
 /// The failure or exit notice, then the line, each only while there is one.
 pub(super) fn notices(s: &State, t: &Theme) -> Option<El> {
-    let notice = s.chat_notice().map(|n| failure(&n, t));
+    let offline = (s.active_link() == Link::Offline).then(|| s.unreached_machine()).flatten().map(|m| {
+        let says = format!("{m} is offline. Your draft is kept, and its agents may still be running.");
+        let retry = secondary("machine-retry", "Retry", Some("Reconnect now"), t).on_press(State::retry_machine);
+        notice_line("machine-offline", &says, Tone::Muted, None, t).children([retry])
+    });
+    let notice = offline.or_else(|| s.chat_notice().map(|n| failure(&n, t)));
     let line = s.chat.line.as_ref().map(|l| {
         let anyway = l.send_anyway.then(|| secondary("line-send-anyway", "Send anyway", None, t).on_press(State::send_anyway));
         let dismiss = secondary("line-dismiss", "Dismiss", None, t).on_press(State::dismiss_line);

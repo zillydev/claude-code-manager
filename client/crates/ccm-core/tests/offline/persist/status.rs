@@ -16,6 +16,7 @@ const NOW_MS: i64 = 1_800_000_000_000;
 fn row(id: &str, last_event_ms: Option<i64>, awaiting_input: bool) -> SessionRow {
     SessionRow {
         id: sid(id),
+        machine: Default::default(),
         title: format!("title {id}"),
         project: "proj".to_owned(),
         state: SessionState::Idle,

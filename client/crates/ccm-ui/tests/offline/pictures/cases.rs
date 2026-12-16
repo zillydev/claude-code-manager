@@ -7,7 +7,6 @@
 
 use ccm_domain::SessionState;
 use ccm_domain::backend::meta::TagDef;
-use ccm_ui::state::close_request;
 use rune::{Key, Mods};
 
 use super::Case;
@@ -55,7 +54,13 @@ pub const CASES: [Case; 18] = [
     },
     Case { name: "mode-menu", seed: rich, setup: mode_menu, shows: &["menu", "header-mode"], sidebar: false },
     Case { name: "settings", seed: rich, setup: settings, shows: &["settings", "settings-body"], sidebar: false },
-    Case { name: "close-guard", seed: rich_live, setup: close_guard, shows: &["guard", "guard-confirm"], sidebar: false },
+    Case {
+        name: "quit-a1",
+        seed: quit_seed,
+        setup: quit_a1,
+        shows: &["guard", "guard-stop", "guard-confirm", "guard-remotes"],
+        sidebar: false,
+    },
     Case {
         name: "sidebar-collapsed",
         seed: rich,
@@ -242,10 +247,24 @@ fn settings(app: &mut TestApp, _: (f32, f32)) {
 }
 
 /// The window's close button while a host runs and one waits for an answer.
-fn close_guard(app: &mut TestApp, _: (f32, f32)) {
+pub(super) fn quit_seed() -> Seed {
+    rich_live()
+        .copy(|root, ids| {
+            for (key, project) in [("inbox/login", "claude-manager"), ("inbox/dark", "kb")] {
+                crate::test_app::relocate(root, &ids[key], &root.join("work").join(project));
+            }
+        })
+        .meta(|m, ids| {
+            for (key, title) in [("inbox/login", "Extract HostEngine from RealBackend"), ("inbox/dark", "Review schema migration diff")] {
+                m.sessions.entry(ids[key].clone()).or_default().alias = Some(title.into());
+            }
+        })
+}
+
+fn quit_a1(app: &mut TestApp, _: (f32, f32)) {
     statuses(app);
-    app.rt.update(|s, tx| {
-        close_request(s, tx);
+    app.rt.update(|s, _| {
+        assert!(!s.may_quit(&["omarchy".into(), "build-box".into()]));
     });
     app.rt.frame(0.0);
 }

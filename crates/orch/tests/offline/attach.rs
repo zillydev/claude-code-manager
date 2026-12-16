@@ -1,0 +1,775 @@
+//! Duplex and one-line clients share the same driver, journal, clock and session lock.
+use crate::{NEVER, Rig, script, send, verbs, wait};
+use ccm_core::{
+    Backend,
+    driver::DriverInput,
+    transport::{DaemonBackend, LocalSocketTransport},
+};
+use ccm_domain::{
+    Command, Event, Provider, SessionId, SessionState,
+    backend::{chat::*, request::*, wire::Attach},
+};
+use claude_code_manager_orch::{
+    lock,
+    protocol::{Request, Response, State, Wake},
+};
+use std::collections::VecDeque;
+use std::sync::{Arc, mpsc};
+
+struct Ui {
+    backend: DaemonBackend,
+    queue: VecDeque<Event>,
+    wake: mpsc::Receiver<()>,
+}
+impl Ui {
+    fn open(rig: &Rig, session: Option<&SessionId>) -> Self {
+        let attach = Attach {
+            local_preferences: false,
+            views: session.into_iter().map(|s| (1, s.clone(), None)).collect(),
+        };
+        let backend = DaemonBackend::connect(
+            &LocalSocketTransport(rig.socket()),
+            "bundled".into(),
+            attach,
+        )
+        .unwrap();
+        let (tx, wake) = mpsc::channel();
+        backend.add_waker(Arc::new(move || {
+            tx.send(()).ok();
+        }));
+        backend.send(Command::WindowOpened {
+            key: "main#1".into(),
+            window_number: Some(1),
+        });
+        backend.ping().unwrap();
+        Self {
+            backend,
+            wake,
+            queue: VecDeque::new(),
+        }
+    }
+    fn until(&mut self, f: impl Fn(&Event) -> bool) -> Event {
+        loop {
+            self.queue.extend(self.backend.drain());
+            if let Some(index) = self.queue.iter().position(|e| {
+                f(e) || matches!(e, Event::Failed { .. } | Event::TranscriptFailed { .. })
+            }) {
+                let e = self.queue.remove(index).unwrap();
+                assert!(f(&e), "{e:?}");
+                return e;
+            }
+            self.wake
+                .recv_timeout(NEVER)
+                .unwrap_or_else(|e| panic!("{e}: {:?}", self.queue));
+        }
+    }
+    fn chat(&self, s: &SessionId, command: ChatCommand) {
+        self.backend.send(Command::Chat {
+            session: s.clone(),
+            window: "main#1".into(),
+            command,
+        });
+    }
+    fn create(&mut self, rig: &Rig) -> SessionId {
+        self.backend.send(Command::NewSession {
+            cwd: rig.work(),
+            ask: 1,
+        });
+        let Event::SessionCreated { session, .. } =
+            self.until(|e| matches!(e, Event::SessionCreated { ask: 1, .. }))
+        else {
+            panic!()
+        };
+        self.chat(
+            &session,
+            ChatCommand::SetProvider {
+                provider: Provider::Claude,
+            },
+        );
+        session
+    }
+}
+
+#[test]
+fn a_ui_turn_survives_detach_with_one_prompt_one_driver_and_one_lock() {
+    const READ: i64 = 1_797_155_999_000;
+    let mut rig = Rig::start();
+    let mut first = Ui::open(&rig, None);
+    rig.advance(READ as u64);
+    let session = first.create(&rig);
+    let id = session.as_str();
+    let key = || "main#1".to_owned();
+    first.backend.send(Command::WindowShows {
+        key: key(),
+        session: Some(session.clone()),
+    });
+    first.backend.send(Command::WindowFocused { key: key() });
+    first.chat(
+        &session,
+        ChatCommand::SetModel {
+            model: Some("sonnet".into()),
+        },
+    );
+    let prompt = PromptId("user-id".into());
+    let images = vec![ImageAttachment {
+        media_type: "image/png".into(),
+        base64: "YQ==".into(),
+    }];
+    first.chat(
+        &session,
+        ChatCommand::Send {
+            prompt: prompt.clone(),
+            images: images.clone(),
+            text: "hi".into(),
+            mode: SendMode::Queue,
+        },
+    );
+    let host = script::next(&rig.started);
+    host.handshake(None);
+    assert_eq!(host.spec.model.as_deref(), Some("sonnet"));
+    let locks = lock::sessions(&rig.cfg);
+    assert_eq!(locks.holder(id).unwrap().owner, lock::OWNER);
+    assert!(
+        matches!(host.inputs().as_slice(),[DriverInput::Prompt{prompt:p,images:i,..}] if *p==prompt && *i==images)
+    );
+    assert!(
+        matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions.len()==1 && l.sessions[0].session==id && l.sessions[0].state==State::Running && l.sessions[0].model.as_deref()==Some("sonnet"))
+    );
+    let mut watch = verbs::watch_session(&rig, id);
+    let mut waiting = rig.open(wait(&[id]));
+    first.backend.send(Command::WindowClosed { key: key() });
+    first.backend.detach();
+    let mut mid = Ui::open(&rig, Some(&session));
+    assert_eq!(
+        first.backend.welcome().machine_id,
+        mid.backend.welcome().machine_id
+    );
+    assert_eq!(
+        first.backend.welcome().daemon_epoch,
+        mid.backend.welcome().daemon_epoch
+    );
+    mid.until(|e|matches!(e,Event::Chat(env) if env.session==session && env.host>0 && matches!(&env.event,ChatEvent::Snapshot{snapshot} if snapshot.run==RunState::Running && snapshot.prompts.iter().any(|p|p.prompt==prompt))));
+    mid.until(|e| matches!(e,Event::Transcript{view:1,transcript} if transcript.session==session));
+    mid.backend.detach();
+    rig.advance(1000);
+    verbs::claude_session_file(&rig.cfg, &rig.work(), id);
+    host.turn_ended("earlier");
+    assert!(
+        matches!(waiting.next().unwrap().unwrap(),Response::Waited(w) if w.sessions[0].wake==Wake::Done)
+    );
+    assert!(matches!(watch.next().unwrap().unwrap(),Response::Watch(line) if line.session==id));
+    let mut last = Ui::open(&rig, Some(&session));
+    last.until(|e|matches!(e,Event::Transcript{view:1,transcript} if transcript.session==session && transcript.turns.len()==2));
+    last.until(|e|matches!(e,Event::Activity(list) if list.iter().any(|a|a.session==session && a.state==SessionState::Idle)));
+    let read = last.backend.viewed()[&session];
+    assert_eq!(read, READ);
+    last.until(|e|matches!(e,Event::Sessions(rows) if rows.iter().any(|r|r.id==session && r.last_event_ms.unwrap_or(r.mtime_ms)>read)));
+    assert_eq!(host.prompts(), [("hi".to_string(), false)]);
+    assert_eq!(locks.holder(id).unwrap().owner, lock::OWNER);
+    assert!(matches!(
+        rig.one(send(id, "more", false)),
+        Response::Sent { .. }
+    ));
+    assert_eq!(host.prompts().len(), 2);
+    assert!(rig.started.try_recv().is_err());
+    assert!(matches!(
+        rig.one(Request::Stop { session: id.into() }),
+        Response::Stopped {
+            interrupted: true,
+            ..
+        }
+    ));
+    assert!(
+        host.inputs()
+            .iter()
+            .any(|i| matches!(i, DriverInput::Interrupt { .. }))
+    );
+    assert!(matches!(
+        rig.one(Request::Close {
+            sessions: vec![id.into()],
+            all: false
+        }),
+        Response::Closed { .. }
+    ));
+    assert!(locks.holder(id).is_none());
+    last.backend.detach();
+    rig.advance(60_000);
+    rig.exited();
+}
+
+#[test]
+fn identical_window_ask_view_and_request_numbers_stay_local() {
+    let rig = Rig::start();
+    let mut a = Ui::open(&rig, None);
+    let mut b = Ui::open(&rig, None);
+    let session = a.create(&rig);
+    let other = b.create(&rig);
+    assert_ne!(session, other);
+    for (ui, id) in [(&a, &session), (&b, &other)] {
+        ui.backend.send(Command::OpenTranscript {
+            view: 1,
+            session: id.clone(),
+            branch: None,
+        });
+    }
+    a.chat(
+        &session,
+        ChatCommand::Send {
+            prompt: PromptId("one".into()),
+            text: "work".into(),
+            images: vec![],
+            mode: SendMode::Queue,
+        },
+    );
+    let host = script::next(&rig.started);
+    host.handshake(None);
+    for (ui, id) in [(&mut a, &session), (&mut b, &other)] {
+        let Event::Transcript { transcript, .. } =
+            ui.until(|e| matches!(e, Event::Transcript { view: 1, .. }))
+        else {
+            panic!()
+        };
+        assert_eq!(transcript.session, *id);
+    }
+    host.say(ChatEvent::Request {
+        card: RequestCard::new(
+            "7",
+            RequestSource::ClaudeQuestion,
+            RequestBody::Questions { questions: vec![] },
+            None,
+        ),
+    });
+    let take = |ui: &mut Ui| {
+        let Event::Chat(env) = ui
+            .until(|e| matches!(e,Event::Chat(env) if matches!(env.event,ChatEvent::Request{..})))
+        else {
+            panic!()
+        };
+        let ChatEvent::Request { card } = env.event else {
+            panic!()
+        };
+        card.id
+    };
+    let (one, two) = (take(&mut a), take(&mut b));
+    assert_ne!(one, two);
+    let answer = RequestAnswer::Dismiss {
+        reason: None,
+        interrupt: false,
+    };
+    b.chat(
+        &session,
+        ChatCommand::Answer {
+            request: two,
+            answer: answer.clone(),
+        },
+    );
+    b.backend.ping().unwrap();
+    assert!(
+        host.inputs()
+            .iter()
+            .any(|i| matches!(i,DriverInput::Answer{card,answer:v} if card.id=="7" && *v==answer))
+    );
+    b.backend.stop_sessions(&[session]).unwrap();
+    host.await_closed();
+}
+
+#[test]
+fn watermark_machine_id_and_unacknowledged_prompts_survive_daemon_restart() {
+    use ccm_core::persist::ReturnedStore;
+    let mut rig = Rig::start();
+    let mut first = Ui::open(&rig, None);
+    rig.advance(42);
+    let id = first.create(&rig);
+    first.backend.send(Command::WindowShows {
+        key: "main#1".into(),
+        session: Some(id.clone()),
+    });
+    first.backend.send(Command::WindowFocused {
+        key: "main#1".into(),
+    });
+    let store = ReturnedStore::new(rig.cfg.config_dir.join("returned.json"));
+    store
+        .keep(&id, vec![ReturnedPrompt::from("recover".to_owned())])
+        .unwrap();
+    let offer = |ui: &mut Ui| {
+        ui.chat(&id, ChatCommand::TakeReturned);
+        let Event::Chat(env) = ui
+            .until(|e| matches!(e,Event::Chat(env) if matches!(env.event,ChatEvent::Returned{..})))
+        else {
+            panic!()
+        };
+        let ChatEvent::Returned {
+            returned, prompts, ..
+        } = env.event
+        else {
+            panic!()
+        };
+        assert_eq!(returned[0].text, "recover");
+        assert_eq!(prompts.len(), 1);
+        prompts
+    };
+    let ids = offer(&mut first);
+    first.until(|e| matches!(e, Event::Sessions(_)));
+    first.backend.detach();
+    rig.advance(60_000);
+    rig.exited();
+    let (factory, started) = script::Factory::new();
+    rig.started = started;
+    rig.daemon = Some(
+        claude_code_manager_orch::daemon::start(
+            rig.cfg.clone(),
+            Arc::new(rig.clock.clone()),
+            Some(factory),
+        )
+        .unwrap(),
+    );
+    let mut second = Ui::open(&rig, None);
+    assert_eq!(
+        first.backend.welcome().machine_id,
+        second.backend.welcome().machine_id
+    );
+    assert_ne!(
+        first.backend.welcome().daemon_epoch,
+        second.backend.welcome().daemon_epoch
+    );
+    assert_eq!(second.backend.viewed()[&id], 42);
+    assert_eq!(offer(&mut second), ids);
+    store
+        .keep(&id, vec![ReturnedPrompt::from("newer".to_owned())])
+        .unwrap();
+    for _ in 0..2 {
+        second.backend.ack_returned(&id, &ids);
+    }
+    second.backend.ping().unwrap();
+    let left = store.delivery(&id).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1.text, "newer");
+    second.until(|e| matches!(e, Event::Sessions(_)));
+    second.backend.detach();
+    rig.advance(60_000);
+    rig.exited();
+}
+
+#[test]
+fn edits_broadcast_the_origin_and_attachments_keep_the_daemon_but_not_idle_hosts() {
+    use ccm_domain::backend::{ComposerCommand, MetaCommand};
+    let mut rig = Rig::start();
+    let (session, host) = rig.spawn(Provider::Claude, None);
+    host.turn_ended("done");
+    let a = Ui::open(&rig, None);
+    let b = Ui::open(&rig, None);
+    let op = a.backend.send_with_id(Command::Meta(MetaCommand::SetNote {
+        session: SessionId::new(&session).unwrap(),
+        note: Some("shared".into()),
+    }));
+    a.backend.send(Command::Composer(ComposerCommand::SetDraft {
+        key: session.clone(),
+        text: "draft".into(),
+    }));
+    a.backend.ping().unwrap();
+    b.backend.ping().unwrap();
+    let mut revisions = vec![];
+    for (operation, event) in b.backend.drain_with_operations() {
+        if let Some(stamp) = operation {
+            assert_eq!(stamp.origin_client, a.backend.welcome().client_id);
+            assert_eq!(stamp.daemon_epoch, a.backend.welcome().daemon_epoch);
+            match event {
+                Event::Meta { doc, .. } => {
+                    assert_eq!(op, stamp.op_id);
+                    assert_eq!(doc.sessions[&session].note.as_deref(), Some("shared"));
+                }
+                Event::Composer { doc, .. } => assert_eq!(doc.drafts[&session].text, "draft"),
+                _ => panic!("unexpected broadcast"),
+            }
+            revisions.push(stamp.rev);
+        }
+    }
+    assert_eq!(revisions, [1, 2]);
+    rig.advance(600_000);
+    host.await_closed();
+    rig.advance(61_000);
+    b.backend.ping().unwrap();
+    a.backend.detach();
+    b.backend.detach();
+    rig.advance(60_000);
+    rig.exited();
+}
+
+#[test]
+fn rekey_moves_meta_and_read_state_once_and_keeps_a_ui_steer_on_the_original_host() {
+    use ccm_core::driver::Placement;
+    use ccm_domain::backend::MetaCommand;
+    let mut rig = Rig::start();
+    let mut ui = Ui::open(&rig, None);
+    let mut mirror = Ui::open(&rig, None);
+    let id = ui.create(&rig);
+    let native = SessionId::new("aabbccdd-0000-4000-8000-000000000001").unwrap();
+    ui.chat(
+        &id,
+        ChatCommand::SetProvider {
+            provider: Provider::Agy,
+        },
+    );
+    ui.backend.send(Command::Meta(MetaCommand::SetAlias {
+        session: id.clone(),
+        alias: Some("kept".into()),
+    }));
+    let send = |text: &str, mode| ChatCommand::Send {
+        prompt: PromptId(text.into()),
+        text: text.into(),
+        images: vec![],
+        mode,
+    };
+    ui.chat(&id, send("go", SendMode::Queue));
+    let host = script::next(&rig.started);
+    host.handshake(Some(native.as_str()));
+    for client in [&mut ui, &mut mirror] {
+        client.until(
+            |event| matches!(event,Event::SessionRekeyed{from,to} if *from==id && *to==native),
+        );
+        client.until(|event|matches!(event,Event::Meta{rev:2,doc} if !doc.sessions.contains_key(id.as_str()) && doc.sessions.get(native.as_str()).and_then(|s|s.alias.as_deref())==Some("kept")));
+        client.backend.ping().unwrap();
+        let viewed = client.backend.viewed();
+        assert!(viewed.contains_key(&native) && !viewed.contains_key(&id));
+    }
+    mirror.chat(&native, send("steer", SendMode::Steer));
+    mirror.backend.ping().unwrap();
+    assert!(host.inputs().iter().any(
+        |i| matches!(i,DriverInput::Prompt{prompt,place:Placement::Steer,..} if prompt.0=="steer")
+    ));
+    assert!(rig.started.try_recv().is_err());
+    assert!(
+        matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions.len()==1 && l.sessions[0].session==native.as_str())
+    );
+    ui.backend.stop_sessions(&[native]).unwrap();
+    mirror.backend.detach();
+    ui.backend.detach();
+    rig.advance(60_000);
+    rig.exited();
+}
+
+#[test]
+fn large_commands_and_replies_span_frames_without_losing_the_attachment() {
+    use ccm_core::transport::framing::MAX_FRAME;
+    use ccm_domain::backend::MetaCommand;
+    let rig = Rig::start();
+    let mut ui = Ui::open(&rig, None);
+    let session = ui.create(&rig);
+    let note = "x".repeat(MAX_FRAME + 1);
+    ui.backend.send(Command::Meta(MetaCommand::SetNote {
+        session: session.clone(),
+        note: Some(note.clone()),
+    }));
+    ui.until(|e|matches!(e,Event::Meta{doc,..} if doc.sessions.get(session.as_str()).and_then(|s|s.note.as_ref())==Some(&note)));
+    ui.backend.ping().unwrap();
+}
+
+#[test]
+fn refusing_an_over_budget_operation_keeps_the_client_live() {
+    let rig = Rig::start();
+    let mut ui = Ui::open(&rig, None);
+    ui.backend.send(Command::ReadImage {
+        path: "x".repeat(ccm_core::transport::framing::MAX_MESSAGE),
+    });
+    ui.until(|e| matches!(e,Event::Failed{error,..} if error.contains("transfer limit")));
+    ui.backend.ping().unwrap();
+    ui.create(&rig);
+}
+
+#[test]
+fn deleting_an_idle_host_excludes_both_ui_and_cli_sends_until_exit() {
+    let rig = Rig::start();
+    let (id, host) = rig.spawn(Provider::Claude, None);
+    verbs::claude_session_file(&rig.cfg, &rig.work(), &id);
+    host.turn_ended("done");
+    rig.sync();
+    let s = SessionId::new(&id).unwrap();
+    let mut ui = Ui::open(&rig, None);
+    ui.until(|e| matches!(e,Event::Sessions(rows) if rows.iter().any(|r|r.id==s)));
+    let release = host.hold_exit();
+    ui.backend.send(Command::Delete {
+        sessions: vec![s.clone()],
+    });
+    ui.backend.ping().unwrap();
+    assert!(
+        matches!(rig.one(send(&id,"CLI",false)),Response::Error{message,..} if message==ccm_core::hosts::DELETING)
+    );
+    ui.chat(
+        &s,
+        ChatCommand::Send {
+            prompt: PromptId("blocked".into()),
+            text: "UI".into(),
+            images: vec![],
+            mode: SendMode::Queue,
+        },
+    );
+    ui.until(|e| matches!(e,Event::Failed{error,..} if error==ccm_core::hosts::DELETING));
+    assert!(rig.started.try_recv().is_err());
+    assert_eq!(host.prompts().len(), 1);
+    release.send(()).unwrap();
+    ui.until(|e| matches!(e,Event::Deleted{sessions,..} if sessions.contains(&s)));
+}
+
+#[test]
+fn a_delete_answers_after_its_hosts_exit_and_other_commands_are_answered_meanwhile() {
+    let rig = Rig::start();
+    let (id, host) = rig.spawn(Provider::Claude, None);
+    verbs::claude_session_file(&rig.cfg, &rig.work(), &id);
+    host.turn_ended("done");
+    rig.sync();
+    let s = SessionId::new(&id).unwrap();
+    let mut ui = Ui::open(&rig, None);
+    ui.until(|e| matches!(e,Event::Sessions(rows) if rows.iter().any(|r|r.id==s)));
+    let release = host.hold_exit();
+    ui.backend.send(Command::Delete {
+        sessions: vec![s.clone()],
+    });
+    ui.backend.send(Command::LoadSettings);
+    ui.until(|e| matches!(e, Event::Settings(_)));
+    release.send(()).unwrap();
+    let mut seen = Vec::new();
+    while !seen.iter().any(|e| matches!(e, Event::Deleted { .. })) {
+        seen.extend(ui.queue.drain(..));
+        seen.extend(ui.backend.drain());
+        if !seen.iter().any(|e| matches!(e, Event::Deleted { .. })) {
+            ui.wake
+                .recv_timeout(NEVER)
+                .unwrap_or_else(|e| panic!("{e}: {seen:?}"));
+        }
+    }
+    let at = |hit: &dyn Fn(&Event) -> bool| seen.iter().position(hit);
+    let exit = at(
+        &|e| matches!(e, Event::Chat(env) if env.session == s && matches!(&env.event, ChatEvent::Exit { exit } if exit.closed)),
+    );
+    let deleted = at(&|e| matches!(e, Event::Deleted { sessions, .. } if sessions.contains(&s)));
+    assert!(
+        exit.is_some_and(|exit| Some(exit) < deleted),
+        "the host's exit reaches the UI before its delete: exit {exit:?}, deleted {deleted:?}"
+    );
+}
+
+#[test]
+fn retrying_a_failed_first_launch_changes_provider_in_the_driver_machine_and_journal() {
+    use claude_code_manager_orch::{journal::Journal, protocol::SendAction};
+    let rig = Rig::start();
+    let mut ui = Ui::open(&rig, None);
+    let id = ui.create(&rig);
+    let held = lock::sessions(&rig.cfg).acquire(id.as_str()).unwrap();
+    let prompt = |text: &str| ChatCommand::Send {
+        prompt: PromptId(text.into()),
+        text: text.into(),
+        images: Vec::new(),
+        mode: SendMode::Queue,
+    };
+    ui.chat(&id, prompt("first"));
+    ui.until(|e|matches!(e,Event::Chat(c) if matches!(&c.event,ChatEvent::Exit{exit} if exit.spawn_failed)));
+    drop(held);
+    ui.chat(
+        &id,
+        ChatCommand::SetProvider {
+            provider: Provider::Codex,
+        },
+    );
+    ui.chat(&id, prompt("retry"));
+    let driver = script::next(&rig.started);
+    assert_eq!(driver.provider, Provider::Codex);
+    assert!(
+        driver
+            .spec
+            .env
+            .contains(&("CCM_SESSION_ID".into(), id.to_string()))
+    );
+    driver.handshake(None);
+    rig.sync();
+    assert!(
+        matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions[0].provider==Provider::Codex)
+    );
+    assert!(matches!(
+        rig.one(send(id.as_str(), "next", true)),
+        Response::Sent {
+            action: SendAction::Steered,
+            ..
+        }
+    ));
+    driver.turn_ended("done");
+    assert!(
+        matches!(rig.one(wait(&[id.as_str()])),Response::Waited(w) if w.sessions[0].provider==Provider::Codex)
+    );
+    let recovered = Journal::new(&rig.cfg.state_dir).load();
+    assert_eq!(recovered[0].provider, Provider::Codex);
+    ui.backend.stop_sessions(&[id]).unwrap();
+}
+
+#[test]
+fn stop_sessions_ignores_vanished_ids_but_waits_for_a_removed_spawns_exit() {
+    let rig = Rig::start();
+    let (id, live) = rig.spawn(Provider::Claude, None);
+    let mut pending = rig.open(Request::Spawn {
+        provider: Provider::Claude,
+        cwd: rig.work(),
+        prompt: "stall".into(),
+        model: None,
+        effort: None,
+        parent: None,
+    });
+    let stalled = script::next(&rig.started);
+    let release = stalled.hold_exit();
+    let ui = Ui::open(&rig, None);
+    let gone = SessionId::new("already-gone").unwrap();
+    let closing = stalled.spec.session.clone();
+    rig.advance(rig.cfg.timers.handshake_ms);
+    assert!(matches!(pending.next(), Some(Ok(Response::Error { .. }))));
+    assert!(matches!(rig.one(Request::Ls),Response::Listing(l) if l.sessions.len()==1));
+    assert!(matches!(
+        rig.one(Request::Close {
+            sessions: vec![gone.to_string()],
+            all: false
+        }),
+        Response::Error { .. }
+    ));
+    let (done, completion) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let backend = &ui.backend;
+        scope.spawn(move || {
+            done.send(backend.stop_sessions(&[closing, gone, SessionId::new(id).unwrap()]))
+                .unwrap();
+        });
+        live.await_closed();
+        ui.backend.ping().unwrap();
+        assert!(
+            completion.try_recv().is_err(),
+            "a forgotten handshake is still closing"
+        );
+        release.send(()).unwrap();
+        completion.recv_timeout(NEVER).unwrap().unwrap();
+    });
+    stalled.await_closed();
+    assert!(
+        lock::sessions(&rig.cfg)
+            .holder(stalled.spec.session.as_str())
+            .is_none()
+    );
+    ui.backend
+        .stop_sessions(std::slice::from_ref(&stalled.spec.session))
+        .unwrap();
+}
+
+#[test]
+fn withdrawal_returns_to_the_sender_even_when_another_client_drives_the_session() {
+    let rig = Rig::start();
+    let mut first = Ui::open(&rig, None);
+    let second = Ui::open(&rig, None);
+    let id = first.create(&rig);
+    let send = |text: &str| ChatCommand::Send {
+        prompt: PromptId(text.into()),
+        text: text.into(),
+        images: vec![],
+        mode: SendMode::Queue,
+    };
+    first.chat(&id, send("running"));
+    let host = script::next(&rig.started);
+    host.handshake(None);
+    first.chat(&id, send("first"));
+    first.backend.ping().unwrap();
+    second.chat(&id, send("second"));
+    second.chat(
+        &id,
+        ChatCommand::Withdraw {
+            prompt: PromptId("first".into()),
+        },
+    );
+    second.backend.ping().unwrap();
+    first.until(|e|matches!(e,Event::Chat(env) if matches!(&env.event,ChatEvent::Returned{prompts,..} if prompts==&[PromptId("first".into())])));
+    assert!(
+        !second
+            .backend
+            .drain()
+            .iter()
+            .any(|e| matches!(e,Event::Chat(env) if matches!(&env.event,ChatEvent::Returned{..})))
+    );
+}
+
+#[test]
+fn queued_peer_broadcasts_cannot_consume_a_local_edit_with_the_same_operation_number() {
+    use ccm_domain::backend::{ComposerCommand, MetaCommand};
+    let rig = Rig::start();
+    let a = Ui::open(&rig, None);
+    let b = Ui::open(&rig, None);
+    let edit = |ui: &Ui, value: &str| {
+        ui.backend.send(Command::Meta(MetaCommand::SetNote {
+            session: SessionId::new("one").unwrap(),
+            note: Some(value.into()),
+        }));
+        ui.backend
+            .send(Command::Composer(ComposerCommand::SetDraft {
+                key: "one".into(),
+                text: value.into(),
+            }));
+        let mut sessions = ccm_domain::backend::settings::SessionSettings::default();
+        sessions.codex.binary_path = value.into();
+        ui.backend.send(Command::SaveSessions(sessions));
+        ui.backend.ping().unwrap();
+    };
+    edit(&a, "peer");
+    edit(&b, "mine");
+    let mut documents = 0;
+    for (op, e) in b.backend.drain_with_operations() {
+        match e {
+            Event::Meta { doc, .. } => {
+                assert_eq!(doc.sessions["one"].note.as_deref(), Some("mine"))
+            }
+            Event::Composer { doc, .. } => assert_eq!(doc.drafts["one"].text, "mine"),
+            Event::Settings(config) => assert_eq!(config.sessions.codex.binary_path, "mine"),
+            _ => continue,
+        }
+        assert_eq!(op.unwrap().origin_client, b.backend.welcome().client_id);
+        documents += 1;
+    }
+    assert_eq!(documents, 3);
+}
+
+#[test]
+fn a_peer_that_stops_reading_cannot_hold_other_peers_or_the_daemon_open() {
+    use ccm_core::transport::framing;
+    use ccm_domain::backend::wire::{ClientFrame, Hello, PROTOCOL, ServerFrame, WireCommand};
+    use std::{io::Write, os::unix::net::UnixStream};
+    let mut rig = Rig::start();
+    let mut stalled = UnixStream::connect(rig.socket()).unwrap();
+    stalled.set_write_timeout(Some(NEVER)).unwrap();
+    stalled.set_read_timeout(Some(NEVER)).unwrap();
+    stalled.write_all(framing::PREFACE).unwrap();
+    framing::write(
+        &mut stalled,
+        &ClientFrame::Hello(Hello {
+            build_id: "test".into(),
+            protocol_min: PROTOCOL,
+            protocol_max: PROTOCOL,
+        }),
+    )
+    .unwrap();
+    assert!(matches!(
+        framing::read(&mut stalled).unwrap(),
+        ServerFrame::Welcome(_)
+    ));
+    framing::write(&mut stalled, &ClientFrame::Attach(Attach::default())).unwrap();
+    let mut other = Ui::open(&rig, None);
+    let flood = std::thread::spawn(move || {
+        let path = "x".repeat(32 * 1024);
+        for op_id in 1..=1024 {
+            let frame = ClientFrame::Command {
+                op_id,
+                command: Box::new(WireCommand(Command::ReadImage { path: path.clone() })),
+            };
+            if framing::write(&mut stalled, &frame).is_err() {
+                return true;
+            }
+        }
+        false
+    });
+    other.create(&rig);
+    other.backend.ping().unwrap();
+    assert!(flood.join().unwrap(), "disconnect the over-budget reader");
+    other.backend.detach();
+    rig.advance(60_000);
+    rig.exited();
+}

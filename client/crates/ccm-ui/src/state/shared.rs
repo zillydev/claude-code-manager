@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ccm_core::{Command, Event, RealBackend, Waker};
+use ccm_core::{Backend, Command, Event, Waker};
 use ccm_domain::backend::{Config, MetaCommand};
-use ccm_domain::{SessionId, WindowKey, WindowKeys};
+use ccm_domain::{MachineId, SessionId, WindowKey, WindowKeys};
 use rune::WindowHandle;
 
 pub(in crate::state) use self::chat::Ran;
@@ -18,7 +18,7 @@ use super::capture::Draw;
 use super::catalog::{Data, META_FAILURE, SETTINGS_FAILURE, Versions};
 
 pub struct Shared {
-    backend: Arc<RealBackend>,
+    backend: Arc<dyn Backend>,
     keys: Mutex<WindowKeys>,
     catalog: Mutex<Data>,
     registry: Mutex<Registry>,
@@ -46,6 +46,7 @@ struct Slot {
     number_for_test: Option<u32>,
     /// The session the window shows, whose box takes the texts handed back to it.
     showing: Option<SessionId>,
+    flushed: bool,
 }
 
 #[derive(Default)]
@@ -53,6 +54,8 @@ struct Registry {
     windows: BTreeMap<WindowKey, Slot>,
     /// Which window opened each transcript view.
     views: BTreeMap<u64, WindowKey>,
+    /// The machine each open transcript view reads from.
+    view_machines: BTreeMap<u64, MachineId>,
     /// The last number handed out: transcript views and fork asks each take the next, so none is ever reused.
     numbers: u64,
     /// Global finds in flight, oldest first: the window that asked, the query and the page.
@@ -62,6 +65,7 @@ struct Registry {
     focus_asked: Option<WindowKey>,
     /// A count of changes to which windows are open, which every Open tab counts and labels its hosts by.
     version: u64,
+    shutdown: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -71,7 +75,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     /// The registry subscribes to the backend once and wakes the windows open at each push, so a closed window's
     /// waker leaves with its slot rather than staying in the backend for the app's lifetime.
-    pub fn new(backend: Arc<RealBackend>, draw: Draw) -> Arc<Shared> {
+    pub fn new(backend: Arc<dyn Backend>, draw: Draw) -> Arc<Shared> {
         Arc::new_cyclic(|me: &std::sync::Weak<Shared>| {
             let me = me.clone();
             backend.add_waker(Arc::new(move || {
@@ -83,14 +87,17 @@ impl Shared {
         })
     }
 
-    fn with(backend: Arc<RealBackend>, draw: Draw) -> Shared {
+    fn with(backend: Arc<dyn Backend>, draw: Draw) -> Shared {
+        let home = std::env::home_dir().map(|h| h.display().to_string());
+        let mut catalog = Data::default();
+        catalog.local_home.clone_from(&home);
         Shared {
             backend,
             keys: Mutex::new(WindowKeys::new()),
-            catalog: Mutex::new(Data::default()),
+            catalog: Mutex::new(catalog),
             registry: Mutex::new(Registry::default()),
             loaded: AtomicBool::new(false),
-            home: std::env::home_dir().map(|h| h.display().to_string()),
+            home,
             draw,
             held_for_test: AtomicBool::new(false),
         }
@@ -100,12 +107,72 @@ impl Shared {
         self.draw
     }
 
-    pub fn send(&self, command: Command) {
-        self.backend.send(command);
+    pub(super) fn last_flush(&self, key: &WindowKey) -> bool {
+        let mut registry = lock(&self.registry);
+        if let Some(slot) = registry.windows.get_mut(key) {
+            slot.flushed = true;
+        }
+        // Only mounted windows receive Rune's quit hook. The final close can already have removed its slot.
+        if registry.shutdown || registry.windows.values().any(|slot| slot.waker.is_some() && !slot.flushed) {
+            return false;
+        }
+        registry.shutdown = true;
+        true
     }
 
-    pub(crate) fn backend(&self) -> &RealBackend {
-        &self.backend
+    /// Sends `command` to the machine its session lives on; a command naming no session goes as the backend routes it.
+    pub fn send(&self, command: Command) {
+        match command {
+            Command::Delete { sessions } => {
+                let mut by: BTreeMap<MachineId, Vec<SessionId>> = BTreeMap::new();
+                {
+                    let catalog = lock(&self.catalog);
+                    for session in sessions {
+                        by.entry(catalog.machine_of(&session)).or_default().push(session);
+                    }
+                }
+                for (machine, sessions) in by {
+                    self.backend.send_to(&machine, Command::Delete { sessions });
+                }
+            }
+            command => match self.machine_for(&command) {
+                Some(machine) => self.backend.send_to(&machine, command),
+                None => self.backend.send(command),
+            },
+        }
+    }
+
+    /// Sends `command` to `machine`'s daemon.
+    pub(crate) fn send_on(&self, machine: &MachineId, command: Command) {
+        self.backend.send_to(machine, command);
+    }
+
+    /// The machine a session's command goes to; `None` for one the backend routes itself.
+    fn machine_for(&self, command: &Command) -> Option<MachineId> {
+        let session = match command {
+            Command::Chat { session, .. }
+            | Command::OpenTranscript { session, .. }
+            | Command::MessagePreviews { session, .. }
+            | Command::Fork { session, .. }
+            | Command::RegenerateTitle { session, .. }
+            | Command::Lineage { session } => session,
+            Command::WindowShows { session: Some(session), .. } => session,
+            Command::CloseTranscript { view } => return lock(&self.registry).view_machines.get(view).cloned(),
+            _ => return None,
+        };
+        Some(lock(&self.catalog).machine_of(session))
+    }
+
+    /// Sends the document writes the catalog made or released.
+    fn send_writes(&self) {
+        let writes = lock(&self.catalog).take_writes();
+        for (machine, command) in writes {
+            self.backend.send_to(&machine, command);
+        }
+    }
+
+    pub(crate) fn backend(&self) -> &dyn Backend {
+        self.backend.as_ref()
     }
 
     pub fn home(&self) -> Option<&str> {
@@ -134,8 +201,8 @@ impl Shared {
     /// Sends a meta load or write: every window shows the write at once, so a second edit before the answer builds on
     /// the first rather than on the stored document.
     pub(super) fn edit_meta(&self, command: MetaCommand) {
-        lock(&self.catalog).sending_meta(&command);
-        self.send(Command::Meta(command));
+        lock(&self.catalog).sending_meta(command);
+        self.send_writes();
         self.wake_all(None);
     }
 
@@ -145,17 +212,6 @@ impl Shared {
         lock(&self.catalog).asking_title(&session, ask);
         self.send(Command::RegenerateTitle { session, ask, automatic: false });
         self.wake_all(None);
-    }
-
-    /// Asks quietly for the titles of the forks whose first model turn the last fold ended, each once app-wide.
-    fn title_forks(&self) {
-        let wanted = lock(&self.catalog).take_quiet();
-        for session in wanted {
-            let ask = self.next_number();
-            if lock(&self.catalog).asking_quietly(&session, ask) {
-                self.send(Command::RegenerateTitle { session, ask, automatic: true });
-            }
-        }
     }
 
     /// Deletes `sessions`: a title out for any of them ends at once, so an answer folded before `Event::Deleted` never
@@ -180,7 +236,7 @@ impl Shared {
 
     /// The first call asks the backend for the session list, the settings and the meta; later windows read the catalog.
     pub(super) fn load_once(&self) {
-        if !self.loaded.swap(true, Ordering::SeqCst) {
+        if !self.loaded.swap(true, Ordering::SeqCst) && !self.backend.initial_documents_queued() {
             self.send(Command::LoadSessions);
             self.send(Command::LoadSettings);
             self.edit_meta(MetaCommand::Load);
@@ -216,6 +272,9 @@ impl Shared {
             let mut registry = lock(&self.registry);
             registry.windows.remove(key);
             registry.views.retain(|_, owner| owner != key);
+            let views = std::mem::take(&mut registry.views);
+            registry.view_machines.retain(|view, _| views.contains_key(view));
+            registry.views = views;
             if registry.last_focused.as_ref() == Some(key) {
                 registry.last_focused = None;
             }
@@ -317,9 +376,9 @@ impl Shared {
     }
 
     /// Asks for a new session in `cwd` under `ask`; its first prompt chooses its CLI.
-    pub(super) fn new_session(&self, cwd: String, ask: u64) {
+    pub(super) fn new_session(&self, machine: &MachineId, cwd: String, ask: u64) {
         lock(&self.catalog).asking(ask);
-        self.send(Command::NewSession { cwd, ask });
+        self.send_on(machine, Command::NewSession { cwd, ask });
     }
 
     /// `by` left the new session `session`: unless a prompt went to it or another window shows it, nothing reaches it
@@ -341,7 +400,28 @@ impl Shared {
 
     /// `view` is closed: its late events have no window to go to.
     pub fn release_view(&self, view: u64) {
-        lock(&self.registry).views.remove(&view);
+        let mut registry = lock(&self.registry);
+        registry.views.remove(&view);
+        registry.view_machines.remove(&view);
+    }
+
+    /// Every configured remote's name, as the quit dialog lists the machines it leaves alone.
+    pub(crate) fn remote_labels(&self) -> Vec<String> {
+        lock(&self.catalog).remotes().map(|m| m.label.clone()).collect()
+    }
+
+    /// `key` names where its session lives before any list says, as a find hit or link on a remote does.
+    pub(crate) fn locate(&self, key: &ccm_domain::SessionKey) {
+        if lock(&self.catalog).locate(key) {
+            self.wake_all(None);
+        }
+    }
+
+    /// `view` reads `session` on the machine that lists it.
+    pub(super) fn view_on(&self, view: u64, session: &SessionId) -> MachineId {
+        let machine = lock(&self.catalog).machine_of(session);
+        lock(&self.registry).view_machines.insert(view, machine.clone());
+        machine
     }
 
     /// Global find for `window`: the backend answers finds in order, so the answer goes back to the window that asked.
@@ -354,7 +434,7 @@ impl Shared {
     /// two edits in one frame (a field's blur, then a press) both land. Nothing is saved before settings load, so a
     /// default never overwrites the file.
     pub(super) fn save_settings(&self, edit: impl FnOnce(&mut Config)) {
-        let next = {
+        let command = {
             let mut catalog = lock(&self.catalog);
             let Some(stored) = catalog.settings.clone() else { return };
             let mut next = Config::clone(&stored);
@@ -364,9 +444,9 @@ impl Shared {
                 return;
             }
             catalog.saving(next.clone());
-            next
+            if next.sessions != stored.sessions { Command::SaveSessions(next.sessions) } else { Command::SaveDevice(next.device) }
         };
-        self.send(Command::SaveSettings(next));
+        self.send(command);
         self.wake_all(None);
     }
 
@@ -383,10 +463,14 @@ impl Shared {
     }
 
     /// Reads of the image files `paths` that no window has asked for yet.
-    pub(super) fn want_pictures(&self, paths: std::collections::BTreeSet<String>) {
-        let asks = lock(&self.catalog).ask_pictures(paths);
+    pub(super) fn want_pictures(&self, machine: Option<ccm_domain::MachineId>, paths: std::collections::BTreeSet<String>) {
+        let asks = lock(&self.catalog).ask_pictures(machine.clone(), paths);
         for path in asks {
-            self.send(Command::ReadImage { path });
+            if let Some(id) = &machine {
+                self.backend.send_to(id, Command::ReadImage { path });
+            } else {
+                self.send(Command::ReadAttachment { path });
+            }
         }
     }
 
@@ -412,6 +496,14 @@ impl Shared {
             return false;
         }
         let events = self.backend.drain();
+        let remote = self.backend.take_remote_viewed().into_iter().map(|(_, marks)| marks);
+        let updates: Vec<_> = self.backend.take_viewed_update().into_iter().chain(remote).collect();
+        if !updates.is_empty() {
+            let mut catalog = lock(&self.catalog);
+            for (id, at) in updates.into_iter().flatten() {
+                catalog.view(&id, at);
+            }
+        }
         let observed = expected.is_some_and(|event| events.contains(event));
         if !events.is_empty() {
             self.fold(events);
@@ -423,20 +515,16 @@ impl Shared {
     fn fold(&self, events: Vec<Event>) {
         let failed = |name: &str| events.iter().any(|e| matches!(e, Event::Failed { what, .. } if what == name));
         let (unsaved, unwritten) = (failed(SETTINGS_FAILURE), failed(META_FAILURE));
-        let rekeyed: Vec<(SessionId, SessionId)> = events
-            .iter()
-            .filter_map(|e| match e {
-                Event::SessionRekeyed { from, to } => Some((from.clone(), to.clone())),
-                _ => None,
-            })
-            .collect();
         let addressed: Vec<Event> = {
             let mut catalog = lock(&self.catalog);
             catalog.now_ms = self.now_ms();
+            if catalog.versions.sessions == 0 && events.iter().any(|e| matches!(e, Event::Sessions(_))) {
+                catalog.viewed = Arc::new(self.backend.viewed());
+            }
             events.into_iter().filter_map(|e| catalog.absorb(e)).collect()
         };
         self.chat_absorbed();
-        self.title_forks();
+        self.send_writes();
         let named = lock(&self.catalog).take_named();
         for (session, title) in named {
             self.edit_meta(MetaCommand::SetAlias { session, alias: Some(title) });
@@ -447,12 +535,6 @@ impl Shared {
         }
         if unwritten {
             self.edit_meta(MetaCommand::Load);
-        }
-        // The tags a new session took from the filters (and anything else set before the CLI named it) follow it.
-        for (from, to) in rekeyed {
-            if lock(&self.catalog).meta.sessions.contains_key(from.as_str()) {
-                self.edit_meta(MetaCommand::Rekey { from, to });
-            }
         }
         let oldest = self.open_keys().into_iter().next();
         for event in addressed {

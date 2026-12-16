@@ -57,6 +57,43 @@ impl ConfigStore {
         }
     }
 
+    pub fn machines(&self) -> io::Result<Vec<ccm_domain::MachineConfig>> {
+        let _held = file::hold(&self.lock);
+        read_machines(&self.read_object()?)
+    }
+
+    fn read_object(&self) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+        match file::read_doc(&self.path)? {
+            OnDisk::Missing => Ok(Default::default()),
+            OnDisk::Doc(object) => Ok(object),
+            OnDisk::Malformed => Err(io::Error::other("malformed config.json")),
+        }
+    }
+
+    pub fn update_machines(&self, edit: impl FnOnce(&mut Vec<ccm_domain::MachineConfig>) -> io::Result<()>) -> io::Result<()> {
+        let _held = file::hold(&self.lock);
+        let _across = file::hold_across(&self.path);
+        let mut object = self.read_object()?;
+        let mut machines = read_machines(&object)?;
+        edit(&mut machines)?;
+        object.insert("machines".into(), serde_json::to_value(machines)?);
+        file::write_json(&self.path, &object)
+    }
+
+    pub fn update(&self, edit: impl FnOnce(&mut Config) -> io::Result<()>) -> io::Result<Config> {
+        let _held = file::hold(&self.lock);
+        let _across = file::hold_across(&self.path);
+        let mut config = match file::read_doc::<serde_json::Value>(&self.path)? {
+            OnDisk::Missing => Config::default(),
+            OnDisk::Doc(v) => from_value(v).ok_or_else(|| io::Error::other("invalid settings"))?,
+            OnDisk::Malformed => return Err(io::Error::other("malformed settings")),
+        };
+        edit(&mut config)?;
+        let saved = config.clamped();
+        file::write_json(&self.path, &saved)?;
+        Ok(saved)
+    }
+
     /// Replaces the whole document with `config`, clamped, and returns what is stored.
     pub fn save(&self, config: Config) -> io::Result<Config> {
         let config = config.clamped();
@@ -64,6 +101,10 @@ impl ConfigStore {
         file::write_json(&self.path, &config)?;
         Ok(config)
     }
+}
+
+fn read_machines(object: &serde_json::Map<String, serde_json::Value>) -> io::Result<Vec<ccm_domain::MachineConfig>> {
+    object.get("machines").map_or_else(|| Ok(vec![]), |v| serde_json::from_value(v.clone()).map_err(io::Error::other))
 }
 
 /// A parsed document as `Config`: legacy `ui.compact: true` moves a still-default `appearance.defaultMode` to

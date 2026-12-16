@@ -23,7 +23,7 @@ pub enum WindowEvent {
         session: SessionId,
     },
     /// A quit another window was asked for is blocked: this window, focused last, asks about it.
-    AskQuit(BlockReason),
+    AskQuit(BlockReason, Vec<String>),
     Transcript {
         view: u64,
         transcript: Box<Transcript>,

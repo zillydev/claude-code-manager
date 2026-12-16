@@ -67,6 +67,8 @@ pub mod size {
     pub const META_ICON: f32 = 12.0;
     /// A session row's status dot (`h-1.5`) and the open row's accent edge (`border-l-[3px]`).
     pub const ROW_DOT: f32 = 6.0;
+    /// An offline machine's last-known Running or Waiting dot, drawn as a ring this thick.
+    pub const RING: f32 = 1.25;
     pub const ROW_RAIL: f32 = 3.0;
     /// The widest the header's project draws before it truncates (`max-w-[16rem]`), and the heading at its narrowest
     /// before the controls wrap under it (`min(100%, 16rem)`).

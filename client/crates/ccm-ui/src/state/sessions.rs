@@ -3,7 +3,7 @@
 
 use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
-use ccm_domain::{Provider, SessionId};
+use ccm_domain::{MachineId, Provider, SessionId};
 use rune::{Mods, Tx};
 
 use super::catalog::{Deleted, Failure};
@@ -11,7 +11,8 @@ use super::menus::{MenuItem, PROJECTS, Pick, item_key};
 use super::overlays::Surface;
 use super::{Menu, State, ZED_FAILURE};
 use crate::list::filter::range;
-use crate::list::paths::{absolute, recent_folders};
+use crate::list::paths::{absolute, ssh_url};
+use crate::list::projects::Folder;
 use crate::list::{Column, ProjectPick, TimeWindow};
 
 impl State {
@@ -68,9 +69,15 @@ impl State {
         self.resort();
     }
 
+    pub fn set_machine(&mut self, machine: Option<MachineId>) {
+        self.filters.machine = machine;
+        self.resort();
+    }
+
     pub fn set_project(&mut self, project: Option<ProjectPick>) {
         self.filters.project = project;
         self.default_unchecked = false;
+        self.default_pending = None;
         self.resort();
     }
 
@@ -106,14 +113,25 @@ impl State {
     }
 
     /// The one folder the project filter names, which Open in Zed opens.
-    pub fn filter_folder(&self) -> Option<String> {
+    pub fn filter_folder(&self) -> Option<Folder> {
         self.filters.project.as_ref()?.folder(&self.data.rows)
     }
 
     pub fn open_in_zed(&mut self) {
-        if let Some(dir) = self.filter_folder() {
-            self.shared.send(Command::OpenInZed { dir });
+        if let Some(folder) = self.filter_folder() {
+            self.zed_fallback = None;
+            self.open_folder_in_zed(&folder, None);
         }
+    }
+
+    /// Opens `folder` (at `line` of a file) in Zed: a remote's over SSH, `ssh://<target>/<path>`.
+    pub(super) fn open_folder_in_zed(&mut self, folder: &Folder, line: Option<u32>) {
+        let dir = match self.data.ssh_target(&folder.machine).filter(|_| folder.machine != MachineId::Local) {
+            Some(target) => ssh_url(target, &folder.path, line),
+            None if folder.machine == MachineId::Local => format!("{}{}", folder.path, line.map(|l| format!(":{l}")).unwrap_or_default()),
+            None => return,
+        };
+        self.shared.send_on(&MachineId::Local, Command::OpenInZed { dir });
     }
 
     /// Open in Zed's last failure, until a fresh session list.
@@ -124,7 +142,7 @@ impl State {
     /// "+ New": the start screen in the folder the project filter names, else the folder popover.
     pub fn new_session_here(&mut self, tx: &mut Tx) {
         match self.filter_folder() {
-            Some(folder) => self.new_session(&folder),
+            Some(folder) => self.new_session_on(&folder.machine, &folder.path),
             None => self.open_new_folders(tx),
         }
     }
@@ -135,19 +153,18 @@ impl State {
         self.open_menu(Menu::NewSession);
         let rows = &self.data.rows;
         let scope = self.filters.project.as_ref();
-        let default = scope.is_none().then(|| ProjectPick::parse(&self.config().ui.default_project, self.shared.home())).flatten();
-        let folders: Vec<&str> = match &default {
-            Some(ProjectPick::Dir(dir)) => vec![dir.as_str()],
-            Some(pick) => rows.iter().filter(|r| pick.admits(r)).filter_map(|r| r.cwd.as_deref()).collect(),
+        let default = scope.is_none().then(|| ProjectPick::parse(&self.config().ui.default_project, &self.data.places())).flatten();
+        let folders: Vec<Folder> = match &default {
+            Some(ProjectPick::Dir(dir)) => vec![dir.clone()],
+            Some(pick) => rows.iter().filter(|r| pick.admits(r)).filter_map(Folder::of).collect(),
             None => Vec::new(),
         };
-        let newest = recent_folders(rows.iter().filter(|r| scope.is_none_or(|p| p.admits(r))), 1);
+        let newest: Vec<Folder> = rows.iter().filter(|r| scope.is_none_or(|p| p.admits(r))).find_map(Folder::of).into_iter().collect();
         let items = self.menu_items(Menu::NewSession);
-        let at = |wanted: &[&str], section: Option<&str>| {
-            let hit = |i: &MenuItem| matches!(&i.pick, Pick::Folder(f) if wanted.contains(&f.as_str()));
+        let at = |wanted: &[Folder], section: Option<&str>| {
+            let hit = |i: &MenuItem| i.enabled && matches!(&i.pick, Pick::Folder(f) if wanted.contains(f));
             items.iter().position(|i| hit(i) && (section.is_none() || i.section.as_deref() == section))
         };
-        let newest: Vec<&str> = newest.iter().map(String::as_str).collect();
         // The default project's own row reads by its name; a recent folder's path is cut where such paths differ.
         let default = at(&folders, Some(PROJECTS)).or_else(|| at(&folders, None));
         self.menu.cursor = default.or_else(|| at(&newest, None)).unwrap_or_default();
@@ -157,10 +174,15 @@ impl State {
     /// A new session in `cwd` (a leading `~` expanded); the `SessionCreated` answering its ask opens its start screen
     /// here. A folder that is not absolute once expanded (`~bob/x`, a relative path) starts nothing.
     pub fn new_session(&mut self, cwd: &str) {
-        let Some(cwd) = absolute(cwd, self.shared.home()) else { return };
+        self.new_session_on(&MachineId::Local, cwd);
+    }
+
+    /// A new session in `cwd` on `machine`, `~` meaning that machine's home.
+    pub fn new_session_on(&mut self, machine: &MachineId, cwd: &str) {
+        let Some(cwd) = absolute(cwd, self.data.home_of(machine)).filter(|_| self.data.connected(machine)) else { return };
         let ask = self.shared.next_number();
         self.pending_new = Some(ask);
-        self.shared.new_session(cwd, ask);
+        self.shared.new_session(machine, cwd, ask);
     }
 
     /// The session this window asked for exists: it opens, carrying the tags the list is filtered by.
@@ -187,11 +209,26 @@ impl State {
 
     /// The confirm's Delete: Claude's sessions go to the app's trash under Claude's root, Codex's to its archive, Agy's for good; a refusal or
     /// warning in the answer is reported here.
+    /// The confirm's Delete: each machine's part goes to it, and an unreachable machine's sessions are reported, not
+    /// sent, whatever the dialog showed when it opened.
     pub fn confirm_delete(&mut self, sessions: Vec<SessionId>) {
         self.overlays.close_where(|s| matches!(s, Surface::ConfirmDelete(_)));
         self.selection.retain(|id| !sessions.contains(id));
-        self.deletes.ask(sessions.clone());
-        self.shared.delete(sessions);
+        let mut batches: std::collections::BTreeMap<MachineId, Vec<SessionId>> = std::collections::BTreeMap::new();
+        let mut skipped = Vec::new();
+        for id in sessions {
+            let machine = self.data.machine_of(&id);
+            if self.data.connected(&machine) {
+                batches.entry(machine).or_default().push(id);
+            } else {
+                skipped.push((id, format!("{} is offline", self.data.label_of(&machine))));
+            }
+        }
+        let reachable: Vec<SessionId> = batches.values().flatten().cloned().collect();
+        self.deletes.ask_each(batches.into_values().collect(), skipped);
+        if !reachable.is_empty() {
+            self.shared.delete(reachable);
+        }
     }
 
     pub fn cancel_delete(&mut self) {
