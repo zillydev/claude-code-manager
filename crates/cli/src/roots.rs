@@ -1,5 +1,8 @@
 use claude_code_manager_core::store::paths::{self, Roots};
 
+use super::live::RootFlag;
+use super::Cli;
+
 /// The roots to read. Naming one root leaves every other provider out unless its root was named too,
 /// by flag or by its environment variable: a fixture root must not pull in the user's real sessions.
 pub(super) fn roots_from(
@@ -19,4 +22,19 @@ pub(super) fn roots_from(
         roots.codex = paths::codex_root_from(env("CODEX_HOME"), None)?;
     }
     Ok(roots)
+}
+
+impl Cli {
+    /// The reader's root flags given, each with the variable that names that root for a live daemon.
+    pub(super) fn root_flags(&self) -> Vec<RootFlag> {
+        [
+            (&self.root, "--root", "CLAUDE_CONFIG_DIR"),
+            (&self.agy_root, "--agy-root", "CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli)"),
+            (&self.codex_root, "--codex-root", "CODEX_HOME"),
+        ]
+        .into_iter()
+        .filter(|(given, ..)| given.is_some())
+        .map(|(_, flag, var)| RootFlag { flag, var })
+        .collect()
+    }
 }

@@ -556,7 +556,7 @@ pub fn run() -> Result<ExitCode> {
         Some(Command::Daemon { op }) => return daemon::run(op),
         Some(Command::Serve { config, persist }) => return live::daemon(config.as_deref(), *persist),
         Some(Command::Bridge) => return live::bridge(),
-        Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op),
+        Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op, &cli.root_flags()),
         _ => {}
     }
     let roots = roots_from(Roots { claude: cli.root, agy: cli.agy_root, codex: cli.codex_root }, |var| std::env::var_os(var))
@@ -597,6 +597,25 @@ mod tests {
         };
         let (session, mode) = target.resolve()?;
         Ok((session.to_owned(), mode))
+    }
+
+    #[test]
+    fn a_live_verb_refuses_each_reader_root_flag_with_the_variable_that_names_it() {
+        for (args, flags, vars) in [
+            (&["--root", "/c"][..], "no --root (", "CLAUDE_CONFIG_DIR"),
+            (&["--agy-root", "/a"], "no --agy-root (", "CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli)"),
+            (&["--codex-root", "/x"], "no --codex-root (", "CODEX_HOME"),
+            (&["--codex-root", "/x", "--root", "/c"], "no --root or --codex-root (", "CLAUDE_CONFIG_DIR, CODEX_HOME"),
+        ] {
+            let line = ["ccm"].iter().chain(args).chain(&["session", "stop", "s"]).copied();
+            let cli = Cli::try_parse_from(line).unwrap();
+            let Some(Command::Session { op: SessionOp::Live(op) }) = &cli.command else { panic!("expected a live verb") };
+            let err = live::run(op, &cli.root_flags()).unwrap_err().to_string();
+            let named = err.contains(flags) && err.contains(&format!("Set {vars} instead"));
+            assert!(named && err.contains("CCM_ORCH_RUNTIME_DIR"), "{args:?}: {err}");
+        }
+        let cli = Cli::try_parse_from(["ccm", "session", "stop", "s"]).unwrap();
+        assert!(cli.root_flags().is_empty());
     }
 
     #[test]

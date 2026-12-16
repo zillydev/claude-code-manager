@@ -177,14 +177,36 @@ pub fn daemon(serialized: Option<&str>, persist: bool) -> Result<ExitCode> {
 
 /// Runs a live verb. With `--json` every failure, the client's own included (a bad flag value, no daemon), is a
 /// JSON error line on stdout too, so a caller parsing stdout never meets plain text.
-pub fn run(op: &LiveOp) -> Result<ExitCode> {
-    match serve(op) {
+pub fn run(op: &LiveOp, root_flags: &[RootFlag]) -> Result<ExitCode> {
+    match refuse_root_flags(root_flags).and_then(|()| serve(op)) {
         Err(e) if json(op) => {
             println!("{}", line(&Response::error(format!("{e:#}"))));
             Ok(ExitCode::from(1))
         }
         done => done,
     }
+}
+
+/// A reader's root flag a live verb was given, and the variable that names that root instead.
+pub struct RootFlag {
+    pub flag: &'static str,
+    pub var: &'static str,
+}
+
+/// One daemon serves every caller on its socket, so its roots come from its environment, never one command's flags.
+fn refuse_root_flags(given: &[RootFlag]) -> Result<()> {
+    if given.is_empty() {
+        return Ok(());
+    }
+    let flags: Vec<_> = given.iter().map(|g| g.flag).collect();
+    let vars: Vec<_> = given.iter().map(|g| g.var).collect();
+    bail!(
+        "live verbs take no {} (reader flags, for `ccm session read` and `ccm sessions`): the daemon's session \
+         roots come from its environment. Set {} instead, with CCM_ORCH_RUNTIME_DIR naming a separate directory so \
+         a daemon of its own serves those roots",
+        flags.join(" or "),
+        vars.join(", "),
+    )
 }
 
 /// Whether `op` prints the daemon's lines (`--json`).

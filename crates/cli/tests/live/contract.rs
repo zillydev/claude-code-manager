@@ -477,6 +477,92 @@ fn read_finds_agys_session_with_only_ccm_agy_home() {
     }
 }
 
+/// The reader's root flags never reach the shared daemon: a live verb refuses them before it starts or asks one.
+#[test]
+fn a_live_verb_refuses_the_readers_root_flags_and_starts_no_daemon() {
+    let env = Env::sandboxed();
+    let alt = env.path("alt").display().to_string();
+    let every = [
+        "--root",
+        alt.as_str(),
+        "--agy-root",
+        alt.as_str(),
+        "--codex-root",
+        alt.as_str(),
+    ];
+    let all_vars = "Set CLAUDE_CONFIG_DIR, CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli), CODEX_HOME instead";
+    for (flags, named, vars) in [
+        (&every[..2], "no --root (", "Set CLAUDE_CONFIG_DIR instead"),
+        (
+            &every[2..4],
+            "no --agy-root (",
+            "Set CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli) instead",
+        ),
+        (&every[4..], "no --codex-root (", "Set CODEX_HOME instead"),
+        (&every[..], "no --root or --agy-root or --codex-root (", all_vars),
+    ] {
+        for verb in [
+            &["session", "stop", "x"][..],
+            &["session", "spawn", "--provider", "claude", "hi"],
+            &["session", "ls"],
+        ] {
+            let args = [flags, verb].concat();
+            let out = env.run(&args);
+            let err = stderr(&out);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+            assert!(
+                err.contains(named) && err.contains(vars) && err.contains("CCM_ORCH_RUNTIME_DIR"),
+                "{args:?}: {err}"
+            );
+            assert!(stdout(&out).is_empty(), "{args:?}");
+            let (code, error) = env.json(&args);
+            assert!(
+                code == 1
+                    && matches!(&error, Response::Error { message, code: 1 } if message.contains(named) && message.contains(vars)),
+                "{args:?}: {error:?}"
+            );
+        }
+    }
+    assert!(
+        !env.path("run").exists(),
+        "a refused verb never starts a daemon"
+    );
+}
+
+#[test]
+fn the_readers_root_flags_still_choose_what_read_and_sessions_read() {
+    use claude_code_manager_core::store::agy::testkit::Fixture;
+    use claude_code_manager_core::store::codex::testkit::Root;
+
+    let env = Env::sandboxed();
+    write_exchanges(&env, SESSION);
+    std::fs::rename(env.path("claude"), env.path("alt-claude")).unwrap();
+    std::fs::create_dir(env.path("claude")).unwrap();
+    let agy = "11111111-2222-4333-8444-555555555555";
+    Fixture::new(&env.path("alt-agy"), agy.parse().unwrap(), &env.work())
+        .user("hello")
+        .planner("from the agy flag", &[])
+        .write();
+    let codex = Root::of(&["commands"]);
+    let p = |sub: &str| env.path(sub).display().to_string();
+    let (claude_root, agy_root, codex_root) = (p("alt-claude"), p("alt-agy"), codex.dir.display().to_string());
+    for (flag, root, id, reply) in [
+        ("--root", claude_root.as_str(), SESSION, "new reply"),
+        ("--agy-root", agy_root.as_str(), agy, "from the agy flag"),
+        ("--codex-root", codex_root.as_str(), "01a24c05", "Fake backend remnants"),
+    ] {
+        let unflagged = env.run(&["session", "read", id, "--tail"]);
+        assert!(!unflagged.status.success(), "{id} outside the env's roots");
+        let out = env.run(&[flag, root, "session", "read", id, "--tail"]);
+        assert!(out.status.success(), "{flag}: {}", stderr(&out));
+        assert!(stdout(&out).contains(reply), "{flag}: {}", stdout(&out));
+        let cache = p(&format!("cache{flag}"));
+        let listed = env.run(&[flag, root, "--cache-dir", &cache, "sessions", "list"]);
+        assert!(listed.status.success(), "{flag}: {}", stderr(&listed));
+        assert!(stdout(&listed).contains(&id[..8]), "{flag}: {}", stdout(&listed));
+    }
+}
+
 #[test]
 fn a_busy_line_only_daemon_still_serves_verbs_but_cannot_accept_desktop_attachments() {
     use std::os::unix::net::UnixListener;
