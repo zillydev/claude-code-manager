@@ -108,11 +108,10 @@ impl State {
         }
     }
 
-    /// The box's placeholder: a waiting card's words, else what a send would do now.
+    /// The box's placeholder: a waiting card's words, else who answers.
     pub fn chat_placeholder(&self) -> String {
         let Some(provider) = self.chat_provider() else { return String::new() };
-        let running = self.chat().is_some_and(|c| c.busy());
-        placeholder(provider, running, self.chat_answering().as_ref())
+        placeholder(provider, self.chat_answering().as_ref())
     }
 
     /// The activity row's line now, by the backend's clock.

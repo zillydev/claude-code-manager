@@ -142,15 +142,10 @@ pub fn pressed(down: Option<Role>, now: Role) -> Role {
     down.unwrap_or(now)
 }
 
-/// The box's placeholder: a waiting card's, else what Enter would do. Short enough never to wrap in a narrow pane, so
-/// the box keeps its height as a turn starts and ends; the pills beside Queue name Steer and Interrupt.
-pub fn placeholder(provider: Provider, running: bool, answering: Option<&Answering>) -> String {
-    let w = provider.who();
-    match (answering, running) {
-        (Some(a), _) => a.placeholder.clone(),
-        (None, true) => format!("Message {w} — Enter queues…"),
-        (None, false) => format!("Message {w}…"),
-    }
+/// The box's placeholder: a waiting card's, else who answers. The same mid-turn, so the box never changes height as a
+/// turn starts and ends; the pills beside Queue name Steer and Interrupt.
+pub fn placeholder(provider: Provider, answering: Option<&Answering>) -> String {
+    answering.map_or_else(|| format!("Message {}…", provider.who()), |a| a.placeholder.clone())
 }
 
 pub const CONTEXT_TOOLTIP: &str = "Tokens of context this session uses";

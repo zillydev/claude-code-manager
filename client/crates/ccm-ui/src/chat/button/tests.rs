@@ -76,12 +76,11 @@ fn a_press_acts_on_the_role_it_began_on() {
 }
 
 #[test]
-fn placeholders_name_who_answers_and_what_a_send_does() {
-    assert_eq!(placeholder(Provider::Claude, false, None), "Message Claude…");
-    assert_eq!(placeholder(Provider::Claude, true, None), "Message Claude — Enter queues…");
-    assert_eq!(placeholder(Provider::Agy, false, None), "Message Antigravity…");
-    assert_eq!(placeholder(Provider::Codex, true, None), "Message Codex — Enter queues…", "the same on every CLI");
-    assert_eq!(placeholder(Provider::Claude, true, Some(&answering(false, "Answer"))), "Type your own answer…");
+fn placeholders_name_who_answers_or_what_the_card_asks() {
+    assert_eq!(placeholder(Provider::Claude, None), "Message Claude…");
+    assert_eq!(placeholder(Provider::Agy, None), "Message Antigravity…");
+    assert_eq!(placeholder(Provider::Codex, None), "Message Codex…");
+    assert_eq!(placeholder(Provider::Claude, Some(&answering(false, "Answer"))), "Type your own answer…");
 }
 
 #[test]
