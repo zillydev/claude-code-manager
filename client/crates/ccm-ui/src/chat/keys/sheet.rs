@@ -27,7 +27,7 @@ pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
         ("⌥P", "Choose the model and effort".into()),
         ("⌥B", format!("Show what {w} runs in the background; ↑ / ↓ choose one, ⌘⌫ stops it")),
         ("⌥T, ⌥O", "Thinking and fast mode, as far as chat allows".into()),
-        ("Any letter", "Types into the box from the transcript".into()),
+        ("Any letter, ↑", "From the transcript: type or recall into the box".into()),
         ("⌘F", "Find in this session".into()),
         ("⌘/", "This list".into()),
     ]

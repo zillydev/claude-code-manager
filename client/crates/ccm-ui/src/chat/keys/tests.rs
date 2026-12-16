@@ -205,6 +205,34 @@ fn pane_keys_open_the_menus_stop_and_focus_the_box() {
 }
 
 #[test]
+fn bare_up_recalls_into_the_box_from_where_a_letter_reaches_it() {
+    let k = |key: Key, mods: Mods, cx: PaneCtx| pane_key(&press(&ev(key, mods)), cx);
+    let all = [
+        KeyFocus::Composer,
+        KeyFocus::Transcript,
+        KeyFocus::Dock,
+        KeyFocus::FindField,
+        KeyFocus::EscLocal,
+        KeyFocus::Body,
+        KeyFocus::Other,
+    ];
+    for focus in all {
+        let recall = k(Key::Up, NONE, pane(focus)) == Some(PaneKey::Recall);
+        assert_eq!(recall, reaches_box(focus), "{focus:?}: ↑ reaches the box from where a letter does");
+    }
+    let on_button = PaneCtx { control: true, ..pane(KeyFocus::Transcript) };
+    assert_eq!(k(Key::Up, NONE, on_button), Some(PaneKey::Recall), "a transcript button has no ↑ of its own");
+    for mods in [SHIFT, ALT, CTRL, CMD] {
+        assert_eq!(k(Key::Up, mods, pane(KeyFocus::Body)), None, "{mods:?}: only a bare ↑, as the box's own");
+    }
+    assert_eq!(k(Key::Up, NONE, PaneCtx { request: true, ..pane(KeyFocus::Body) }), None, "a card's ↑ is the card's");
+    assert_eq!(k(Key::Up, NONE, PaneCtx { menu: true, ..pane(KeyFocus::Transcript) }), None, "an open dock menu's ↑ is its own");
+    assert_eq!(k(Key::Up, NONE, PaneCtx { queued: true, ..pane(KeyFocus::Transcript) }), Some(PaneKey::Recall));
+    assert_eq!(pane_key(&ime(&ev(Key::Up, NONE)), pane(KeyFocus::Body)), None);
+    assert_eq!(k(Key::Down, NONE, pane(KeyFocus::Body)), None, "↓ has nothing to step past from outside the box");
+}
+
+#[test]
 fn queue_row_keys() {
     let k = |key: Key, mods: Mods, request: bool| row_key(&press(&ev(key, mods)), request);
     assert_eq!(k(Key::Up, NONE, false), Some(RowKey::Previous));

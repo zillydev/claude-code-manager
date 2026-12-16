@@ -1,5 +1,5 @@
 //! The pane's own keys (`pane_key`): Esc and the stop chords for the resolver, the menus and lines ⌥P/⌥T/⌥O name,
-//! paging from the box, Shift+Tab to the card or the queue, and keys that send focus to the box.
+//! paging from the box, Shift+Tab to the card or the queue, and keys that send focus to the box (a letter, ↑'s recall).
 
 use ccm_domain::machines::focus::escape::{KeyFocus, StopChord};
 use rune::Key;
@@ -28,6 +28,8 @@ pub enum PaneKey {
     FocusQueue,
     /// Focus the box so the key lands there (a letter from the transcript; Enter with a card up).
     FocusComposer,
+    /// Bare ↑ from the transcript with no card or dock menu up: the box's own ↑ (take-back, else recall), if it does anything.
+    Recall,
 }
 
 /// Where the key landed, as `KeyFocus` names it, and what the pane holds.
@@ -38,6 +40,8 @@ pub struct PaneCtx {
     pub control: bool,
     pub request: bool,
     pub queued: bool,
+    /// The dock's model, `/` or tasks menu is open: Tab can leave it open with focus in the transcript.
+    pub menu: bool,
 }
 
 pub fn pane_key(p: &Press, cx: PaneCtx) -> Option<PaneKey> {
@@ -82,6 +86,9 @@ pub fn pane_key(p: &Press, cx: PaneCtx) -> Option<PaneKey> {
     let reading = cx.focus == KeyFocus::Body || (cx.focus == KeyFocus::Transcript && !cx.control);
     if p.enter() && p.no_mods() && cx.request && reading {
         return Some(PaneKey::FocusComposer);
+    }
+    if p.is(&Key::Up) && p.no_mods() && !cx.request && !cx.menu && reaches_box(cx.focus) {
+        return Some(PaneKey::Recall);
     }
     let typed = p.printable().is_some_and(|c| c != ' ');
     (typed && reaches_box(cx.focus)).then_some(PaneKey::FocusComposer)

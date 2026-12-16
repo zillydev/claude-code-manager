@@ -28,6 +28,7 @@ mod returned_images;
 mod returns;
 pub mod start_tabs;
 pub mod tasks;
+mod up_recall;
 
 use ccm_domain::SessionState;
 use ccm_domain::backend::chat::RunState;

@@ -23,6 +23,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Changed**
 
+- **↑ recalls your last prompt from anywhere in the chat pane.** With the transcript in front of you (after opening a session or clicking the transcript), ↑ moves the caret into the box and does what ↑ in the box does: queued prompts come back to edit, else your previous prompt. A draft you typed stays put. A question or permission card, a menu, the find bar, a dialog or the sidebar with focus keeps its own ↑.
 - **Compatible `ccm` builds share running sessions.** Reinstalling the CLI or using a different build with the same protocol keeps the daemon and its warm sessions available.
 - **`ccm session spawn` records an Antigravity CLI or Codex CLI caller as the worker's parent on its own.** Run from an Agy conversation or a Codex thread, `spawn` reads `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID` the way it already reads Claude Code's session, so the worker's `parent` in `ccm session ls --json` names the caller without `--parent`. `ls` nests workers under the caller when the caller is itself listed.
 

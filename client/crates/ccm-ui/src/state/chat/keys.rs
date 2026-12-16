@@ -1,6 +1,6 @@
 //! Keys in the box (`on_input_key`), first match wins: an open menu (model, then `/`, then the held key that closed
 //! one), the waiting card and its flight (the request lock's `composer_enter`), the queue, the box's own keys. The pane's
-//! keys (Esc and the stop chords, ⌥P, ⌘/, paging, Shift+Tab, typing from the transcript) go through the window's
+//! keys (Esc and the stop chords, ⌥P, ⌘/, paging, Shift+Tab, typing or ↑ from the transcript) go through the window's
 //! router (`state::keys`), which sees every key first; a ⌘V no field took reaches the root's paste handler here.
 
 use ccm_domain::backend::chat::PromptId;
@@ -208,6 +208,7 @@ impl State {
             control: tx.focused().is_some() && self.focus != KeyFocus::Composer,
             request: chat.is_some_and(|c| c.lock.head().is_some()),
             queued: chat.is_some_and(|c| c.queued().next().is_some()),
+            menu: self.chat.model.is_some() || self.chat.slash.is_some() || self.chat.tasks.is_some(),
         };
         let key = pane_key(&p, cx)?;
         // An open model menu hears its own keys first: any other pane key closes it, then acts.
@@ -260,7 +261,16 @@ impl State {
                 Some(true)
             }
             PaneKey::FocusComposer => Some(self.type_into_box(ev)),
+            PaneKey::Recall => self.recall_into_box(&p),
         }
+    }
+
+    /// ↑ from the transcript as the box takes it past its menus and card (`pane_key` passes neither); the box takes focus
+    /// only when it acted, else the key goes on.
+    fn recall_into_box(&mut self, p: &Press) -> Option<bool> {
+        let took = self.queue_press(p).unwrap_or_else(|| self.box_press(p));
+        self.chat.draft.focused |= took;
+        took.then_some(true)
     }
 }
 
