@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # scripts/land.sh against a scratch repo with a bare origin and a stub `proj` that logs its calls, so no real todo store
-# or hook is touched. Two landers at once (one held in its commit hook) never both merge, a ^C during the commit hook
-# leaves main as it was, a branch main moved past is refused until it is rebased, and a lock its lander left behind is
-# reported, not taken.
+# or hook is touched.
 set -euo pipefail
 
 LAND_SRC="$(cd "$(dirname "$0")/.." && pwd)/land.sh"
@@ -357,13 +355,83 @@ bad_arguments_print_usage() {
   echo "ok bad_arguments_print_usage"
 }
 
+land_touching() {
+  local f
+  fixture
+  for f in "$@"; do
+    mkdir -p "$(dirname "$WT/$f")"
+    echo changed >"$WT/$f"
+  done
+  commit "$WT" "touch $*"
+  land_in "$REPO" "$BR" "Land it"
+  [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
+}
+
+a_land_touching_ccm_warns_last_with_the_rebuild_command() {
+  land_touching crates/cli/src/main.rs skills/session-run/SKILL.md
+  [[ "$OUT" == *"WARNING: this land changed ccm's sources or skills"* ]] || fail "no skew warning: $OUT"
+  [[ "$OUT" == *"changed: crates/cli skills/session-run"$'\n'* ]] || fail "touched paths not named: $OUT"
+  [[ "$OUT" == *"cargo install --path \"$REPO/crates/cli\" --locked"$'\n'"===="*"====" ]] ||
+    fail "the quoted rebuild command is not the last thing printed: $OUT"
+  echo "ok a_land_touching_ccm_warns_last_with_the_rebuild_command"
+}
+
+# Whatever ccm is installed, any one of CCM_SOURCES changing warns: no binary state can prove it was built from this main.
+every_ccm_source_warns_whatever_ccm_is_installed() {
+  local p
+  for p in crates/orch/src/lib.rs crates/core/x.rs crates/query/x.rs client/crates/ccm-core/x.rs client/crates/ccm-domain/x.rs \
+    Cargo.toml Cargo.lock client/Cargo.toml skills/session-read/SKILL.md; do
+    land_touching "$p"
+    [[ "$OUT" == *"WARNING: this land changed ccm's sources or skills"* ]] || fail "no skew warning for $p: $OUT"
+    [[ "$OUT" == *"changed: ${p%%/*}"* ]] || fail "$p not named: $OUT"
+    cleanup
+    TMPS=()
+  done
+  fixture
+  mkdir -p "$ROOT/.cargo/bin"
+  : >"$ROOT/.cargo/bin/ccm"
+  touch -t 209901010000 "$ROOT/.cargo/bin/ccm"
+  echo changed >"$WT/Cargo.lock"
+  commit "$WT" "touch Cargo.lock"
+  CARGO_HOME="$ROOT/.cargo" land_in "$REPO" "$BR" "Land it"
+  [[ "$RC" == 0 && "$OUT" == *"WARNING: this land changed ccm's sources or skills"* ]] ||
+    fail "a ccm newer than the change silenced the warning: $OUT"
+  echo "ok every_ccm_source_warns_whatever_ccm_is_installed"
+}
+
+a_land_that_leaves_ccm_alone_does_not_warn() {
+  land_touching README.md client/crates/ccm-ui/src/lib.rs crates/cli-extra/x.rs skills/other/SKILL.md
+  [[ "$OUT" != *ccm* ]] || fail "warned about ccm for unrelated paths: $OUT"
+  echo "ok a_land_that_leaves_ccm_alone_does_not_warn"
+}
+
+# Every crate `ccm` compiles from this repo lies under land.sh's CCM_SOURCES, so a new path dep cannot skip the warning.
+ccm_sources_cover_the_cli_path_dependencies() {
+  local repo tree dirs dir s covered missing=""
+  repo="$(cd "$(dirname "$LAND_SRC")/.." && pwd -P)"
+  eval "$(sed -n '/^CCM_SOURCES=(/,/)$/p' "$LAND_SRC")"
+  tree="$(cd "$repo" && cargo tree -p claude-code-manager-cli -e normal,build --target all --prefix none --format '{p}' --locked)" ||
+    fail "cargo tree failed for claude-code-manager-cli"
+  dirs="$(printf '%s\n' "$tree" | sed -n -e 's/ (\*)$//' -e 's/^.* (\(\/[^)]*\))$/\1/p' | sort -u)"
+  [[ "$dirs" == *"$repo/crates/cli"* ]] || fail "parsed no local crate paths from cargo tree: $tree"
+  while read -r dir; do
+    dir="${dir#"$repo"/}"
+    covered=""
+    for s in "${CCM_SOURCES[@]}"; do [[ "$dir" == "$s" || "$dir" == "$s"/* ]] && covered=1; done
+    [[ -n "$covered" ]] || missing+=" $dir"
+  done <<<"$dirs"
+  [[ -z "$missing" ]] || fail "ccm builds from${missing}; add them to CCM_SOURCES in scripts/land.sh"
+  echo "ok ccm_sources_cover_the_cli_path_dependencies"
+}
+
 for t in squashes_one_commit_and_removes_the_worktree_branch_and_todos a_failed_todo_done_warns_and_keeps_the_merge \
   many_remaining_worktrees_land_without_warning a_dirty_main_checkout_is_refused a_dirty_worktree_is_refused \
   only_the_main_checkout_on_main_may_land a_missing_or_mismatched_worktree_is_refused a_locked_worktree_is_refused \
   a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was \
   a_branch_main_moved_past_is_refused_until_rebased two_landers_never_both_merge a_lock_a_gone_lander_left_is_reported_not_taken \
   an_interrupt_during_the_commit_hook_leaves_main_as_it_was \
-  bad_arguments_print_usage; do
+  a_land_touching_ccm_warns_last_with_the_rebuild_command every_ccm_source_warns_whatever_ccm_is_installed \
+  a_land_that_leaves_ccm_alone_does_not_warn ccm_sources_cover_the_cli_path_dependencies bad_arguments_print_usage; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"

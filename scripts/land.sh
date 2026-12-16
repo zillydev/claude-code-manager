@@ -6,6 +6,10 @@
 set -euo pipefail
 
 PROJ="${PROJ:-proj}"
+# Skills go live through their symlinks on landing, `ccm` only on `cargo install`: a land touching these (crates/cli's
+# path deps per `cargo tree`, their manifests and lockfile, the skills that call it) warns until `ccm` is rebuilt.
+CCM_SOURCES=(crates/cli crates/core crates/query crates/orch client/crates/ccm-core client/crates/ccm-domain
+  Cargo.toml Cargo.lock client/Cargo.toml skills/session-read skills/session-run)
 
 usage() {
   echo 'usage: scripts/land.sh <branch> "<commit message>" [--todo <id> ...]' >&2
@@ -14,6 +18,18 @@ usage() {
 die() { printf 'land: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'land: warning: %s\n' "$*" >&2; }
 real() { (cd "$1" && pwd -P); }
+# Unconditional: neither an mtime nor `ccm --version` tells which tree the installed binary was built from.
+ccm_skew_warning() {
+  {
+    echo
+    echo "================================================================================"
+    echo "land: WARNING: this land changed ccm's sources or skills; the installed ccm lacks it until rebuilt"
+    echo "  changed: ${ccm_touched% }"
+    echo "  the symlinked skills now direct agents to this main's ccm; rebuild it before they run:"
+    echo "    cargo install --path \"$TOP/crates/cli\" --locked"
+    echo "================================================================================"
+  } >&2
+}
 
 [[ $# -ge 2 ]] || usage
 BRANCH="$1"
@@ -57,12 +73,15 @@ fi
 # was; main was clean, so the reset drops only the squash and whatever a hook staged. The lock goes last.
 main_before=""
 landed=""
+ccm_touched=""
+# The skew warning prints last, so it stays on screen even when a cleanup step after the commit fails.
 on_exit() {
   if [[ -n "$main_before" && -z "$landed" ]]; then
     git reset -q --hard "$main_before"
     rm -f "$(git rev-parse --path-format=absolute --git-dir)/SQUASH_MSG"
   fi
   rm -rf "$LOCK"
+  [[ -z "$ccm_touched" ]] || ccm_skew_warning || true
 }
 trap on_exit EXIT
 trap 'exit 129' HUP
@@ -101,6 +120,9 @@ if git diff --cached --quiet; then die "squashing $BRANCH into main changes noth
 git commit -q -m "$MSG" || die "the commit failed (see the hook output above); main is unchanged"
 landed=1
 echo "landed $BRANCH on main as $(git log -1 --format='%h %s')"
+for s in "${CCM_SOURCES[@]}"; do
+  git diff --quiet "$main_before" HEAD -- "$s" || ccm_touched+="$s "
+done
 
 git worktree remove "$WT" || die "committed, but could not remove worktrees/$BRANCH; remove it and delete $BRANCH by hand"
 # A slashed branch leaves its parent dirs (worktrees/fix for fix/x); drop those that are now empty.
