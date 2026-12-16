@@ -155,12 +155,7 @@ pub enum HostCmd {
     },
 }
 
-/// The environment variable a worker's CLI learns the session that spawned it from.
-pub const PARENT_ENV: &str = "CCM_PARENT_SESSION_ID";
-
-/// The environment variable a worker's CLI learns its own session from (the id it was spawned under: a rekeyed one
-/// forwards), so a worker that spawns sessions of its own names itself their parent.
-pub const SESSION_ENV: &str = "CCM_SESSION_ID";
+pub use ccm_domain::session::{PARENT_ENV, SESSION_ENV};
 
 pub fn session_env(id: &str, parent: Option<&str>) -> Vec<(String, String)> {
     [(SESSION_ENV.to_owned(), id.to_owned())]

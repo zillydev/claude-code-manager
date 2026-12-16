@@ -278,8 +278,19 @@ mod tests {
     use crate::real::{RealConfig, host_kit};
     use ccm_domain::backend::settings::Config;
 
+    const MARKERS: &[&str] = &["ANTIGRAVITY_TRAJECTORY_ID", "CODEX_THREAD_ID", "CCM_WRITE_SNAPS", "CCM_PARENT_SESSION_ID"];
+
     #[test]
-    fn hosted_clis_pass_only_explicit_store_overrides_as_absolute_paths() -> Result<(), Box<dyn std::error::Error>> {
+    fn hosted_clis_scrub_inherited_markers_and_keep_resolved_sandbox_settings() -> Result<(), Box<dyn std::error::Error>> {
+        check_hosted_clis(Some("sandbox"))
+    }
+
+    #[test]
+    fn only_agy_inherits_file_token_storage_when_home_is_the_sandbox() -> Result<(), Box<dyn std::error::Error>> {
+        check_hosted_clis(None)
+    }
+
+    fn check_hosted_clis(agy_home: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
         // Isolate the caller's cwd and process environment from parallel tests.
         const CHILD: &str = "CCM_TEST_HOSTED_ROOTS";
         if std::env::var_os(CHILD).is_none() {
@@ -290,12 +301,21 @@ mod tests {
                     .current_dir(dir.path())
                     .env_clear()
                     .env(CHILD, "1")
-                    .env("HOME", dir.path().join("home"))
-                    .env("CCM_AGY_HOME", "sandbox")
+                    .envs(MARKERS.iter().map(|key| (key, "leak")))
+                    .env(crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV, if agy_home.is_some() { "0" } else { "1" })
+                    .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+                    .env("CLAUDE_CODE_OAUTH_TOKEN", "test-token")
+                    .env("HOME", dir.path().canonicalize()?.join("home"))
                     .env("CODEX_HOME", "codex")
                     .env("CLAUDE_CONFIG_DIR", "");
+                if let Some(home) = agy_home {
+                    test.env("CCM_AGY_HOME", home);
+                    if explicit {
+                        test.env("CCM_AGY_ROOT", "store");
+                    }
+                }
                 if explicit {
-                    test.env("CCM_AGY_ROOT", "store").env("CLAUDE_CONFIG_DIR", "claude");
+                    test.env("CLAUDE_CONFIG_DIR", "claude");
                 }
                 let output = test.output()?;
                 assert!(output.status.success(), "{output:?}");
@@ -307,16 +327,35 @@ mod tests {
         let cfg = RealConfig::from_env()?;
         let launch = host_kit(&cfg, &Config::default(), "test").launch;
         let session = SessionId::new("test")?;
-        let explicit = std::env::var_os("CCM_AGY_ROOT").is_some();
+        let explicit = std::env::var("CLAUDE_CONFIG_DIR").is_ok_and(|dir| !dir.is_empty());
+        let home = caller.join(agy_home.unwrap_or("home"));
+        assert_eq!(launch.agy_home, home);
         for provider in [Provider::Agy, Provider::Claude, Provider::Codex] {
-            let spec = launch.spec(provider, &session, &caller.join("project"), &Wants::default(), true)?;
+            let mut spec = launch.spec(provider, &session, &caller.join("project"), &Wants::default(), true)?;
+            std::fs::create_dir_all(&spec.cwd)?;
+            spec.program = "/usr/bin/env".into();
+            spec.program_args.clear();
+            let output = spec.command(&[], &[]).output()?;
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout)?;
+            let env: std::collections::BTreeMap<_, _> = text.lines().filter_map(|line| line.split_once('=')).collect();
+            for key in MARKERS {
+                assert!(!env.contains_key(key), "{provider:?} must drop inherited {key}");
+            }
+            assert_eq!(env.get("CLAUDE_CODE_OAUTH_TOKEN"), Some(&"test-token"));
+            assert_eq!(
+                env.get(crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV).copied(),
+                (provider == Provider::Agy).then_some("1"),
+                "Agy needs file token storage even when HOME itself points to the sandbox"
+            );
+            assert_eq!(env.get("AGY_CLI_DISABLE_AUTO_UPDATE").copied(), (provider == Provider::Agy).then_some("1"));
             let path = |key: &str| spec.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| PathBuf::from(v));
-            assert_eq!(path("CCM_AGY_HOME"), Some(caller.join("sandbox")), "{provider:?}");
+            assert_eq!(path("CCM_AGY_HOME"), agy_home.map(|dir| caller.join(dir)), "{provider:?}");
             assert_eq!(path("CODEX_HOME"), Some(caller.join("codex")), "{provider:?}");
-            assert_eq!(path("CCM_AGY_ROOT"), explicit.then(|| caller.join("store")), "{provider:?}");
+            assert_eq!(path("CCM_AGY_ROOT"), (explicit && agy_home.is_some()).then(|| caller.join("store")), "{provider:?}");
             assert_eq!(path("CLAUDE_CONFIG_DIR"), explicit.then(|| caller.join("claude")), "{provider:?}");
             if provider == Provider::Agy {
-                assert_eq!(path("HOME"), path("CCM_AGY_HOME"));
+                assert_eq!(env.get("HOME").copied(), home.to_str());
             }
         }
         Ok(())

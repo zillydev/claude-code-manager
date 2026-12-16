@@ -112,12 +112,8 @@ impl ClaudeDriver {
 
 /// `spec`'s program with `args` after its own, in its folder and environment, beside `ENV`.
 pub(super) fn command(spec: &DriverSpec, args: Vec<String>) -> Command {
-    let mut command = Command::new(&spec.program);
-    command.args(&spec.program_args).args(args).current_dir(&spec.cwd);
-    for key in &spec.env_remove {
-        command.env_remove(key);
-    }
-    command.envs(ENV.iter().copied()).envs(spec.env.iter().map(|(k, v)| (k, v)));
+    let mut command = spec.command_with_defaults(ENV);
+    command.args(args);
     command
 }
 

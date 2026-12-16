@@ -4,6 +4,12 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// A worker's own id, used as the parent when it spawns a session.
+pub const SESSION_ENV: &str = "CCM_SESSION_ID";
+
+/// The session that spawned this worker, when it has a parent.
+pub const PARENT_ENV: &str = "CCM_PARENT_SESSION_ID";
+
 /// The longest id accepted: Claude Code and Antigravity ids are 36-character UUIDs, so this is generous.
 pub const MAX_ID_LEN: usize = 128;
 

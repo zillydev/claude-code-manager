@@ -1,13 +1,10 @@
-//! Which `claude`, `agy` and `codex` a host runs, and the environment it runs them with. A Dock launch inherits launchd's
-//! minimal environment, so the login shell's is asked for once (`LoginEnv`): its PATH finds the CLIs, and the variables
-//! the app's own environment lacks (a profile's `AGY_CLI_*` or `ANTHROPIC_*` settings) reach them too, each provider's
-//! only its own and never a store root the app resolved itself. The lookup is an explicit binary, else that PATH, else
-//! the usual install folders.
+//! A Dock launch needs the login shell's PATH and provider settings. Session markers and harness variables must stay out of every CLI.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ccm_domain::backend::TitleFailure;
+use ccm_domain::session::{PARENT_ENV, SESSION_ENV};
 use ccm_domain::{Event, Provider};
 
 use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, TitleDone};
@@ -34,9 +31,9 @@ pub(super) const STORE_ROOTS: [StoreRoot; 4] = [
 /// The prefixes of the other provider's settings and credentials: a login export of one CLI's key never reaches the other.
 fn foreign_prefixes(provider: Provider) -> &'static [&'static str] {
     match provider {
-        Provider::Claude => &["AGY_", "GEMINI_", "ANTIGRAVITY_"],
+        Provider::Claude => &["AGY_", "GEMINI_"],
         Provider::Agy => &["ANTHROPIC_", "CLAUDE"],
-        Provider::Codex => &["ANTHROPIC_", "CLAUDE", "AGY_", "GEMINI_", "ANTIGRAVITY_"],
+        Provider::Codex => &["ANTHROPIC_", "CLAUDE", "AGY_", "GEMINI_"],
     }
 }
 
@@ -106,24 +103,29 @@ fn parse_env(printed: &str) -> Option<Vars> {
     (!vars.is_empty()).then_some(vars)
 }
 
-/// The login variables `provider`'s CLI gets on top of the app's own environment: those `inherited` lacks, but for the
-/// PATH (which `find_program` chooses), the shell's own state, a Claude Code session's markers, the store roots the app
-/// resolved, the other provider's settings and credentials, and the names in `own`, which the launch sets itself.
+/// A login shell can supply missing provider settings, but cannot override launch settings or restore scrubbed markers.
 pub fn login_extras(login: &[(String, String)], provider: Provider, inherited: impl Fn(&str) -> bool, own: &[&str]) -> Vars {
     let foreign = foreign_prefixes(provider);
     login
         .iter()
-        .filter(|(k, _)| k != "PATH" && !SHELL_STATE.contains(&k.as_str()) && !SESSION_MARKERS.contains(&k.as_str()))
+        .filter(|(k, _)| k != "PATH" && !SHELL_STATE.contains(&k.as_str()) && !is_marker(k))
         .filter(|(k, _)| !STORE_ROOTS.iter().any(|(key, _)| k == key) && !foreign.iter().any(|p| k.starts_with(p)))
         .filter(|(k, _)| !own.contains(&k.as_str()) && !inherited(k))
         .cloned()
         .collect()
 }
 
-/// What a Claude Code session puts in its children's environment to tie them to it (the session keys it leaves out of a
-/// child's own configuration, the names its fresh-session launch deletes, an IDE terminal's port; claude 2.1.334). An
-/// app started from inside a session would otherwise hand them to its CLI, which would then act as that session's child.
-pub const SESSION_MARKERS: [&str; 21] = [
+// Claude mixes session metadata with user configuration under CLAUDE_CODE_.
+const SESSION_MARKERS: &[&str] = &[
+    SESSION_ENV,
+    PARENT_ENV,
+    "CCM_BRIDGE_READY",
+    "CCM_WRITE_SNAPS",
+    "CCM_SNAPS_ONLY",
+    "CCM_APP_TESTS",
+    "CCM_TEST_HELPER",
+    "CCM_REQUIRE_HEADLESS",
+    "CODEX_THREAD_ID",
     "CLAUDECODE",
     "CLAUDE_CODE_BRIDGE_CHILD_HELD_TO_AUTO",
     "CLAUDE_CODE_BRIDGE_SESSION_ID",
@@ -147,10 +149,13 @@ pub const SESSION_MARKERS: [&str; 21] = [
     "CLAUDE_PID",
 ];
 
-/// The inherited variables a CLI must not see: the `SESSION_MARKERS` among them. Everything else (`ANTHROPIC_*`, the
-/// user's `CLAUDE_CODE_*` settings, `CLAUDE_CONFIG_DIR`) reaches it, and a launch's own `env` is applied after.
+fn is_marker(key: &str) -> bool {
+    SESSION_MARKERS.contains(&key) || ["ANTIGRAVITY_", "CCM_LIVE_"].iter().any(|prefix| key.starts_with(prefix))
+}
+
+/// Names to remove from a daemon or worker before applying the worker's own session and sandbox settings.
 pub fn scrubbed(inherited: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut names: Vec<String> = inherited.into_iter().filter(|k| SESSION_MARKERS.contains(&k.as_str())).collect();
+    let mut names: Vec<String> = inherited.into_iter().filter(|k| is_marker(k)).collect();
     names.sort();
     names.dedup();
     names
@@ -270,7 +275,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_inherited_claude_code_session_markers_are_scrubbed() {
+    fn scrubbing_keeps_provider_configuration() {
         let markers = [
             "CLAUDECODE",
             "CLAUDE_CODE_ENTRYPOINT",
@@ -280,6 +285,14 @@ mod tests {
             "CLAUDE_PID",
         ];
         let config = [
+            "AGY_HOME",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+            "AGY_CLI_DISABLE_AUTO_UPDATE",
+            "CCM_AGY_HOME",
+            "CCM_AGY_ROOT",
+            "CODEX_HOME",
+            "CODEX_THREAD_ID_SUFFIX",
+            "CCM_WRITE_SNAPS_SUFFIX",
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_BASE_URL",
             "CLAUDE_CONFIG_DIR",
@@ -349,6 +362,14 @@ mod tests {
     }
 
     #[test]
+    fn login_exports_cannot_restore_scrubbed_markers() {
+        let login = vars(&["ANTIGRAVITY_TOKEN", "CODEX_THREAD_ID", "CCM_WRITE_SNAPS", "CCM_SESSION_ID", "CCM_PARENT_SESSION_ID", "EDITOR"]);
+        for provider in [Provider::Claude, Provider::Agy, Provider::Codex] {
+            assert_eq!(passed(provider, &login), ["EDITOR"], "{provider:?}");
+        }
+    }
+
+    #[test]
     fn a_login_export_never_moves_a_clis_store_away_from_the_watched_roots() {
         let login = vars(&["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME", "EDITOR"]);
         for provider in [Provider::Claude, Provider::Agy] {
@@ -365,13 +386,13 @@ mod tests {
             "CLAUDECODE_THEME",
             "AGY_CLI_AUTO_COMPACT_OVERRIDE",
             "GEMINI_API_KEY",
-            "ANTIGRAVITY_TOKEN",
             "HTTPS_PROXY",
         ]);
         assert_eq!(
             passed(Provider::Claude, &login),
             ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDECODE_THEME", "HTTPS_PROXY"]
         );
-        assert_eq!(passed(Provider::Agy, &login), ["AGY_CLI_AUTO_COMPACT_OVERRIDE", "GEMINI_API_KEY", "ANTIGRAVITY_TOKEN", "HTTPS_PROXY"]);
+        assert_eq!(passed(Provider::Agy, &login), ["AGY_CLI_AUTO_COMPACT_OVERRIDE", "GEMINI_API_KEY", "HTTPS_PROXY"]);
+        assert_eq!(passed(Provider::Codex, &login), ["HTTPS_PROXY"]);
     }
 }

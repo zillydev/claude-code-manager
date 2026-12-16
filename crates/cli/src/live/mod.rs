@@ -198,9 +198,7 @@ fn starter(cfg: &OrchConfig) -> Result<impl Fn() -> Command + use<>> {
     let config = serde_json::to_string(&cfg)?;
     Ok(move || {
         let mut command = Command::new(&exe);
-        command
-            .args(["_daemon", "--config", &config])
-            .env_remove("CCM_BRIDGE_READY");
+        command.args(["_daemon", "--config", &config]);
         command
     })
 }

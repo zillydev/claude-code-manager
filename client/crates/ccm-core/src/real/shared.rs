@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use ccm_domain::Provider;
 use ccm_domain::backend::settings::Config;
 
 use crate::Event;
@@ -220,11 +221,11 @@ fn configure(programs: &Programs, launch: &mut Launch, settings: &Config) {
     launch.codex_config = settings.sessions.codex.clone();
 }
 
-/// How each CLI starts: its environment without an enclosing Claude Code session's markers (`scrubbed`), Claude on
-/// `claude_config_dir`, agy under its own home (forcing file token storage when that home is a sandbox), Codex on the
-/// home discovery reads. Programs are found per start (`RealFactory`).
+/// Workers inherit configuration and get their own store roots and sandbox settings.
 fn launch(cfg: &RealConfig, owner: &str) -> Launch {
-    let mut env_remove = scrubbed(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
+    let inherited = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
+    let (agy_settings, inherited): (Vec<_>, Vec<_>) = inherited.partition(|key| key.starts_with("AGY_CLI_"));
+    let mut env_remove = scrubbed(inherited);
     // Nested ccm commands run in the project. Only explicit overrides travel with them, so a default Agy store stays implicit.
     let mut env = Vec::new();
     for (key, resolved) in STORE_ROOTS {
@@ -237,15 +238,22 @@ fn launch(cfg: &RealConfig, owner: &str) -> Launch {
             env_remove.push(key.to_owned());
         }
     }
-    let cli = |program: &str| Cli { program: program.into(), args: Vec::new(), env: env.clone(), env_remove: env_remove.clone() };
-    let mut agy = cli("agy");
+    let cli = |provider: Provider| {
+        let mut remove = env_remove.clone();
+        // A sandbox that supplies HOME directly relies on Agy inheriting its file-token setting.
+        if provider != Provider::Agy {
+            remove.extend(agy_settings.iter().cloned());
+        }
+        Cli { program: provider.as_str().into(), args: Vec::new(), env: env.clone(), env_remove: remove }
+    };
+    let mut agy = cli(Provider::Agy);
     if cfg.agy_sandboxed() {
         agy.env.push((crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV.into(), "1".into()));
     }
     Launch {
-        claude: cli("claude"),
+        claude: cli(Provider::Claude),
         agy,
-        codex: cli("codex"),
+        codex: cli(Provider::Codex),
         claude_root: cfg.claude_root.clone(),
         claude_config_dir: cfg.claude_config_dir.clone(),
         claude_skip_permissions: Config::default().sessions.even_more_dangerously_skip_permissions,

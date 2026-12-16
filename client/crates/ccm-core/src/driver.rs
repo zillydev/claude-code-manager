@@ -57,12 +57,22 @@ pub struct Permissions {
 }
 
 impl DriverSpec {
-    /// The program with its `program_args`, then `args`, in `cwd` with `env`, never with `env_remove` or `remove`.
-    pub fn command(&self, args: &[&str], remove: &[&str]) -> std::process::Command {
+    /// Strip inherited markers before setting a worker's own session ids and sandbox overrides.
+    pub(crate) fn command_with_defaults(&self, defaults: &[(&str, &str)]) -> std::process::Command {
         let mut command = std::process::Command::new(&self.program);
-        command.args(&self.program_args).args(args).current_dir(&self.cwd);
-        command.envs(self.env.iter().map(|(k, v)| (k, v)));
-        for key in self.env_remove.iter().map(String::as_str).chain(remove.iter().copied()) {
+        command.args(&self.program_args).current_dir(&self.cwd);
+        for key in &self.env_remove {
+            command.env_remove(key);
+        }
+        command.envs(defaults.iter().copied()).envs(self.env.iter().map(|(k, v)| (k, v)));
+        command
+    }
+
+    /// Provider exclusions apply even to explicit settings.
+    pub fn command(&self, args: &[&str], remove: &[&str]) -> std::process::Command {
+        let mut command = self.command_with_defaults(&[]);
+        command.args(args);
+        for key in remove {
             command.env_remove(key);
         }
         command

@@ -224,9 +224,7 @@ fn sandboxed(cfg: &OrchConfig, err: &io::Error) -> String {
     )
 }
 
-/// Starts `command` as a daemon detached from this process: its own process group, no stdin, stderr appended to
-/// `<state>/daemon.log`, and an environment without a Claude Code session's markers or this caller's own session, so
-/// no worker ever acts as the caller's child. Returns once it said it is ready (or that another daemon won the race).
+/// Starts a detached daemon with a clean session environment and waits for readiness or a competing daemon.
 pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String> {
     cfg.prepare_runtime()?;
     if cfg!(target_os = "linux") && crate::service::start_installed(cfg)? {
@@ -244,18 +242,11 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
         .append(true)
         .open(cfg.state_dir.join("daemon.log"))
         .map_err(|e| format!("the daemon's log: {e}"))?;
-    let set: Vec<String> = command
+    let inherited = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
+    let set = command
         .get_envs()
-        .filter_map(|(k, _)| k.to_str().map(str::to_owned))
-        .collect();
-    let inherited = std::env::vars_os()
-        .filter_map(|(k, _)| k.into_string().ok())
-        .chain(set);
-    for key in ccm_core::real::scrubbed(inherited)
-        .iter()
-        .map(String::as_str)
-        .chain([crate::machine::SESSION_ENV, crate::machine::PARENT_ENV])
-    {
+        .filter_map(|(k, _)| k.to_str().map(str::to_owned));
+    for key in ccm_core::real::scrubbed(inherited.chain(set)) {
         command.env_remove(key);
     }
     command

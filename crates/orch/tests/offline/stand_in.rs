@@ -27,6 +27,17 @@ fn daemon() {
         return;
     };
     let cfg: OrchConfig = serde_json::from_str(&config.to_string_lossy()).unwrap();
+    if std::env::var_os("ORCH_CHECK_ENV").is_some() {
+        for key in MARKERS {
+            assert!(
+                std::env::var_os(key).is_none(),
+                "scrub {key} before spawning the daemon"
+            );
+        }
+        for (key, value) in CONFIG {
+            assert_eq!(std::env::var(key).as_deref(), Ok(value), "preserve {key}");
+        }
+    }
     let clock = Arc::new(claude_code_manager_orch::clock::SystemClock::new());
     match claude_code_manager_orch::daemon::start(cfg, clock, Some(Arc::new(Shells))) {
         Ok(handle) => {
@@ -51,17 +62,11 @@ impl DriverFactory for Shells {
     fn start(
         &self,
         provider: Provider,
-        spec: DriverSpec,
+        mut spec: DriverSpec,
         sink: Sink,
     ) -> Result<Box<dyn ChatDriver>, DriverError> {
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", "env > env.txt; echo ready; read _"])
-            .current_dir(&spec.cwd)
-            .envs(spec.env.iter().map(|(k, v)| (k, v)));
-        for key in &spec.env_remove {
-            command.env_remove(key);
-        }
+        spec.program = "/bin/sh".into();
+        let command = spec.command(&["-c", "env > env.txt; echo ready; read _"], &[]);
         let closed = Arc::new(AtomicBool::new(false));
         let (on_exit, said) = (Arc::clone(&closed), Arc::clone(&sink));
         let spawned = ChildGroup::spawn(command, move |status| {
@@ -148,7 +153,7 @@ impl Drop for Running {
 }
 
 fn command(cfg: &OrchConfig, markers: &[(&str, &str)]) -> Command {
-    // env injects markers after the client's scrub, as when starting inside a Claude Code session.
+    // Inject after the client's scrub to exercise the worker boundary independently.
     let mut command = Command::new("/usr/bin/env");
     command.args(markers.iter().map(|(k, v)| format!("{k}={v}")));
     command.arg(std::env::current_exe().unwrap()).args([
@@ -192,46 +197,89 @@ fn spawn(cfg: &OrchConfig, work: &str) -> String {
     }
 }
 
-/// The worker's environment, as it wrote it.
-fn worker_env(work: &std::path::Path) -> Vec<(String, String)> {
-    let text = std::fs::read_to_string(work.join("env.txt")).unwrap();
-    text.lines()
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect()
+const MARKERS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_TEST_MARKER",
+    "CODEX_THREAD_ID",
+    "CCM_WRITE_SNAPS",
+    "CCM_SNAPS_ONLY",
+    "CCM_SESSION_ID",
+    "CCM_PARENT_SESSION_ID",
+    "CCM_BRIDGE_READY",
+    "CCM_LIVE_RUN",
+];
+
+const CONFIG: [(&str, &str); 7] = [
+    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+    ("AGY_CLI_AUTO_COMPACT_OVERRIDE", "100%"),
+    ("CLAUDE_CONFIG_DIR", "claude"),
+    ("CODEX_HOME", "codex"),
+    ("CCM_AGY_HOME", "agy"),
+    ("CLAUDE_CODE_OAUTH_TOKEN", "test-token"),
+    ("AGY_HOME", "test-home"),
+];
+
+#[test]
+fn daemon_starts_without_caller_markers_and_keeps_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = OrchConfig::in_dir(dir.path());
+    let mut daemon = command(&cfg, &[]);
+    daemon
+        .env("ORCH_CHECK_ENV", "1")
+        .envs(MARKERS.iter().map(|key| (key, "leak")))
+        .envs(CONFIG);
+    client::spawn_daemon(&cfg, daemon).unwrap_or_else(|err| {
+        let log = std::fs::read_to_string(cfg.state_dir.join("daemon.log")).unwrap_or_default();
+        panic!("{err}: {log}");
+    });
+    let _daemon = Running::child(&cfg);
 }
 
 #[test]
-fn a_worker_never_sees_its_callers_claude_code_markers_and_learns_its_parent() {
+fn worker_scrubs_markers_even_when_the_daemon_inherits_them() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = OrchConfig::in_dir(dir.path());
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    let _daemon = start(
-        &cfg,
-        &[
-            ("CLAUDE_CODE_SESSION_ID", "leak"),
-            ("CLAUDE_CODE_ENTRYPOINT", "cli"),
-        ],
-    );
+    let markers: Vec<_> = MARKERS
+        .iter()
+        .map(|key| (*key, "leak"))
+        .chain(CONFIG)
+        .collect();
+    let _daemon = start(&cfg, &markers);
     let session = spawn(&cfg, &work.display().to_string());
-    let env = worker_env(&work);
-    let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
-    for marker in [
-        "CLAUDECODE",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_ENTRYPOINT",
+    let text = std::fs::read_to_string(work.join("env.txt")).unwrap();
+    let env: Vec<_> = text.lines().filter_map(|l| l.split_once('=')).collect();
+    for key in MARKERS {
+        assert!(
+            !env.contains(&(*key, "leak")),
+            "scrub inherited {key} before spawning a worker"
+        );
+    }
+    for (key, root) in [
+        ("CLAUDE_CONFIG_DIR", &cfg.claude_root),
+        ("CODEX_HOME", &cfg.codex_root),
+        ("CCM_AGY_HOME", cfg.agy_home.as_ref().unwrap()),
     ] {
         assert!(
-            !names.contains(&marker),
-            "{marker} reached the worker: {names:?}"
+            env.contains(&(key, root.to_str().unwrap())),
+            "preserve the resolved {key}"
         );
     }
     assert!(
-        env.contains(&("CCM_PARENT_SESSION_ID".into(), "parent-x".into())),
+        !env.iter().any(|(key, _)| key.starts_with("AGY_CLI_")),
+        "Claude workers must drop the daemon's Agy settings"
+    );
+    assert!(env.contains(&("CLAUDE_CODE_OAUTH_TOKEN", "test-token")));
+    assert!(
+        env.contains(&("CCM_PARENT_SESSION_ID", "parent-x")),
         "the parent rides DriverSpec.env"
     );
-    assert!(env.contains(&("CCM_SESSION_ID".into(), session.clone())));
+    assert!(env.contains(&("CCM_SESSION_ID", &session)));
     let close = Request::Close {
         sessions: Vec::new(),
         all: true,

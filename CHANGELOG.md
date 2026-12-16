@@ -35,6 +35,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **New sessions start without the caller’s session details.** The daemon and its workers discard inherited `ANTIGRAVITY_*`, `CODEX_THREAD_ID` and `CCM_WRITE_SNAPS` variables. The daemon keeps `AGY_CLI_*` settings for Agy and removes them from Claude and Codex workers.
 - **Image reads resume after reconnecting.** Transcript images and attachments requested while offline or interrupted by a disconnect load automatically when their machine reconnects.
 - **Each remote appears once in search.** If two SSH aliases point to the same machine, the app identifies the conflicting entry and keeps a single connection.
 - **Linux service installation checks the running daemon.** If an on-demand daemon still owns the socket, `ccm daemon install` reports its PID and explains when the service takes over.
