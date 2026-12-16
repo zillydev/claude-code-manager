@@ -7,6 +7,7 @@
 
 mod contract;
 mod management;
+mod parent;
 mod walk;
 
 use std::io::Write;

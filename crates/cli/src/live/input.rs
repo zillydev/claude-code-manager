@@ -61,12 +61,25 @@ pub fn duration_ms(s: &str) -> Result<u64> {
     n.checked_mul(scale).ok_or_else(bad)
 }
 
-/// The session the caller runs in, which becomes the parent of what it spawns: a daemon worker's own
-/// (`CCM_SESSION_ID`), else a Claude Code session's.
-pub fn own_session(var: impl Fn(&str) -> Option<String>) -> Option<String> {
-    ["CCM_SESSION_ID", "CLAUDE_CODE_SESSION_ID"]
-        .iter()
-        .find_map(|k| var(k).filter(|v| !v.is_empty()))
+const OWN_SESSION_VARS: [&str; 4] = [
+    "CCM_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CODEX_THREAD_ID",
+];
+
+/// What a spawn nests under: `--parent`, else the caller's own session from the first nonblank variable.
+pub fn spawn_parent(
+    explicit: Option<&str>,
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    explicit.map(str::to_owned).or_else(|| {
+        OWN_SESSION_VARS
+            .iter()
+            .filter_map(|k| var(k))
+            .map(|v| v.trim().to_owned())
+            .find(|v| !v.is_empty())
+    })
 }
 
 /// How `ccm session answer` was told to answer.
@@ -145,19 +158,61 @@ mod tests {
         assert!(duration_ms("-5s").is_err());
     }
 
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
     #[test]
-    fn the_callers_own_session_prefers_a_daemon_workers() {
-        let both = |k: &str| match k {
-            "CCM_SESSION_ID" => Some("worker".to_owned()),
-            "CLAUDE_CODE_SESSION_ID" => Some("claude".to_owned()),
-            _ => None,
-        };
-        assert_eq!(own_session(both).as_deref(), Some("worker"));
-        assert_eq!(
-            own_session(|k| (k == "CLAUDE_CODE_SESSION_ID").then(|| "claude".to_owned()))
-                .as_deref(),
-            Some("claude")
-        );
-        assert_eq!(own_session(|_| Some(String::new())), None);
+    fn each_harness_names_the_callers_own_session() {
+        for k in OWN_SESSION_VARS {
+            let var = |n: &str| (n == k).then(|| format!("{k}-id"));
+            assert_eq!(spawn_parent(None, var), Some(format!("{k}-id")), "{k}");
+        }
+    }
+
+    #[test]
+    fn the_callers_own_session_takes_the_first_set_in_order() {
+        let all = env(&[
+            ("CCM_SESSION_ID", "worker"),
+            ("CLAUDE_CODE_SESSION_ID", "claude"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+            ("CODEX_THREAD_ID", "codex"),
+        ]);
+        assert_eq!(spawn_parent(None, all).as_deref(), Some("worker"));
+        let no_worker = env(&[
+            ("CLAUDE_CODE_SESSION_ID", "claude"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+            ("CODEX_THREAD_ID", "codex"),
+        ]);
+        assert_eq!(spawn_parent(None, no_worker).as_deref(), Some("claude"));
+        let agy_and_codex = env(&[
+            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+            ("CODEX_THREAD_ID", "codex"),
+        ]);
+        assert_eq!(spawn_parent(None, agy_and_codex).as_deref(), Some("agy"));
+    }
+
+    #[test]
+    fn a_blank_variable_is_skipped_for_the_next() {
+        let blanks = env(&[
+            ("CCM_SESSION_ID", ""),
+            ("CLAUDE_CODE_SESSION_ID", "  "),
+            ("ANTIGRAVITY_CONVERSATION_ID", "\t\n"),
+            ("CODEX_THREAD_ID", " codex "),
+        ]);
+        assert_eq!(spawn_parent(None, blanks).as_deref(), Some("codex"));
+        assert_eq!(spawn_parent(None, |_| Some(" ".to_owned())), None);
+        assert_eq!(spawn_parent(None, |_| None), None);
+    }
+
+    #[test]
+    fn an_explicit_parent_wins_over_every_variable() {
+        let all = env(&[("CCM_SESSION_ID", "worker"), ("CODEX_THREAD_ID", "codex")]);
+        assert_eq!(spawn_parent(Some("mine"), all).as_deref(), Some("mine"));
     }
 }

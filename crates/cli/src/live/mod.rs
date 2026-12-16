@@ -15,7 +15,7 @@ use clap::{Subcommand, ValueEnum};
 use claude_code_manager_orch::protocol::{code, line, Request, Response, WaitSpec};
 use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
 
-use input::{duration_ms, own_session, AnswerFlags, PromptArgs};
+use input::{duration_ms, spawn_parent, AnswerFlags, PromptArgs};
 
 /// The names of the live verbs, for a usage error's exit code.
 pub const VERBS: [&str; 8] = [
@@ -39,7 +39,8 @@ pub enum LiveOp {
         cwd: Option<PathBuf>,
         #[command(flatten)]
         prompt: PromptArgs,
-        /// The session this one works for (default: the session this command runs in, if any).
+        /// The session this one works for (default: the session this command runs in, from `CCM_SESSION_ID`,
+        /// `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID`, first set wins).
         #[arg(long, value_name = "SESSION")]
         parent: Option<String>,
         #[arg(long)]
@@ -318,7 +319,7 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
             let cwd = cwd
                 .canonicalize()
                 .with_context(|| format!("{} is not a folder", cwd.display()))?;
-            let parent = parent.clone().or_else(|| own_session(var));
+            let parent = spawn_parent(parent.as_deref(), var);
             let request = Request::Spawn {
                 provider: (*provider).into(),
                 cwd: cwd.display().to_string(),
