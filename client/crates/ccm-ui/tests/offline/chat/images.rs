@@ -67,7 +67,8 @@ fn a_pasted_and_a_dropped_image_go_out_with_the_prompt() {
     attached(&mut app, 1);
     assert_eq!(super::box_text(&app.rt), "", "the image did not paste as text");
 
-    let shot: PathBuf = app.root.join("shot.png");
+    let dir = tempfile::TempDir::new().unwrap_or_else(|e| panic!("{e}"));
+    let shot: PathBuf = dir.path().join("shot.png");
     let bytes = base64::engine::general_purpose::STANDARD.decode(PNG).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(&shot, bytes).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
     let [x, y, w, h] = rect(&app.rt, "composer-box");
@@ -92,7 +93,8 @@ fn a_pasted_and_a_dropped_image_go_out_with_the_prompt() {
 #[test]
 fn a_file_overwritten_since_its_last_drop_attaches_as_it_is_now() {
     let mut app = hosting(Seed::new(), "claude-wire/turn-reply");
-    let shot: PathBuf = app.root.join("shot.png");
+    let dir = tempfile::TempDir::new().unwrap_or_else(|e| panic!("{e}"));
+    let shot: PathBuf = dir.path().join("shot.png");
     let [x, y, w, h] = rect(&app.rt, "composer-box");
     let drop_shot = |app: &mut TestApp, bytes: Vec<u8>| {
         std::fs::write(&shot, &bytes).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
@@ -171,9 +173,10 @@ fn the_encoded_send_limit_preserves_the_draft_and_all_attachments() {
     let mut app = hosting(Seed::new(), "claude-wire/turn-reply");
     let mut bytes = base64::engine::general_purpose::STANDARD.decode(PNG).unwrap_or_else(|e| panic!("{e}"));
     bytes.resize(12 * 1024 * 1024, 0);
+    let dir = tempfile::TempDir::new().unwrap_or_else(|e| panic!("{e}"));
     let files: Vec<_> = ["first.png", "second.png"]
         .map(|name| {
-            let path = app.root.join(name);
+            let path = dir.path().join(name);
             std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("{e}"));
             path
         })
