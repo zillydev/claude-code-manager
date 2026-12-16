@@ -8,16 +8,15 @@ use crate::protocol::{Response, WatchKind, WatchLine};
 
 impl Machine {
     pub(super) fn fact(&mut self, session: &str, fact: Fact, now: Millis, out: &mut Vec<Effect>) {
-        let id = self.current(session).to_owned();
+        let mut id = self.current(session).to_owned();
         if let Fact::Info {
             native: Some(native),
             ..
         } = &fact
             && *native != id
         {
-            let native = native.clone();
-            self.rekey(&id, &native, out);
-            return self.fact(&native, fact, now, out);
+            self.rekey(&id, native, out);
+            id = self.current(session).to_owned();
         }
         let Some(s) = self.sessions.get_mut(&id) else {
             return;
@@ -119,7 +118,7 @@ impl Machine {
     /// The session goes by `to` from now on: its state, waiters, a spawn waiting on it and its journal move there.
     pub(super) fn rekey(&mut self, from: &str, to: &str, out: &mut Vec<Effect>) {
         let from = self.current(from).to_owned();
-        if from == to || self.sessions.contains_key(to) {
+        if from == to || self.sessions.contains_key(to) || self.forwards.contains_key(to) {
             return;
         }
         let Some(mut s) = self.sessions.remove(&from) else {
@@ -128,6 +127,11 @@ impl Machine {
         s.id = to.to_owned();
         self.sessions.insert(to.to_owned(), s);
         self.forwards.insert(from.clone(), to.to_owned());
+        for session in self.sessions.values_mut() {
+            if session.parent.as_deref() == Some(&from) {
+                session.parent = Some(to.to_owned());
+            }
+        }
         if let Some(spawn) = self.spawning.remove(&from) {
             self.spawning.insert(to.to_owned(), spawn);
         }

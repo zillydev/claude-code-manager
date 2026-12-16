@@ -8,6 +8,7 @@ mod attach;
 mod handshake;
 mod locks;
 mod multi;
+mod rekey;
 mod script;
 mod stand_in;
 mod verbs;

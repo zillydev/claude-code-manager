@@ -167,6 +167,9 @@ impl Machine {
                 });
             }
             let outcome = r.outcome();
+            for alias in r.aliases {
+                self.forwards.insert(alias, r.session.clone());
+            }
             let mut s = Session::new(r.session.clone(), r.provider, r.cwd, now);
             s.outcome = outcome;
             (s.model, s.effort, s.parent) = (r.model, r.effort, r.parent);

@@ -46,22 +46,35 @@ impl Journal {
     }
 
     pub fn append(&self, session: &str, at_ms: Millis, entry: Entry) -> io::Result<()> {
+        let rekey = matches!(entry, Entry::Rekeyed { .. } | Entry::RekeyedFrom { .. });
         std::fs::create_dir_all(&self.dir)?;
         let mut line = crate::protocol::line(&Record { at_ms, entry });
         line.push('\n');
-        OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.file(session))?
-            .write_all(line.as_bytes())
+            .open(self.file(session))?;
+        file.write_all(line.as_bytes())?;
+        if rekey {
+            file.sync_data()?;
+        }
+        Ok(())
     }
 
-    /// `from`'s journal continues as `to`'s; `from` keeps one record saying where it went.
+    /// The rename commits the history and its alias together. Before it, the alias points to itself.
     pub fn rekey(&self, from: &str, to: &str, at_ms: Millis) -> io::Result<()> {
-        if self.file(from).exists() && !self.file(to).exists() {
-            std::fs::rename(self.file(from), self.file(to))?;
+        if from == to {
+            return Ok(());
         }
-        self.append(from, at_ms, Entry::Rekeyed { to: to.to_owned() })
+        if self.file(to).try_exists()? {
+            // Keep both histories when the native id already has a journal.
+            return self.append(from, at_ms, Entry::Rekeyed { to: to.to_owned() });
+        }
+        let entry = Entry::RekeyedFrom {
+            from: from.to_owned(),
+        };
+        self.append(from, at_ms, entry)?;
+        std::fs::rename(self.file(from), self.file(to))
     }
 
     /// Every session's records, oldest first; a line that does not parse is skipped.
@@ -83,10 +96,10 @@ impl Journal {
                 .strip_suffix(".jsonl")
                 .map(str::to_owned)
         });
-        let mut found: Vec<Recovered> =
-            ids.filter_map(|id| fold(&id, &self.records(&id))).collect();
-        found.sort_by(|a, b| a.session.cmp(&b.session));
-        found
+        fold(ids.map(|id| {
+            let records = self.records(&id);
+            (id, records)
+        }))
     }
 
     /// `ls` with no daemon running: every journaled session, cold; one whose turn or question its daemon cut off, or

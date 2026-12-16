@@ -507,10 +507,6 @@ impl Daemon {
         let mut sessions = rows(self.machine.sessions(), self.clock.now());
         let mut worker_bytes = 0;
         for row in &mut sessions {
-            row.parent = row
-                .parent
-                .as_deref()
-                .map(|p| self.machine.current(p).to_owned());
             row.rss_bytes = self
                 .host
                 .pgid(&row.session)

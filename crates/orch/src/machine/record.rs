@@ -1,6 +1,8 @@
 //! What the journal keeps of a session, one `Record` per line, and the fold a restarted daemon (or an offline `ls`)
 //! reads a session's last known shape from. Pure data: `journal.rs` reads and writes the files.
 
+use std::collections::BTreeMap;
+
 use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +83,10 @@ pub enum Entry {
     Rekeyed {
         to: String,
     },
+    /// Travels with the journal through every later rename.
+    RekeyedFrom {
+        from: String,
+    },
 }
 
 impl Entry {
@@ -123,6 +129,7 @@ const CARD_CUT: &str =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recovered {
     pub session: String,
+    pub aliases: Vec<String>,
     pub provider: Provider,
     pub cwd: String,
     pub model: Option<String>,
@@ -160,10 +167,56 @@ impl Recovered {
     }
 }
 
-/// Folds `session`'s records, oldest first; `None` when they never say which provider and folder it runs in.
-pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
+/// Resolve aliases only after reading all journals, since a child can precede its parent on disk.
+pub fn fold(journals: impl IntoIterator<Item = (String, Vec<Record>)>) -> Vec<Recovered> {
+    let mut forwards = BTreeMap::new();
+    let mut sessions = BTreeMap::new();
+    for (id, records) in journals {
+        if let Some(session) = fold_session(&id, &records, &mut forwards) {
+            sessions.insert(id, session);
+        }
+    }
+    // Only a real destination can supersede a source that still has history.
+    let mut aliases = BTreeMap::new();
+    for from in forwards.keys() {
+        let to = super::current(&forwards, from);
+        if from != to
+            && let Some(target) = sessions.get_mut(to)
+        {
+            target.aliases.push(from.clone());
+            aliases.insert(from.as_str(), to);
+            sessions.remove(from);
+        }
+    }
+    for session in sessions.values_mut() {
+        if let Some(parent) = &mut session.parent
+            && let Some(native) = aliases.get(parent.as_str())
+        {
+            *parent = (*native).to_owned();
+        }
+    }
+    sessions.into_values().collect()
+}
+
+fn fold_session(
+    session: &str,
+    records: &[Record],
+    forwards: &mut BTreeMap<String, String>,
+) -> Option<Recovered> {
     let mut found: Option<Recovered> = None;
     for record in records {
+        match &record.entry {
+            Entry::Rekeyed { to } if to != session => {
+                forwards.insert(session.to_owned(), to.clone());
+                continue;
+            }
+            Entry::RekeyedFrom { from } if from != session => {
+                forwards.insert(from.clone(), session.to_owned());
+                continue;
+            }
+            Entry::Rekeyed { .. } | Entry::RekeyedFrom { .. } => continue,
+            _ => {}
+        }
         // A refused spawn left no session: anything journaled under the id after it starts afresh.
         if matches!(record.entry, Entry::Refused { .. }) {
             found = None;
@@ -176,6 +229,7 @@ pub fn fold(session: &str, records: &[Record]) -> Option<Recovered> {
         {
             found = Some(Recovered {
                 session: session.to_owned(),
+                aliases: Vec::new(),
                 provider: *provider,
                 cwd: cwd.clone(),
                 model: None,

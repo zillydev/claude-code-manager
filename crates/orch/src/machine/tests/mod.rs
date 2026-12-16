@@ -169,19 +169,23 @@ impl Rig {
     }
 
     pub fn recovered(&self) -> Vec<Recovered> {
-        let mut journals: BTreeMap<&str, Vec<Record>> = BTreeMap::new();
+        let mut journals: BTreeMap<String, Vec<Record>> = BTreeMap::new();
         for e in &self.effects {
-            if let Effect::Journal { session, entry } = e {
-                journals.entry(session).or_default().push(Record {
-                    at_ms: 0,
-                    entry: entry.clone(),
-                });
-            }
+            let (session, entry) = match e {
+                Effect::Journal { session, entry } => (session, entry.clone()),
+                Effect::JournalRekey { from, to } => {
+                    let history = journals.remove(from).unwrap();
+                    journals.insert(to.clone(), history);
+                    (to, super::Entry::RekeyedFrom { from: from.clone() })
+                }
+                _ => continue,
+            };
+            journals
+                .entry(session.clone())
+                .or_default()
+                .push(Record { at_ms: 0, entry });
         }
-        journals
-            .into_iter()
-            .filter_map(|(id, records)| fold(id, &records))
-            .collect()
+        fold(journals)
     }
 
     pub fn state(&self, session: &str) -> State {

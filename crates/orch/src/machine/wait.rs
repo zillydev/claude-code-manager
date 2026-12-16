@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::session::{Outcome, Session};
-use super::{ConnId, Millis};
+use super::{ConnId, Millis, current};
 use crate::protocol::{State, WaitSpec, Wake};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ impl Waiter {
             .sessions
             .iter()
             .map(|id| {
-                let id = current(forwards, id);
+                let id = current(forwards, id).to_owned();
                 let wake = sessions
                     .get(&id)
                     .map_or(Wake::Done, |s| verdict(s, self.spec.idle, quiet, now));
@@ -71,7 +71,7 @@ impl Waiter {
             .spec
             .sessions
             .iter()
-            .filter_map(|id| sessions.get(&current(forwards, id)))
+            .filter_map(|id| sessions.get(current(forwards, id)))
             .filter_map(|s| s.quiet_at(quiet));
         quiets.chain(self.deadline).min()
     }
@@ -100,12 +100,4 @@ pub fn verdict(s: &Session, idle: bool, quiet: Millis, now: Millis) -> Wake {
         State::Running if s.quiet_at(quiet).is_some_and(|at| at <= now) => Wake::Quiet,
         State::Running | State::Starting | State::AwaitingInput => Wake::Pending,
     }
-}
-
-fn current(forwards: &BTreeMap<String, String>, id: &str) -> String {
-    let mut id = id;
-    while let Some(next) = forwards.get(id) {
-        id = next;
-    }
-    id.to_owned()
 }

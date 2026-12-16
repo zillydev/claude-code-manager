@@ -264,11 +264,7 @@ impl Machine {
 
     /// The id `session` goes by now.
     pub fn current<'a>(&'a self, session: &'a str) -> &'a str {
-        let mut id = session;
-        while let Some(next) = self.forwards.get(id) {
-            id = next;
-        }
-        id
+        current(&self.forwards, session)
     }
 
     pub fn session(&self, session: &str) -> Option<&Session> {
@@ -331,6 +327,18 @@ impl Machine {
     fn busy(&self) -> bool {
         self.sessions.values().any(|s| s.state.busy()) || !self.spawning.is_empty()
     }
+}
+
+fn current<'a>(forwards: &'a BTreeMap<String, String>, session: &'a str) -> &'a str {
+    let mut id = session;
+    // A longer walk revisits a key. Ignore the entire cyclic path.
+    for _ in 0..=forwards.len() {
+        let Some(next) = forwards.get(id) else {
+            return id;
+        };
+        id = next;
+    }
+    session
 }
 
 #[cfg(test)]

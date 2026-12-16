@@ -17,7 +17,7 @@ fn restart(before: &Rig) -> (Rig, Vec<Effect>) {
     after.effects = before
         .effects
         .iter()
-        .filter(|e| matches!(e, Effect::Journal { .. }))
+        .filter(|e| matches!(e, Effect::Journal { .. } | Effect::JournalRekey { .. }))
         .cloned()
         .collect();
     let journaled = after.input(Input::Recovered(before.recovered()));
@@ -156,6 +156,7 @@ fn an_older_daemons_cut_off_background_work_keeps_its_turns_outcome() {
 fn a_restart_journals_an_interruption_only_for_cut_off_sessions() {
     let found = |last| Recovered {
         session: format!("{last:?}"),
+        aliases: Vec::new(),
         provider: Provider::Claude,
         cwd: "/w".into(),
         model: None,
@@ -255,4 +256,49 @@ fn assert_sent_cuts_off(r: &Rig, s: &str, action: SendAction) {
         "{action:?}"
     );
     assert_eq!(back.m.session(s).unwrap().outcome, turn_cut(), "{action:?}");
+}
+
+#[test]
+fn rekeys_follow_a_parent_that_finishes_starting_after_its_child() {
+    let mut r = Rig::new();
+    let spawn = |parent| Request::Spawn {
+        provider: Provider::Agy,
+        cwd: "/w".into(),
+        prompt: "go".into(),
+        model: None,
+        effort: None,
+        parent,
+    };
+    r.request(spawn(None));
+    let minted = r.started().unwrap();
+    r.request(spawn(Some(minted.clone())));
+    let child = r.started().unwrap();
+    for (from, to) in [(&minted[..], "first"), ("first", "native")] {
+        r.input(Input::Rekeyed {
+            from: from.into(),
+            to: to.into(),
+        });
+    }
+    r.fact(
+        "native",
+        Fact::Info {
+            native: Some(minted.clone()),
+            models: vec![],
+        },
+    );
+    let (mut restarted, effects) = restart(&r);
+    assert_eq!(
+        interrupted(&effects),
+        2,
+        "only real sessions can be interrupted"
+    );
+    for rig in [&mut r, &mut restarted] {
+        assert_eq!(rig.m.current(&minted), "native");
+        assert_eq!(rig.m.current("first"), "native");
+        assert_eq!(
+            rig.m.session(&child).unwrap().parent.as_deref(),
+            Some("native")
+        );
+        assert_eq!(rig.m.sessions().count(), 2);
+    }
 }

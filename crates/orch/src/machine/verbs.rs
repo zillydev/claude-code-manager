@@ -37,6 +37,7 @@ impl Machine {
                         Response::error("the daemon minted no id for the spawn"),
                     );
                 };
+                let parent = parent.map(|p| self.current(&p).to_owned());
                 let mut s = Session::new(id.clone(), provider, cwd.clone(), now);
                 (s.model, s.effort, s.parent) = (model.clone(), effort.clone(), parent.clone());
                 let mut said = Vec::new();
