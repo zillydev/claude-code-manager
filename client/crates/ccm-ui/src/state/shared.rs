@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ccm_core::{Backend, Command, Event, Waker};
 use ccm_domain::backend::{Config, MetaCommand};
-use ccm_domain::{MachineId, SessionId, WindowKey, WindowKeys};
+use ccm_domain::{MachineId, SessionId, SessionKey, WindowKey, WindowKeys};
 use rune::WindowHandle;
 
 pub(in crate::state) use self::chat::Ran;
@@ -17,7 +17,7 @@ pub use self::route::WindowEvent;
 use super::capture::Draw;
 use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions};
 use super::update::Updates;
-use crate::update::UpdateHost;
+use crate::update::{RelaunchSidebar, RelaunchWindow, UpdateHost, valid_placement};
 
 pub struct Shared {
     backend: Arc<dyn Backend>,
@@ -49,6 +49,8 @@ struct Slot {
     number_for_test: Option<u32>,
     /// The session the window shows, whose box takes the texts handed back to it.
     showing: Option<SessionId>,
+    /// The window's own sidebar collapse and requested width, preserved across an update restart.
+    sidebar: Option<RelaunchSidebar>,
     flushed: bool,
 }
 
@@ -281,6 +283,41 @@ impl Shared {
     /// The session `key`'s window opened for.
     pub fn opened_for(&self, key: &WindowKey) -> Option<SessionId> {
         lock(&self.registry).windows.get(key)?.opened_for.clone()
+    }
+
+    /// Mirrors `key`'s sidebar collapse and width for multi-window update restart.
+    pub(super) fn sidebar(&self, key: &WindowKey, sidebar: RelaunchSidebar) {
+        if let Some(slot) = lock(&self.registry).windows.get_mut(key) {
+            slot.sidebar = Some(sidebar);
+        }
+    }
+
+    /// The sidebar state mirrored for `key`, if set.
+    pub fn sidebar_of(&self, key: &WindowKey) -> Option<RelaunchSidebar> {
+        lock(&self.registry).windows.get(key)?.sidebar
+    }
+
+    /// Snapshots every open window for an update restart, putting `active` first so Frame 1 reopens where the user was.
+    pub(super) fn relaunch_windows(&self, active: &WindowKey) -> Vec<RelaunchWindow> {
+        let mut keys = self.open_keys();
+        if let Some(pos) = keys.iter().position(|k| k == active) {
+            let key = keys.remove(pos);
+            keys.insert(0, key);
+        }
+        let registry = lock(&self.registry);
+        let catalog = lock(&self.catalog);
+        keys.into_iter()
+            .filter_map(|key| {
+                let slot = registry.windows.get(&key)?;
+                let session = slot
+                    .showing
+                    .clone()
+                    .or_else(|| slot.waker.is_none().then(|| slot.opened_for.clone()).flatten())
+                    .map(|id| SessionKey { machine: catalog.machine_of(&id), id });
+                let placement = slot.handle.as_ref().and_then(WindowHandle::placement).filter(valid_placement);
+                Some(RelaunchWindow { session, sidebar: slot.sidebar, placement })
+            })
+            .collect()
     }
 
     /// The window is gone: its key leaves the open set, and its slot and views go with it.

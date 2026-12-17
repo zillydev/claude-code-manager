@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ccm_ui::state::quit_request;
-use ccm_ui::{BuildIdentity, RELAUNCH_SESSION, State, UpdateHost, UpdateState};
+use ccm_ui::{BuildIdentity, RelaunchSidebar, State, UpdateHost, UpdateState, relaunch_windows};
 use rune::{QuitResponse, Runtime, Shell};
 
 use crate::support::{Seed, TestApp, busy, click, cmd, elements, escape, settle};
@@ -191,7 +191,11 @@ fn restart_reopens_the_shown_session_and_quits_past_the_busy_dialog() {
     settle(&mut app.rt);
 
     click(&mut app.rt, "update-restart");
-    assert_eq!(host.restarts(), [vec![RELAUNCH_SESSION.to_owned(), id.to_string()]]);
+    let restarts = host.restarts();
+    assert_eq!(restarts.len(), 1);
+    let reopened = relaunch_windows(&restarts[0]);
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].session.as_ref().map(|s| &s.id), Some(&id));
     assert_eq!(app.rt.shell_request, Some(Shell::Quit));
     assert!(app.rt.state.is_restarting_for_update());
     app.rt.update(|s, tx| response = Some(quit_request(s, tx)));
@@ -215,8 +219,11 @@ fn a_refused_restart_shows_why_and_retry_starts_it() {
     assert_eq!(app.rt.shell_request, None);
     host.refuse(None);
     click(&mut app.rt, "update-retry");
-    assert_eq!(host.restarts().len(), 2);
-    assert_eq!(host.restarts()[1], Vec::<String>::new(), "no session shown, none to reopen");
+    let restarts = host.restarts();
+    assert_eq!(restarts.len(), 2);
+    let reopened = relaunch_windows(&restarts[1]);
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].session, None, "no session shown, none to reopen");
     assert_eq!(app.rt.shell_request, Some(Shell::Quit));
 }
 
@@ -268,4 +275,54 @@ fn a_relaunch_opens_the_session_the_restart_left() {
     let mut app = Seed::new().relaunch("inbox/login").start();
     let id = app.sid("inbox/login");
     app.pump_until("the relaunched session shown", |rt| rt.state.active().is_some_and(|row| row.id == id));
+}
+
+#[test]
+fn restart_captures_every_open_window_with_active_first_and_each_sidebar() {
+    let host = FakeHost::new(ready("24"));
+    let mut app = started(&host);
+    let first_id = app.sid("inbox/login");
+    let second_id = app.sid("inbox/tokens");
+    app.rt.update(|s, _| s.select(&first_id));
+    settle(&mut app.rt);
+
+    let (_, mut second) = app.second_window(Some(second_id.clone()));
+    let (_, mut third) = app.second_window(None);
+    settle(&mut second);
+    settle(&mut third);
+    third.update(|s, _| s.toggle_sidebar());
+    settle(&mut third);
+
+    click(&mut second, "update-restart");
+    let restarts = host.restarts();
+    assert_eq!(restarts.len(), 1);
+    let reopened = relaunch_windows(&restarts[0]);
+    assert_eq!(reopened.len(), 3);
+    assert_eq!(reopened[0].session.as_ref().map(|s| &s.id), Some(&second_id), "restarting window comes first");
+    assert_eq!(reopened[0].sidebar.map(|s| s.collapsed), Some(false));
+    assert_eq!(reopened[1].session.as_ref().map(|s| &s.id), Some(&first_id), "other windows keep oldest-first order");
+    assert_eq!(reopened[1].sidebar.map(|s| s.collapsed), Some(false));
+    assert_eq!(reopened[2].session, None);
+    assert_eq!(reopened[2].sidebar.map(|s| s.collapsed), Some(true));
+    assert_eq!(second.shell_request, Some(Shell::Quit));
+}
+
+#[test]
+fn a_multi_window_relaunch_reopens_every_window_and_its_sidebar() {
+    let first_sidebar = RelaunchSidebar { collapsed: true, width: 260 };
+    let second_sidebar = RelaunchSidebar { collapsed: false, width: 340 };
+    let mut app = Seed::new()
+        .relaunch_windows(vec![(Some("inbox/login"), Some(first_sidebar)), (Some("inbox/tokens"), Some(second_sidebar)), (None, None)])
+        .start();
+    let first_id = app.sid("inbox/login");
+    let second_id = app.sid("inbox/tokens");
+    app.pump_until("the first relaunched window shows its session", |rt| rt.state.active().is_some_and(|row| row.id == first_id));
+    assert!(app.rt.state.sidebar.collapsed, "first window kept its restored collapsed sidebar after Settings loaded");
+    assert_eq!(app.rt.state.sidebar.requested(), 260);
+
+    let keys = app.rt.state.open_window_keys();
+    assert_eq!(keys.len(), 3, "every window from the restart reopened");
+    assert_eq!(app.rt.state.shared().opened_for(&keys[1]), Some(second_id));
+    assert_eq!(app.rt.state.shared().sidebar_of(&keys[1]), Some(second_sidebar));
+    assert_eq!(app.rt.state.shared().opened_for(&keys[2]), None);
 }

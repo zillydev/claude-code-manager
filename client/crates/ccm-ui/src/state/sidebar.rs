@@ -6,7 +6,8 @@ use ccm_domain::backend::settings::UiConfig;
 use rune::{Drag, Phase, Tx};
 
 use super::State;
-use crate::tokens::layout::{sidebar_dragged, sidebar_drawn};
+use crate::tokens::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn};
+use crate::update::RelaunchSidebar;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -76,6 +77,22 @@ impl Sidebar {
         }
     }
 
+    /// Restores a window's own sidebar across an update restart, marked seeded so Settings defaults leave it alone.
+    pub(super) fn restored(sidebar: RelaunchSidebar) -> Sidebar {
+        Sidebar {
+            tab: Tab::Sessions,
+            collapsed: sidebar.collapsed,
+            requested: sidebar.width.clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+            window_w: None,
+            drag_from: None,
+            seeded: true,
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> RelaunchSidebar {
+        RelaunchSidebar { collapsed: self.collapsed, width: self.requested }
+    }
+
     /// Settings' width and collapse, once: a later save of the defaults leaves this window's own.
     pub(super) fn seed(&mut self, ui: &UiConfig) {
         if !self.seeded {
@@ -135,11 +152,15 @@ impl State {
     pub fn toggle_sidebar(&mut self) {
         self.close_menu();
         self.sidebar.collapsed = !self.sidebar.collapsed;
+        self.shared.sidebar(&self.key, self.sidebar.snapshot());
     }
 
     /// The handle's `on_drag`: this window's sidebar follows the pointer within its range and the window.
     pub fn drag_handle(&mut self, drag: &mut Drag, _tx: &mut Tx) {
         self.sidebar.drag(drag);
+        if matches!(drag.phase, Phase::Up) {
+            self.shared.sidebar(&self.key, self.sidebar.snapshot());
+        }
     }
 
     /// The root's `on_layout_tx`: the window's width, which bounds the sidebar, and its height, which a transcript

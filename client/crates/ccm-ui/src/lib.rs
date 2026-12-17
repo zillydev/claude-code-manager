@@ -19,11 +19,14 @@ use std::sync::Arc;
 
 use ccm_core::Backend;
 use ccm_domain::window::MAIN_LABEL;
-use ccm_domain::{SessionId, SessionKey, WindowKey};
+use ccm_domain::{SessionId, WindowKey};
 pub use rune;
 use rune::{App, AppSpec, MenuItem, Shortcut};
 pub use state::{Shared, State};
-pub use update::{BuildIdentity, NoopUpdateHost, RELAUNCH_SESSION, UpdateHost, UpdateState, relaunch_args, relaunch_session};
+pub use update::{
+    BuildIdentity, NoopUpdateHost, RELAUNCH_SESSION, RELAUNCH_WINDOWS, RelaunchSidebar, RelaunchWindow, UpdateHost, UpdateState,
+    relaunch_args, relaunch_session, relaunch_windows, relaunch_windows_args,
+};
 
 pub const TITLE: &str = "Claude Code Manager";
 /// The Rune revision the app is built on, as Settings → About names it; `src/tests.rs` holds it to the workspace pin.
@@ -37,13 +40,13 @@ pub fn app(backend: Arc<dyn Backend>) -> App<State> {
 
 /// `app` with Copy as image drawn by `draw`.
 pub fn app_drawing(backend: Arc<dyn Backend>, draw: state::capture::Draw) -> App<State> {
-    app_with(backend, draw, Arc::new(NoopUpdateHost), None)
+    app_with(backend, draw, Arc::new(NoopUpdateHost), Vec::new())
 }
 
-/// The desktop launch: `update` watches the installed bundle, and the first window opens `session` (the one a restart
-/// into an update left).
-pub fn app_with_update(backend: Arc<dyn Backend>, update: Arc<dyn UpdateHost>, session: Option<SessionKey>) -> App<State> {
-    app_with(backend, views::transcript::capture::render, update, session)
+/// The desktop launch: `update` watches the installed bundle, and `windows` reopens every window an update restart
+/// left (active window first).
+pub fn app_with_update(backend: Arc<dyn Backend>, update: Arc<dyn UpdateHost>, windows: Vec<RelaunchWindow>) -> App<State> {
+    app_with(backend, views::transcript::capture::render, update, windows)
 }
 
 /// `app_with_update` with Copy as image drawn by `draw`.
@@ -51,24 +54,43 @@ pub fn app_with(
     backend: Arc<dyn Backend>,
     draw: state::capture::Draw,
     update: Arc<dyn UpdateHost>,
-    session: Option<SessionKey>,
+    windows: Vec<RelaunchWindow>,
 ) -> App<State> {
     let shared = Shared::watching(backend, draw, update);
-    if let Some(session) = session.as_ref().filter(|s| s.machine != ccm_domain::MachineId::Local) {
-        // A remote's list arrives later; its session's commands go there from the first frame.
-        shared.locate(session);
+    for w in &windows {
+        if let Some(session) = w.session.as_ref().filter(|s| s.machine != ccm_domain::MachineId::Local) {
+            // A remote's list arrives later; its session's commands go there from the first frame.
+            shared.locate(session);
+        }
     }
-    let session = session.map(|s| s.id);
+    let mut iter = windows.into_iter();
+    let first = iter.next().unwrap_or_default();
+    let extras: Vec<RelaunchWindow> = iter.collect();
+    let session = first.session.map(|s| s.id);
     let key = shared.open_window(MAIN_LABEL, session.clone());
     let (registry, ready) = (Arc::clone(&shared), key.clone());
-    window(move || State::new(shared, key, session)).on_ready(move |handle| registry.set_handle(&ready, handle.clone()))
+    let mut app = window(move || State::new_restored(shared, key, session, first.sidebar, extras))
+        .on_ready(move |handle| registry.set_handle(&ready, handle.clone()));
+    if let Some(placement) = first.placement.filter(update::valid_placement) {
+        app = app.window_placement(placement);
+    }
+    app
 }
 
 /// Another window over `shared` showing `session`, with its key: what ⌘N and a link for a new window open through
 /// `open_window`, and what a test runs as a second window beside the first.
 pub fn another_window(shared: &Arc<Shared>, session: Option<SessionId>) -> (WindowKey, App<State>) {
+    another_window_restored(shared, session, None)
+}
+
+/// `another_window`, seeded with a restored sidebar from an update restart.
+pub(crate) fn another_window_restored(
+    shared: &Arc<Shared>,
+    session: Option<SessionId>,
+    sidebar: Option<RelaunchSidebar>,
+) -> (WindowKey, App<State>) {
     let key = shared.open_window("window", session.clone());
-    let state = State::new(Arc::clone(shared), key.clone(), session);
+    let state = State::new_restored(Arc::clone(shared), key.clone(), session, sidebar, Vec::new());
     (key, window(move || state))
 }
 

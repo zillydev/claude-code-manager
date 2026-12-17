@@ -153,6 +153,8 @@ pub struct State {
     links: BTreeMap<ccm_domain::MachineId, catalog::Link>,
     /// The installed update as of this window's last poll.
     update: Update,
+    /// Additional windows to reopen once the first window mounts after an update restart.
+    relaunch_extras: Vec<crate::update::RelaunchWindow>,
 }
 
 /// The session `State::held` keeps among the unread, and its `turn_mark` when held: any turn since lets it go.
@@ -164,7 +166,25 @@ struct Held {
 impl State {
     /// The window keyed `key` (already open in `shared`), showing `session` once it mounts.
     pub fn new(shared: Arc<Shared>, key: WindowKey, session: Option<SessionId>) -> State {
+        Self::new_restored(shared, key, session, None, Vec::new())
+    }
+
+    /// `new`, with a restored sidebar and any sibling windows left to reopen after an update restart.
+    pub(crate) fn new_restored(
+        shared: Arc<Shared>,
+        key: WindowKey,
+        session: Option<SessionId>,
+        sidebar: Option<crate::update::RelaunchSidebar>,
+        relaunch_extras: Vec<crate::update::RelaunchWindow>,
+    ) -> State {
         let defaults = Config::default();
+        let sidebar = match sidebar {
+            Some(restored) => {
+                shared.sidebar(&key, restored);
+                Sidebar::restored(restored)
+            }
+            None => Sidebar::new(&defaults.ui),
+        };
         let mut state = State {
             shared,
             key,
@@ -179,7 +199,7 @@ impl State {
             seen: Versions::default(),
             data: Data::default(),
             active: session,
-            sidebar: Sidebar::new(&defaults.ui),
+            sidebar,
             mode: appearance::by_id(&defaults.appearance.default_mode),
             filters: Filters::default(),
             sort: Sort::default(),
@@ -212,6 +232,7 @@ impl State {
             chat: chat::ChatPane::default(),
             links: BTreeMap::new(),
             update: Update::default(),
+            relaunch_extras,
         };
         state.refresh();
         state

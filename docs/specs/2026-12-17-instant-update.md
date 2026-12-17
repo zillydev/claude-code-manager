@@ -25,8 +25,8 @@
      5. Falls back to `/usr/bin/open` (Launch Services) if `posix_spawn` fails. A failed fallback, timeout before `'M'`, or early exit before `'R'` writes `<config_dir>/update-failure.json`.
      6. Runs `LSRegisterURL` after `'R'` or a successful post-`'M'` timeout and writes microsecond milestones to `<config_dir>/update-timing.json` and `<config_dir>/update.log`.
 
-4. **Startup fast-path & session restore (`ccm-app/src/main.rs` + `ccm-ui`)**
-   - `main()` keeps `refuse_unless_headless(...)` as statement 1 (preserving `main_runs_the_headless_guard_first`), intercepts `--stage-warm`, `--swap-bundle`, and `--apply-update`, signals `'M'` (`signal_main_entered`), calls `rune::prewarm_gpu()` before `backend::choose`, restores `--relaunch-session <id>` (a remote session as `<machine>:<id>`, since an id never holds `:`) through `ccm_ui::app_with_update`, and signals `'R'` on Frame 1 presentation.
+4. **Startup fast-path & multi-window restore (`ccm-app/src/main.rs` + `ccm-ui`)**
+   - `main()` keeps `refuse_unless_headless(...)` as statement 1 (preserving `main_runs_the_headless_guard_first`), intercepts `--stage-warm`, `--swap-bundle`, and `--apply-update`, signals `'M'` (`signal_main_entered`), calls `rune::prewarm_gpu()` before `backend::choose`, restores every open window from `--relaunch-windows` (session, sidebar collapse/width, and `WindowPlacement`, active window first with focus returned after sibling creation; falls back to legacy `--relaunch-session <id>` or `<machine>:<id>`) through `ccm_ui::app_with_update`, and signals `'R'` on Frame 1 presentation.
 
 ## State table
 

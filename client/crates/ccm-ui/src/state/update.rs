@@ -4,11 +4,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ccm_domain::SessionKey;
 use rune::Tx;
 
 use super::State;
-use crate::update::{BuildIdentity, UpdateHost, UpdateState, relaunch_args};
+use crate::update::{BuildIdentity, UpdateHost, UpdateState, relaunch_windows_args};
 
 /// A watching host is asked again this often; it throttles its own disk reads to the same pace.
 const RECHECK: Duration = Duration::from_secs(2);
@@ -173,13 +172,11 @@ impl State {
         self.update.restarting
     }
 
-    /// Restarts into the installed build, reopening this window's session; a refused start shows why and keeps the app.
+    /// Restarts into the installed build, reopening every open window (this window first); a refused start shows why.
     pub fn restart_for_update(&mut self, tx: &mut Tx) {
-        let args = self.active.as_ref().map(|id| {
-            let machine = self.data.machine_of(id);
-            relaunch_args(&SessionKey { machine, id: id.clone() })
-        });
-        let started = self.shared.updates().restart(&args.unwrap_or_default());
+        let windows = self.shared.relaunch_windows(&self.key);
+        let args = relaunch_windows_args(&windows);
+        let started = self.shared.updates().restart(&args);
         self.shared.update_moved(&self.key);
         self.update = self.shared.updates().snapshot();
         if started.is_ok() {

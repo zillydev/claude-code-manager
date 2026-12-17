@@ -63,13 +63,39 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 impl State {
-    /// The root's `on_mount`: the view can take a link now, so a link waiting for this window is delivered.
+    /// The root's `on_mount`: the view can take a link now, so a link waiting for this window is delivered, and any
+    /// sibling windows from an update restart open behind it.
     pub fn mounted(&mut self, tx: &mut Tx) {
         if !self.listening {
             self.listening = true;
             self.shared.send(Command::WindowListening { key: self.key.to_string() });
         }
+        let extras = std::mem::take(&mut self.relaunch_extras);
+        let total = extras.len();
+        for (idx, extra) in extras.into_iter().enumerate() {
+            self.open_window_restored(extra, idx + 1 == total);
+        }
         tx.live_only();
+    }
+
+    /// Opens a restored sibling window from an update restart; the last one returns focus to this window once ready.
+    fn open_window_restored(&mut self, restored: crate::update::RelaunchWindow, refocus: bool) -> WindowKey {
+        let session = restored.session.map(|s| s.id);
+        let (key, mut app) = crate::another_window_restored(&self.shared, session, restored.sidebar);
+        if refocus {
+            let shared = std::sync::Arc::clone(&self.shared);
+            let focus_key = self.key.clone();
+            app = app.on_ready(move |_| {
+                shared.focus(&focus_key);
+            });
+        }
+        let mut spec = WindowSpec::from_app(key.to_string(), app);
+        if let Some(placement) = restored.placement.filter(crate::update::valid_placement) {
+            spec = spec.window_placement(placement);
+        }
+        let handle = rune::open_window(spec);
+        self.shared.set_handle(&key, handle);
+        key
     }
 
     /// ⌘N: another window over the same shared state; its key.
@@ -179,6 +205,7 @@ impl State {
     /// A window's first settings: its sidebar and project filter start from them.
     fn seed(&mut self, ui: &UiConfig) {
         self.sidebar.seed(ui);
+        self.shared.sidebar(&self.key, self.sidebar.snapshot());
         self.default_pending = Some(ui.default_project.clone()).filter(|s| !s.is_empty());
         self.default_unchecked = self.default_pending.is_some();
         self.resolve_default();
