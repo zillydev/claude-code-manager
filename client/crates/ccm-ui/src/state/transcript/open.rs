@@ -310,12 +310,14 @@ impl State {
         self.rebuild_rows();
     }
 
-    /// Shows image `id` over the window, as large as it fits.
+    /// Shows image `id` over the window at Fit, resetting any prior zoom or pan.
     pub fn open_image(&mut self, id: u64) {
+        self.lightbox.reset();
         self.overlays.open(Surface::Lightbox(id));
     }
 
     pub fn close_image(&mut self) {
+        self.lightbox.reset();
         self.overlays.close_where(|s| matches!(s, Surface::Lightbox(_)));
     }
 

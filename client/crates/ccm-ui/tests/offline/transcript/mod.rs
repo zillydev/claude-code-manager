@@ -22,6 +22,7 @@ pub mod images;
 mod jump;
 mod lane;
 mod lifecycle;
+mod lightbox;
 mod links;
 mod modes;
 mod rows;

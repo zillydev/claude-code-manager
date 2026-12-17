@@ -10,7 +10,7 @@
 //! end, a compaction's drop.
 
 use super::{Case, plain};
-use crate::support::{Seed, TestApp, rect, rect_in, right_click, settle};
+use crate::support::{Seed, TestApp, click, press_labelled, rect, rect_in, right_click, settle};
 use crate::test_app::commands::{self, with_commands};
 use crate::test_app::screenshots::{
     IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, uuid, with_image_links, with_image_only,
@@ -18,7 +18,7 @@ use crate::test_app::screenshots::{
 };
 use crate::test_app::turn_context::{self, with_turn_context};
 
-pub const CASES: [Case; 27] = [
+pub const CASES: [Case; 29] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -46,6 +46,20 @@ pub const CASES: [Case; 27] = [
         seed: shots_seed,
         setup: |app, _| shots(app, REPLY),
         shows: &["result-images"],
+        sidebar: false,
+    },
+    Case {
+        name: "lightbox-fit",
+        seed: shots_seed,
+        setup: |app, _| lightbox_fit(app),
+        shows: &["lightbox-scrim", "lightbox-image", "lightbox-dims", "lightbox-controls", "lightbox-close"],
+        sidebar: false,
+    },
+    Case {
+        name: "lightbox-zoomed",
+        seed: shots_seed,
+        setup: |app, _| lightbox_zoomed(app),
+        shows: &["lightbox-scrim", "lightbox-image", "lightbox-controls", "lightbox-close"],
         sidebar: false,
     },
     Case {
@@ -156,6 +170,24 @@ fn shots(app: &mut TestApp, needle: &str) {
     app.rt.state.transcript_view().images.wait();
     settle(&mut app.rt);
     to_text(app, needle);
+}
+
+/// The screenshots session with the first wide screenshot open in the lightbox at Fit.
+fn lightbox_fit(app: &mut TestApp) {
+    shots(app, PROMPT);
+    press_labelled(&mut app.rt, "Image 1, click to view");
+    settle(&mut app.rt);
+}
+
+/// The screenshots session with the first wide screenshot zoomed to 200% and panned in the lightbox.
+fn lightbox_zoomed(app: &mut TestApp) {
+    lightbox_fit(app);
+    click(&mut app.rt, "lightbox-actual");
+    for _ in 0..3 {
+        click(&mut app.rt, "lightbox-zoom-in");
+    }
+    app.rt.wheel_event(rune::WheelEvent::new(-180.0, -40.0).at(640.0, 400.0).precise(true));
+    settle(&mut app.rt);
 }
 
 /// The image-links session, the files its reply names read and decoded, scrolled to the reply.

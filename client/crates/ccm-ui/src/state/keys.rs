@@ -88,6 +88,9 @@ fn route(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&ev.key, Key::Escape) && bare {
         return s.escape(tx);
     }
+    if s.lightbox_key(ev) {
+        return true;
+    }
     if let Some(handled) = s.pane_press(ev, tx) {
         return handled;
     }

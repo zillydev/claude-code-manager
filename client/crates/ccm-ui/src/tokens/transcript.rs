@@ -50,9 +50,27 @@ pub const THUMB_MAX_H: f32 = 224.0;
 pub const INLINE_THUMB_MAX_H: f32 = 112.0;
 pub const IMAGE_MIN: f32 = 28.0;
 pub const IMAGE_LOADING: (f32, f32) = (112.0, 56.0);
-/// The lightbox image's share of the window each way, and its shadow (`shadow-2xl`).
+/// The lightbox image's share of the window each way, its shadow (`shadow-2xl`), chrome metrics and zoom bounds.
 pub const LIGHTBOX_MAX: f32 = 0.9;
 pub const LIGHTBOX_SHADOW: (f32, f32) = (25.0, 50.0);
+pub const LIGHTBOX_INSET: f32 = 16.0;
+pub const LIGHTBOX_BOTTOM_CLEAR: f32 = 68.0;
+pub const LIGHTBOX_FIT_MIN_H_FRAC: f32 = 0.70;
+pub const LIGHTBOX_CLOSE: f32 = 32.0;
+pub const LIGHTBOX_CLOSE_ICON: f32 = 14.0;
+pub const LIGHTBOX_PILL_H: f32 = 36.0;
+pub const LIGHTBOX_PILL_BTN: f32 = 28.0;
+pub const LIGHTBOX_PILL_ICON: f32 = 13.0;
+pub const LIGHTBOX_PILL_PCT_W: f32 = 46.0;
+pub const LIGHTBOX_PILL_DIV_H: f32 = 16.0;
+pub const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
+pub const LIGHTBOX_MAX_ZOOM: f32 = 8.0;
+pub const LIGHTBOX_NEAREST_ZOOM: f32 = 4.0;
+pub const LIGHTBOX_PAN_STEP: f32 = 64.0;
+pub const LIGHTBOX_PAN_FAST: f32 = 160.0;
+pub const LIGHTBOX_WHEEL_STEP: f32 = 1.25;
+pub const LIGHTBOX_WHEEL_DIVISOR: f32 = 200.0;
+pub const LIGHTBOX_ZOOM_STOPS: [f32; 13] = [0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
 /// Copy as image: the padding round a captured turn, and the scale bounds (`min(2, 16384 / height)`, refused below 0.5).
 pub const CAPTURE_PAD: f32 = 16.0;
 pub const CAPTURE_SCALE: f32 = 2.0;

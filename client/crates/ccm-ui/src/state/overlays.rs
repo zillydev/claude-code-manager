@@ -209,7 +209,13 @@ impl State {
             EscAction::CloseMenu(MODEL_MENU) => self.close_model_menu(),
             EscAction::CloseMenu(TASKS_PANEL) => self.close_tasks(),
             EscAction::CloseModal(KEYS_SHEET) => std::mem::take(&mut self.chat.keys_open),
-            EscAction::CloseModal(id) | EscAction::CloseMenu(id) => self.overlays.close(id),
+            EscAction::CloseModal(id) | EscAction::CloseMenu(id) => {
+                let closed = self.overlays.close(id);
+                if closed && !self.overlays.layers().iter().any(|l| matches!(l.surface, Surface::Lightbox(_))) {
+                    self.lightbox.reset();
+                }
+                closed
+            }
             EscAction::ClearSelection(_) => {
                 self.selection.clear();
                 true

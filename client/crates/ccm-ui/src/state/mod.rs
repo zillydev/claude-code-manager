@@ -15,6 +15,7 @@ mod guard;
 mod hooks;
 pub mod hosts;
 pub mod keys;
+pub mod lightbox;
 pub mod lineage;
 pub mod menus;
 mod moment;
@@ -52,6 +53,7 @@ pub use find_bar::{FindBar, Toggle};
 pub use guard::{Closing, Guard};
 pub use hooks::{close_request, new_window, on_close, on_focus, on_quit, open_url, quit_request};
 pub use hosts::OpenHost;
+pub use lightbox::{Lightbox, LightboxLayout};
 pub use menus::{Menu, MenuItem, MenuState, Pick};
 pub use names::{TitleStatus, display_name, row_model_label, row_tokens_label, state_status, status, title_status};
 pub use overlays::{Layer, Overlays, Surface};
@@ -122,6 +124,8 @@ pub struct State {
     /// The ask of the new session this window asked for, until `SessionCreated` answers it.
     pending_new: Option<u64>,
     pub overlays: Overlays,
+    /// Zoom and pan state for the image preview lightbox.
+    pub lightbox: Lightbox,
     /// The in-session find bar.
     pub find_bar: FindBar,
     focus: KeyFocus,
@@ -215,6 +219,7 @@ impl State {
             deletes: deletes::Deletes::default(),
             pending_new: None,
             overlays: Overlays::default(),
+            lightbox: Lightbox::default(),
             find_bar: FindBar::default(),
             focus: KeyFocus::Body,
             visible: Vec::new(),

@@ -167,6 +167,7 @@ impl State {
     /// landing before its scroll lays out reads. Only a new width runs the view.
     pub fn window_at(&mut self, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
         self.transcript.scroll.window_at(h);
+        self.lightbox.viewport_at(w, h);
         if self.sidebar.window_w == Some(w) {
             return tx.live_only();
         }

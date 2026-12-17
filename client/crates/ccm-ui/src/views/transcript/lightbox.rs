@@ -1,30 +1,156 @@
-//! A transcript image over the whole window: the window dimmed dark, the image centred at its own size up to nine
-//! tenths of the window each way, rounded and shadowed. A press on the dark around it or Escape closes it.
+//! A transcript image over the whole window: dark scrim, zoomable and pannable image stage, top-left dimensions badge
+//! at Fit, top-right close button, and a floating bottom zoom pill (`−`, `%`, `+`, `Fit`, `1:1`). Supports trackpad
+//! pinch, two-finger double-tap, wheel/⌘+wheel zoom, two-finger trackpad pan, drag-to-pan, double-click toggle,
+//! keyboard zoom/pan shortcuts, and Escape or dark-scrim click to close.
 
-use rune::{El, SurfaceFit, Tx, col, el};
+use rune::{Cursor, Cx, El, Icon, ImageFilter, SurfaceFit, Tx, el, row, text};
 
-use crate::state::State;
-use crate::tokens::transcript::{LIGHTBOX_MAX, LIGHTBOX_SHADOW, natural, ratio};
-use crate::tokens::{Theme, radii, size};
+use crate::state::{LightboxLayout, State, keys};
+use crate::tokens::glyphs::{CLOSE, MINUS, PLUS};
+use crate::tokens::transcript::{
+    LIGHTBOX_CLOSE, LIGHTBOX_CLOSE_ICON, LIGHTBOX_INSET, LIGHTBOX_PILL_BTN, LIGHTBOX_PILL_DIV_H, LIGHTBOX_PILL_H, LIGHTBOX_PILL_ICON,
+    LIGHTBOX_PILL_PCT_W, LIGHTBOX_SHADOW,
+};
+use crate::tokens::{Theme, opacity, radii, size};
+use crate::views::parts::{button, glyph};
 
 /// The lightbox showing image `id`, or nothing when the transcript no longer holds it.
-pub fn lightbox(s: &State, id: u64, t: &Theme) -> Option<El> {
+pub fn lightbox(s: &State, id: u64, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let image = s.transcript_view().images.get(id)?;
     let px = image.size()?;
-    let (w, h) = natural(px);
+    let (vp_w, vp_h) = cx.window_size();
+    let layout = s.lightbox.layout([vp_w, vp_h], px, cx.env().scale);
+
+    let cursor = if !layout.pannable {
+        Cursor::Default
+    } else if s.lightbox.dragging() {
+        Cursor::Grabbing
+    } else {
+        Cursor::Grab
+    };
+    let filter = if layout.nearest { ImageFilter::Nearest } else { ImageFilter::Linear };
+
     let picture = el()
         .key("lightbox-image")
         .role("image")
         .label("Image")
-        .aspect_fit(ratio(px))
-        .max_w(w)
-        .max_h(h)
+        .absolute(layout.pos[0], layout.pos[1])
+        .size(layout.draw[0], layout.draw[1])
         .radius(radii::CONTROL)
         .shadow(LIGHTBOX_SHADOW.0, LIGHTBOX_SHADOW.1, t.p.shadow_deep)
         .pixels_fit(image.pixels(), SurfaceFit::Fit)
-        .focusable(true)
-        .no_focus_ring()
-        .modal_tx(true, |s: &mut State, _tx: &mut Tx| s.close_image());
-    let room = col().key("lightbox").w_frac(LIGHTBOX_MAX).h_frac(LIGHTBOX_MAX).center().child(picture);
-    Some(col().key("lightbox-scrim").absolute(size::ZERO, size::ZERO).w_full().h_full().center().fill(t.p.scrim_dark).child(room))
+        .image_filter(filter)
+        .cursor(cursor)
+        .on_drag(State::lightbox_drag)
+        .on_double_press(|s: &mut State, tx: &mut Tx| s.lightbox_double_press(tx));
+
+    let stage = el()
+        .key("lightbox-stage")
+        .absolute(size::ZERO, size::ZERO)
+        .w_full()
+        .h_full()
+        .clip_soft(size::ZERO)
+        .cursor(Cursor::Default)
+        .on_background_press(|s: &mut State| s.close_image())
+        .child(picture);
+
+    let dims = layout.is_fit.then(|| {
+        row()
+            .key("lightbox-dims")
+            .pin(Some(LIGHTBOX_INSET), Some(LIGHTBOX_INSET), None, None)
+            .px(t.space.sm)
+            .py(t.space.xs)
+            .radius(radii::PILL)
+            .fill(t.p.raised)
+            .border(size::BORDER, t.p.border)
+            .child(text(format!("{} × {}", px[0], px[1])).font(t.font.t.tabular).color(t.p.muted))
+    });
+
+    let close = button(row().key("lightbox-close").label("Close image").size(LIGHTBOX_CLOSE, LIGHTBOX_CLOSE).center().radius(radii::PILL))
+        .pin(None, Some(LIGHTBOX_INSET), Some(LIGHTBOX_INSET), None)
+        .fill(t.p.raised)
+        .border(size::BORDER, t.p.border)
+        .hover_fill(t.p.hover)
+        .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
+        .on_press(|s: &mut State| s.close_image())
+        .child(glyph(&CLOSE, LIGHTBOX_CLOSE_ICON).color(t.p.text));
+
+    let controls = row().pin(Some(size::ZERO), None, Some(size::ZERO), Some(LIGHTBOX_INSET)).center().child(zoom_pill(&layout, t));
+
+    Some(
+        el().key("lightbox-scrim")
+            .role("dialog")
+            .label("Image preview")
+            .absolute(size::ZERO, size::ZERO)
+            .w_full()
+            .h_full()
+            .fill(t.p.scrim_dark)
+            .focusable(true)
+            .no_focus_ring()
+            .modal_tx(false, |s: &mut State, _tx: &mut Tx| s.close_image())
+            .on_key_preview(keys::on_preview)
+            .on_layout_tx(|s: &mut State, [_, _, w, h], tx: &mut Tx| s.lightbox_at(w, h, tx))
+            .on_magnify(State::lightbox_magnify)
+            .on_smart_magnify(State::lightbox_smart_magnify)
+            .on_wheel(State::lightbox_wheel)
+            .child(stage)
+            .children(dims)
+            .child(close)
+            .child(controls),
+    )
+}
+
+fn zoom_pill(layout: &LightboxLayout, t: &Theme) -> El {
+    let pct = button(
+        row().key("lightbox-zoom-pct").label("Reset zoom to fit").w(LIGHTBOX_PILL_PCT_W).h(LIGHTBOX_PILL_BTN).center().radius(radii::PILL),
+    )
+    .hover_fill(t.p.hover)
+    .on_press(|s: &mut State| s.lightbox_fit())
+    .child(text(format!("{}%", layout.percent())).font(t.font.t.tabular).color(t.p.text));
+
+    let divider = el().w(size::BORDER).h(LIGHTBOX_PILL_DIV_H).mx(t.space.xxs).fill(t.p.border);
+
+    row()
+        .key("lightbox-controls")
+        .h(LIGHTBOX_PILL_H)
+        .px(t.space.xs)
+        .gap(t.space.xxs)
+        .center_y()
+        .radius(radii::PILL)
+        .fill(t.p.raised)
+        .border(size::BORDER, t.p.border)
+        .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
+        .cursor(Cursor::Default)
+        .on_background_press(State::keep_lightbox)
+        .child(step_btn("lightbox-zoom-out", "Zoom out", &MINUS, layout.can_zoom_out, false, t))
+        .child(pct)
+        .child(step_btn("lightbox-zoom-in", "Zoom in", &PLUS, layout.can_zoom_in, true, t))
+        .child(divider)
+        .child(preset_btn("lightbox-fit", "Fit", "Fit to window", layout.is_fit, |s: &mut State| s.lightbox_fit(), t))
+        .child(preset_btn("lightbox-actual", "1:1", "Actual size", layout.is_actual, |s: &mut State| s.lightbox_actual(), t))
+}
+
+fn step_btn(key: &str, label: &str, icon: &'static Icon, enabled: bool, zoom_in: bool, t: &Theme) -> El {
+    let mut b = button(row().key(key).label(label).size(LIGHTBOX_PILL_BTN, LIGHTBOX_PILL_BTN).center().radius(radii::PILL))
+        .disabled(!enabled)
+        .opacity(if enabled { opacity::SHOWN } else { opacity::DISABLED })
+        .on_press(move |s: &mut State| s.lightbox_step(zoom_in))
+        .child(glyph(icon, LIGHTBOX_PILL_ICON).color(t.p.text));
+    if enabled {
+        b = b.hover_fill(t.p.hover);
+    }
+    b
+}
+
+fn preset_btn(key: &str, text_: &str, label: &str, active: bool, on_press: fn(&mut State), t: &Theme) -> El {
+    let (font, color) = if active { (t.font.control_strong, t.p.accent) } else { (t.font.control, t.p.muted) };
+    let mut b = button(row().key(key).label(label).px(t.space.sm).h(LIGHTBOX_PILL_BTN).center().radius(radii::PILL))
+        .on_press(on_press)
+        .child(text(text_.to_owned()).font(font).color(color));
+    if active {
+        b = b.fill(t.p.selection);
+    } else {
+        b = b.hover_fill(t.p.hover);
+    }
+    b
 }
