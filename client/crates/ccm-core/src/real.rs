@@ -19,6 +19,7 @@ mod poller;
 mod programs;
 pub mod scratch;
 mod shared;
+mod usage;
 mod views;
 mod watch;
 mod worker;

@@ -1,0 +1,201 @@
+//! Each provider's usage fetch over what its CLI said (`claude` 2.1.347's `get_usage`, `agy` 1.5.31's `usage --json`,
+//! `codex app-server` 0.177.4's `account/rateLimits/read`): the plan and every limit as `% used` with its reset, each
+//! way it fails as the words the row shows, a missing program left out, and Codex's rolling notification as a partial.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ccm_core::codex::Translator;
+use ccm_core::driver::{DriverSpec, UsageFailure};
+use ccm_domain::backend::chat::ChatEvent;
+use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, rfc3339_ms};
+use serde_json::{Value, json};
+
+use crate::NEVER;
+use crate::cli::{REPLAY, claude_trace, codex_kept, codex_replay, codex_trace, edited, script};
+
+/// A stand-in body playing `agy usage --json` as agy 1.5.31 printed it, one line.
+pub fn agy_usage() -> String {
+    format!("exec '{REPLAY}' '{}' \"$@\"", crate::cli::agy_trace("usage-1.5.31"))
+}
+
+fn spec(dir: &Path, program: PathBuf) -> DriverSpec {
+    DriverSpec {
+        session: crate::sid("usage"),
+        cwd: dir.to_path_buf(),
+        resume: false,
+        program,
+        program_args: Vec::new(),
+        env: vec![("CODEX_HOME".into(), dir.join("codex").display().to_string())],
+        env_remove: Vec::new(),
+        model: None,
+        effort: None,
+        mode: None,
+        ultracode: None,
+        title: None,
+        permissions: Default::default(),
+        returned: Vec::new(),
+    }
+}
+
+fn dir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"))
+}
+
+fn rows(s: &UsageSnapshot) -> Vec<(&str, &str, u8)> {
+    s.buckets.iter().map(|b| (b.id.as_str(), b.label.as_str(), b.used_percent)).collect()
+}
+
+fn failed(why: &str) -> Result<UsageSnapshot, UsageFailure> {
+    Err(UsageFailure::Failed(why.to_owned()))
+}
+
+#[test]
+fn claude_names_its_plan_and_each_limit_from_get_usage() {
+    let dir = dir();
+    let claude = script(&dir.path().join("claude"), &format!("exec '{REPLAY}' '{}' \"$@\"", claude_trace("get-usage")));
+    let got = ccm_core::claude::usage(&spec(dir.path(), claude), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(got.plan.as_deref(), Some("Max"));
+    assert_eq!(rows(&got), [("weekly_all", "Weekly · All models", 12), ("weekly_scoped:fable", "Weekly · Fable", 12)]);
+    assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-23T13:00:00+00:00"));
+    assert_eq!(got.meter, Meter { warning: 75, critical: 90 });
+
+    let signed_out = script(&dir.path().join("out"), &format!("exec '{REPLAY}' '{}' \"$@\"", claude_trace("get-usage-signed-out")));
+    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), signed_out), NEVER), failed("Not signed in — run claude, then /login"));
+}
+
+#[test]
+fn a_token_sign_in_with_no_plan_limits_is_never_called_signed_out() {
+    // A `CLAUDE_CODE_OAUTH_TOKEN` sign-in runs turns, yet `get_usage` answers it as it answers a signed-out CLI.
+    let dir = dir();
+    let token = r#"\"tokenSource\":\"CLAUDE_CODE_OAUTH_TOKEN\""#;
+    let trace = edited(&claude_trace("get-usage-signed-out"), &[(r#"\"tokenSource\":\"none\""#, token)], &dir.path().join("token.jsonl"));
+    let claude = script(&dir.path().join("claude"), &format!("exec '{REPLAY}' '{trace}' \"$@\""));
+    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), claude), NEVER), failed("This sign-in reports no plan limits"));
+}
+
+#[test]
+fn claude_reads_the_older_windows_and_a_five_hour_limit() {
+    let windows = json!({ "subscription_type": "pro", "rate_limits_available": true, "rate_limits": {
+        "five_hour": { "utilization": 92, "resets_at": "2026-12-17T23:00:00+00:00" },
+        "seven_day": { "utilization": 78.4, "utilization_precise": 78.4, "resets_at": "2026-12-23T18:30:00+00:00" },
+        "meter": { "warning": 60, "critical": 85 } } });
+    let got = ccm_core::claude::parse_usage(&windows, true).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((got.plan.as_deref(), got.meter), (Some("Pro"), Meter { warning: 60, critical: 85 }));
+    assert_eq!(rows(&got), [("five_hour", "5-hour", 92), ("seven_day", "Weekly · All models", 78)]);
+
+    let listed = json!({ "subscription_type": "team_premium", "rate_limits_available": true, "rate_limits": { "limits": [
+        { "kind": "five_hour", "group": "five_hour", "percent": 40, "resets_at": null },
+        { "kind": "weekly_scoped", "group": "weekly", "percent_precise": 99.6, "scope": null, "scope_key": "opus" },
+        { "kind": "weekly_overflow", "group": "weekly", "percent": 140 } ] } });
+    let got = ccm_core::claude::parse_usage(&listed, true).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got.plan.as_deref(), Some("Team Premium"), "an unknown plan id as words");
+    assert_eq!(
+        rows(&got),
+        [("five_hour", "5-hour", 40), ("weekly_scoped:opus", "Weekly · Opus", 100), ("weekly_overflow", "Weekly Overflow", 100)]
+    );
+    let unavailable = json!({ "subscription_type": "max", "rate_limits_available": false });
+    assert_eq!(ccm_core::claude::parse_usage(&unavailable, true), Err("This sign-in reports no plan limits".into()));
+}
+
+#[test]
+fn agy_lists_each_groups_five_hour_window_before_its_weekly_one() {
+    let dir = dir();
+    let agy = script(&dir.path().join("agy"), &format!("[ \"$1 $2\" = 'usage --json' ] || exit 9\n{}", agy_usage()));
+    let got = ccm_core::agy::usage(&spec(dir.path(), agy), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(got.plan, None);
+    assert_eq!(
+        rows(&got),
+        [
+            ("gemini-5h", "Gemini · 5h", 1),
+            ("gemini-weekly", "Gemini · Weekly", 24),
+            ("3p-5h", "Claude & GPT · 5h", 0),
+            ("3p-weekly", "Claude & GPT · Weekly", 13),
+        ]
+    );
+    assert_eq!(got.buckets[2].resets_at_ms, None, "a full bucket has no timer");
+    assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-17T20:12:58Z"));
+}
+
+#[test]
+fn agy_signed_out_garbage_and_an_unknown_group_read_as_the_user_needs() {
+    let dir = dir();
+    let out = script(
+        &dir.path().join("agy"),
+        "echo 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.' >&2; exit 1",
+    );
+    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), out), NEVER), failed("Not signed in — run agy to sign in"));
+    let garbage = script(&dir.path().join("garbage"), "echo 'Fetching usage...'; echo 'boom' >&2; exit 2");
+    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), garbage), NEVER), failed("agy printed no usage"));
+    let failed_status = r#"{"status":"ERROR","response":"Quota service unavailable"}"#;
+    assert_eq!(ccm_core::agy::parse_usage(failed_status), Err("Quota service unavailable".into()));
+    let future = json!({"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Imagen Models", "buckets": [
+        {"id": "img-daily", "name": "Daily Limit Remaining", "window": "daily", "remaining_fraction": 1.2},
+        {"id": "img-5h", "window": "5h", "remaining_fraction": -0.5, "reset_time": "2026-12-17T20:00:00Z"}]}]}}});
+    let got = ccm_core::agy::parse_usage(&future.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rows(&got), [("img-5h", "Imagen Models · 5h", 100), ("img-daily", "Imagen Models · Daily Limit Remaining", 0)]);
+}
+
+#[test]
+fn codex_reads_its_plan_and_windows_and_opens_no_thread() {
+    let dir = dir();
+    let codex = codex_replay(&dir.path().join("codex-cli"), &codex_trace("rate-limits-0.177.4"), &[Vec::new()]);
+    let got = ccm_core::codex::usage(&spec(dir.path(), codex.clone()), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
+    codex_kept(&codex, 1);
+    assert_eq!(got.plan.as_deref(), Some("Pro Lite"));
+    assert_eq!(rows(&got), [("codex/primary", "Weekly", 23)]);
+    assert_eq!(got.buckets[0].resets_at_ms, Some(1_797_888_056_000));
+}
+
+#[test]
+fn codex_names_a_second_limit_and_says_when_it_is_signed_out() {
+    let window = |used: u32, mins: u32| json!({ "usedPercent": used, "windowDurationMins": mins, "resetsAt": 1_797_888_056 });
+    let read = json!({ "rateLimitsByLimitId": {
+        "spark": { "limitId": "spark", "limitName": "GPT-6 Spark", "primary": window(91, 300), "secondary": null, "planType": "plus" },
+        "codex": { "limitId": "codex", "primary": window(10, 300), "secondary": window(80, 10080), "planType": "plus" } } });
+    let got = ccm_core::codex::usage::read(&read).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got.plan.as_deref(), Some("Plus"));
+    assert_eq!(
+        rows(&got),
+        [("codex/primary", "5-hour", 10), ("codex/secondary", "Weekly", 80), ("spark/primary", "GPT-6 Spark · 5-hour", 91)]
+    );
+    assert_eq!(ccm_core::codex::usage::read(&json!({ "rateLimits": { "primary": null } })), Err("Codex reported no limits".into()));
+
+    let dir = dir();
+    let refused = r#"{"id":2,"error":{"code":-32600,"message":"codex account authentication required to read rate limits"}}"#;
+    let body = format!("read -r _; echo '{{\"id\":1,\"result\":{{}}}}'; read -r _; read -r _; echo '{refused}'; cat >/dev/null");
+    let codex = script(&dir.path().join("codex"), &body);
+    assert_eq!(ccm_core::codex::usage(&spec(dir.path(), codex), NEVER), failed("Not signed in — run codex login"));
+}
+
+#[test]
+fn a_rolling_notification_is_a_partial_snapshot() {
+    let dir = dir();
+    let mut translator = Translator::new(spec(dir.path(), PathBuf::from("codex")));
+    let line = json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": {
+        "limitId": "codex", "planType": null, "primary": { "usedPercent": 81, "windowDurationMins": 10080, "resetsAt": null },
+        "secondary": null } } });
+    let out = translator.on_line(&line.to_string(), 0);
+    let usage: Vec<&UsageSnapshot> =
+        out.events.iter().filter_map(|e| if let ChatEvent::Usage { usage } = e { Some(usage) } else { None }).collect();
+    let bucket = UsageBucket { id: "codex/primary".into(), label: "Weekly".into(), used_percent: 81, resets_at_ms: None };
+    assert_eq!(usage, [&UsageSnapshot { plan: None, buckets: vec![bucket], meter: Meter::default() }], "no plan, only the window named");
+    assert_eq!(out.events.len(), 1, "nothing else is said of it");
+}
+
+#[test]
+fn a_missing_program_is_left_out_and_a_hang_is_ended() {
+    let dir = dir();
+    let missing = spec(dir.path(), dir.path().join("no-such-claude"));
+    assert_eq!(ccm_core::claude::usage(&missing, NEVER), Err(UsageFailure::Missing));
+    let hang = script(&dir.path().join("agy"), "exec tail -f /dev/null");
+    let got = ccm_core::agy::usage(&spec(dir.path(), hang), Duration::from_millis(300));
+    assert_eq!(got, failed("No answer within 300ms"));
+}
+
+#[test]
+fn the_usage_event_names_its_provider_on_the_wire() {
+    let event = ccm_domain::Event::Usage { provider: ccm_domain::Provider::Agy, update: ccm_domain::usage::UsageUpdate::Missing };
+    let wire: Value = serde_json::to_value(&event).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(wire, json!({ "event": "usage", "provider": "agy", "update": { "kind": "missing" } }));
+}

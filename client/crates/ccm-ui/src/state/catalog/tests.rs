@@ -354,3 +354,22 @@ fn a_title_answered_in_the_batch_that_deletes_its_session_is_never_stored() {
     data.sending_meta(MetaCommand::SetAlias { session: s.clone(), alias: Some("Mine".into()) });
     assert_eq!(data.take_named(), Vec::new(), "a typed alias in the same frame wins over one answered but not stored");
 }
+
+#[test]
+fn this_macs_reconnect_ends_every_fetch_it_cut_off_so_a_hover_asks_again() {
+    use ccm_domain::usage::UsageUpdate;
+    let mut data = Data::default();
+    for provider in Provider::ALL {
+        data.absorb(Event::Usage { provider, update: UsageUpdate::Refreshing });
+    }
+    assert!(data.usage.stale(0).is_empty() && data.usage.refreshing(), "fetching: a hover asks nothing");
+    let remote = ccm_domain::MachineId::Remote("8f0c6b8e-0000-4000-8000-000000000001".into());
+    let payload = Box::new(ccm_domain::backend::wire::WireEvent(Event::Reattached { epoch_changed: false }));
+    data.absorb(Event::MachineEvent { machine: remote, operation: None, payload });
+    assert!(data.usage.refreshing(), "a remote's reconnect answers no fetch of This Mac's");
+    let version = data.versions.usage;
+    data.absorb(Event::Reattached { epoch_changed: false });
+    assert!(!data.usage.refreshing(), "no provider stays on Refreshing…");
+    assert_eq!(data.usage.stale(0), Provider::ALL, "the next hover fetches every one again");
+    assert!(data.versions.usage > version, "every window redraws");
+}

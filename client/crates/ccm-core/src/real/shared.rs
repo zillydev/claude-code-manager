@@ -56,6 +56,8 @@ pub(super) struct Runtime {
     pub(super) stopping: AtomicBool,
     /// The queue the hosts' events wait in until observed, for a barrier behind them.
     pub(super) host_events: Sender<HostBatch>,
+    /// The providers whose account limits are being fetched.
+    pub(super) usage: Mutex<std::collections::BTreeSet<Provider>>,
 }
 
 impl Shared {
@@ -124,6 +126,7 @@ impl Shared {
             clock: cfg.clock,
             stopping: AtomicBool::new(false),
             host_events,
+            usage: Mutex::default(),
         });
         Shared { runtime, outbox, windows: Mutex::default(), views: Arc::default() }
     }

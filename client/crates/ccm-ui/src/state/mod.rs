@@ -32,6 +32,7 @@ mod stats;
 pub mod transcript;
 pub mod turn_menu;
 pub mod update;
+pub mod usage;
 mod windows;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,6 +160,8 @@ pub struct State {
     update: Update,
     /// Additional windows to reopen once the first window mounts after an update restart.
     relaunch_extras: Vec<crate::update::RelaunchWindow>,
+    /// The sidebar's Usage popover.
+    usage: usage::UsagePeek,
 }
 
 /// The session `State::held` keeps among the unread, and its `turn_mark` when held: any turn since lets it go.
@@ -238,6 +241,7 @@ impl State {
             links: BTreeMap::new(),
             update: Update::default(),
             relaunch_extras,
+            usage: usage::UsagePeek::default(),
         };
         state.refresh();
         state

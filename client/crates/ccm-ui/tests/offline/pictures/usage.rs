@@ -1,0 +1,70 @@
+//! The sidebar's Usage popover over real replies: every provider's limits; Claude's limits past the meter's warning
+//! and critical, refreshing over its cached bars, and Codex signed out with Retry; and, closed, the footer's dot.
+
+use ccm_ui::state::usage::LEAVE_GRACE;
+
+use super::{Case, plain};
+use crate::support::{Seed, TestApp, click};
+use crate::usage::{claude_at, codex_signed_out, hover, peek, with_usage};
+
+pub const CASES: [Case; 3] = [
+    Case {
+        name: "usage-popover",
+        seed: every,
+        setup: open,
+        shows: &["usage-popover", "usage-claude", "usage-agy", "usage-codex"],
+        sidebar: true,
+    },
+    Case {
+        name: "usage-states",
+        seed: states,
+        setup: refreshing,
+        shows: &["usage-popover", "usage-dot", "usage-retry", "usage-error"],
+        sidebar: true,
+    },
+    Case { name: "usage-footer-warning", seed: warning, setup: closed, shows: &["usage-button", "usage-dot"], sidebar: true },
+];
+
+/// Claude's second run in the states case, held before its answer (agy runs with stdin closed, which ends a held
+/// replay).
+const AGAIN: &str = "claude-again";
+
+fn every() -> Seed {
+    with_usage(plain())
+}
+
+fn states() -> Seed {
+    let claude = claude_at(78, Some(92)).then(claude_at(78, Some(92)).hold(AGAIN, "rate_limits_available"));
+    with_usage(plain()).replay_hostless(claude).replay_codex(codex_signed_out())
+}
+
+fn warning() -> Seed {
+    with_usage(plain()).replay_hostless(claude_at(78, None))
+}
+
+fn open(app: &mut TestApp, _: (f32, f32)) {
+    peek(app);
+    hover(&mut app.rt, "usage-popover");
+}
+
+/// Every answer in, then Refresh: Claude's second run held, so its cached bars show under "Refreshing…".
+fn refreshing(app: &mut TestApp, _: (f32, f32)) {
+    open(app, (0.0, 0.0));
+    click(&mut app.rt, "usage-refresh");
+    app.hold(AGAIN);
+    app.pump_until("agy's and Codex's answers", |rt| {
+        let board = &rt.state.data().usage;
+        [ccm_domain::Provider::Agy, ccm_domain::Provider::Codex].iter().all(|p| board.get(*p).is_some_and(|u| !u.refreshing))
+    });
+    hover(&mut app.rt, "usage-popover");
+}
+
+/// Every answer in, then the pointer gone: the popover closes once the grace has passed, leaving the footer's dot.
+fn closed(app: &mut TestApp, _: (f32, f32)) {
+    peek(app);
+    app.rt.pointer_leave();
+    app.rt.frame(0.0);
+    app.rt.frame(LEAVE_GRACE.as_secs_f64() + 0.05);
+    app.rt.frame(0.0);
+    assert!(!app.rt.state.usage_open(), "the popover closed");
+}

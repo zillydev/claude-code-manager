@@ -217,3 +217,17 @@ fn windows_keep_the_standard_macos_titlebar() {
     assert_eq!(CHROME.traffic_light_rects(), None);
     assert_eq!(CHROME.titlebar_inset(), 0.0);
 }
+
+#[test]
+fn a_usage_bars_figure_reads_on_the_popover_and_its_fill_stands_off_the_track() {
+    for dark in [true, false] {
+        let p = palette(dark);
+        for (name, figure, fill) in [("normal", p.text, p.accent), ("warning", p.warning, p.warning), ("critical", p.danger, p.danger)] {
+            let read = contrast(figure, p.raised);
+            assert!(read >= AA_TEXT, "dark: {dark}: a {name} % reads at {read:.2} on the popover");
+            // The track is the border's line: a fill must show against it as a mark does.
+            let mark = contrast(fill, p.border);
+            assert!(mark >= AA_MARK, "dark: {dark}: a {name} bar's fill shows at {mark:.2} on its track");
+        }
+    }
+}

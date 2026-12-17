@@ -178,3 +178,10 @@ fn frames_and_machine_states() {
         check(MachineStatus::Error { kind, message: "failure".into() })
     }
 }
+
+#[test]
+fn an_older_desktops_attach_declares_no_capabilities() {
+    let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(older.capabilities, Vec::<String>::new());
+    assert_eq!(desktop_capabilities(), [USAGE]);
+}

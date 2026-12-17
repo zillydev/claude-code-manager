@@ -10,6 +10,14 @@ pub const PROTOCOL: u32 = 2;
 /// A daemon that decodes the stash composer commands and stash blob reads and writes.
 pub const PROMPT_STASH: &str = "prompt_stash";
 
+/// A daemon that answers `Command::RefreshUsage`, or a desktop that decodes `Event::Usage`.
+pub const USAGE: &str = "usage";
+
+/// What this desktop decodes beyond `PROTOCOL`, declared in every `Attach`.
+pub fn desktop_capabilities() -> Vec<String> {
+    vec![USAGE.into()]
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WireCommand(#[serde(with = "CommandCodec")] pub Command);
 
@@ -50,6 +58,9 @@ pub struct Attach {
     #[serde(default)]
     pub local_preferences: bool,
     pub views: Vec<(u64, SessionId, Option<String>)>,
+    /// What the desktop decodes beyond `PROTOCOL` (`USAGE`); an older one sends none.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

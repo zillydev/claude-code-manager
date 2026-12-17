@@ -19,6 +19,7 @@ mod probe;
 mod queue;
 mod script;
 mod unborn;
+mod usage;
 mod windows;
 
 use std::path::{Path, PathBuf};

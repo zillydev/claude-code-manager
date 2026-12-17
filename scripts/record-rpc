@@ -17,7 +17,7 @@ second thread's `<name>.rollout-b.jsonl`) and session_index.jsonl (`<name>.index
 release on every exit), never ~/.gemini.
 
 Paths become /sandbox/... (the Codex home /sandbox/codex-home, its work folder /sandbox/work, the agy home /sandbox), the
-host name sandbox-host, installation ids a fixed uuid and IANA time zones UTC; a trace naming the user, the home folder or the host name
+host name sandbox-host, installation and account ids a fixed uuid and IANA time zones UTC; a trace naming the user, the home folder or the host name
 after that is refused and nothing is written. OUT is replaced by a rename only when the recipe ran to its end.
 """
 
@@ -215,6 +215,14 @@ def model_list(rec):
     p.close()
 
 
+def rate_limits(rec):
+    """The usage fetch: `initialize`, then `account/rateLimits/read` with null params, and no thread."""
+    p = rec.codex("c")
+    codex_initialize(p)
+    p.answer(p.request("account/rateLimits/read", None))
+    p.close()
+
+
 def codex_open(p, open_method, params):
     """The app's start: `initialize`, then `initialized`, `model/list` and the open at once; once the thread is open
     `thread/queue/list`. The open's answer, and the queue list's id."""
@@ -338,6 +346,7 @@ def acp_resume(rec):
 # name: (CLI, recipe)
 RECIPES = {
     "model-list-0.177.1": ("codex", model_list),
+    "rate-limits-0.177.4": ("codex", rate_limits),
     # The box got the one prompt back and Enter sends it again.
     "resume-queued-0.175.0": ("codex", resume_queued([OURS], "queued 0 when it crashed")),
     "resume-queued-65-0.175.0": ("codex", resume_queued([f"5e55a000-0000-4000-8000-0000000{n:05}" for n in range(65)], "carry on")),
@@ -387,7 +396,7 @@ class Recording:
         text = ZONE.sub("UTC", text)
         host = socket.gethostname()
         text = re.sub(r'"(serverName)": "[^"]*"', r'"\1": "sandbox-host"', text)
-        text = re.sub(r'"(installationId)": "[^"]*"', rf'"\1": "{ZERO_UUID}"', text)
+        text = re.sub(r'"(installationId|accountId)": "[^"]*"', rf'"\1": "{ZERO_UUID}"', text)
         for name, value in (("home folder", os.path.expanduser("~")), ("host name", host.split(".")[0]),
                             ("login", os.environ.get("USER", ""))):
             if value and len(value) > 3 and value in text:

@@ -3,11 +3,12 @@ use crate::{NEVER, Rig, script, send, verbs, wait};
 use ccm_core::{
     Backend,
     driver::DriverInput,
-    transport::{DaemonBackend, LocalSocketTransport},
+    transport::{DaemonBackend, LocalSocketTransport, framing},
 };
 use ccm_domain::{
     Command, Event, Provider, SessionId, SessionState,
-    backend::{chat::*, request::*, wire::Attach},
+    backend::{chat::*, request::*, wire::*},
+    usage::UsageUpdate,
 };
 use claude_code_manager_orch::{
     lock,
@@ -26,6 +27,7 @@ impl Ui {
         let attach = Attach {
             local_preferences: false,
             views: session.into_iter().map(|s| (1, s.clone(), None)).collect(),
+            capabilities: Vec::new(),
         };
         let backend = DaemonBackend::connect(
             &LocalSocketTransport(rig.socket()),
@@ -715,7 +717,9 @@ fn stop_sessions_ignores_vanished_ids_but_waits_for_a_removed_spawns_exit() {
     let closing = stalled.spec.session.clone();
     rig.advance(rig.cfg.timers.handshake_ms);
     assert!(matches!(pending.next(), Some(Ok(Response::Error { .. }))));
-    assert!(matches!(rig.one(Request::Ls(Default::default())),Response::Listing(l) if l.sessions.len()==1));
+    assert!(
+        matches!(rig.one(Request::Ls(Default::default())),Response::Listing(l) if l.sessions.len()==1)
+    );
     assert!(matches!(
         rig.one(Request::Close {
             sessions: vec![gone.to_string()],
@@ -868,4 +872,59 @@ fn a_peer_that_stops_reading_cannot_hold_other_peers_or_the_daemon_open() {
     other.backend.detach();
     rig.advance(60_000);
     rig.exited();
+}
+
+/// A desktop from before `USAGE`: its `Attach` declares nothing beyond the protocol.
+fn older_desktop(rig: &Rig) -> std::os::unix::net::UnixStream {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(rig.socket()).unwrap();
+    s.set_read_timeout(Some(NEVER)).unwrap();
+    s.write_all(framing::PREFACE).unwrap();
+    let hello = Hello {
+        protocol_min: PROTOCOL,
+        protocol_max: PROTOCOL,
+        build_id: "older".into(),
+    };
+    framing::write(&mut s, &ClientFrame::Hello(hello)).unwrap();
+    let ServerFrame::Welcome(welcome) = framing::read(&mut s).unwrap() else {
+        panic!("no Welcome")
+    };
+    assert!(
+        welcome.capabilities.iter().any(|c| c == USAGE),
+        "the daemon offers usage"
+    );
+    framing::write(&mut s, &ClientFrame::Attach(Attach::default())).unwrap();
+    s
+}
+
+#[test]
+fn usage_reaches_only_a_desktop_that_declared_it() {
+    let rig = Rig::start();
+    let mut older = older_desktop(&rig);
+    let mut ui = Ui::open(&rig, None);
+    ui.backend.send(Command::RefreshUsage {
+        provider: Some(Provider::Claude),
+    });
+    ui.until(|e| {
+        matches!(
+            e,
+            Event::Usage {
+                update: UsageUpdate::Fetched { .. },
+                ..
+            }
+        )
+    });
+    // Everything the daemon sent the older desktop before its barrier's answer is in by then.
+    framing::write(&mut older, &ClientFrame::Barrier { op_id: 7 }).unwrap();
+    loop {
+        match framing::read::<ServerFrame>(&mut older).unwrap() {
+            ServerFrame::Ack { op_id: 7 } => break,
+            ServerFrame::Event { event, .. } => assert!(
+                !matches!(event.0, Event::Usage { .. }),
+                "an older desktop heard {:?}",
+                event.0
+            ),
+            _ => {}
+        }
+    }
 }

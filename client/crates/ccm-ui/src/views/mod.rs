@@ -18,6 +18,7 @@ mod shell;
 mod sidebar;
 pub mod transcript;
 mod update;
+mod usage;
 
 use rune::{Anim, Cursor, Cx, El, col, el};
 
@@ -44,6 +45,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The find popup is not modal and sits under every surface; Rune's active modal is the last mounted one, so
     // surfaces follow it in the order they stack.
     let popup = find::popup(s, cx, &t);
+    let usage = usage::usage_popover(s, &t);
     let dock = chat::overlays(s, cx, &t);
     let overlays = s.overlays.layers().iter().flat_map(|layer| match &layer.surface {
         Surface::Settings => vec![settings::settings(s, &t)],
@@ -67,6 +69,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_paste_content(crate::state::chat::on_window_paste)
         .child(base)
         .children(popup)
+        .children(usage)
         .children(dock)
         .children(overlays)
 }

@@ -6,8 +6,11 @@ use ccm_domain::Provider;
 use super::native;
 use super::probe::probe;
 use super::translate::Translator;
+use super::usage::usage;
 use super::{APP_SERVER_ARGS, ENV_REMOVE};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, answer_on_thread};
+use crate::driver::{
+    ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, UsageDone, UsageFailure, answer_on_thread,
+};
 use crate::hosts::{Clock, wall_clock};
 use crate::line_driver::LineDriver;
 use crate::timing;
@@ -30,6 +33,15 @@ impl DriverFactory for CodexDriverFactory {
                 answer_on_thread("ccm-codex-probe", move || probe(&spec, timing::INFO_PROBE), done, |why| Err(DriverError::Spawn(why)));
             }
             Provider::Claude | Provider::Agy => done(Err(DriverError::Unsupported("CodexDriverFactory asks codex only".into()))),
+        }
+    }
+
+    fn usage(&self, provider: Provider, spec: DriverSpec, done: UsageDone) {
+        match provider {
+            Provider::Codex => {
+                answer_on_thread("ccm-codex-usage", move || usage(&spec, timing::USAGE), done, |why| Err(UsageFailure::Failed(why)))
+            }
+            Provider::Claude | Provider::Agy => done(Err(UsageFailure::Failed("CodexDriverFactory asks codex only".into()))),
         }
     }
 

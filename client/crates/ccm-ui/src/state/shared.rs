@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ccm_core::{Backend, Command, Event, Waker};
 use ccm_domain::backend::{Config, MetaCommand};
-use ccm_domain::{MachineId, SessionId, SessionKey, WindowKey, WindowKeys};
+use ccm_domain::{MachineId, Provider, SessionId, SessionKey, WindowKey, WindowKeys};
 use rune::WindowHandle;
 
 pub(in crate::state) use self::chat::Ran;
@@ -227,6 +227,45 @@ impl Shared {
     }
 
     /// Asks for a fresh title for `session` under an ask of its own, which every window shows as out at once.
+    /// Fetches `provider`'s limits (every provider's for `None`); every window shows it refreshing at once.
+    pub(crate) fn refresh_usage(&self, provider: Option<Provider>) {
+        if !lock(&self.catalog).takes_usage() {
+            return;
+        }
+        self.asking_usage(provider);
+        self.send(Command::RefreshUsage { provider });
+        self.wake_all(None);
+    }
+
+    /// The launch's first fetch, from `on_ready`. A `--realtime` headless capture runs `on_ready` too, and must never start
+    /// the user's CLIs.
+    pub fn start_usage(&self, headless: bool) {
+        if !headless {
+            self.refresh_usage(None);
+        }
+    }
+
+    /// A hover's refresh: every provider never heard from or last fetched over `usage::STALE_MS` ago, each once.
+    pub(super) fn refresh_stale_usage(&self) {
+        let stale = {
+            let catalog = lock(&self.catalog);
+            if catalog.takes_usage() { catalog.usage.stale(self.now_ms()) } else { Vec::new() }
+        };
+        for provider in &stale {
+            self.asking_usage(Some(*provider));
+            self.send(Command::RefreshUsage { provider: Some(*provider) });
+        }
+        if !stale.is_empty() {
+            self.wake_all(None);
+        }
+    }
+
+    fn asking_usage(&self, provider: Option<Provider>) {
+        let mut catalog = lock(&self.catalog);
+        Arc::make_mut(&mut catalog.usage).asking(provider);
+        catalog.versions.usage += 1;
+    }
+
     pub(super) fn regenerate_title(&self, session: SessionId) {
         let ask = self.next_number();
         lock(&self.catalog).asking_title(&session, ask);

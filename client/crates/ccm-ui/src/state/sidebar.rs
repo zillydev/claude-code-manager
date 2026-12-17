@@ -136,10 +136,12 @@ impl Sidebar {
 }
 
 impl State {
-    /// Shows `tab`'s pane, bringing a collapsed sidebar back; a menu anchored in the pane it leaves closes.
+    /// Shows `tab`'s pane, bringing a collapsed sidebar back; a menu or the Usage popover anchored in the pane it leaves
+    /// closes.
     pub fn show_tab(&mut self, tab: Tab) {
         if tab != self.sidebar.tab {
             self.close_menu();
+            self.close_usage();
         }
         self.sidebar.tab = tab;
         if self.sidebar.collapsed {
@@ -151,6 +153,7 @@ impl State {
     /// ⌘B: collapses or expands this window's sidebar.
     pub fn toggle_sidebar(&mut self) {
         self.close_menu();
+        self.close_usage();
         self.sidebar.collapsed = !self.sidebar.collapsed;
         self.shared.sidebar(&self.key, self.sidebar.snapshot());
     }

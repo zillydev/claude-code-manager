@@ -27,6 +27,7 @@ mod title;
 mod turns;
 mod ultracode;
 mod unborn;
+mod usage;
 
 use ccm_domain::Provider;
 
@@ -79,6 +80,9 @@ live! {
     claude_lists_its_models_before_a_new_sessions_first_send => probe::cold_models(Provider::Claude);
     agy_lists_its_models_before_a_new_sessions_first_send => probe::cold_models(Provider::Agy);
     codex_lists_its_models_before_a_new_sessions_first_send => probe::cold_models(Provider::Codex);
+    claude_reports_its_account_limits_with_no_host => usage::limits(Provider::Claude);
+    agy_reports_its_account_limits_with_no_host => usage::limits(Provider::Agy);
+    codex_reports_its_account_limits_with_no_host => usage::limits(Provider::Codex);
     agy_applies_a_collapsed_model_and_its_effort => levels::collapsed_model_and_effort();
     claude_turns_ultracode_on_and_off_with_no_model_turn => ultracode::round_trip();
     claude_streams_a_thinking_summary_at_the_chosen_effort => turns::thinking_at_effort();

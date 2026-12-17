@@ -1,10 +1,11 @@
 //! What frames the session list: the sort header over it (Project, Title, Updated, Tokens; the sorted column in the
-//! accent with its arrow) and the footer under it, counting what shows or, while rows are picked, offering to delete
-//! them.
+//! accent with its arrow) and the footer under it, counting what shows beside the Usage button or, while rows are
+//! picked, offering to delete them.
 
 use rune::{El, col, el, row, text};
 
 use super::super::parts::{button, hairline};
+use super::super::usage::{FOOTER, usage_button};
 use crate::list::Column;
 use crate::state::State;
 use crate::tokens::{Theme, radii, size};
@@ -35,7 +36,7 @@ pub(super) fn sort_bar(s: &State, t: &Theme) -> El {
     col().w_full().child(header).child(hairline(t))
 }
 
-/// "N/M sessions", or "N selected · Delete · Clear" while rows are picked.
+/// "N/M sessions" and the Usage button, or "N selected · Delete · Clear" while rows are picked.
 pub(super) fn footer(s: &State, t: &Theme) -> El {
     let n = s.selection().len();
     let line = if n == 0 {
@@ -43,9 +44,14 @@ pub(super) fn footer(s: &State, t: &Theme) -> El {
         row()
             .key("list-count")
             .w_full()
-            .padding(t.space.xs)
-            .justify_center()
-            .child(text(says).key("count").font(t.font.caption).color(t.p.muted))
+            .pl(t.space.sm)
+            .pr(t.space.xs)
+            .py(t.space.xxs)
+            .gap(t.space.sm)
+            .center_y()
+            .child(text(says).key("count").shrink().truncate().font(t.font.caption).color(t.p.muted))
+            .child(el().grow(size::FILL))
+            .child(usage_button(s, t))
     } else {
         let delete = button(
             row()
@@ -77,5 +83,5 @@ pub(super) fn footer(s: &State, t: &Theme) -> El {
             .child(delete)
             .child(clear)
     };
-    col().key("list-footer").w_full().child(hairline(t)).child(line)
+    col().key(FOOTER).w_full().child(hairline(t)).child(line)
 }

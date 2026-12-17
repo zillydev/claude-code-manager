@@ -13,6 +13,7 @@ mod list;
 mod live;
 mod probe;
 mod retitle;
+mod usage;
 mod worker;
 
 use std::path::{Path, PathBuf};

@@ -47,6 +47,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             "ack_returned".into(),
             "stop_sessions".into(),
             PROMPT_STASH.into(),
+            USAGE.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),
@@ -63,6 +64,8 @@ pub struct Peer {
     socket: UnixStream,
     pub home: BTreeSet<SessionId>,
     requests: BTreeMap<(SessionId, String), String>,
+    /// What the desktop declared in its `Attach`: an older one cannot decode `Event::Usage`.
+    capabilities: Vec<String>,
 }
 
 impl Peer {
@@ -84,10 +87,12 @@ impl Peer {
             stopping: None,
             requests: BTreeMap::new(),
             home: BTreeSet::new(),
+            capabilities: Vec::new(),
         }
     }
 
     pub fn restore(&mut self, engine: &HostEngine, attach: Attach) {
+        self.capabilities = attach.capabilities;
         if attach.local_preferences {
             self.client.use_local_preferences();
         }
@@ -169,6 +174,9 @@ impl Peer {
     }
 
     pub fn event(&mut self, mut event: Event, operation: Option<Operation>) {
+        if matches!(event, Event::Usage { .. }) && !self.capabilities.iter().any(|c| c == USAGE) {
+            return;
+        }
         if !self.client.localize(&mut event) {
             return;
         }

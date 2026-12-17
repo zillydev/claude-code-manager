@@ -22,6 +22,7 @@ mod stream;
 mod tasks;
 mod title;
 mod translator;
+mod usage;
 pub mod wire;
 
 pub use driver::{ClaudeDriver, ClaudeDriverFactory};
@@ -29,6 +30,7 @@ pub use probe::probe;
 pub use retitle::{regenerate_title, title_for};
 pub use title::{title_hint, titles_opted_out};
 pub use translator::{Fed, Translator};
+pub use usage::{parse as parse_usage, usage};
 
 /// Environment every Claude host starts with, beside the spec's: `system/session_state_changed` is off without it.
 pub const ENV: &[(&str, &str)] = &[("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")];

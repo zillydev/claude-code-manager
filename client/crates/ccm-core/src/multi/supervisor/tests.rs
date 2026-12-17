@@ -5,6 +5,11 @@ use std::io::{self, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 fn accept(listener: &UnixListener, id: u64) -> io::Result<UnixStream> {
+    accept_offering(listener, id, Vec::new()).map(|(s, _)| s)
+}
+
+/// A daemon's side of one handshake, its `Welcome` offering `capabilities`; the socket and the desktop's `Attach`.
+fn accept_offering(listener: &UnixListener, id: u64, capabilities: Vec<String>) -> io::Result<(UnixStream, Attach)> {
     let (mut s, _) = listener.accept()?;
     s.set_read_timeout(Some(Duration::from_secs(6)))?;
     let mut prefix = [0; 8];
@@ -22,13 +27,13 @@ fn accept(listener: &UnixListener, id: u64) -> io::Result<UnixStream> {
             os: String::new(),
             build_id: String::new(),
             server_now_ms: 0,
-            capabilities: vec![],
+            capabilities,
             config_dir: String::new(),
             status_file: String::new(),
         }),
     )?;
-    assert!(matches!(framing::read(&mut s)?, ClientFrame::Attach(_)));
-    Ok(s)
+    let ClientFrame::Attach(attach) = framing::read(&mut s)? else { panic!("no Attach after the Welcome") };
+    Ok((s, attach))
 }
 
 #[test]
@@ -266,4 +271,42 @@ fn only_a_remote_reports_its_last_clock_offset() {
         }),
     };
     assert_eq!(local.clock_offset_ms(), 0, "this Mac's own daemon shares its clock");
+}
+
+#[test]
+fn a_daemon_that_offers_no_usage_is_never_sent_a_refresh_it_cannot_decode() -> Result<(), String> {
+    for offered in [Vec::new(), vec![USAGE.to_owned()]] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let runtime = dir.path().join("run");
+        crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+        let path = runtime.join("test.sock");
+        let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+        let offers = offered.clone();
+        let server = std::thread::spawn(move || -> io::Result<(Attach, Vec<Command>)> {
+            let (mut s, attach) = accept_offering(&listener, 1, offers)?;
+            let mut heard = Vec::new();
+            loop {
+                match framing::read(&mut s)? {
+                    ClientFrame::Command { command, .. } => heard.push(command.0),
+                    ClientFrame::Ping(nonce) => framing::write(&mut s, &ServerFrame::Pong(nonce))?,
+                    ClientFrame::Detach => {
+                        framing::write(&mut s, &ServerFrame::Detached)?;
+                        return Ok((attach, heard));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+        backend.send(Command::RefreshUsage { provider: None });
+        backend.send(Command::LoadSettings);
+        backend.ping()?;
+        backend.detach();
+        let (attach, heard) = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
+        assert_eq!(attach.capabilities, [USAGE], "this desktop says it decodes Event::Usage");
+        let refreshes = heard.iter().filter(|c| matches!(c, Command::RefreshUsage { .. })).count();
+        assert_eq!(refreshes, usize::from(!offered.is_empty()), "offered {offered:?}: heard {heard:?}");
+        assert!(heard.iter().any(|c| matches!(c, Command::LoadSettings)), "the rest still goes: {heard:?}");
+    }
+    Ok(())
 }

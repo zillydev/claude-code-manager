@@ -35,7 +35,7 @@ use ccm_domain::session::{Provider, SessionId, SessionRow};
 use ccm_domain::window::{CloseDecision, WindowKey};
 use ccm_domain::{Command, Event};
 
-use crate::driver::{ChatDriver, DriverError, DriverFactory, NativeCall, NativeDone, TitleDone};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, TitleDone, UsageDone, UsageFailure};
 use crate::timing;
 use crate::util::{lock, wait};
 
@@ -218,6 +218,18 @@ impl Hosts {
         match spec {
             Ok(spec) => self.inner.factory.regenerate_title(spec, description, done),
             Err(why) => done(Err(ccm_domain::backend::TitleFailure::Failed(why))),
+        }
+    }
+
+    /// Fetches `provider`'s account limits with no session, in the provider's own folder as a probe runs; `done` hears
+    /// the answer from any thread.
+    pub fn usage(&self, provider: Provider, done: UsageDone) {
+        let spec = SessionId::new("usage").map_err(|e| e.to_string()).and_then(|id| self.inner.lock().launch.one_shot_spec(provider, &id));
+        match spec {
+            // A provider's folder is missing until its CLI first runs; spawning into it would read as a missing CLI.
+            Ok(spec) if !spec.cwd.is_dir() => self.inner.factory.usage(provider, DriverSpec { cwd: std::env::temp_dir(), ..spec }, done),
+            Ok(spec) => self.inner.factory.usage(provider, spec, done),
+            Err(why) => done(Err(UsageFailure::Failed(why))),
         }
     }
 

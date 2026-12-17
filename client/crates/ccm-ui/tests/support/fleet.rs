@@ -205,6 +205,12 @@ impl Fleet {
         self.wake();
     }
 
+    /// This Mac's daemon connection came back, as its supervisor reports a reconnect.
+    pub fn local_reattached(&self) {
+        lock(&self.pending).push(Event::Reattached { epoch_changed: false });
+        self.wake();
+    }
+
     /// `event` as if `label`'s daemon sent it.
     pub fn push(&self, label: &str, event: Event) {
         lock(&self.pending).push(scoped(&self.id_of(label), event));

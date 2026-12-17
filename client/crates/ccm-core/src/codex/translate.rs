@@ -301,6 +301,10 @@ impl Translator {
         if method == "serverRequest/resolved" {
             return self.resolved(out, params.get("requestId").unwrap_or(&Value::Null));
         }
+        if method == "account/rateLimits/updated" {
+            let usage = super::usage::limits(params.get("rateLimits").unwrap_or(&Value::Null));
+            return out.events.push(ChatEvent::Usage { usage });
+        }
         self.note_change(method, params);
         if let (Some(own), Some(said)) = (self.thread.as_deref(), str_at(params, "threadId"))
             && own != said

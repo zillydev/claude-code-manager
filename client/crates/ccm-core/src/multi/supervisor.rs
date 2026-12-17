@@ -300,6 +300,11 @@ impl DaemonBackend {
         result
     }
 
+    /// Whether the daemon's last `Welcome` offered `capability`; never before one.
+    pub fn offers(&self, capability: &str) -> bool {
+        lock(&self.shared.state).welcome.as_ref().is_some_and(|w| w.capabilities.iter().any(|c| c == capability))
+    }
+
     pub fn ping(&self) -> Result<(), String> {
         if self.welcome().capabilities.iter().any(|c| c == "barrier") {
             self.request(|op_id| ClientFrame::Barrier { op_id }, Duration::from_secs(3))
@@ -309,6 +314,10 @@ impl DaemonBackend {
     }
     pub fn send_with_id(&self, command: Command) -> u64 {
         let op_id = self.shared.id();
+        // An older daemon cannot decode it and would drop the connection.
+        if matches!(command, Command::RefreshUsage { .. }) && !self.offers(USAGE) {
+            return op_id;
+        }
         let key = match command {
             Command::ReadImage { path } => ImageKey::Transcript(path),
             Command::ReadAttachment { path } => ImageKey::Attachment(path),

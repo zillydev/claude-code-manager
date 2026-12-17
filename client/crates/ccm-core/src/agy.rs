@@ -16,11 +16,13 @@ pub mod rpc;
 pub mod steps;
 mod tasks;
 pub mod translate;
+mod usage;
 
 pub use driver::{AgyDriver, AgyDriverFactory};
 pub use probe::{parse_models, probe};
 pub use reconcile::Reconciled;
 pub use translate::{Output, Translator};
+pub use usage::{parse as parse_usage, usage};
 
 /// The arguments the driver adds after `DriverSpec::program_args`.
 pub const ACP_ARGS: [&str; 2] = ["acp", "--disable-telemetry"];

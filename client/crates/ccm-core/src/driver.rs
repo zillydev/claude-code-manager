@@ -16,6 +16,7 @@ use ccm_domain::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 pub use ccm_domain::machines::queue::Placement;
 use ccm_domain::session::SessionId;
+use ccm_domain::usage::UsageSnapshot;
 
 /// Where a driver reports, from its reader and waiter threads. Events of one driver arrive in wire order; the last one a
 /// driver ever sends is `ChatEvent::Exit`.
@@ -229,6 +230,18 @@ pub type ProbeDone = Box<dyn FnOnce(Result<ChatInfo, DriverError>) + Send>;
 /// A regenerated title's answer, called once from any thread.
 pub type TitleDone = Box<dyn FnOnce(Result<String, TitleFailure>) + Send>;
 
+/// Why a provider's account limits could not be fetched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageFailure {
+    /// The CLI is not installed here, or this copy may not run it: the provider is left out.
+    Missing,
+    /// What the user reads beside Retry.
+    Failed(String),
+}
+
+/// A usage fetch's answer, called once from any thread.
+pub type UsageDone = Box<dyn FnOnce(Result<UsageSnapshot, UsageFailure>) + Send>;
+
 /// A change to a session's files that its CLI makes itself (`Provider::forks_natively`), in one short run of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeCall {
@@ -269,6 +282,13 @@ pub trait DriverFactory: Send + Sync {
     fn native(&self, provider: Provider, spec: DriverSpec, call: NativeCall) -> Result<NativeDone, DriverError> {
         drop((spec, call));
         Err(DriverError::Unsupported(format!("{} changing its own sessions", provider.as_str())))
+    }
+
+    /// Fetches the account limits `provider`'s CLI reports, in `spec.cwd`, with no session and no model turn, and calls
+    /// `done` with the answer.
+    fn usage(&self, provider: Provider, spec: DriverSpec, done: UsageDone) {
+        drop(spec);
+        done(Err(UsageFailure::Failed(format!("this client cannot ask {} for its limits", provider.who()))));
     }
 
     /// Whether a `regenerate_title` from `spec` would run with Claude's titling switched off

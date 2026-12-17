@@ -11,6 +11,7 @@ use ccm_domain::machines::focus::{RouterEffect, RouterInput};
 use ccm_domain::machines::queue::{QueueEffect, QueueInput};
 use ccm_domain::machines::request::{LockEffect, LockInput};
 use ccm_domain::session::{Provider, SessionId};
+use ccm_domain::usage::UsageUpdate;
 
 use super::{Inner, State};
 use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec};
@@ -109,6 +110,11 @@ impl<'a> Step<'a> {
     /// A driver of generation `host` reported `event`.
     pub(super) fn driver_event(&mut self, host: u64, event: ChatEvent) {
         let Some(session) = self.st.generations.get(&host).cloned() else { return };
+        if let ChatEvent::Usage { usage } = event {
+            // The account's, not the session's: it takes no number in the session's stream.
+            let provider = self.st.sessions.get(&session).map_or(Provider::Codex, |s| s.provider);
+            return self.emit(Event::Usage { provider, update: UsageUpdate::Heard { usage } });
+        }
         self.observe(&session, host, event);
     }
 

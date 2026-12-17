@@ -19,6 +19,7 @@ pub mod marks;
 pub mod naming;
 pub mod rows;
 pub mod session;
+pub mod usage;
 pub mod window;
 
 pub use backend::machine::*;

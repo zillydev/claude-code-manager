@@ -29,6 +29,7 @@ mod sidebar_states;
 mod tasks;
 mod transcript;
 mod update;
+mod usage;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -75,11 +76,19 @@ const GROUPS: &[&[Case]] = &[
     &retitle::CASES,
     &remote::CASES,
     &update::CASES,
+    &usage::CASES,
 ];
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.
-const HOVERS: [&str; 5] =
-    ["turn-actions", "turn-actions-prompt", "transcript-commands-hover", "transcript-commands-long-hover", "row-origin-hover"];
+const HOVERS: [&str; 7] = [
+    "turn-actions",
+    "turn-actions-prompt",
+    "transcript-commands-hover",
+    "transcript-commands-long-hover",
+    "row-origin-hover",
+    "usage-popover",
+    "usage-states",
+];
 /// Layout bugs the captured sessions show, each tracked by its `proj todo`: the todo and what its failures say. Each
 /// must still fail in a full run, so a fix fails here until its line goes.
 const KNOWN: [(&str, &str); 0] = [];

@@ -69,8 +69,10 @@ pub fn app_with(
     let session = first.session.map(|s| s.id);
     let key = shared.open_window(MAIN_LABEL, session.clone());
     let (registry, ready) = (Arc::clone(&shared), key.clone());
-    let mut app = window(move || State::new_restored(shared, key, session, first.sidebar, extras))
-        .on_ready(move |handle| registry.set_handle(&ready, handle.clone()));
+    let mut app = window(move || State::new_restored(shared, key, session, first.sidebar, extras)).on_ready(move |handle| {
+        registry.set_handle(&ready, handle.clone());
+        registry.start_usage(rune::is_headless());
+    });
     if let Some(placement) = first.placement.filter(update::valid_placement) {
         app = app.window_placement(placement);
     }

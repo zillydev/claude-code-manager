@@ -192,6 +192,7 @@ impl Shared {
                     self.failed("stash attachment", error.to_string());
                 }
             }
+            Command::RefreshUsage { provider } => self.refresh_usage(provider),
             Command::ReadStashBlob { blob } => {
                 let read = self.composer.blobs().read(&blob);
                 self.push([Event::StashBlobRead { blob, read }]);

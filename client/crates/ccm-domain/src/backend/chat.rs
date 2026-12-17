@@ -383,6 +383,11 @@ pub enum ChatEvent {
     },
     /// The settings that answer next.
     Settings(Applied),
+    /// The account's limits changed, with only what the CLI named (Codex's `account/rateLimits/updated`); the hosts
+    /// send it on as `Event::Usage`, never to a session.
+    Usage {
+        usage: crate::usage::UsageSnapshot,
+    },
     /// Agy work that outlived its prompt (background command, subagent) is running (`true`) or ended on `usage_update`.
     Detached {
         active: bool,

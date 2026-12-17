@@ -24,6 +24,7 @@ pub mod store;
 pub mod testkit;
 pub mod timing;
 pub mod transport;
+mod usage;
 mod util;
 
 use std::path::PathBuf;

@@ -1,0 +1,21 @@
+{
+  "description": "A hostless usage run (the sidebar's Usage popover): get_usage on a signed-in claude, answered with the plan and its rate limits",
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence"
+  ],
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_usage"
+      }
+    }
+  ]
+}

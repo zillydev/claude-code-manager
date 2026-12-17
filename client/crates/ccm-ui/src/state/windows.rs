@@ -41,6 +41,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.flush_copied(now, tx);
     changed |= s.flush_turn_actions(now, tx);
     changed |= s.flush_chat(now, tx);
+    changed |= s.flush_usage(now, tx);
     let scheme = crate::tokens::color_scheme(&s.config().theme);
     if s.scheme != Some(scheme) {
         s.scheme = Some(scheme);

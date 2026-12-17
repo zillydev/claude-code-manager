@@ -56,6 +56,13 @@ pub static SERVER: Icon = thin_icon!(
     "server",
     r#"<rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M7 7h.01"/><path d="M7 17h.01"/>"#
 );
+/// The sidebar footer's Usage button: a gauge.
+pub static GAUGE: Icon = thin_icon!("gauge", r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>"#);
+/// Fetches again: two chasing arrows.
+pub static REFRESH: Icon = thin_icon!(
+    "refresh",
+    r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
+);
 /// The Find tab: a magnifier.
 pub static FIND: Icon = thin_icon!("find", r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#);
 /// The Open tab: a terminal in a square.

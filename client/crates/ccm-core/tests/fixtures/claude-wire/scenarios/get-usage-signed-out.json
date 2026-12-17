@@ -1,0 +1,22 @@
+{
+  "description": "The same usage run on a signed-out claude: a fresh, empty config dir with no sign-in (no lane, no account), answered with no plan and no limits",
+  "signed_out": true,
+  "args": [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence"
+  ],
+  "timeout": 120,
+  "steps": [
+    {
+      "send": "request",
+      "request": {
+        "subtype": "get_usage"
+      }
+    }
+  ]
+}

@@ -15,6 +15,7 @@ mod process;
 mod session_lock;
 mod store;
 mod strict;
+mod usage;
 
 use std::time::Duration;
 

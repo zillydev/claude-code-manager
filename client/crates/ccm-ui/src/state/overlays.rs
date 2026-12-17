@@ -80,6 +80,8 @@ const MODEL_MENU: u64 = u64::MAX - 2;
 const KEYS_SHEET: u64 = u64::MAX - 3;
 const TASKS_PANEL: u64 = u64::MAX - 4;
 const STASH_POPOVER: u64 = u64::MAX - 5;
+/// The sidebar's Usage popover, over the list and under every surface.
+const USAGE_POPOVER: u64 = u64::MAX - 6;
 
 impl Overlays {
     /// Opens `surface` on top, or brings it there if open; its id.
@@ -147,11 +149,12 @@ impl State {
             (self.chat.stash.is_some(), STASH_POPOVER),
         ];
         let dock = dock.into_iter().filter_map(|(open, id)| menu(open, id));
+        let usage = menu(self.usage.open, USAGE_POPOVER);
         let sheet = self.chat.keys_open.then_some(Overlay { kind: OverlayKind::Modal, id: KEYS_SHEET });
         // A rewound branch draws no card and has no turn of its own: Escape and the stop chords leave the tip's alone.
         let live = !self.transcript.branched();
         EscSnapshot {
-            overlays: selection.into_iter().chain(popup).chain(dock).chain(layers).chain(sheet).collect(),
+            overlays: selection.into_iter().chain(popup).chain(usage).chain(dock).chain(layers).chain(sheet).collect(),
             find_open: self.find_bar.is_open(),
             card_shown: live && self.chat().is_some_and(|c| c.lock.head().is_some()),
             focus: self.focus,
@@ -214,6 +217,7 @@ impl State {
             EscAction::CloseMenu(MODEL_MENU) => self.close_model_menu(),
             EscAction::CloseMenu(TASKS_PANEL) => self.close_tasks(),
             EscAction::CloseMenu(STASH_POPOVER) => self.close_stash(),
+            EscAction::CloseMenu(USAGE_POPOVER) => self.close_usage(),
             EscAction::CloseModal(KEYS_SHEET) => std::mem::take(&mut self.chat.keys_open),
             EscAction::CloseModal(id) | EscAction::CloseMenu(id) => {
                 let closed = self.overlays.close(id);

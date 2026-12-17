@@ -96,5 +96,9 @@ pub const INFO_PROBE: Duration = Duration::from_secs(30);
 /// How long a regenerated title may take before the row says it timed out: Claude answers in about 2.6 s from spawn.
 pub const TITLE_REGENERATE: Duration = Duration::from_secs(15);
 
+/// How long fetching a provider's account limits may take before its row says it timed out: `agy usage` answers in
+/// about 6 s, Claude and Codex in about 1 s.
+pub const USAGE: Duration = Duration::from_secs(15);
+
 /// A one-shot call to a CLI that changes its own sessions (Codex's `thread/fork` and `thread/archive`), start to answer.
 pub const ONE_SHOT: Duration = Duration::from_secs(30);

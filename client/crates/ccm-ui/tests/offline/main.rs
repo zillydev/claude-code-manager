@@ -48,4 +48,5 @@ mod titlebar;
 mod transcript;
 mod transcript_gates;
 mod update;
+mod usage;
 mod windows;

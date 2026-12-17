@@ -14,12 +14,14 @@ mod probe;
 pub mod rpc;
 mod title;
 pub mod translate;
+pub mod usage;
 
 pub use driver::{CodexDriver, CodexDriverFactory};
 pub use native::HELD_ELSEWHERE;
 pub use probe::{Page, models_page, probe};
 pub use title::untitled;
 pub use translate::Translator;
+pub use usage::usage;
 
 /// The arguments the driver adds after `DriverSpec::program_args`.
 pub const APP_SERVER_ARGS: [&str; 2] = ["app-server", "--stdio"];

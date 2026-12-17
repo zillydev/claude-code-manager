@@ -8,8 +8,9 @@ use ccm_domain::Provider;
 use super::probe::probe;
 use super::reconcile::Reconciled;
 use super::translate::Translator;
+use super::usage::usage;
 use super::{ACP_ARGS, ENV_REMOVE};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink, answer_on_thread};
+use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink, UsageDone, UsageFailure, answer_on_thread};
 use crate::hosts::{Clock, wall_clock};
 use crate::line_driver::LineDriver;
 use crate::timing;
@@ -32,6 +33,15 @@ impl DriverFactory for AgyDriverFactory {
                 answer_on_thread("ccm-agy-probe", move || probe(&spec, timing::INFO_PROBE), done, |why| Err(DriverError::Spawn(why)));
             }
             Provider::Claude | Provider::Codex => done(Err(DriverError::Unsupported("AgyDriverFactory asks agy only".into()))),
+        }
+    }
+
+    fn usage(&self, provider: Provider, spec: DriverSpec, done: UsageDone) {
+        match provider {
+            Provider::Agy => {
+                answer_on_thread("ccm-agy-usage", move || usage(&spec, timing::USAGE), done, |why| Err(UsageFailure::Failed(why)))
+            }
+            Provider::Claude | Provider::Codex => done(Err(UsageFailure::Failed("AgyDriverFactory asks agy only".into()))),
         }
     }
 }

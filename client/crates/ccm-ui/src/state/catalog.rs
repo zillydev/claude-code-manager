@@ -10,6 +10,7 @@ use ccm_core::persist::edited;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
 use ccm_domain::backend::{ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
 use ccm_domain::lineage::LineageNode;
+use ccm_domain::usage::UsageBoard;
 use ccm_domain::{DirListing, Event, MachineId, Provider, SessionId, SessionRow};
 
 use super::names::display_name;
@@ -45,6 +46,7 @@ pub struct Versions {
     pub titles: u64,
     pub machines: u64,
     pub listings: u64,
+    pub usage: u64,
 }
 
 /// `Event::Failed`'s `what` for message previews.
@@ -135,6 +137,8 @@ pub struct Data {
     pub local_home: Option<String>,
     /// Remote folder listings by machine and the path asked.
     pub listings: Arc<BTreeMap<(MachineId, String), Result<DirListing, String>>>,
+    /// This Mac's providers' account limits.
+    pub usage: Arc<UsageBoard>,
     /// Document writes to send, each to its machine.
     writes: Vec<(MachineId, Command)>,
     /// Per session, per message uuid: only bookmarked messages'.
@@ -226,6 +230,8 @@ impl Data {
                 docs.activity = Arc::default();
                 if *machine == MachineId::Local {
                     self.settings_pending = 0;
+                    Arc::make_mut(&mut self.usage).reconnected();
+                    self.versions.usage += 1;
                 }
                 self.unsettle_answers(machine);
                 self.merge_activity();
@@ -316,6 +322,12 @@ impl Data {
                 v.listings += 1;
             }
             Event::Machine(_) | Event::MachineEvent { .. } | Event::MachineFind { .. } => {}
+            // A remote's CLIs bill another account: the popover is this Mac's.
+            Event::Usage { provider, update } if *machine == MachineId::Local => {
+                Arc::make_mut(&mut self.usage).apply(provider, update);
+                v.usage += 1;
+            }
+            Event::Usage { .. } => {}
             Event::Lineage { session, nodes } => {
                 Arc::make_mut(&mut self.lineage).insert(session, nodes);
                 v.lineage += 1;

@@ -73,6 +73,11 @@ pub fn get_settings(request_id: &str) -> String {
     request(request_id, json!({ "subtype": "get_settings" }))
 }
 
+/// The account's plan and limits (`rate_limits`), with no model turn.
+pub fn get_usage(request_id: &str) -> String {
+    request(request_id, json!({ "subtype": "get_usage" }))
+}
+
 /// Thinking streams as summaries instead of empty deltas; with no `max_thinking_tokens` the budget stays as it is.
 pub fn thinking_summaries(request_id: &str) -> String {
     request(request_id, json!({ "subtype": "set_max_thinking_tokens", "thinking_display": "summarized" }))

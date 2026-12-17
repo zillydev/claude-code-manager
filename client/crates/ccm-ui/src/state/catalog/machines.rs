@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ccm_core::Command;
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::backend::wire::PROMPT_STASH;
+use ccm_domain::backend::wire::{PROMPT_STASH, USAGE};
 use ccm_domain::backend::{ComposerDoc, MetaDoc, SessionActivity};
 use ccm_domain::machines::host::Floors;
 use ccm_domain::{MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionRow};
@@ -164,6 +164,13 @@ impl Data {
             Some(capabilities) => Some(capabilities.iter().any(|c| c == PROMPT_STASH)),
             None => (*id == MachineId::Local).then_some(true),
         }
+    }
+
+    /// Whether This Mac's daemon fetches account limits, as it said on connecting; an in-process backend never says, and
+    /// does.
+    pub fn takes_usage(&self) -> bool {
+        let said = self.machine(&MachineId::Local).and_then(|m| m.capabilities.as_ref());
+        said.is_none_or(|capabilities| capabilities.iter().any(|c| c == USAGE))
     }
 
     pub fn connected(&self, id: &MachineId) -> bool {

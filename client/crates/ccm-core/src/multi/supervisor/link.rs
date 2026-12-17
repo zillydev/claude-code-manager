@@ -31,6 +31,7 @@ impl ConnectionSupervisor {
         self.endpoint.verify(&welcome, old.as_ref())?;
         let reconnect = initial.is_none();
         let attach = initial.unwrap_or_else(|| Attach { local_preferences: self.local_preferences, ..Default::default() });
+        let attach = Attach { capabilities: desktop_capabilities(), ..attach };
         framing::write(&mut writer, &ClientFrame::Attach(attach)).map_err(|e| e.to_string())?;
         ready.send(()).ok();
         let mut s = lock(&self.state);

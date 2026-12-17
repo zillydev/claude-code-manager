@@ -17,8 +17,11 @@ use ccm_domain::backend::chat::{ChatEvent, HostExit, RunState};
 use super::probe::probe;
 use super::retitle::regenerate_title;
 use super::translator::Translator;
+use super::usage::usage;
 use super::{ENV, title, wire};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, TitleDone, answer_on_thread};
+use crate::driver::{
+    ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, TitleDone, UsageDone, UsageFailure, answer_on_thread,
+};
 use crate::hosts::{Clock, wall_clock};
 use crate::process::{ChildGroup, STDERR_TAIL, Spawned, each_line, keep_tail};
 use crate::timing;
@@ -177,6 +180,15 @@ impl DriverFactory for ClaudeDriverFactory {
     fn regenerate_title(&self, spec: DriverSpec, description: String, done: TitleDone) {
         let ask = move || regenerate_title(&spec, &description, timing::TITLE_REGENERATE);
         answer_on_thread("ccm-claude-title", ask, done, |why| Err(ccm_domain::backend::TitleFailure::Failed(why)));
+    }
+
+    fn usage(&self, provider: Provider, spec: DriverSpec, done: UsageDone) {
+        match provider {
+            Provider::Claude => {
+                answer_on_thread("ccm-claude-usage", move || usage(&spec, timing::USAGE), done, |why| Err(UsageFailure::Failed(why)))
+            }
+            other => done(Err(UsageFailure::Failed(format!("asking {} (this factory asks Claude)", other.as_str())))),
+        }
     }
 }
 

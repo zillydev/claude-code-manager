@@ -177,6 +177,11 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     ReadImage {
         path: String,
     },
+    /// Fetch `provider`'s account limits (every provider's for `None`) on threads of their own; each answers
+    /// `Event::Usage`, and a provider already being fetched is not asked twice.
+    RefreshUsage {
+        provider: Option<Provider>,
+    },
 });
 
 backend_message!(Event, "Event", EventCodec, "event", {
@@ -296,6 +301,11 @@ backend_message!(Event, "Event", EventCodec, "event", {
     ImageRead {
         path: String,
         read: Result<chat::ImageAttachment, String>,
+    },
+    /// Where fetching `provider`'s account limits stands, sent to every window.
+    Usage {
+        provider: Provider,
+        update: crate::usage::UsageUpdate,
     },
     /// A command failed; `what` names it (`load sessions`, `fork`, `open in zed`) and `error` says why.
     Failed {

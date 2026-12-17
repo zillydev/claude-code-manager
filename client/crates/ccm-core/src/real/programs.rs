@@ -7,7 +7,9 @@ use ccm_domain::backend::TitleFailure;
 use ccm_domain::session::{PARENT_ENV, SESSION_ENV};
 use ccm_domain::{Event, Provider};
 
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, TitleDone};
+use crate::driver::{
+    ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, TitleDone, UsageDone, UsageFailure,
+};
 use crate::util::lock;
 use crate::{agy, claude, codex};
 
@@ -246,6 +248,18 @@ impl DriverFactory for RealFactory {
             Provider::Claude => claude::ClaudeDriverFactory.probe(provider, spec, done),
             Provider::Agy => agy::AgyDriverFactory.probe(provider, spec, done),
             Provider::Codex => codex::CodexDriverFactory.probe(provider, spec, done),
+        }
+    }
+
+    /// A provider whose program is not found (or that this copy may not run) is missing, never an error.
+    fn usage(&self, provider: Provider, mut spec: DriverSpec, done: UsageDone) {
+        if self.resolve(provider, &mut spec).is_err() {
+            return done(Err(UsageFailure::Missing));
+        }
+        match provider {
+            Provider::Claude => claude::ClaudeDriverFactory.usage(provider, spec, done),
+            Provider::Agy => agy::AgyDriverFactory.usage(provider, spec, done),
+            Provider::Codex => codex::CodexDriverFactory.usage(provider, spec, done),
         }
     }
 

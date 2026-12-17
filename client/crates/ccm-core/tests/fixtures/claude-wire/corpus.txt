@@ -6,6 +6,8 @@
 current queue-withdraw
 current regenerate-title
 current regenerate-title-signed-out
+current get-usage
+current get-usage-signed-out
 current turn-mermaid
 
 historical activity-hooks

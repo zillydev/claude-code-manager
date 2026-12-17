@@ -1,0 +1,335 @@
+//! The sidebar's Usage button and popover through real pointer input, each provider's CLI replaying what it said
+//! (`claude` 2.1.347's `get_usage`, `agy` 1.5.31's `usage --json`, `codex` 0.177.4's `account/rateLimits/read`): hover
+//! opens it and fetches, crossing the gap to the card keeps it, leaving both closes it after the grace and Escape at
+//! once; a stale board fetches again on hover; Refresh and Retry fetch; the footer's dot takes the worst limit; the
+//! footer fits the narrowest sidebar; picked rows put the bulk bar in its place.
+
+use ccm_domain::Provider;
+use ccm_domain::usage::{STALE_MS, UsageStatus};
+use ccm_ui::State;
+use ccm_ui::state::usage::LEAVE_GRACE;
+use ccm_ui::tokens::layout::SIDEBAR_MIN;
+use rune::Runtime;
+
+use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, cmd, escape, paints_in, rect, type_text};
+use crate::test_app::fixtures::FIXTURES;
+
+/// Every provider's CLI replaying its recorded usage.
+pub fn with_usage(seed: Seed) -> Seed {
+    seed.replay_hostless(Replay::new("claude-wire/get-usage"))
+        .replay_agy(Replay::new("agy-wire/usage-1.5.31"))
+        .replay_codex(Replay::new("codex-wire/rate-limits-0.177.4"))
+}
+
+/// Claude's recorded limits with a five-hour one at 92% (resetting today on the fixtures' clock) and the weekly one at
+/// `weekly`%: the meter's critical and, from 75, its warning.
+pub fn claude_at(weekly: u8, five_hour: Option<u8>) -> Replay {
+    let five = five_hour.map_or_else(String::new, |p| {
+        format!(r#"{{\"kind\":\"five_hour\",\"group\":\"five_hour\",\"percent\":{p},\"resets_at\":\"2026-12-07T23:00:00+00:00\",\"percent_precise\":{p}}},"#)
+    });
+    Replay::new("claude-wire/get-usage")
+        .edit(
+            r#"\"limits\":[{\"kind\":\"weekly_all\",\"group\":\"weekly\",\"percent\":12,"#,
+            &format!(r#"\"limits\":[{five}{{\"kind\":\"weekly_all\",\"group\":\"weekly\",\"percent\":{weekly},"#),
+        )
+        .edit(r#"\"is_active\":false,\"percent_precise\":12}"#, &format!(r#"\"is_active\":false,\"percent_precise\":{weekly}}}"#))
+}
+
+/// Codex answering `account/rateLimits/read` as a signed-out one does.
+pub fn codex_signed_out() -> Replay {
+    let trace = format!("{FIXTURES}/codex-wire/rate-limits-0.177.4.jsonl");
+    let text = std::fs::read_to_string(&trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    let Some(read) = text.lines().find(|l| l.contains(r#""id": 2, "result""#)) else { panic!("no read answer in {trace}") };
+    let refused = r#"{"dir": "in", "proc": "c", "msg": {"id": 2, "error": {"code": -32600, "message": "codex account authentication required to read rate limits"}}}"#;
+    Replay::new("codex-wire/rate-limits-0.177.4").edit(read, refused)
+}
+
+/// Points at `key` and runs a frame for its hover.
+pub fn hover(rt: &mut Runtime<State>, key: &str) {
+    let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to hover") };
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+}
+
+/// Hovers the Usage button and waits until every installed provider answered.
+pub fn peek(app: &mut TestApp) {
+    hover(&mut app.rt, "usage-button");
+    assert!(app.rt.state.usage_open(), "hovering the button opens the popover");
+    app.pump_until("every provider's answer", |rt| {
+        let board = &rt.state.data().usage;
+        board.stale(rt.state.shared().now_ms()).is_empty() && !board.refreshing()
+    });
+    app.rt.frame(0.0);
+}
+
+fn shown(rt: &Runtime<State>) -> Vec<Provider> {
+    rt.state.data().usage.shown().map(|(p, _)| p).collect()
+}
+
+fn labels(rt: &Runtime<State>, provider: Provider) -> Vec<(String, u8)> {
+    let Some(UsageStatus::Ready(snapshot)) = rt.state.data().usage.get(provider).map(|u| u.status()) else {
+        panic!("{provider:?} has no limits")
+    };
+    snapshot.buckets.iter().map(|b| (b.label.clone(), b.used_percent)).collect()
+}
+
+fn texts(rt: &Runtime<State>, key: &str) -> Vec<String> {
+    rt.elements().into_iter().filter(|e| e.key.as_deref() == Some(key)).filter_map(|e| e.text).collect()
+}
+
+#[test]
+fn hovering_the_button_opens_the_popover_on_every_providers_limits() {
+    let mut app = with_usage(Seed::new()).start();
+    assert!(app.rt.find("usage-popover").is_none() && app.rt.find("usage-button").is_some());
+    peek(&mut app);
+    let rt = &app.rt;
+    assert_eq!(shown(rt), Provider::ALL);
+    for section in ["usage-claude", "usage-agy", "usage-codex"] {
+        assert!(rt.find(section).is_some(), "shows {section}");
+    }
+    assert_eq!(labels(rt, Provider::Claude), [("Weekly · All models".to_owned(), 12), ("Weekly · Fable".to_owned(), 12)]);
+    let agy: Vec<String> = labels(rt, Provider::Agy).into_iter().map(|(l, _)| l).collect();
+    assert_eq!(agy, ["Gemini · 5h", "Gemini · Weekly", "Claude & GPT · 5h", "Claude & GPT · Weekly"]);
+    assert_eq!(labels(rt, Provider::Codex), [("Weekly".to_owned(), 23)]);
+    assert_eq!(texts(rt, "usage-state"), ["Max", "", "Pro Lite"], "each plan beside its provider");
+    assert!(texts(rt, "usage-reset").contains(&"Full · no active timer".to_owned()));
+    assert!(texts(rt, "usage-reset").contains(&"Resets Dec 23, 13:00".to_owned()));
+    assert_eq!(texts(rt, "usage-updated"), ["Updated just now"]);
+    assert!(rt.find("usage-dot").is_none(), "no limit near its end");
+}
+
+#[test]
+fn a_cli_that_is_not_there_is_left_out_and_a_failing_one_says_why() {
+    // agy's home is refused without its play, and Codex's stand-in exits at once.
+    let mut app = Seed::new().replay_hostless(Replay::new("claude-wire/get-usage")).start();
+    peek(&mut app);
+    assert_eq!(shown(&app.rt), [Provider::Claude, Provider::Codex]);
+    assert!(app.rt.find("usage-agy").is_none());
+    assert_eq!(texts(&app.rt, "usage-state"), ["Max", "Unavailable"]);
+    assert!(app.rt.find("usage-codex/usage-retry").is_some());
+}
+
+#[test]
+fn crossing_the_gap_to_the_card_keeps_it_and_leaving_both_closes_it_after_the_grace() {
+    let mut app = with_usage(Seed::new()).start();
+    peek(&mut app);
+    let ([bx, by, bw, _], [cx, cy, cw, ch]) = (rect(&app.rt, "usage-button"), rect(&app.rt, "usage-popover"));
+    assert!(cy + ch <= by, "the card hangs above the footer");
+    let grace = LEAVE_GRACE.as_secs_f64();
+    // Each move lands at its instant, as a window's frame for it does, before time goes on.
+    let move_to = |rt: &mut Runtime<State>, x: f32, y: f32| {
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+    };
+    // Up out of the button, across the gap: neither is under the pointer.
+    move_to(&mut app.rt, bx + bw / 2.0, (cy + ch + by) / 2.0);
+    app.rt.frame(grace / 2.0);
+    assert!(app.rt.state.usage_open(), "the gap never closes it");
+    move_to(&mut app.rt, cx + cw / 2.0, cy + ch / 2.0);
+    app.rt.frame(grace);
+    app.rt.frame(grace);
+    assert!(app.rt.state.usage_open(), "over the card it stays");
+    move_to(&mut app.rt, cx + cw / 2.0, cy - 40.0);
+    app.rt.frame(grace / 2.0);
+    assert!(app.rt.state.usage_open(), "the grace has not passed");
+    app.rt.frame(grace);
+    app.rt.frame(0.0);
+    assert!(!app.rt.state.usage_open() && app.rt.find("usage-popover").is_none(), "left both: closed");
+}
+
+#[test]
+fn escape_closes_it_at_once() {
+    let mut app = with_usage(Seed::new()).start();
+    peek(&mut app);
+    escape(&mut app.rt);
+    app.rt.frame(0.0);
+    assert!(!app.rt.state.usage_open() && app.rt.find("usage-popover").is_none());
+}
+
+#[test]
+fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
+    let mut app = with_usage(Seed::new()).start();
+    peek(&mut app);
+    escape(&mut app.rt);
+    app.rt.pointer_leave();
+    app.rt.frame(0.0);
+    hover(&mut app.rt, "usage-button");
+    assert!(!app.rt.state.data().usage.refreshing(), "fetched a moment ago: nothing asked");
+    escape(&mut app.rt);
+    app.rt.pointer_leave();
+    app.rt.frame(0.0);
+
+    app.advance_clock(STALE_MS + 1);
+    hover(&mut app.rt, "usage-button");
+    let board = app.rt.state.data().usage.clone();
+    assert!(Provider::ALL.iter().all(|p| board.get(*p).is_some_and(|u| u.refreshing)), "stale: every provider asked");
+    assert!(matches!(board.get(Provider::Agy).map(|u| u.status()), Some(UsageStatus::Ready(_))), "cached bars stay meanwhile");
+    assert_eq!(texts(&app.rt, "usage-state"), ["Refreshing…", "Refreshing…", "Refreshing…"]);
+    app.pump_until("the fresh answers", |rt| !rt.state.data().usage.refreshing());
+}
+
+#[test]
+fn refresh_fetches_every_provider_and_retry_only_its_own() {
+    let mut app = with_usage(Seed::new()).replay_codex(codex_signed_out()).start();
+    peek(&mut app);
+    assert_eq!(texts(&app.rt, "usage-error"), ["Not signed in — run codex login"]);
+    hover(&mut app.rt, "usage-popover");
+    click(&mut app.rt, "usage-codex/usage-retry");
+    let refreshing = |rt: &Runtime<State>| -> Vec<Provider> {
+        Provider::ALL.into_iter().filter(|p| rt.state.data().usage.get(*p).is_some_and(|u| u.refreshing)).collect()
+    };
+    assert_eq!(refreshing(&app.rt), [Provider::Codex], "Retry fetches its provider alone");
+    assert!(app.rt.state.usage_open(), "a press inside keeps it open");
+    app.pump_until("Codex's answer", |rt| !rt.state.data().usage.refreshing());
+    click(&mut app.rt, "usage-refresh");
+    assert_eq!(refreshing(&app.rt), Provider::ALL, "Refresh fetches every provider");
+    app.pump_until("every answer", |rt| !rt.state.data().usage.refreshing());
+}
+
+#[test]
+fn the_footers_dot_takes_the_worst_limit() {
+    let mut app = with_usage(Seed::new()).replay_hostless(claude_at(78, None)).start();
+    peek(&mut app);
+    let warning = ccm_ui::tokens::palette(true).warning;
+    assert!(paints_in(&app.rt, "usage-dot", warning), "amber from 75%");
+    assert!(texts(&app.rt, "usage-percent").contains(&"78%".to_owned()));
+
+    let mut app = with_usage(Seed::new()).replay_hostless(claude_at(78, Some(92))).start();
+    peek(&mut app);
+    let danger = ccm_ui::tokens::palette(true).danger;
+    assert!(paints_in(&app.rt, "usage-dot", danger), "red from 90%, over any amber");
+    assert!(paints_in(&app.rt, "usage-claude", danger) && paints_in(&app.rt, "usage-claude", warning), "each bar in its own");
+    assert!(texts(&app.rt, "usage-reset").contains(&"Resets Today 23:00".to_owned()));
+}
+
+#[test]
+fn at_the_narrowest_sidebar_the_count_and_the_button_share_the_footer() {
+    let mut app = with_usage(Seed::new().settings(|c| c.ui.sidebar_width = SIDEBAR_MIN)).start();
+    let ([fx, _, fw, _], [cx, _, cw, _], [bx, _, bw, _]) =
+        (rect(&app.rt, "list-footer"), rect(&app.rt, "count"), rect(&app.rt, "usage-button"));
+    assert!((fw - SIDEBAR_MIN as f32).abs() < 1.0, "the sidebar at its narrowest: {fw}");
+    assert!(cx >= fx && cx + cw <= bx && bx + bw <= fx + fw, "count, then the button flush right, within the footer");
+    assert_eq!(texts(&app.rt, "count").len(), 1);
+    peek(&mut app);
+    let [px, _, pw, _] = rect(&app.rt, "usage-popover");
+    let (window_w, _) = ccm_ui::tokens::WINDOW;
+    assert!(pw > fw && px >= 0.0 && px + pw <= window_w, "the card overhangs the sidebar inside the window");
+}
+
+#[test]
+fn picked_rows_put_the_bulk_bar_in_the_footers_place() {
+    let mut app = with_usage(Seed::new()).start();
+    let rows: Vec<String> = app.rt.state.rows().iter().take(2).map(|r| format!("session:{}", r.id)).collect();
+    for row in &rows {
+        click_with(&mut app.rt, row, CMD);
+    }
+    assert!(app.rt.find("bulk-bar").is_some());
+    assert!(app.rt.find("usage-button").is_none() && app.rt.find("count").is_none(), "the bulk bar takes the whole row");
+}
+
+#[test]
+fn in_a_window_too_short_for_every_limit_the_providers_scroll_under_the_header() {
+    let mut app = with_usage(Seed::new().size(ccm_ui::tokens::MIN_WINDOW)).start();
+    peek(&mut app);
+    let (_, window_h) = ccm_ui::tokens::MIN_WINDOW;
+    let ([_, py, _, ph], [_, hy, _, _], [_, fy, _, _]) =
+        (rect(&app.rt, "usage-popover"), rect(&app.rt, "usage-header"), rect(&app.rt, "list-footer"));
+    assert!(py >= 0.0 && py + ph <= fy && py + ph <= window_h, "the card stays in the window above the footer: {py} + {ph}");
+    assert!(hy >= py, "the header stays in view");
+    let [_, cy, _, _] = rect(&app.rt, "usage-codex");
+    assert!(cy > py + ph, "Codex waits below: {cy}");
+    let Some((x, y)) = app.rt.find("usage-providers") else { panic!("no provider list") };
+    app.rt.wheel(x, y, -2000.0);
+    for _ in 0..4 {
+        app.rt.frame(0.1);
+    }
+    let [_, cy, _, ch] = rect(&app.rt, "usage-codex");
+    assert!(cy + ch <= py + ph + 1.0, "a scroll brings Codex into the card: {cy} + {ch}");
+    assert!(app.rt.state.usage_open(), "scrolling inside keeps it open");
+}
+
+#[test]
+fn an_older_local_daemon_is_asked_nothing_and_the_popover_says_an_update_is_pending() {
+    let mut app = with_usage(Seed::new().remotes(vec![crate::remote::omarchy()])).start();
+    let fleet = app.fleet.clone().unwrap_or_else(|| panic!("no fleet"));
+    fleet.local_offers(&["attach", "barrier"]);
+    app.pump_until("This Mac's capabilities", |rt| !rt.state.data().takes_usage());
+    hover(&mut app.rt, "usage-button");
+    click(&mut app.rt, "usage-refresh");
+    app.rt.frame(0.0);
+    assert!(app.rt.state.usage_open());
+    assert_eq!(app.rt.state.data().usage.stale(app.now_ms()), Provider::ALL, "nothing asked, so nothing heard");
+    assert!(!app.rt.state.data().usage.refreshing());
+    assert_eq!(texts(&app.rt, "usage-update-pending").len(), 1);
+    assert!(app.rt.find("usage-claude").is_none());
+}
+
+#[test]
+fn a_fetch_cut_off_by_a_reconnect_never_strands_refreshing_and_the_next_hover_asks_again() {
+    let held = Replay::new("claude-wire/get-usage").hold("cut", "rate_limits_available").then(Replay::new("claude-wire/get-usage"));
+    let mut app = with_usage(Seed::new().remotes(vec![crate::remote::omarchy()])).replay_hostless(held).start();
+    let fleet = app.fleet.clone().unwrap_or_else(|| panic!("no fleet"));
+    hover(&mut app.rt, "usage-button");
+    app.hold("cut");
+    let refreshing = |rt: &Runtime<State>| rt.state.data().usage.get(Provider::Claude).is_some_and(|u| u.refreshing);
+    assert!(refreshing(&app.rt), "Claude's fetch is out");
+    escape(&mut app.rt);
+    app.rt.pointer_leave();
+    fleet.local_reattached();
+    app.pump_until("the reconnect", |rt| !refreshing(rt));
+    assert!(app.rt.state.data().usage.stale(app.now_ms()).contains(&Provider::Claude));
+    hover(&mut app.rt, "usage-button");
+    assert!(refreshing(&app.rt), "the next hover asks again");
+    app.release("cut");
+    app.pump_until("Claude's limits", |rt| {
+        matches!(rt.state.data().usage.get(Provider::Claude).map(|u| u.status()), Some(UsageStatus::Ready(_)))
+    });
+    assert!(!refreshing(&app.rt));
+}
+
+#[test]
+fn the_launchs_first_fetch_asks_every_provider_and_a_headless_capture_asks_none() {
+    let mut app = with_usage(Seed::new()).start();
+    app.rt.state.shared().start_usage(true);
+    app.rt.frame(0.0);
+    assert_eq!(app.rt.state.data().usage.stale(app.now_ms()), Provider::ALL, "headless: nothing asked");
+    assert!(!app.rt.state.data().usage.refreshing());
+    app.rt.state.shared().start_usage(false);
+    app.rt.frame(0.0);
+    assert!(Provider::ALL.iter().all(|p| app.rt.state.data().usage.get(*p).is_some_and(|u| u.refreshing)), "a launch asks all");
+    app.pump_until("every answer", |rt| !rt.state.data().usage.refreshing() && rt.state.data().usage.shown().count() == 3);
+}
+
+#[test]
+fn leaving_sessions_closes_it_so_escape_reaches_finds_suggestions() {
+    let mut app = with_usage(Seed::new()).start();
+    peek(&mut app);
+    cmd(&mut app.rt, '3');
+    app.rt.frame(0.0);
+    assert!(!app.rt.state.usage_open(), "the footer it hangs from is gone");
+    type_text(&mut app.rt, "t");
+    app.rt.frame(0.0);
+    assert!(app.rt.state.find_popup().is_some(), "Find suggests for `t`");
+    escape(&mut app.rt);
+    app.rt.frame(0.0);
+    assert!(app.rt.state.find_popup().is_none(), "one Escape, inside the grace, closes the suggestions");
+}
+
+#[test]
+fn a_quick_round_trip_away_from_sessions_never_brings_it_back() {
+    let mut app = with_usage(Seed::new()).start();
+    for (away, back) in [('2', '1'), ('b', 'b')] {
+        peek(&mut app);
+        hover(&mut app.rt, "usage-popover");
+        assert!(app.rt.state.usage_open());
+        cmd(&mut app.rt, away);
+        app.rt.frame(0.0);
+        cmd(&mut app.rt, back);
+        app.rt.frame(0.0);
+        assert!(!app.rt.state.usage_open(), "⌘{away} then ⌘{back} inside the grace: still closed");
+        app.rt.frame(LEAVE_GRACE.as_secs_f64());
+        assert!(!app.rt.state.usage_open() && app.rt.find("usage-popover").is_none(), "⌘{away} then ⌘{back}: no phantom");
+        app.rt.pointer_leave();
+        app.rt.frame(0.0);
+    }
+}
