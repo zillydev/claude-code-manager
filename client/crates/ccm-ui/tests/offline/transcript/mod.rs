@@ -11,6 +11,7 @@ mod context;
 mod deltas;
 mod diagrams;
 mod diffs;
+mod fade;
 mod find;
 mod find_diffs;
 mod find_focus;

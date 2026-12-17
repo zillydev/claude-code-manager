@@ -34,14 +34,14 @@ mod user;
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rune::{El, PointerPress, ScrollSpec, Tx, col, memo};
+use rune::{El, PointerPress, ScrollFade, ScrollSpec, Tx, col, memo};
 
 use crate::state::State;
 use crate::state::row_menu::MenuAnchor;
 use crate::state::transcript::{Row, RowKind, SCROLL};
 use crate::tokens::motion::STILL_GROWTH;
 use crate::tokens::opacity;
-use crate::tokens::transcript::{FLASH_RING, estimate};
+use crate::tokens::transcript::{BOTTOM_FADE_BLUR, BOTTOM_FADE_FULL_AT, BOTTOM_FADE_H, FLASH_RING, estimate};
 use crate::tokens::{Theme, radii, size};
 use crate::transcript::tables::BREAK;
 use crate::views::parts::transcript_scrolling;
@@ -86,6 +86,8 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .pr(tv.pad_right(t))
         .items_center()
         .scroll_anchor()
+        // Attached to the viewport before `transcript_scrolling` wraps it so the scrollbar and jump buttons stay sharp.
+        .scroll_fade(ScrollFade::strength(BOTTOM_FADE_H).end_only().full_at(BOTTOM_FADE_FULL_AT).blur(BOTTOM_FADE_BLUR))
         .on_at_bottom_if(|s: &mut State, at| s.transcript_at_bottom(at))
         .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_viewport(rect, tx))
         .children(banners::fork_failed(s, t).map(|b| fork_slot(b, t)))

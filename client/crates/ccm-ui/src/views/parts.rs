@@ -232,9 +232,8 @@ pub(super) fn padded_scrolling(viewport: El, t: &Theme) -> El {
     viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bars::classic(t).inside())
 }
 
-/// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with no fading
-/// edges and the transcript's scroll bar over its rows' right: shown
-/// whenever the content overflows, so the reader always sees where they are.
+/// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with the
+/// transcript's scroll bar over its rows' right whenever content overflows; any edge fade is the caller's.
 #[track_caller]
 pub(super) fn transcript_scrolling(viewport: El, spec: ScrollSpec, t: &Theme) -> El {
     viewport.scroll(spec).scroll_bar_styled(bars::transcript(t))

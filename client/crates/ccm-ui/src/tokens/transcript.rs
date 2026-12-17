@@ -104,6 +104,12 @@ pub const IMAGE_OFF_ICON: f32 = 12.0;
 /// A clamped body's fade over its cut, in its lines (`1.5lh`).
 pub const CLAMP_FADE_LINES: f32 = 1.5;
 
+/// The transcript viewport's bottom fade while scrolled up: strip height, hidden extent where it reaches full
+/// strength, and progressive edge blur sigma (quadratic falloff toward the edge).
+pub const BOTTOM_FADE_H: f32 = 40.0;
+pub const BOTTOM_FADE_FULL_AT: f32 = 6.0;
+pub const BOTTOM_FADE_BLUR: f32 = 3.0;
+
 /// rune-kit's `DiffView` rows: a file's header and a folded run of unchanged lines (its `HEADER_H` and `GAP_H`).
 pub const DIFF_HEADER_H: f32 = 44.0;
 pub const DIFF_GAP_H: f32 = 32.0;
