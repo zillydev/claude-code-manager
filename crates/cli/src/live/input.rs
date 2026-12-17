@@ -1,8 +1,11 @@
-//! What a live verb reads besides its flags: a prompt (an argument, `--file`, or stdin for `-`), a duration (`90s`,
-//! `5m`, `1h`, `500ms`, bare seconds), the caller's own session (the parent of what it spawns) and an answer.
+//! What a live verb reads besides its flags: a prompt (an argument, `--file`, or stdin for `-`), session ID lists
+//! (positional args, `-`, or `--file`), spawn cwd worktree checks, a duration (`90s`, `5m`, `1h`, `500ms`, bare
+//! seconds), the caller's own session (the parent of what it spawns) and an answer.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
@@ -39,6 +42,132 @@ impl PromptArgs {
             bail!("the prompt is empty");
         }
         Ok(text)
+    }
+}
+
+/// Resolves session IDs for `wait` / `close` from `--file`, stdin (`-`), or positional args.
+pub fn session_ids(sessions: &[String], file: Option<&Path>) -> Result<Vec<String>> {
+    session_ids_with_stdin(sessions, file, || {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("reading session ids from stdin")?;
+        Ok(text)
+    })
+}
+
+fn session_ids_with_stdin(
+    sessions: &[String],
+    file: Option<&Path>,
+    read_stdin: impl FnOnce() -> Result<String>,
+) -> Result<Vec<String>> {
+    let ids = if let Some(path) = file {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading session ids from {}", path.display()))?;
+        parse_session_ids(&text)
+    } else {
+        let mut read_stdin = Some(read_stdin);
+        let has_stdin = sessions.iter().any(|s| s == "-");
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for arg in sessions {
+            if arg == "-" {
+                let Some(reader) = read_stdin.take() else {
+                    bail!("give `-` at most once");
+                };
+                for id in parse_session_ids(&reader()?) {
+                    if seen.insert(id.clone()) {
+                        out.push(id);
+                    }
+                }
+            } else {
+                // Guard unsplit zsh `$IDS` before contacting the daemon; real paths with spaces still pass through.
+                if arg.chars().any(char::is_whitespace) && !Path::new(arg).exists() {
+                    bail!(
+                        "session argument contains whitespace (zsh does not word-split $VAR): \
+                         pass separate arguments, pipe to `-`, or use `--file`"
+                    );
+                }
+                if !has_stdin || seen.insert(arg.clone()) {
+                    out.push(arg.clone());
+                }
+            }
+        }
+        out
+    };
+    if ids.is_empty() {
+        bail!("no session ids given");
+    }
+    Ok(ids)
+}
+
+fn parse_session_ids(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut seen = BTreeSet::new();
+    for line in text.lines() {
+        let body = line.split('#').next().unwrap_or("");
+        for token in body.split_whitespace() {
+            if seen.insert(token) {
+                ids.push(token.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// If `cwd` is inside a linked git worktree, returns `Some(main_checkout_root)` (or `Some(None)` for a bare repo).
+/// Main checkouts, non-git folders and git submodules (whose gitdir lacks `commondir`) return `None`.
+pub fn linked_worktree(cwd: &Path) -> Option<Option<PathBuf>> {
+    let dot_git = cwd
+        .ancestors()
+        .map(|d| d.join(".git"))
+        .find(|p| p.exists())?;
+    if dot_git.is_dir() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let target = text.lines().next()?.trim().strip_prefix("gitdir:")?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let raw_git_dir = dot_git.parent()?.join(target);
+    let commondir_rel = std::fs::read_to_string(raw_git_dir.join("commondir")).ok()?;
+    let commondir_rel = commondir_rel.trim();
+    if commondir_rel.is_empty() {
+        return None;
+    }
+    let git_dir = raw_git_dir.canonicalize().ok()?;
+    let common_dir = git_dir.join(commondir_rel).canonicalize().ok()?;
+    if common_dir == git_dir {
+        return None;
+    }
+    let main_root = (common_dir.file_name() == Some(OsStr::new(".git")))
+        .then(|| common_dir.parent().map(Path::to_path_buf))
+        .flatten();
+    Some(main_root)
+}
+
+/// Refuses spawning inside a linked git worktree unless `--allow-worktree` was passed.
+pub fn check_spawn_cwd(cwd: &Path, allow_worktree: bool) -> Result<()> {
+    if allow_worktree {
+        return Ok(());
+    }
+    let Some(main_root) = linked_worktree(cwd) else {
+        return Ok(());
+    };
+    match main_root {
+        Some(root) => bail!(
+            "{} is inside a linked git worktree (main checkout: {}); pass --cwd {} so repo rules and hooks load \
+             from the repo root, or pass --allow-worktree to spawn in the worktree anyway",
+            cwd.display(),
+            root.display(),
+            root.display(),
+        ),
+        None => bail!(
+            "{} is inside a linked git worktree; pass --cwd <repo-root> or pass --allow-worktree to spawn in the \
+             worktree anyway",
+            cwd.display(),
+        ),
     }
 }
 
@@ -214,5 +343,111 @@ mod tests {
     fn an_explicit_parent_wins_over_every_variable() {
         let all = env(&[("CCM_SESSION_ID", "worker"), ("CODEX_THREAD_ID", "codex")]);
         assert_eq!(spawn_parent(Some("mine"), all).as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn session_ids_parse_comments_whitespace_and_deduplicate_in_order() {
+        let raw = "# header\n\nid1 # builder-1\nid2\tid3\r\nid1  id4 # dupe id1\n   # trailing\n";
+        let got = session_ids_with_stdin(&["-".into()], None, || Ok(raw.into())).unwrap();
+        assert_eq!(got, vec!["id1", "id2", "id3", "id4"]);
+
+        let err =
+            session_ids_with_stdin(&["-".into()], None, || Ok("  \n# only comments\n".into()))
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("no session ids given"), "{err}");
+
+        let dup = session_ids_with_stdin(&["-".into(), "-".into()], None, || Ok("id1\n".into()))
+            .unwrap_err()
+            .to_string();
+        assert!(dup.contains("at most once"), "{dup}");
+    }
+
+    #[test]
+    fn session_ids_reads_file_and_guards_unsplit_whitespace_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let ids_file = dir.path().join("active.ids");
+        std::fs::write(&ids_file, "a # one\nb c\na\n").unwrap();
+        let got = session_ids_with_stdin(&[], Some(&ids_file), || unreachable!()).unwrap();
+        assert_eq!(got, vec!["a", "b", "c"]);
+
+        let err = session_ids_with_stdin(&["id1 id2".into()], None, || unreachable!())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("zsh does not word-split") && err.contains("--file"),
+            "{err}"
+        );
+
+        let spaced = dir.path().join("my session.jsonl");
+        std::fs::write(&spaced, "{}\n").unwrap();
+        let path_str = spaced.display().to_string();
+        let got = session_ids_with_stdin(std::slice::from_ref(&path_str), None, || unreachable!())
+            .unwrap();
+        assert_eq!(got, vec![path_str]);
+    }
+
+    #[test]
+    fn linked_worktree_distinguishes_main_submodules_bare_and_linked_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(linked_worktree(&plain), None);
+        assert!(check_spawn_cwd(&plain, false).is_ok());
+
+        let repo = root.join("repo");
+        let sub = repo.join("crates/cli");
+        std::fs::create_dir_all(repo.join(".git/worktrees/feat")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(linked_worktree(&repo), None);
+        assert_eq!(linked_worktree(&sub), None);
+
+        // Linked worktree (relative gitdir + commondir pointing at repo/.git).
+        let wt = repo.join("worktrees/feat");
+        let wt_sub = wt.join("crates");
+        std::fs::create_dir_all(&wt_sub).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../../.git/worktrees/feat\n").unwrap();
+        std::fs::write(repo.join(".git/worktrees/feat/commondir"), "../..\n").unwrap();
+        assert_eq!(linked_worktree(&wt), Some(Some(repo.clone())));
+        assert_eq!(linked_worktree(&wt_sub), Some(Some(repo.clone())));
+
+        let err = check_spawn_cwd(&wt_sub, false).unwrap_err().to_string();
+        assert!(
+            err.contains(&wt_sub.display().to_string())
+                && err.contains(&format!("--cwd {}", repo.display()))
+                && err.contains("--allow-worktree"),
+            "{err}"
+        );
+        assert!(check_spawn_cwd(&wt_sub, true).is_ok());
+
+        // Submodule (.git file without commondir) must not be refused.
+        let submod = repo.join("vendor/sub");
+        std::fs::create_dir_all(&submod).unwrap();
+        std::fs::create_dir_all(repo.join(".git/modules/vendor/sub")).unwrap();
+        std::fs::write(
+            submod.join(".git"),
+            "gitdir: ../../.git/modules/vendor/sub\n",
+        )
+        .unwrap();
+        assert_eq!(linked_worktree(&submod), None);
+        assert!(check_spawn_cwd(&submod, false).is_ok());
+
+        // Bare repo linked worktree has no non-bare main checkout root.
+        let bare = root.join("proj.git");
+        let bare_wt = root.join("bare-wt");
+        std::fs::create_dir_all(bare.join("worktrees/w1")).unwrap();
+        std::fs::create_dir_all(&bare_wt).unwrap();
+        std::fs::write(
+            bare_wt.join(".git"),
+            format!("gitdir: {}\n", bare.join("worktrees/w1").display()),
+        )
+        .unwrap();
+        std::fs::write(bare.join("worktrees/w1/commondir"), "../..\n").unwrap();
+        assert_eq!(linked_worktree(&bare_wt), Some(None));
+        let err = check_spawn_cwd(&bare_wt, false).unwrap_err().to_string();
+        assert!(err.contains("--allow-worktree"), "{err}");
+        assert!(check_spawn_cwd(&bare_wt, true).is_ok());
     }
 }

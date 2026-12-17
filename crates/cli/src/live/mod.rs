@@ -15,7 +15,7 @@ use clap::{Subcommand, ValueEnum};
 use claude_code_manager_orch::protocol::{code, line, LsSpec, Request, Response, WaitSpec};
 use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
 
-use input::{duration_ms, spawn_parent, AnswerFlags, PromptArgs};
+use input::{check_spawn_cwd, duration_ms, session_ids, spawn_parent, AnswerFlags, PromptArgs};
 
 /// The names of the live verbs, for a usage error's exit code.
 pub const VERBS: [&str; 8] = [
@@ -35,9 +35,12 @@ pub enum LiveOp {
         /// An effort level the model takes.
         #[arg(long)]
         effort: Option<String>,
-        /// The working folder (default: here).
+        /// The working folder (default: here; refuses a linked git worktree unless --allow-worktree is passed).
         #[arg(long, value_name = "DIR")]
         cwd: Option<PathBuf>,
+        /// Allow spawning inside a linked git worktree instead of the main checkout.
+        #[arg(long)]
+        allow_worktree: bool,
         #[command(flatten)]
         prompt: PromptArgs,
         /// The session this one works for (default: the session this command runs in, from `CCM_SESSION_ID`,
@@ -65,8 +68,12 @@ pub enum LiveOp {
     /// Sleep until a session needs you: its turn ended (0), it asks or posted a note (2), it failed (3), or it went
     /// quiet or --timeout passed (124). Answers at once if that is already so.
     Wait {
-        #[arg(required = true)]
+        /// Session IDs, or `-` to read whitespace/newline-separated IDs from stdin (`#` comments ignored).
+        #[arg(required_unless_present = "file")]
         sessions: Vec<String>,
+        /// Read whitespace/newline-separated session IDs from this file (`#` comments ignored).
+        #[arg(long, value_name = "FILE", conflicts_with = "sessions")]
+        file: Option<PathBuf>,
         /// Wait for every session (a question, note, failure or quiet warning still wakes at once).
         #[arg(long)]
         all: bool,
@@ -114,8 +121,12 @@ pub enum LiveOp {
     },
     /// End warm hosts, freeing memory and the session's lock (the app may then open it); files are never deleted.
     Close {
-        #[arg(required_unless_present = "all")]
+        /// Session IDs, or `-` to read whitespace/newline-separated IDs from stdin (`#` comments ignored).
+        #[arg(required_unless_present_any = ["all", "file"])]
         sessions: Vec<String>,
+        /// Read whitespace/newline-separated session IDs from this file (`#` comments ignored).
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["sessions", "all"])]
+        file: Option<PathBuf>,
         #[arg(long, conflicts_with = "sessions")]
         all: bool,
         #[arg(long)]
@@ -339,6 +350,7 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
             model,
             effort,
             cwd,
+            allow_worktree,
             prompt,
             parent,
             ..
@@ -350,6 +362,7 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
             let cwd = cwd
                 .canonicalize()
                 .with_context(|| format!("{} is not a folder", cwd.display()))?;
+            check_spawn_cwd(&cwd, *allow_worktree)?;
             let parent = spawn_parent(parent.as_deref(), var);
             let request = Request::Spawn {
                 provider: (*provider).into(),
@@ -380,6 +393,7 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
         }
         LiveOp::Wait {
             sessions,
+            file,
             all,
             idle,
             timeout,
@@ -387,7 +401,7 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
             ..
         } => {
             let spec = WaitSpec {
-                sessions: sessions.clone(),
+                sessions: session_ids(sessions, file.as_deref())?,
                 all: *all,
                 idle: *idle,
                 timeout_ms: timeout.as_deref().map(duration_ms).transpose()?,
@@ -433,9 +447,18 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
             },
             true,
         ),
-        LiveOp::Close { sessions, all, .. } => (
+        LiveOp::Close {
+            sessions,
+            file,
+            all,
+            ..
+        } => (
             Request::Close {
-                sessions: sessions.clone(),
+                sessions: if *all {
+                    Vec::new()
+                } else {
+                    session_ids(sessions, file.as_deref())?
+                },
                 all: *all,
             },
             true,
