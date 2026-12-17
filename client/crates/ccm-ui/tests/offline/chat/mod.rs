@@ -27,6 +27,8 @@ mod restart;
 mod returned_images;
 mod returns;
 pub mod start_tabs;
+mod stash;
+mod stash_restore;
 pub mod tasks;
 mod up_recall;
 
@@ -150,8 +152,8 @@ pub fn past_dwell(app: &mut TestApp) {
     app.rt.frame(0.0);
 }
 
-/// The next run of the app over what `app`'s run left in the Manager's folder: its settings, meta, drafts and the
-/// prompts it handed back or left pending.
+/// The next run of the app over what `app`'s run left in the Manager's folder: its settings, meta, drafts, stashes with
+/// their images, and the prompts it handed back or left pending.
 pub fn next_run(app: &TestApp, seed: Seed) -> Seed {
     let from = app.config.clone();
     seed.files(move |to, _| {
@@ -165,6 +167,11 @@ pub fn next_run(app: &TestApp, seed: Seed) -> Seed {
             if src.is_file() {
                 std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
             }
+        }
+        let (blobs, dst) = (from.stash_attachments_dir(), to.stash_attachments_dir());
+        for blob in std::fs::read_dir(&blobs).into_iter().flatten().flatten() {
+            std::fs::create_dir_all(&dst).unwrap_or_else(|e| panic!("{}: {e}", dst.display()));
+            std::fs::copy(blob.path(), dst.join(blob.file_name())).unwrap_or_else(|e| panic!("{}: {e}", blob.path().display()));
         }
     })
 }

@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 
 pub const PROTOCOL: u32 = 2;
 
+/// A daemon that decodes the stash composer commands and stash blob reads and writes.
+pub const PROMPT_STASH: &str = "prompt_stash";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WireCommand(#[serde(with = "CommandCodec")] pub Command);
 

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ccm_core::Command;
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::backend::meta::TagDef;
+use ccm_domain::backend::wire::PROMPT_STASH;
 use ccm_domain::backend::{ComposerDoc, MetaDoc, SessionActivity};
 use ccm_domain::machines::host::Floors;
 use ccm_domain::{MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionRow};
@@ -39,7 +40,8 @@ pub struct Docs {
     pub listed: bool,
     /// Document writes made while it was unreachable, sent once it reconnects.
     pub(super) outbox: Vec<Command>,
-    /// Drafts and picks sent and not yet answered, oldest first: a dropped connection hands them back to `outbox`.
+    /// Drafts, picks and stash blobs sent and not yet answered, oldest first: a dropped connection hands them back to
+    /// `outbox`.
     pub(super) inflight: Vec<Command>,
     /// Connected again, and that kind's stored document not yet in.
     pub(super) resync_meta: bool,
@@ -58,6 +60,8 @@ pub struct Machine {
     pub down_since: Option<i64>,
     /// When its daemon last said anything, on this Mac's clock.
     pub last_seen_ms: Option<i64>,
+    /// What its daemon offered when it last connected, kept while it is away; `None` until it first connects.
+    pub capabilities: Option<Vec<String>>,
 }
 
 /// How a machine reads at a moment.
@@ -96,6 +100,14 @@ impl Machine {
             MachineStatus::Connected { rtt_ms, .. } => Some(rtt_ms),
             _ => None,
         }
+    }
+}
+
+impl Docs {
+    /// The oldest composer write was answered: it leaves `inflight` with the stash blob writes sent ahead of it.
+    pub(super) fn composer_answered(&mut self) {
+        let through = self.inflight.iter().position(|c| matches!(c, Command::Composer(_))).map_or(0, |at| at + 1);
+        self.inflight.drain(..through);
     }
 }
 
@@ -145,6 +157,15 @@ impl Data {
 
     /// `id` answers this moment, so an action (a send, an answer, a start, a delete) may go to it; unlike `link_of`, no
     /// grace hides a dropped connection.
+    /// Whether `id`'s daemon stores stashed prompts, as it last said on connecting. Before then a remote's is unknown
+    /// (`None`) and This Mac's is taken as yes, since an in-process backend never says.
+    pub fn takes_stashes(&self, id: &MachineId) -> Option<bool> {
+        match self.machine(id).and_then(|m| m.capabilities.as_ref()) {
+            Some(capabilities) => Some(capabilities.iter().any(|c| c == PROMPT_STASH)),
+            None => (*id == MachineId::Local).then_some(true),
+        }
+    }
+
     pub fn connected(&self, id: &MachineId) -> bool {
         *id == MachineId::Local || self.machine(id).is_some_and(|m| m.rtt_ms().is_some())
     }
@@ -219,7 +240,12 @@ impl Data {
         };
         let home = snapshot.home.or_else(|| was.as_ref().and_then(|m| m.home.clone()));
         let last_seen_ms = snapshot.last_seen_ms.or_else(|| was.as_ref().and_then(|m| m.last_seen_ms));
-        let machine = Machine { id: snapshot.id, label: snapshot.label, status: snapshot.status, home, down_since, last_seen_ms };
+        let capabilities = match &snapshot.status {
+            MachineStatus::Connected { capabilities, .. } => Some(capabilities.clone()),
+            _ => was.and_then(|m| m.capabilities),
+        };
+        let (id, label, status) = (snapshot.id, snapshot.label, snapshot.status);
+        let machine = Machine { id, label, status, home, down_since, last_seen_ms, capabilities };
         match at {
             Some(at) => machines[at] = machine,
             None => machines.push(machine),
@@ -326,6 +352,9 @@ fn merge_composer<'a>(docs: impl Iterator<Item = &'a ComposerDoc>) -> ComposerDo
         }
         for (key, pick) in &doc.picks {
             merged.picks.entry(key.clone()).or_insert_with(|| pick.clone());
+        }
+        for (key, stashes) in &doc.stashes {
+            merged.stashes.entry(key.clone()).or_insert_with(|| stashes.clone());
         }
     }
     merged

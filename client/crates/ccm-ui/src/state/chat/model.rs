@@ -94,6 +94,7 @@ impl State {
         let current = self.model_ticked(&rows, &shown);
         self.chat.slash = None;
         self.chat.tasks = None;
+        self.chat.stash = None;
         self.chat.model = Some(Menu::open(&rows, current));
     }
 

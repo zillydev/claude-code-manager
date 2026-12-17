@@ -375,7 +375,8 @@ impl Data {
     }
 
     /// `session`, a new one no file lists whose first prompt never reached its CLI, gives its stored draft and the
-    /// texts handed back to it to its folder's draft, after what that holds; any other session keeps them.
+    /// texts handed back to it to its folder's draft, after what that holds, and its stashes to the folder's; any other
+    /// session keeps them.
     pub(in crate::state) fn park_unborn(&mut self, session: &SessionId) {
         let Some(cwd) = self.chat_of(session).and_then(SessionChat::unborn).filter(|_| self.row(session).is_none()) else {
             return;
@@ -387,13 +388,19 @@ impl Data {
             Vec::new()
         };
         let text = return_to_box(self.composer.draft(&key), &handed);
-        if text.trim().is_empty() {
+        let stashed = !self.composer.stashes(&key).is_empty();
+        if text.trim().is_empty() && !stashed {
             return;
         }
         let folder = folder_key(&cwd);
-        let parked = return_to_box(&text, &[self.composer.draft(&folder).to_owned()]);
-        self.compose(ComposerCommand::SetDraft { key: folder, text: parked });
-        self.compose(ComposerCommand::SetDraft { key, text: String::new() });
+        if !text.trim().is_empty() {
+            let parked = return_to_box(&text, &[self.composer.draft(&folder).to_owned()]);
+            self.compose(ComposerCommand::SetDraft { key: folder.clone(), text: parked });
+            self.compose(ComposerCommand::SetDraft { key: key.clone(), text: String::new() });
+        }
+        if stashed {
+            self.compose(ComposerCommand::MoveDraft { from: key, to: folder });
+        }
     }
 
     /// `session`'s first prompt goes from its start screen in `cwd` on `provider`'s tab: until its CLI takes one its
@@ -488,24 +495,28 @@ impl Data {
 
     /// `command` applied to the stored drafts and picks at once, on the machine its key belongs to, and queued for
     /// the backend (`take_writes`). A draft moving between machines (a remote start screen's first send) is set on
-    /// one and cleared on the other.
+    /// one and cleared on the other; its stashes go as `move_stashes` carries them.
     pub(in crate::state) fn compose(&mut self, command: ComposerCommand) {
         if let ComposerCommand::MoveDraft { from, to } = &command
             && self.composer_machine(from) != self.composer_machine(to)
         {
             let text = self.composer.draft(from).to_owned();
-            if !text.is_empty() && self.composer.draft(to).trim().is_empty() {
-                let (from, to) = (from.clone(), to.clone());
-                self.compose(ComposerCommand::SetDraft { key: to, text });
-                self.compose(ComposerCommand::SetDraft { key: from, text: String::new() });
+            let (from, to) = (from.clone(), to.clone());
+            if !text.is_empty() && self.composer.draft(&to).trim().is_empty() {
+                self.compose(ComposerCommand::SetDraft { key: to.clone(), text });
+                self.compose(ComposerCommand::SetDraft { key: from.clone(), text: String::new() });
             }
+            self.move_stashes(&from, &to);
             return;
         }
         let machine = match &command {
             ComposerCommand::Load => MachineId::Local,
-            ComposerCommand::SetDraft { key, .. } | ComposerCommand::SetPick { key, .. } | ComposerCommand::MoveDraft { from: key, .. } => {
-                self.composer_machine(key)
-            }
+            ComposerCommand::SetDraft { key, .. }
+            | ComposerCommand::SetPick { key, .. }
+            | ComposerCommand::MoveDraft { from: key, .. }
+            | ComposerCommand::PushStash { key, .. }
+            | ComposerCommand::RemoveStash { key, .. }
+            | ComposerCommand::ClearStashes { key } => self.composer_machine(key),
         };
         let now = self.now_ms;
         let docs = self.docs_mut(&machine);
@@ -516,7 +527,7 @@ impl Data {
     }
 
     /// The machine a draft or pick key is stored on: a session's own; start screens and defaults stay on This Mac.
-    fn composer_machine(&self, key: &str) -> MachineId {
+    pub(super) fn composer_machine(&self, key: &str) -> MachineId {
         SessionId::new(key.to_owned()).map_or(MachineId::Local, |id| self.machine_of(&id))
     }
 

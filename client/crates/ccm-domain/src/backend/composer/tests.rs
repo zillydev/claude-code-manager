@@ -145,3 +145,96 @@ fn a_stored_pick_that_holds_a_mode_still_loads_without_it() {
     let json = serde_json::to_value(&loaded).unwrap_or_else(|e| panic!("{e}"));
     assert!(json.get("mode").is_none(), "{json}");
 }
+
+fn stash(id: &str, text: &str, blobs: &[&str]) -> StashEntry {
+    StashEntry {
+        id: id.into(),
+        text: text.into(),
+        attachments: blobs
+            .iter()
+            .map(|b| StashAttachment { blob: (*b).into(), name: Some("shot.png".into()), media_type: "image/png".into(), bytes: 128 })
+            .collect(),
+        at_ms: 0,
+    }
+}
+
+#[test]
+fn stashes_are_lifo_deduped_capped_and_removed_cleanly() {
+    let mut doc = ComposerDoc::default();
+    // Empty entry is ignored.
+    doc = doc.edited(ComposerCommand::PushStash { key: "s1".into(), entry: stash("e0", "   ", &[]) }, 1);
+    assert!(doc.stashes("s1").is_empty());
+
+    // Push 22 distinct entries: LIFO, capped at STASH_MAX_ITEMS (20), oldest evicted.
+    for i in 0..22 {
+        let entry = stash(&format!("id-{i}"), &format!("prompt {i}"), &[]);
+        doc = doc.edited(ComposerCommand::PushStash { key: "s1".into(), entry }, i as i64 + 10);
+    }
+    assert_eq!(doc.stashes("s1").len(), STASH_MAX_ITEMS);
+    assert_eq!(doc.stashes("s1")[0].text, "prompt 21");
+    assert_eq!(doc.stashes("s1")[19].text, "prompt 2");
+
+    // Duplicate content bumps to top with updated timestamp instead of duplicating.
+    let dup = stash("id-dup", "  prompt 5  ", &[]);
+    doc = doc.edited(ComposerCommand::PushStash { key: "s1".into(), entry: dup }, 999);
+    assert_eq!(doc.stashes("s1").len(), STASH_MAX_ITEMS);
+    assert_eq!(doc.stashes("s1")[0].id, "id-dup");
+    assert_eq!(doc.stashes("s1")[0].at_ms, 999);
+    assert_eq!(doc.stashes("s1").iter().filter(|e| e.text.trim() == "prompt 5").count(), 1);
+
+    // Image-only stashes are allowed and dedup considers attachment blobs.
+    let img1 = stash("img-1", "", &["aaa.png"]);
+    let img2 = stash("img-2", "", &["bbb.png"]);
+    doc = doc.edited(ComposerCommand::PushStash { key: "s2".into(), entry: img1 }, 10);
+    doc = doc.edited(ComposerCommand::PushStash { key: "s2".into(), entry: img2 }, 20);
+    assert_eq!(doc.stashes("s2").len(), 2);
+    assert_eq!(doc.stash_blobs(), BTreeSet::from(["aaa.png", "bbb.png"]));
+
+    // Remove by id and clear all.
+    doc = doc.edited(ComposerCommand::RemoveStash { key: "s2".into(), id: "img-1".into() }, 30);
+    assert_eq!(doc.stashes("s2").len(), 1);
+    doc = doc.edited(ComposerCommand::RemoveStash { key: "s2".into(), id: "img-2".into() }, 31);
+    assert!(!doc.stashes.contains_key("s2"), "empty stash key drops from map");
+
+    doc = doc.edited(ComposerCommand::ClearStashes { key: "s1".into() }, 40);
+    assert!(!doc.stashes.contains_key("s1"));
+}
+
+#[test]
+fn stashes_follow_move_draft_rekey_and_thirty_day_sweep() {
+    let now = 100 * DAY_MS;
+    let doc = ComposerDoc::default()
+        .edited(ComposerCommand::PushStash { key: "new:/w".into(), entry: stash("a", "first", &["b1.png"]) }, now - 5)
+        .edited(ComposerCommand::PushStash { key: "new:/w".into(), entry: stash("b", "second", &[]) }, now - 1)
+        .edited(ComposerCommand::PushStash { key: "s1".into(), entry: stash("c", "old", &[]) }, now - 31 * DAY_MS);
+
+    let moved_doc = doc.edited(moved("new:/w", "s1"), now);
+    assert!(moved_doc.stashes("new:/w").is_empty());
+    assert_eq!(moved_doc.stashes("s1").iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
+
+    let from = SessionId::new("s1").unwrap_or_else(|e| panic!("{e}"));
+    let to = SessionId::new("s2").unwrap_or_else(|e| panic!("{e}"));
+    let rekeyed = moved_doc.rekeyed(&from, &to, now);
+    assert!(rekeyed.stashes("s1").is_empty());
+    assert_eq!(rekeyed.stashes("s2").len(), 3);
+
+    let swept = rekeyed.swept(now);
+    assert_eq!(swept.stashes("s2").iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+
+    // Backward-compatible serde: older composer.json without `stashes` loads cleanly, and empty stashes omits the key.
+    let plain = serde_json::to_value(ComposerDoc::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(plain.get("stashes").is_none(), "{plain}");
+    let back: ComposerDoc = serde_json::from_str(r#"{"version":1,"drafts":{},"picks":{}}"#).unwrap_or_else(|e| panic!("{e}"));
+    assert!(back.stashes.is_empty());
+
+    // New ComposerCommand variants round-trip.
+    for command in [
+        ComposerCommand::PushStash { key: "k".into(), entry: stash("id", "hi", &["a.png"]) },
+        ComposerCommand::RemoveStash { key: "k".into(), id: "id".into() },
+        ComposerCommand::ClearStashes { key: "k".into() },
+    ] {
+        let json = serde_json::to_value(&command).unwrap_or_else(|e| panic!("{e}"));
+        let back: ComposerCommand = serde_json::from_value(json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(back, command);
+    }
+}

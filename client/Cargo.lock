@@ -557,6 +557,7 @@ dependencies = [
 name = "ccm-core"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "ccm-domain",
  "claude-code-manager-core",
  "glob",

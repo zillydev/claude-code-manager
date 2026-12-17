@@ -39,6 +39,9 @@ fn composer_key_route(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.chat.model.is_some() {
         return s.model_press(&p);
     }
+    if s.chat.stash.is_some() && s.stash_press(&p) {
+        return true;
+    }
     if s.chat.tasks.is_some() && s.tasks_press(&p) {
         return true;
     }
@@ -96,7 +99,7 @@ impl State {
         let session = self.active.clone()?;
         let chat = self.shared.chat_now(&session);
         let waiting = chat.as_ref().is_some_and(|c| !c.lock.may_close_idle());
-        let menu = self.chat.slash.is_some() || self.chat.model.is_some();
+        let menu = self.chat.slash.is_some() || self.chat.model.is_some() || self.chat.stash.is_some();
         match request_key(p, &self.chat.draft.text, menu)? {
             // A card's answer cannot reach an unreachable machine; Enter waits rather than strand it in flight.
             RequestKey::Enter if waiting && !self.reaches_active() => Some(true),
@@ -208,7 +211,7 @@ impl State {
             control: tx.focused().is_some() && self.focus != KeyFocus::Composer,
             request: chat.is_some_and(|c| c.lock.head().is_some()),
             queued: chat.is_some_and(|c| c.queued().next().is_some()),
-            menu: self.chat.model.is_some() || self.chat.slash.is_some() || self.chat.tasks.is_some(),
+            menu: self.chat.model.is_some() || self.chat.slash.is_some() || self.chat.tasks.is_some() || self.chat.stash.is_some(),
         };
         let key = pane_key(&p, cx)?;
         // An open model menu hears its own keys first: any other pane key closes it, then acts.
@@ -217,6 +220,9 @@ impl State {
         }
         if !matches!(key, PaneKey::TasksPanel | PaneKey::Swallow | PaneKey::Escape | PaneKey::Stop(_) | PaneKey::FocusComposer) {
             self.close_tasks();
+        }
+        if !matches!(key, PaneKey::Stash | PaneKey::Swallow | PaneKey::Escape | PaneKey::Stop(_) | PaneKey::FocusComposer) {
+            self.close_stash();
         }
         match key {
             PaneKey::Stop(StopChord::CtrlC) => match stop_chord(StopChord::CtrlC, &self.esc_snapshot_at(tx)) {
@@ -232,6 +238,7 @@ impl State {
                 self.toggle_tasks();
                 Some(true)
             }
+            PaneKey::Stash => Some(self.on_stash_shortcut()),
             PaneKey::ModelMenu => {
                 // As the chip does: the box takes focus, so the menu's keys (a number, ↑/↓) reach the menu.
                 if !self.close_model_menu() {

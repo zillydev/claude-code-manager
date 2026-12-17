@@ -1,7 +1,7 @@
 //! Races the box wins only by its order: a Stop while the host starts keeps the draft and hands the prompt back ahead of
 //! it; a new session's first prompt its CLI never took goes back to its folder's draft once the session is left and
 //! the failure known (also when the start screen's snapshot lands after the send), with the draft typed behind it,
-//! while a draft behind a turn the CLI took stays the session's; ⌃↩ with text interrupts the reply and holds the
+//! along with what was stashed there, while a draft behind a turn the CLI took stays the session's; ⌃↩ with text interrupts the reply and holds the
 //! prompt for after it, also before the CLI says its turn runs; and a command the CLI does not list is refused until
 //! Send anyway.
 
@@ -13,7 +13,7 @@ use ccm_domain::backend::composer::{folder_key, session_key};
 use rune::{Key, Mods};
 
 use super::{HOSTED, PROMPT, box_text, enter, on_its_way, on_wire, sent, show};
-use crate::support::{BEFORE_RESULT, INTERRUPT, Replay, Seed, TestApp, click, elements, escape, press, settle, type_text};
+use crate::support::{BEFORE_RESULT, INTERRUPT, Replay, Seed, TestApp, click, cmd, elements, escape, press, settle, type_text};
 
 const QUEUE: &str = "claude-wire/queue-send-now";
 /// The first prompt `queue-send-now` recorded, and the one it sent now.
@@ -85,6 +85,24 @@ fn a_new_sessions_first_prompt_its_cli_failed_to_take_goes_back_to_its_folders_d
     enter(&mut app.rt);
     let parked = left_after_the_prompt_came_back(&mut app, &fresh, &cwd);
     assert_eq!(parked, ("Start the work.".into(), String::new()), "the next new session in the folder finds it");
+}
+
+#[test]
+fn a_failed_start_with_an_empty_draft_still_hands_its_stashes_to_its_folder() {
+    let mut app = cli_never_takes_a_prompt();
+    let (fresh, cwd) = started(&mut app);
+    type_text(&mut app.rt, "Start the work.");
+    enter(&mut app.rt);
+    app.pump_until("the prompt back", |rt| box_text(rt) == "Start the work.");
+    cmd(&mut app.rt, 's');
+    settle(&mut app.rt);
+    assert_eq!(box_text(&app.rt), "", "stashed, the box is empty");
+    show(&mut app, HOSTED);
+    settle(&mut app.rt);
+    let doc = app.rt.state.shared().composer_doc();
+    let texts = |key: &str| doc.stashes(key).iter().map(|e| e.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&folder_key(&cwd)), ["Start the work."], "the next new session in the folder finds the stash");
+    assert!(texts(&session_key(&fresh)).is_empty(), "nothing is left under a session that never existed");
 }
 
 #[test]

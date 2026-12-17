@@ -47,3 +47,13 @@ pub static GIT_BRANCH: Icon = line_icon!(
     "git-branch",
     r#"<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>"#
 );
+/// The composer's Prompt Stash chip and popover header.
+pub static ARCHIVE: Icon = line_icon!(
+    "archive",
+    r#"<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>"#
+);
+/// Dropping a stashed prompt row.
+pub static TRASH: Icon = line_icon!(
+    "trash",
+    r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>"#
+);

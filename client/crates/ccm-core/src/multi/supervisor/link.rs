@@ -112,6 +112,7 @@ impl ConnectionSupervisor {
                 os: welcome.os.clone(),
                 home: welcome.home.clone(),
                 clock_offset_ms: offset,
+                capabilities: welcome.capabilities.clone(),
             },
         };
         s.publish(snapshot);

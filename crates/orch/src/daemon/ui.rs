@@ -46,6 +46,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             "machine_find".into(),
             "ack_returned".into(),
             "stop_sessions".into(),
+            PROMPT_STASH.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),

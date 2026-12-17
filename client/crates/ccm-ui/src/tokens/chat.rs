@@ -99,6 +99,14 @@ const TITLE_LEADING_EM: f32 = 1.75;
 pub const CLOCK_TICK: Duration = Duration::from_secs(1);
 /// The pause after typing before the box's text is stored as its session's draft.
 pub const DRAFT_SAVE: Duration = Duration::from_millis(400);
+/// How long the inline `✓ Stashed · ⌘S to recall` hint remains visible after stashing.
+pub const STASH_HINT: Duration = Duration::from_millis(2500);
+
+/// Stashed prompt chip & popover metrics: inline thumbnail, delete square, delete glyph and active focus rail.
+pub const STASH_THUMB: f32 = 16.0;
+pub const STASH_DELETE: f32 = 22.0;
+pub const STASH_DELETE_ICON: f32 = 12.0;
+pub const STASH_RAIL: f32 = 3.0;
 
 impl Theme {
     /// The task chip's widest: its title gives way before the row's phrase does.

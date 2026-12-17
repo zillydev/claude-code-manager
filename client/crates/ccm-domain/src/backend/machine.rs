@@ -43,10 +43,28 @@ pub enum MachineErrorKind {
 #[serde(tag = "type", content = "data")]
 pub enum MachineStatus {
     Connecting,
-    Connected { rtt_ms: u64, build_id: String, home: String, os: String, clock_offset_ms: i64 },
-    Reconnecting { since_ms: i64, attempt: u32 },
-    Offline { last_seen_ms: Option<i64>, reason: String },
-    Error { kind: MachineErrorKind, message: String },
+    Connected {
+        rtt_ms: u64,
+        build_id: String,
+        home: String,
+        os: String,
+        clock_offset_ms: i64,
+        /// What its daemon's `Welcome` offered (`wire::PROMPT_STASH`, …).
+        #[serde(default)]
+        capabilities: Vec<String>,
+    },
+    Reconnecting {
+        since_ms: i64,
+        attempt: u32,
+    },
+    Offline {
+        last_seen_ms: Option<i64>,
+        reason: String,
+    },
+    Error {
+        kind: MachineErrorKind,
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

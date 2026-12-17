@@ -22,6 +22,8 @@ fn every_command() {
         FindOnMachine { request_id: 3, query: s(), page: 0, after: Some(0), before: None },
         ListDirs { path: s() },
         ReadAttachment { path: s() },
+        WriteStashBlob { blob: s(), image: ImageAttachment { media_type: s(), base64: s() } },
+        ReadStashBlob { blob: s() },
         LoadSessions,
         OpenTranscript { view: 1, session: id(), branch: None },
         CloseTranscript { view: 1 },
@@ -75,6 +77,7 @@ fn every_event() {
             }),
         },
         AttachmentRead { path: s(), read: Err(s()) },
+        StashBlobRead { blob: s(), read: Err(s()) },
         MachineFind { request_id: 4, result: Ok(Default::default()) },
         Sessions(vec![]),
         Activity(vec![]),
@@ -157,7 +160,14 @@ fn frames_and_machine_states() {
     }
     for status in [
         MachineStatus::Connecting,
-        MachineStatus::Connected { rtt_ms: 8, build_id: String::new(), home: String::new(), os: String::new(), clock_offset_ms: -30 },
+        MachineStatus::Connected {
+            rtt_ms: 8,
+            build_id: String::new(),
+            home: String::new(),
+            os: String::new(),
+            clock_offset_ms: -30,
+            capabilities: vec![PROMPT_STASH.into()],
+        },
         MachineStatus::Reconnecting { since_ms: 4, attempt: 2 },
         MachineStatus::Offline { last_seen_ms: None, reason: "offline".into() },
     ] {

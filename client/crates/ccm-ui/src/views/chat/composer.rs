@@ -7,10 +7,11 @@ use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Icon, SurfaceFit, Tx, auto_grow, col, el, row, text, text_input};
 
 use super::activity::marker;
-use super::{COMPOSER, COMPOSER_BOX, MODEL_CHIP};
+use super::{COMPOSER, COMPOSER_BOX, MODEL_CHIP, STASH_CHIP};
 use crate::chat::attach::{REMOVE_TOOLTIP, chip_label, is_image_path};
 use crate::chat::button::{Button, CONTEXT_TOOLTIP, Glyph, Look, Role, context_label};
 use crate::chat::model::{CHIP_NAME, CHIP_TOOLTIP};
+use crate::chat::stash::chip_tooltip;
 use crate::state::State;
 use crate::state::catalog::Link;
 use crate::state::chat::{on_composer_key, on_composer_paste};
@@ -19,7 +20,7 @@ use crate::tokens::chat::{
     STOP_ICON,
 };
 use crate::tokens::glyphs::CLOSE;
-use crate::tokens::glyphs::chat::{ARROW_UP_BOLD, CORNER_DOWN_LEFT, CORNER_UP_RIGHT, PAPERCLIP, SQUARE_FILLED, ZAP};
+use crate::tokens::glyphs::chat::{ARCHIVE, ARROW_UP_BOLD, CORNER_DOWN_LEFT, CORNER_UP_RIGHT, PAPERCLIP, SQUARE_FILLED, ZAP};
 use crate::tokens::{Theme, Tone, opacity, radii, size};
 use crate::views::parts::{button, glyph, hard_scrolling, provider_glyph};
 
@@ -138,11 +139,23 @@ fn toolbar(s: &State, narrow: bool, compact: bool, t: &Theme) -> El {
         .preserve_focus_on_press(true)
         .on_press(|s: &mut State, tx: &mut Tx| s.pick_images(tx))
         .child(glyph(&PAPERCLIP, PAPERCLIP_ICON).color(p.muted).group_color(p.text));
+    let stash = stash_chip(s, narrow, t);
+    let hint = stash_hint(s, narrow, t);
     let held = (s.active_link() == Link::Offline).then(|| {
         let says = text("Draft kept here · never auto-sent on reconnect").key("draft-held").shrink_by(HELD_GIVES_WAY).min_w(size::ZERO);
         says.truncate().font(t.font.t.meta).color(p.muted)
     });
-    let left = row().key("toolbar-left").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(chip).child(clip).children(held);
+    let left = row()
+        .key("toolbar-left")
+        .shrink()
+        .min_w(size::ZERO)
+        .gap(t.space.xs)
+        .center_y()
+        .child(chip)
+        .child(clip)
+        .children(stash)
+        .children(hint)
+        .children(held);
     let context = s
         .active_id()
         .and_then(|id| s.live_context(id))
@@ -160,6 +173,61 @@ fn toolbar(s: &State, narrow: bool, compact: bool, t: &Theme) -> El {
         .child(left)
         .child(el().grow(size::FILL).min_w(size::ZERO))
         .child(right)
+}
+
+/// The Prompt Stash chip in the composer toolbar: hidden at 0, collapses to icon + count under `NARROW_EMS`.
+fn stash_chip(s: &State, narrow: bool, t: &Theme) -> Option<El> {
+    let count = s.stash_count();
+    if count == 0 {
+        return None;
+    }
+    let p = t.p;
+    let open = s.chat.stash.is_some();
+    let lit = open || s.chat.stash_hint.is_some();
+    let icon_ink = if lit { p.accent } else { p.muted };
+    let count_badge = if narrow {
+        text(count.to_string()).key("stash-count").font(t.font.t.tabular).color(if lit { p.accent } else { p.text })
+    } else {
+        row()
+            .key("stash-count-badge")
+            .px(t.space.xs)
+            .radius(radii::CONTROL)
+            .fill(if lit { p.selection } else { p.highlight })
+            .child(text(count.to_string()).key("stash-count").font(t.font.t.tabular).color(if lit { p.accent } else { p.text }))
+    };
+    let label = (!narrow).then(|| text("Stash").key("stash-label").font(t.font.t.meta).color(p.text));
+    button(row().key(STASH_CHIP).label("Stashed prompts").help(chip_tooltip(count)).checked(open))
+        .h(size::TOOL)
+        .px(t.chip_pad())
+        .gap(t.space.xs)
+        .center_y()
+        .radius(radii::CONTROL)
+        .fill(p.hover)
+        .border(size::BORDER, if lit { p.accent } else { p.border })
+        .hover_border(p.accent)
+        .hover_group()
+        .preserve_focus_on_press(true)
+        .on_press(State::toggle_stash)
+        .child(glyph(&ARCHIVE, PAPERCLIP_ICON).color(icon_ink).group_color(p.text))
+        .children(label)
+        .child(count_badge)
+        .into()
+}
+
+/// Brief inline confirmation immediately after stashing with ⌘S; hides on narrow panes so the toolbar never crowds.
+fn stash_hint(s: &State, narrow: bool, t: &Theme) -> Option<El> {
+    if narrow || s.chat.stash_hint.is_none() || s.chat.stash.is_some() {
+        return None;
+    }
+    Some(
+        text("✓ Stashed · ⌘S to recall")
+            .key("stash-hint")
+            .shrink_by(HELD_GIVES_WAY)
+            .min_w(size::ZERO)
+            .truncate()
+            .font(t.font.t.meta)
+            .color(t.p.muted),
+    )
 }
 
 /// The primary button: round Send (disabled over an empty box) and Stop (inverted), or a pill naming what Enter does.

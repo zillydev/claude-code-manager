@@ -11,6 +11,7 @@ pub mod keys;
 pub mod model;
 pub mod notice;
 pub mod slash;
+pub mod stash;
 pub mod take_back;
 pub mod tasks;
 

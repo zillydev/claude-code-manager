@@ -13,6 +13,7 @@ mod notice;
 mod queue;
 mod slash;
 mod start;
+mod stash;
 mod tasks;
 
 use rune::{Cx, El, Tx, col};
@@ -30,9 +31,11 @@ pub const COMPOSER: &str = "composer";
 pub const COMPOSER_BOX: &str = "composer-box";
 /// The model chip, which its menu hangs over.
 pub const MODEL_CHIP: &str = "model-chip";
+/// The toolbar's Prompt Stash chip.
+pub const STASH_CHIP: &str = "stash-chip";
 
-/// What hangs over the dock: the argument hint after the caret, the `/` or model menu over the box, the background
-/// tasks' panel over its chip, and the ⌘/ sheet.
+/// What hangs over the dock: the argument hint after the caret, the `/` or model menu over the box, the stash popover,
+/// the background tasks' panel over its chip, and the ⌘/ sheet.
 pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
     if s.chat_provider().is_none() {
         return Vec::new();
@@ -40,6 +43,7 @@ pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
     let mut out = slash::ghost(s, cx, t);
     out.extend(slash::menu(s, cx, t));
     out.extend(model::menu(s, cx, t));
+    out.extend(stash::popover(s, cx, t));
     out.extend(tasks::panel(s, cx, t));
     out.extend(keys::sheet(s, t));
     out

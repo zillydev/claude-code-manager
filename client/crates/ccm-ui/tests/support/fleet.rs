@@ -11,7 +11,7 @@ use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_st
 use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
-use ccm_domain::backend::wire::WireEvent;
+use ccm_domain::backend::wire::{PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{ComposerCommand, MetaCommand, SessionActivity};
 use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, SessionId, SessionState};
 
@@ -25,6 +25,7 @@ pub struct Remote {
     folders: Vec<(&'static str, Option<&'static str>)>,
     online: bool,
     drafts: Vec<(usize, &'static str)>,
+    capabilities: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -38,7 +39,8 @@ struct RemoteSession {
 
 impl Remote {
     pub fn new(label: &'static str) -> Remote {
-        Remote { label, sessions: Vec::new(), folders: Vec::new(), online: true, drafts: Vec::new() }
+        let capabilities = vec![PROMPT_STASH.to_owned()];
+        Remote { label, sessions: Vec::new(), folders: Vec::new(), online: true, drafts: Vec::new(), capabilities }
     }
 
     /// A session in `~/my/Dev/<project>`, named `alias`, whose newest turn was `ago_ms` before the clock's start.
@@ -65,6 +67,12 @@ impl Remote {
     /// A stored draft for its `at`th session.
     pub fn draft(mut self, at: usize, text: &'static str) -> Remote {
         self.drafts.push((at, text));
+        self
+    }
+
+    /// Its daemon predates Prompt Stash: its `Welcome` offers no `prompt_stash`.
+    pub fn without_stash(mut self) -> Remote {
+        self.capabilities.retain(|c| c != PROMPT_STASH);
         self
     }
 
@@ -95,6 +103,7 @@ struct Machine {
     home: String,
     backend: Arc<RealBackend>,
     online: Mutex<bool>,
+    capabilities: Vec<String>,
     /// The connection died without the app knowing yet: what is sent is lost, and so is every answer still on its way.
     severed: Mutex<bool>,
     activity: Vec<SessionActivity>,
@@ -148,7 +157,8 @@ impl Fleet {
 
     fn snapshot(&self, m: &Machine) -> MachineSnapshot {
         let status = if *lock(&m.online) {
-            MachineStatus::Connected { rtt_ms: 24, build_id: "test".into(), home: m.home.clone(), os: "linux".into(), clock_offset_ms: 0 }
+            let (home, capabilities) = (m.home.clone(), m.capabilities.clone());
+            MachineStatus::Connected { rtt_ms: 24, build_id: "test".into(), home, os: "linux".into(), clock_offset_ms: 0, capabilities }
         } else {
             MachineStatus::Offline { last_seen_ms: None, reason: "ssh: connect to host: Operation timed out".into() }
         };
@@ -176,6 +186,22 @@ impl Fleet {
             }
             lock(&self.pending).push(scoped(&m.id, Event::Activity(m.activity.clone())));
         }
+        self.wake();
+    }
+
+    /// This Mac's daemon connected, its `Welcome` offering `capabilities`, as its supervisor reports it.
+    pub fn local_offers(&self, capabilities: &[&str]) {
+        let capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        let status = MachineStatus::Connected {
+            rtt_ms: 1,
+            build_id: "test".into(),
+            home: String::new(),
+            os: "macos".into(),
+            clock_offset_ms: 0,
+            capabilities,
+        };
+        let snapshot = MachineSnapshot { id: Some(MachineId::Local), label: "This Mac".into(), status, home: None, last_seen_ms: None };
+        lock(&self.pending).push(Event::Machine(snapshot));
         self.wake();
     }
 
@@ -271,6 +297,7 @@ fn machine(remote: &Remote, root: &Path, now_ms: i64, clock: Arc<dyn Fn() -> i64
         home: root.display().to_string(),
         backend: Arc::new(backend),
         online: Mutex::new(remote.online),
+        capabilities: remote.capabilities.clone(),
         severed: Mutex::new(false),
         activity,
         ids,

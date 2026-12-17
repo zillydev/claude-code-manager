@@ -16,6 +16,13 @@ pub const MODEL_MENU: &str = "model-menu";
 pub const MODEL_MORE: &str = "model-more";
 /// The background tasks' panel's surface key.
 pub const TASKS_PANEL: &str = "tasks-panel";
+/// The Prompt Stash popover's surface key.
+pub const STASH_POPOVER: &str = "stash-popover";
+
+/// The stash popover's row for entry `id`.
+pub fn stash_row(id: &str) -> String {
+    format!("stash-row:{id}")
+}
 
 /// The tasks panel's row for task `id`.
 pub fn task_row(id: &str) -> String {
@@ -66,6 +73,9 @@ impl State {
         }
         if let Some(id) = self.chat.tasks.as_ref().and_then(|t| t.panel.active()) {
             out.push((TASKS_PANEL, task_row(id)));
+        }
+        if let Some(id) = self.chat.stash.as_ref().and_then(|p| p.active()) {
+            out.push((STASH_POPOVER, stash_row(id)));
         }
         out
     }

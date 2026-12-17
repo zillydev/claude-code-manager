@@ -14,6 +14,7 @@ mod merge;
 mod meta;
 mod pending;
 mod returned;
+mod stash;
 mod status;
 mod zed;
 
@@ -27,6 +28,7 @@ pub use merge::{merged, normalized};
 pub use meta::{MetaStore, PENDING_PREFIX, Stored, TAG_PALETTE, aliased, edited, next_palette_color};
 pub use pending::PendingStore;
 pub use returned::{ReturnedStore, Unread};
+pub use stash::{StashBlobStore, sha256_hex, stash_blob_name, valid_blob_name};
 pub use status::{Holder, HostedSession, Outside, Probed, Published, STATUS_VERSION, StatusInputs, StatusPublisher, status_doc};
 pub use zed::{Opener, RecordingOpener, ZedOpener, open_in_zed, zed_cli};
 
@@ -82,6 +84,11 @@ impl ConfigDir {
     /// The drafts and model picks.
     pub fn composer_json(&self) -> PathBuf {
         self.0.join("composer.json")
+    }
+
+    /// Content-addressed image attachments for stashed composer drafts.
+    pub fn stash_attachments_dir(&self) -> PathBuf {
+        self.0.join("stash-attachments")
     }
 
     /// Prompts written ahead of their CLI.

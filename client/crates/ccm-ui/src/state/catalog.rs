@@ -18,6 +18,7 @@ pub use chat::{Handed, SessionChat};
 pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
 pub use pictures::{Again, Picture};
 pub use retitle::Retitle;
+use stash::StashMove;
 
 /// Each part's count of changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +141,10 @@ pub struct Data {
     pub previews: Arc<BTreeMap<SessionId, BTreeMap<String, Preview>>>,
     /// The image files replies name, by path: asked for once app-wide.
     pub pictures: Arc<BTreeMap<Option<ccm_domain::MachineId>, BTreeMap<String, Picture>>>,
+    /// Stashed prompt attachment blobs, by machine and blob filename.
+    pub stash_blobs: Arc<BTreeMap<ccm_domain::MachineId, BTreeMap<String, Picture>>>,
+    /// Stash moves between machines still waiting on their images' reads (`move_stashes`).
+    stash_moves: Vec<StashMove>,
     pub lineage: Arc<BTreeMap<SessionId, Vec<LineageNode>>>,
     /// The last `DELETES_KEPT` delete answers, numbered from 1 in the order they came, so a window reads every one
     /// that came since it last looked even when several fold between two of its frames.
@@ -210,6 +215,10 @@ impl Data {
                 // replayed: a bookmark toggle sent twice would undo itself.
                 let lost = std::mem::take(&mut docs.inflight);
                 docs.outbox.splice(0..0, lost);
+                // This Mac never reads as disconnected, so no status flip asks for its held writes; the reattach does.
+                if *machine == MachineId::Local {
+                    docs.resync_composer = true;
+                }
                 if epoch_changed {
                     docs.floors = ccm_domain::machines::host::Floors::new();
                     docs.meta_rev = None;
@@ -301,6 +310,7 @@ impl Data {
             }
             Event::ImageRead { path, read } => self.picture(Some(machine.clone()), path, read),
             Event::AttachmentRead { path, read } => self.picture(None, path, read),
+            Event::StashBlobRead { blob, read } => self.stash_blob_read(machine.clone(), blob, read),
             Event::DirListing { path, listing } => {
                 Arc::make_mut(&mut self.listings).insert((machine.clone(), path), listing);
                 v.listings += 1;
@@ -387,9 +397,7 @@ impl Data {
                 let now = self.now_ms;
                 let docs = self.docs_mut(machine);
                 docs.composer_pending = docs.composer_pending.saturating_sub(1);
-                if !docs.inflight.is_empty() {
-                    docs.inflight.remove(0);
-                }
+                docs.composer_answered();
                 if docs.composer_pending == 0 {
                     let doc = docs.outbox.iter().fold(doc, |doc, w| match w {
                         Command::Composer(command) => doc.edited(command.clone(), now),
@@ -397,7 +405,7 @@ impl Data {
                     });
                     docs.composer = Arc::new(doc);
                     if std::mem::take(&mut docs.resync_composer) {
-                        self.flush_outbox(machine, |c| matches!(c, Command::Composer(_)));
+                        self.flush_outbox(machine, |c| matches!(c, Command::Composer(_) | Command::WriteStashBlob { .. }));
                     }
                     self.merge_docs();
                     self.versions.composer += 1;
@@ -418,9 +426,7 @@ impl Data {
                 }
                 if what == COMPOSER_FAILURE {
                     docs.composer_pending = docs.composer_pending.saturating_sub(1);
-                    if !docs.inflight.is_empty() {
-                        docs.inflight.remove(0);
-                    }
+                    docs.composer_answered();
                 }
                 if !CONNECTION_FAILURES.contains(&what.as_str()) {
                     self.failure = Some(Failure { what, error });
@@ -516,6 +522,8 @@ impl Data {
                 docs.composer_pending += 1;
                 docs.inflight.push(command.clone());
             }
+            // No answer of its own: it rides in `inflight` until the composer write behind it is answered.
+            Command::WriteStashBlob { .. } => docs.inflight.push(command.clone()),
             _ => {}
         }
         self.writes.push((machine, command));
@@ -674,5 +682,6 @@ mod chat;
 mod machines;
 mod pictures;
 mod retitle;
+mod stash;
 #[cfg(test)]
 pub(super) mod tests;

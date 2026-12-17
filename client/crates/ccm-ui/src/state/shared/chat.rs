@@ -6,15 +6,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ccm_core::Command;
-use ccm_domain::backend::chat::{ChatCommand, PromptId, ReturnedPrompt};
+use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, ReturnedPrompt};
 use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, Pick, session_key};
 use ccm_domain::backend::transcript::Turn;
 use ccm_domain::machines::queue::return_to_box;
 use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockStep, RequestLock};
-use ccm_domain::{Provider, SessionId, WindowKey};
+use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 
 use super::{Shared, lock};
-use crate::state::catalog::{Data, Handed, SessionChat};
+use crate::state::catalog::{Data, Handed, Picture, SessionChat};
 
 impl Shared {
     /// `key`'s window now shows `session`: texts handed back to it wait for that window's box.
@@ -32,6 +32,31 @@ impl Shared {
     /// Stores a draft or pick: every window sees it at once, and the backend writes it.
     pub(in crate::state) fn compose(&self, command: ComposerCommand) {
         self.composing(|catalog| catalog.compose(command));
+    }
+
+    #[doc(hidden)]
+    pub fn compose_for_test(&self, command: ComposerCommand) {
+        self.compose(command);
+    }
+
+    /// A stashed attachment's bytes, cached here and written to `machine` (`Data::write_stash_blob`).
+    pub(in crate::state) fn write_stash_blob(&self, machine: &MachineId, blob: String, image: ImageAttachment) {
+        self.composing(|catalog| catalog.write_stash_blob(machine.clone(), blob, image));
+    }
+
+    /// Asks `machine` for whichever of `blobs` is neither cached nor asked yet.
+    pub(in crate::state) fn want_stash_blobs(&self, machine: &MachineId, blobs: BTreeSet<String>) {
+        if blobs.is_empty() {
+            return;
+        }
+        let asks = lock(&self.catalog).ask_stash_blobs(machine.clone(), blobs);
+        for blob in asks {
+            self.backend.send_to(machine, Command::ReadStashBlob { blob });
+        }
+    }
+
+    pub(in crate::state) fn stash_blob(&self, machine: &MachineId, blob: &str) -> Option<Picture> {
+        lock(&self.catalog).stash_blobs.get(machine)?.get(blob).cloned()
     }
 
     /// `session`'s first prompt goes from its start screen in `cwd` on `provider`'s tab (`Data::first_send`).

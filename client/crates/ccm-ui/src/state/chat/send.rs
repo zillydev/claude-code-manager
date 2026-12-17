@@ -60,6 +60,8 @@ impl State {
             return None;
         }
         let images = std::mem::take(&mut self.chat.attachments).into_iter().map(|a| a.image).collect();
+        // A pop still waiting on its blobs is called off: its entry stays stashed rather than land behind a send.
+        self.chat.pending_stash = None;
         self.chat.recall = None;
         self.set_box(String::new());
         self.store_draft();

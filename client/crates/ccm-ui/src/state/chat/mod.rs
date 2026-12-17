@@ -13,9 +13,10 @@ mod model;
 pub mod reveal;
 mod secret;
 mod send;
+mod stash;
 mod tasks;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,9 +43,10 @@ use crate::chat::attach::decoded_len;
 use crate::chat::keys::Held;
 use crate::chat::model::Menu as ModelMenu;
 use crate::chat::slash::CommandList;
+use crate::chat::stash::StashPanel;
 use crate::chat::take_back;
 use crate::chat::tasks::chip;
-use crate::tokens::chat::{CLOCK_TICK, DRAFT_SAVE};
+use crate::tokens::chat::{CLOCK_TICK, DRAFT_SAVE, STASH_HINT};
 
 /// An image waiting in the box for the next send.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +107,11 @@ pub struct ChatPane {
     pub keys_open: bool,
     /// The background tasks' panel over the activity row's chip, and the fold's last refused Stop it took.
     pub tasks: Option<TasksPanel>,
+    /// The anchored Prompt Stash popover, its brief post-stash confirmation hint, decoded thumbnails and pending blob restore.
+    pub stash: Option<StashPanel>,
+    pub stash_hint: Option<Moment<()>>,
+    stash_thumbs: BTreeMap<String, u64>,
+    pending_stash: Option<stash::PendingPop>,
     stop_seen: u64,
     /// No control had focus when the frame began: a card arriving may give the box focus.
     pub(in crate::state) focus_free: bool,
@@ -232,6 +239,9 @@ impl State {
         self.chat.fresh = None;
         let pane = &mut self.chat;
         (pane.recall, pane.shown_card, pane.slash, pane.model, pane.line) = (None, None, None, None, None);
+        (pane.stash, pane.stash_hint, pane.pending_stash) = (None, None, None);
+        // The transcript's image cache these ids point into is cleared on a switch too.
+        pane.stash_thumbs.clear();
         pane.taking.clear();
         pane.claimed.clear();
         pane.live_seen = None;
@@ -365,6 +375,7 @@ impl State {
             // A typed `/co` is the card's write-in now, not a command to pick; the card takes the dock's keys.
             self.chat.slash = None;
             self.chat.tasks = None;
+            self.chat.stash = None;
             // A reader with nothing focused (and nothing open) gets the box, which takes the card's keys.
             let open = !self.overlays.layers().is_empty() || self.chat.model.is_some() || self.chat.keys_open;
             if self.chat.focus_free && self.focus == KeyFocus::Body && !open {
@@ -389,11 +400,14 @@ impl State {
     /// The draft's pause, the activity row's 1 Hz clock, the shown card's dwell and a limit's reset: each wakes the window when due;
     /// true when what draws changed.
     pub(super) fn flush_chat(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
         if moment::flush(&mut self.chat.save, DRAFT_SAVE, now, tx) {
             self.store_draft();
         }
+        if moment::flush(&mut self.chat.stash_hint, STASH_HINT, now, tx) {
+            changed = true;
+        }
         let now_ms = self.shared.now_ms();
-        let mut changed = false;
         let next = self.chat().and_then(|c| {
             let provider = self.chat_provider()?;
             row_line(c.activity.as_ref(), c.phase, c.run, provider, now_ms)?.next_tick_ms(now_ms)

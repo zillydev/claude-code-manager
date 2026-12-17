@@ -1,15 +1,19 @@
-//! The composer's data that outlives a window (`<config>/composer.json`): each session's unsent draft and model pick,
-//! the start screen's draft per folder and its pick per folder and provider tab, and each provider's default pick. Writes go per key and the last writer wins,
-//! so two windows editing different sessions never clobber each other.
+//! The composer's data that outlives a window (`<config>/composer.json`): each session's unsent draft, stashed prompts
+//! and model pick, the start screen's draft and stashes per folder and its pick per folder and provider tab, and each
+//! provider's default pick. Writes go per key and the last writer wins, so two windows editing different sessions never
+//! clobber each other.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::session::{Provider, SessionId};
 
-/// Drafts and picks untouched this long are dropped when the file is loaded.
+/// Drafts, stashes and picks untouched this long are dropped when the file is loaded.
 pub const MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Maximum number of stashed prompts kept per session/folder key (LIFO; oldest evicted).
+pub const STASH_MAX_ITEMS: usize = 20;
 
 const NEW_PREFIX: &str = "new:";
 const DEFAULT_PREFIX: &str = "default:";
@@ -23,11 +27,14 @@ pub struct ComposerDoc {
     pub drafts: BTreeMap<String, Draft>,
     /// By key: a session id, `new:<cwd>#<provider>` or `default:<provider>`.
     pub picks: BTreeMap<String, Pick>,
+    /// By key: a session id, or `new:<cwd>` for a new session's start screen. Newest first (LIFO).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stashes: BTreeMap<String, Vec<StashEntry>>,
 }
 
 impl Default for ComposerDoc {
     fn default() -> ComposerDoc {
-        ComposerDoc { version: 1, drafts: BTreeMap::new(), picks: BTreeMap::new() }
+        ComposerDoc { version: 1, drafts: BTreeMap::new(), picks: BTreeMap::new(), stashes: BTreeMap::new() }
     }
 }
 
@@ -37,6 +44,41 @@ pub struct Draft {
     pub text: String,
     /// When it last changed, epoch ms.
     pub at_ms: i64,
+}
+
+/// Metadata for an image attached to a stashed prompt; its bytes live in `<config>/stash-attachments/<blob>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StashAttachment {
+    /// Content-addressed filename `<sha256>.<ext>` under `<config>/stash-attachments/`.
+    pub blob: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub media_type: String,
+    pub bytes: usize,
+}
+
+/// One stashed composer draft (text and/or image attachments), never empty in a stored document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StashEntry {
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<StashAttachment>,
+    /// When it was stashed, epoch ms.
+    pub at_ms: i64,
+}
+
+impl StashEntry {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.attachments.is_empty()
+    }
+
+    pub fn same_content(&self, other: &StashEntry) -> bool {
+        self.text.trim() == other.text.trim()
+            && self.attachments.len() == other.attachments.len()
+            && self.attachments.iter().zip(&other.attachments).all(|(a, b)| a.blob == b.blob)
+    }
 }
 
 /// The model, effort and ultracode chosen for a session (or saved as a provider's default). A pick with no part still keeps
@@ -66,6 +108,12 @@ pub enum ComposerCommand {
     MoveDraft { from: String, to: String },
     /// Stores `pick` under `key`; `None` removes it.
     SetPick { key: String, pick: Option<Pick> },
+    /// Pushes `entry` to the top of `key`'s stash stack (deduping identical content and capping at `STASH_MAX_ITEMS`).
+    PushStash { key: String, entry: StashEntry },
+    /// Removes the stashed prompt `id` under `key`.
+    RemoveStash { key: String, id: String },
+    /// Removes every stashed prompt under `key`.
+    ClearStashes { key: String },
 }
 
 /// The key of a session's draft and pick.
@@ -103,6 +151,16 @@ impl ComposerDoc {
         self.drafts.get(key).map_or("", |d| d.text.as_str())
     }
 
+    /// The stashed prompts under `key`, newest first.
+    pub fn stashes(&self, key: &str) -> &[StashEntry] {
+        self.stashes.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every attachment blob filename referenced by any stashed prompt in this document.
+    pub fn stash_blobs(&self) -> BTreeSet<&str> {
+        self.stashes.values().flat_map(|entries| entries.iter()).flat_map(|e| e.attachments.iter()).map(|a| a.blob.as_str()).collect()
+    }
+
     /// The pick a send under `key` replays: its own, else `ran` (what the session's file says it last ran on), else
     /// `provider`'s default, so a session started elsewhere keeps its model and effort.
     pub fn pick_for<'a>(&'a self, key: &str, provider: Provider, ran: Option<&'a Pick>) -> Option<&'a Pick> {
@@ -130,24 +188,68 @@ impl ComposerDoc {
             ComposerCommand::MoveDraft { from, to } => {
                 if !doc.draft(&from).is_empty() && doc.draft(&to).trim().is_empty() {
                     let draft = doc.drafts.remove(&from).map(|d| Draft { at_ms: now_ms, ..d });
-                    doc.drafts.extend(draft.map(|d| (to, d)));
+                    doc.drafts.extend(draft.map(|d| (to.clone(), d)));
+                }
+                if let Some(moved) = doc.stashes.remove(&from) {
+                    let target = doc.stashes.entry(to).or_default();
+                    merge_stashes(target, moved);
+                    if target.is_empty() {
+                        doc.stashes.retain(|_, v| !v.is_empty());
+                    }
                 }
             }
             ComposerCommand::SetPick { key, pick: Some(pick) } => drop(doc.picks.insert(key, pick)),
             ComposerCommand::SetPick { key, pick: None } => drop(doc.picks.remove(&key)),
+            ComposerCommand::PushStash { key, mut entry } => {
+                if !entry.is_empty() {
+                    entry.at_ms = now_ms;
+                    let list = doc.stashes.entry(key).or_default();
+                    list.retain(|e| e.id != entry.id && !e.same_content(&entry));
+                    list.insert(0, entry);
+                    list.truncate(STASH_MAX_ITEMS);
+                }
+            }
+            ComposerCommand::RemoveStash { key, id } => {
+                if let Some(list) = doc.stashes.get_mut(&key) {
+                    list.retain(|e| e.id != id);
+                    if list.is_empty() {
+                        doc.stashes.remove(&key);
+                    }
+                }
+            }
+            ComposerCommand::ClearStashes { key } => drop(doc.stashes.remove(&key)),
         }
         doc
     }
 
-    /// This document without the drafts and picks untouched for more than `MAX_AGE_MS` at `now_ms`. A provider's
-    /// default pick is the user's setting, not a leftover, so it never ages out.
+    /// This document without the drafts, stashes and picks untouched for more than `MAX_AGE_MS` at `now_ms`. A
+    /// provider's default pick is the user's setting, not a leftover, so it never ages out.
     pub fn swept(&self, now_ms: i64) -> ComposerDoc {
         let fresh = |at_ms: i64| now_ms.saturating_sub(at_ms) <= MAX_AGE_MS;
         let mut doc = self.clone();
         doc.drafts.retain(|_, d| fresh(d.at_ms) && !d.text.is_empty());
         doc.picks.retain(|key, p| key.starts_with(DEFAULT_PREFIX) || fresh(p.at_ms));
+        doc.stashes.retain(|_, list| {
+            list.retain(|e| fresh(e.at_ms) && !e.is_empty());
+            !list.is_empty()
+        });
         doc
     }
+}
+
+/// Prepends `incoming` ahead of `existing`, keeping newest-first order, deduplicating identical entries and capping at
+/// `STASH_MAX_ITEMS`.
+fn merge_stashes(existing: &mut Vec<StashEntry>, incoming: Vec<StashEntry>) {
+    let mut merged = Vec::with_capacity(incoming.len() + existing.len());
+    for entry in incoming.into_iter().chain(std::mem::take(existing)) {
+        if !entry.is_empty() && !merged.iter().any(|e: &StashEntry| e.id == entry.id || e.same_content(&entry)) {
+            merged.push(entry);
+            if merged.len() == STASH_MAX_ITEMS {
+                break;
+            }
+        }
+    }
+    *existing = merged;
 }
 
 #[cfg(test)]

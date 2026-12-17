@@ -196,6 +196,9 @@ impl State {
         if now.composer != was.composer {
             self.composer_reloaded();
         }
+        if now.composer != was.composer || now.pictures != was.pictures {
+            self.follow_stash();
+        }
         if now.chat != was.chat || now.composer != was.composer || now.pictures != was.pictures {
             self.follow_chat();
         }

@@ -16,7 +16,7 @@ use crate::chat::start_tabs::{ASTRA_EFFORTS, both_cached, three_cached};
 use crate::chat::{HOSTED, enter};
 use crate::support::{Replay, Seed, TestApp, click, cmd, elements, press, rect, settle, type_text};
 
-pub const CASES: [Case; 12] = [
+pub const CASES: [Case; 15] = [
     Case {
         name: "chat-start",
         seed: both_cached,
@@ -81,6 +81,27 @@ pub const CASES: [Case; 12] = [
         seed: cached_default,
         setup: chip_default,
         shows: &["model-chip", "chip-text", "start-title"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-stash-hint",
+        seed: hosted,
+        setup: stash_hint,
+        shows: &["composer-box", "stash-chip", "stash-count", "stash-hint"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-stash-popover",
+        seed: hosted,
+        setup: stash_popover,
+        shows: &["composer-box", "stash-chip", "stash-popover", "stash-pop", "stash-drop", "stash-foot", "stash-att-0"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-stash-swap",
+        seed: hosted,
+        setup: stash_swap,
+        shows: &["composer-box", "stash-chip", "stash-popover", "stash-pop", "stash-foot", "stash-att-0"],
         sidebar: false,
     },
 ];
@@ -276,4 +297,85 @@ fn model_cold(app: &mut TestApp, _: (f32, f32)) {
     option_p(app);
     app.pump_until("the probed models", |rt| rt.find("model-row-0").is_some());
     settle(&mut app.rt);
+}
+
+fn seed_three_stashes(app: &mut TestApp) {
+    command_session(app);
+    // 3rd oldest: single-line prompt
+    type_text(&mut app.rt, "Check if Cmd+S conflicts with any Rune keymap handler");
+    cmd(&mut app.rt, 's');
+    settle(&mut app.rt);
+    // 2nd oldest: multi-line prompt
+    app.advance_clock(46 * 60 * 1000);
+    type_text(
+        &mut app.rt,
+        "Write unit tests for ComposerDoc::swept() covering the\n30-day expiration boundary and orphan attachment blob cleanup",
+    );
+    cmd(&mut app.rt, 's');
+    settle(&mut app.rt);
+    // Newest: multi-line prompt + 2 image attachments
+    app.advance_clock(14 * 60 * 1000);
+    type_text(
+        &mut app.rt,
+        "Before refactoring ComposerDoc, let's check how multi-machine\nmerge_composer handles remote drafts when offline",
+    );
+    crate::chat::images::paste(app, 24);
+    crate::chat::images::attached(app, 1);
+    crate::chat::images::paste(app, 16);
+    crate::chat::images::attached(app, 2);
+    cmd(&mut app.rt, 's');
+    settle(&mut app.rt);
+}
+
+/// Immediately after ⌘S: cleared composer with `Stash 3` chip and inline `✓ Stashed · ⌘S to recall` hint.
+fn stash_hint(app: &mut TestApp, _: (f32, f32)) {
+    seed_three_stashes(app);
+}
+
+/// Empty composer with Stash Popover open above it (3 stashed prompts, newest with 2 image attachment chips).
+fn stash_popover(app: &mut TestApp, _: (f32, f32)) {
+    seed_three_stashes(app);
+    cmd(&mut app.rt, 's');
+    settle(&mut app.rt);
+}
+
+/// Non-empty composer with Stash Popover open showing `Swap ↵`, missing-blob degraded chip and an image-only entry.
+fn stash_swap(app: &mut TestApp, _: (f32, f32)) {
+    use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, StashEntry, session_key};
+    command_session(app);
+    // Image-only draft
+    crate::chat::images::paste(app, 20);
+    crate::chat::images::attached(app, 1);
+    cmd(&mut app.rt, 's');
+    settle(&mut app.rt);
+    // Entry with a missing attachment blob
+    app.advance_clock(2 * 86_400_000);
+    let key = session_key(&app.sid(HOSTED));
+    let missing_blob = format!("{}.png", "b".repeat(64));
+    let entry = StashEntry {
+        id: "stash-missing".into(),
+        text: "Compare this error screenshot with the light theme layout".into(),
+        attachments: vec![StashAttachment {
+            blob: missing_blob,
+            name: Some("broken-shot.png".into()),
+            media_type: "image/png".into(),
+            bytes: 48_000,
+        }],
+        at_ms: 0,
+    };
+    app.rt.update(|s, _| s.shared().compose_for_test(ComposerCommand::PushStash { key, entry }));
+    app.pump_until("2 stashes", |rt| rt.state.stash_count() == 2);
+    settle(&mut app.rt);
+    app.advance_clock(3 * 86_400_000);
+    type_text(&mut app.rt, "Quick question: does make test-client cover ccm-domain?");
+    click(&mut app.rt, "stash-chip");
+    app.pump_until("missing blob settled", |rt| elements(rt).texts_under("stash-att-0").iter().any(|t| t.contains("missing")));
+    settle(&mut app.rt);
+}
+
+/// Narrow pane (< 30 em): collapsed Stash chip showing archive icon + tabular count without the "Stash" label.
+pub(super) fn stash_narrow(app: &mut TestApp, _: (f32, f32)) {
+    seed_three_stashes(app);
+    assert_narrow(app);
+    assert!(!elements(&app.rt).has("stash-label"));
 }

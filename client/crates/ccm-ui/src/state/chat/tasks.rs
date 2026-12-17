@@ -40,6 +40,7 @@ impl State {
         self.chat.stop_seen = chat.stop_refused;
         self.chat.slash = None;
         self.chat.model = None;
+        self.chat.stash = None;
         self.chat.draft.focused = true;
         self.chat.tasks = Some(TasksPanel { session, panel });
     }

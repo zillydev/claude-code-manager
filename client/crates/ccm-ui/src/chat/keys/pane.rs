@@ -17,6 +17,8 @@ pub enum PaneKey {
     ModelMenu,
     /// ⌥B: the background tasks' panel.
     TasksPanel,
+    /// ⌘S: stash the composer draft, or recall/open stashed prompts when empty.
+    Stash,
     /// ⌥T and ⌥O: `THINKING_LINE` and `FAST_LINE`.
     Thinking,
     Fast,
@@ -54,6 +56,9 @@ pub fn pane_key(p: &Press, cx: PaneCtx) -> Option<PaneKey> {
         return Some(PaneKey::Escape);
     }
     if m.cmd && !m.ctrl {
+        if !m.alt && !m.shift && !elsewhere && p.letter() == Some('s') {
+            return Some(if p.repeat { PaneKey::Swallow } else { PaneKey::Stash });
+        }
         return match &p.ev.key {
             Key::Command('.') => Some(PaneKey::Stop(StopChord::CmdPeriod)),
             Key::Command('/') => Some(PaneKey::KeysList),

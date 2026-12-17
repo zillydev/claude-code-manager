@@ -150,3 +150,56 @@ fn a_draft_a_later_window_flushes_after_the_first_window_shut_the_backend_down_l
     let doc = ComposerStore::new(&path).load(0).unwrap_or_else(|e| panic!("{e}")).doc;
     assert_eq!(doc.draft("fresh"), "typed in the second window");
 }
+
+#[test]
+fn stashed_prompts_and_sidecar_blobs_persist_read_back_and_gc_on_remove() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use ccm_core::persist::stash_blob_name;
+    use ccm_domain::backend::chat::ImageAttachment;
+    use ccm_domain::backend::composer::{StashAttachment, StashEntry};
+
+    const TINY_PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63,
+        0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60,
+        0x82,
+    ];
+
+    let mut rig = Rig::new();
+    let image = ImageAttachment { media_type: "image/png".into(), base64: STANDARD.encode(TINY_PNG) };
+    let blob = stash_blob_name(TINY_PNG, "image/png");
+    let entry = StashEntry {
+        id: "st-1".into(),
+        text: "stashed with shot".into(),
+        attachments: vec![StashAttachment {
+            blob: blob.clone(),
+            name: Some("shot.png".into()),
+            media_type: "image/png".into(),
+            bytes: TINY_PNG.len(),
+        }],
+        at_ms: 0,
+    };
+
+    rig.send(Command::WriteStashBlob { blob: blob.clone(), image: image.clone() });
+    rig.send(Command::Composer(ComposerCommand::PushStash { key: "s1".into(), entry }));
+    rig.until("stash persisted", |e| matches!(e, Event::Composer { doc, .. } if doc.stashes("s1").len() == 1));
+
+    let blob_path = rig.dirs().config.join("stash-attachments").join(&blob);
+    assert!(blob_path.is_file(), "sidecar blob written under temp config dir");
+
+    rig.send(Command::ReadStashBlob { blob: blob.clone() });
+    rig.until("blob read", |e| matches!(e, Event::StashBlobRead { blob: b, read: Ok(img) } if b == &blob && img == &image));
+
+    let missing = format!("{}.png", "0".repeat(64));
+    rig.send(Command::ReadStashBlob { blob: missing.clone() });
+    rig.until(
+        "missing blob reported",
+        |e| matches!(e, Event::StashBlobRead { blob: b, read: Err(err) } if b == &missing && err == "not_found"),
+    );
+
+    // Removing the stash entry GCs its unreferenced sidecar blob.
+    rig.send(Command::Composer(ComposerCommand::RemoveStash { key: "s1".into(), id: "st-1".into() }));
+    rig.until("stash removed", |e| matches!(e, Event::Composer { doc, .. } if doc.stashes("s1").is_empty()));
+    assert!(!blob_path.exists(), "orphan blob deleted after stash removal");
+}

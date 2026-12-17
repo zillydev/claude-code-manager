@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::session::{Provider, SessionId, SessionRow};
 
 pub use chat::{ChatCommand, ChatEnvelope, ChatEvent};
-pub use composer::{ComposerCommand, ComposerDoc};
+pub use composer::{ComposerCommand, ComposerDoc, StashAttachment, StashEntry};
 pub use find::{FindHit, FindPage};
 pub use meta::{MetaCommand, MetaDoc};
 pub use preview::MessagePreview;
@@ -169,6 +169,10 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     ListDirs { path: String },
     /// Device-local composer attachment. Never forwarded to a remote session.
     ReadAttachment { path: String },
+    /// Writes a stashed prompt's image bytes under `<config>/stash-attachments/<blob>`.
+    WriteStashBlob { blob: String, image: chat::ImageAttachment },
+    /// Reads a stashed prompt's image bytes from `<config>/stash-attachments/<blob>`.
+    ReadStashBlob { blob: String },
     /// A transcript file on the session's machine.
     ReadImage {
         path: String,
@@ -180,6 +184,8 @@ backend_message!(Event, "Event", EventCodec, "event", {
     MachineEvent { machine:MachineId, operation:Option<wire::Operation>, payload:Box<wire::WireEvent> },
     DirListing { path:String, listing:Result<DirListing,String> },
     AttachmentRead { path:String, read:Result<chat::ImageAttachment,String> },
+    /// A stashed prompt's attachment bytes, or why they could not be read (`not_found`, `not_image`, `too_large`).
+    StashBlobRead { blob: String, read: Result<chat::ImageAttachment, String> },
     MachineFind { request_id:u64, result:Result<FindPage,Vec<String>> },
     /// The connection's first authoritative documents and snapshots follow this boundary.
     Reattached { epoch_changed:bool },

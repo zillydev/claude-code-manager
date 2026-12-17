@@ -86,7 +86,12 @@ impl Shared {
         if self.stopping()
             && !matches!(
                 command,
-                Command::Meta(_) | Command::Composer(_) | Command::SaveSettings(_) | Command::SaveSessions(_) | Command::SaveDevice(_)
+                Command::Meta(_)
+                    | Command::Composer(_)
+                    | Command::WriteStashBlob { .. }
+                    | Command::SaveSettings(_)
+                    | Command::SaveSessions(_)
+                    | Command::SaveDevice(_)
             )
         {
             return;
@@ -182,6 +187,15 @@ impl Shared {
                 let read = read.map(|i| ImageAttachment { media_type: i.media_type, base64: i.data });
                 self.push([if local { Event::AttachmentRead { path, read } } else { Event::ImageRead { path, read } }]);
             }
+            Command::WriteStashBlob { blob, image } => {
+                if let Err(error) = self.composer.blobs().write(&blob, &image) {
+                    self.failed("stash attachment", error.to_string());
+                }
+            }
+            Command::ReadStashBlob { blob } => {
+                let read = self.composer.blobs().read(&blob);
+                self.push([Event::StashBlobRead { blob, read }]);
+            }
             // Only what is read changes, which `Windows` took above.
             Command::WindowBlurred { .. } => {}
             other => self.failed(&format!("{other:?}"), "the host manager did not take it"),
@@ -196,7 +210,11 @@ impl Shared {
             }
         };
         match &mut command {
-            ComposerCommand::SetDraft { key, .. } | ComposerCommand::SetPick { key, .. } => resolve(key),
+            ComposerCommand::SetDraft { key, .. }
+            | ComposerCommand::SetPick { key, .. }
+            | ComposerCommand::PushStash { key, .. }
+            | ComposerCommand::RemoveStash { key, .. }
+            | ComposerCommand::ClearStashes { key } => resolve(key),
             ComposerCommand::MoveDraft { from, to } => {
                 resolve(from);
                 resolve(to);

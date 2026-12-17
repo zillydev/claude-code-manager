@@ -1,12 +1,12 @@
 use ccm_core::Command;
-use ccm_domain::backend::composer::{ComposerCommand, session_key};
+use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, StashEntry, folder_key, session_key};
 use ccm_domain::backend::meta::TagDef;
 use ccm_domain::backend::wire::WireEvent;
 use ccm_domain::backend::{ComposerDoc, MetaCommand, MetaDoc};
 use ccm_domain::{Event, MachineErrorKind, MachineId, MachineSnapshot, MachineStatus};
 
-use super::super::Data;
 use super::super::tests::{row, sid};
+use super::super::{Data, Picture};
 use super::{GRACE_MS, Link, QUIET_MS};
 
 fn omarchy() -> MachineId {
@@ -24,7 +24,14 @@ fn status(data: &mut Data, status: MachineStatus) {
 }
 
 fn connected() -> MachineStatus {
-    MachineStatus::Connected { rtt_ms: 24, build_id: "b".into(), home: "/home/z".into(), os: "linux".into(), clock_offset_ms: 0 }
+    MachineStatus::Connected {
+        rtt_ms: 24,
+        build_id: "b".into(),
+        home: "/home/z".into(),
+        os: "linux".into(),
+        clock_offset_ms: 0,
+        capabilities: vec![ccm_domain::backend::wire::PROMPT_STASH.into()],
+    }
 }
 
 #[test]
@@ -179,4 +186,198 @@ fn a_reconnect_drops_what_the_machine_listed_so_its_folders_are_asked_again() {
     status(&mut data, MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() });
     assert!(data.listings.is_empty());
     assert!(!data.connected(&omarchy()) && data.connected(&MachineId::Local));
+}
+
+fn shot() -> ccm_domain::backend::chat::ImageAttachment {
+    ccm_domain::backend::chat::ImageAttachment { media_type: "image/png".into(), base64: "iVBORw0K".into() }
+}
+
+fn stash(id: &str, blob: Option<&str>) -> StashEntry {
+    let attachments = blob.map(|blob| StashAttachment { blob: blob.into(), name: None, media_type: "image/png".into(), bytes: 8 });
+    StashEntry { id: id.into(), text: format!("stashed {id}"), attachments: attachments.into_iter().collect(), at_ms: 0 }
+}
+
+fn ids(data: &Data, key: &str) -> Vec<String> {
+    data.composer.stashes(key).iter().map(|e| e.id.clone()).collect()
+}
+
+#[test]
+fn a_stash_image_written_offline_goes_ahead_of_its_push_and_rides_inflight_until_the_push_is_answered() {
+    let mut data = Data::default();
+    status(&mut data, MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() });
+    data.absorb(on(&omarchy(), Event::Sessions(vec![row("linux")])));
+    let key = session_key(&sid("linux"));
+    data.write_stash_blob(omarchy(), "a.png".into(), shot());
+    data.compose(ComposerCommand::PushStash { key: key.clone(), entry: stash("s1", Some("a.png")) });
+    assert!(data.take_writes().is_empty(), "nothing goes to an unreachable machine");
+    let resync = |data: &mut Data| {
+        status(data, connected());
+        data.absorb(on(&omarchy(), Event::Composer { rev: 1, doc: ComposerDoc::default() }));
+        data.take_writes().into_iter().map(|(_, c)| c).collect::<Vec<_>>()
+    };
+    let held = |sent: &[Command]| matches!(sent, [Command::WriteStashBlob { blob, .. }, Command::Composer(ComposerCommand::PushStash { .. })] if blob == "a.png");
+    assert!(held(&resync(&mut data)), "the image lands before the stash naming it");
+    let lose = |data: &mut Data| {
+        status(data, MachineStatus::Reconnecting { since_ms: 0, attempt: 1 });
+        data.absorb(on(&omarchy(), Event::Reattached { epoch_changed: false }));
+    };
+    // The connection dies before the push is answered: both go again, still in order.
+    lose(&mut data);
+    assert!(held(&resync(&mut data)));
+    // Answered: the image leaves `inflight` with the push behind it, so a later drop replays neither.
+    data.absorb(on(&omarchy(), Event::Composer { rev: 2, doc: ComposerDoc::default() }));
+    lose(&mut data);
+    assert!(resync(&mut data).is_empty());
+}
+
+/// Each write as (to omarchy, kind).
+fn kinds(writes: &[(MachineId, Command)]) -> Vec<(bool, &'static str)> {
+    let kind = |c: &Command| match c {
+        Command::WriteStashBlob { .. } => "blob",
+        Command::ReadStashBlob { .. } => "read",
+        Command::Composer(ComposerCommand::PushStash { .. }) => "push",
+        Command::Composer(ComposerCommand::RemoveStash { .. }) => "remove",
+        _ => "other",
+    };
+    writes.iter().map(|(m, c)| (*m == omarchy(), kind(c))).collect()
+}
+
+/// `linked`, with This Mac's stored stashes under `folder` as a fresh launch loads them: no image read yet.
+fn relaunched(folder: &str, entries: impl IntoIterator<Item = StashEntry>) -> Data {
+    let mut data = linked();
+    let doc = entries
+        .into_iter()
+        .fold(ComposerDoc::default(), |doc, entry| doc.edited(ComposerCommand::PushStash { key: folder.to_owned(), entry }, 0));
+    data.absorb(Event::Composer { rev: 1, doc });
+    data.take_writes();
+    data
+}
+
+#[test]
+fn stashes_move_to_another_machine_with_their_read_images_newest_on_top() {
+    let mut data = linked();
+    let (folder, key) = (folder_key("/home/z/p"), session_key(&sid("linux")));
+    data.write_stash_blob(MachineId::Local, "a.png".into(), shot());
+    for entry in [stash("cached", Some("a.png")), stash("text", None)] {
+        data.compose(ComposerCommand::PushStash { key: folder.clone(), entry });
+    }
+    data.take_writes();
+    data.compose(ComposerCommand::MoveDraft { from: folder.clone(), to: key.clone() });
+    let expected = [(true, "blob"), (true, "push"), (false, "remove"), (true, "push"), (false, "remove")];
+    assert_eq!(kinds(&data.take_writes()), expected, "each entry's image goes first, then it is pushed there and only then removed here");
+    assert_eq!(ids(&data, &key), ["text", "cached"], "newest stays on top");
+    assert!(ids(&data, &folder).is_empty());
+    assert!(matches!(data.stash_blobs.get(&omarchy()).and_then(|m| m.get("a.png")), Some(Picture::Read(_))));
+}
+
+#[test]
+fn after_a_restart_a_move_waits_for_its_images_then_goes_in_order_and_one_gone_from_disk_moves_without_it() {
+    let (folder, key) = (folder_key("/home/z/p"), session_key(&sid("linux")));
+    let mut data = relaunched(&folder, [stash("gone", Some("a.png")), stash("kept", Some("b.png")), stash("text", None)]);
+    data.compose(ComposerCommand::MoveDraft { from: folder.clone(), to: key.clone() });
+    assert_eq!(kinds(&data.take_writes()), [(false, "read"), (false, "read")], "both images are asked of This Mac");
+    assert_eq!(ids(&data, &folder), ["text", "kept", "gone"], "nothing moves before its images are read");
+    data.absorb(Event::StashBlobRead { blob: "b.png".into(), read: Ok(shot()) });
+    assert!(data.take_writes().is_empty(), "the oldest still waits, so nothing goes ahead of it");
+    data.absorb(Event::StashBlobRead { blob: "a.png".into(), read: Err("not_found".into()) });
+    let expected =
+        [(true, "push"), (false, "remove"), (true, "blob"), (true, "push"), (false, "remove"), (true, "push"), (false, "remove")];
+    assert_eq!(kinds(&data.take_writes()), expected, "the gone image is left behind, the read one goes first");
+    assert_eq!(ids(&data, &key), ["text", "kept", "gone"]);
+    assert!(ids(&data, &folder).is_empty());
+    data.absorb(Event::StashBlobRead { blob: "b.png".into(), read: Ok(shot()) });
+    assert!(data.take_writes().is_empty(), "the move is done and forgotten");
+}
+
+#[test]
+fn a_failed_read_is_no_proof_the_image_is_gone_so_the_move_keeps_waiting() {
+    let (folder, key) = (folder_key("/home/z/p"), session_key(&sid("linux")));
+    let mut data = relaunched(&folder, [stash("shot", Some("a.png"))]);
+    data.compose(ComposerCommand::MoveDraft { from: folder.clone(), to: key.clone() });
+    data.take_writes();
+    data.absorb(Event::StashBlobRead { blob: "a.png".into(), read: Err("disconnected".into()) });
+    assert!(data.take_writes().is_empty(), "removing it here would delete an image that is still on disk");
+    assert_eq!(ids(&data, &folder), ["shot"]);
+}
+
+#[test]
+fn leaving_the_start_screen_before_the_images_are_read_calls_the_move_off() {
+    let (folder, key) = (folder_key("/home/z/p"), session_key(&sid("linux")));
+    let mut data = relaunched(&folder, [stash("shot", Some("a.png"))]);
+    data.compose(ComposerCommand::MoveDraft { from: folder.clone(), to: key.clone() });
+    data.compose(ComposerCommand::MoveDraft { from: key.clone(), to: folder.clone() });
+    data.take_writes();
+    data.absorb(Event::StashBlobRead { blob: "a.png".into(), read: Ok(shot()) });
+    assert!(data.take_writes().is_empty(), "the read lands after the move was called off");
+    assert_eq!(ids(&data, &folder), ["shot"]);
+    assert!(ids(&data, &key).is_empty());
+}
+
+#[test]
+fn this_macs_unanswered_stash_writes_go_again_after_it_reattaches() {
+    let mut data = Data::default();
+    let key = folder_key("/Users/z/p");
+    data.write_stash_blob(MachineId::Local, "a.png".into(), shot());
+    data.compose(ComposerCommand::PushStash { key: key.clone(), entry: stash("s1", Some("a.png")) });
+    assert_eq!(data.take_writes().len(), 2, "both went out");
+    data.absorb(Event::Reattached { epoch_changed: false });
+    data.absorb(Event::Composer { rev: 1, doc: ComposerDoc::default() });
+    let again: Vec<Command> = data.take_writes().into_iter().map(|(_, c)| c).collect();
+    assert!(
+        matches!(again.as_slice(), [Command::WriteStashBlob { .. }, Command::Composer(ComposerCommand::PushStash { .. })]),
+        "This Mac never reads as down, so the reattach itself resends: {again:?}"
+    );
+    assert_eq!(ids(&data, &key), ["s1"]);
+}
+
+#[test]
+fn a_machine_whose_ccm_predates_the_stash_takes_none_and_keeps_saying_so_while_away() {
+    let mut data = Data::default();
+    assert_eq!(data.takes_stashes(&MachineId::Local), Some(true), "an in-process backend never says");
+    let local = |capabilities: Vec<String>| {
+        let status = MachineStatus::Connected {
+            rtt_ms: 1,
+            build_id: "b".into(),
+            home: "/Users/z".into(),
+            os: "macos".into(),
+            clock_offset_ms: 0,
+            capabilities,
+        };
+        Event::Machine(MachineSnapshot { id: Some(MachineId::Local), label: "This Mac".into(), status, home: None, last_seen_ms: None })
+    };
+    data.absorb(local(vec!["attach".into()]));
+    assert_eq!(data.takes_stashes(&MachineId::Local), Some(false), "an older local daemon says so like any other");
+    data.absorb(local(vec![ccm_domain::backend::wire::PROMPT_STASH.into()]));
+    assert_eq!(data.takes_stashes(&MachineId::Local), Some(true));
+    assert_eq!(data.takes_stashes(&omarchy()), None, "unknown until it first connects");
+    let old = MachineStatus::Connected {
+        rtt_ms: 24,
+        build_id: "b".into(),
+        home: "/home/z".into(),
+        os: "linux".into(),
+        clock_offset_ms: 0,
+        capabilities: vec!["attach".into()],
+    };
+    status(&mut data, old);
+    data.absorb(on(&omarchy(), Event::Sessions(vec![row("linux")])));
+    assert_eq!(data.takes_stashes(&omarchy()), Some(false));
+    status(&mut data, MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() });
+    assert_eq!(data.takes_stashes(&omarchy()), Some(false), "what it said last still holds");
+    status(
+        &mut data,
+        MachineStatus::Connected {
+            rtt_ms: 24,
+            build_id: "b".into(),
+            home: "/home/z".into(),
+            os: "linux".into(),
+            clock_offset_ms: 0,
+            capabilities: Vec::new(),
+        },
+    );
+    let (folder, key) = (folder_key("/home/z/p"), session_key(&sid("linux")));
+    data.compose(ComposerCommand::PushStash { key: folder.clone(), entry: stash("text", None) });
+    data.take_writes();
+    data.compose(ComposerCommand::MoveDraft { from: folder.clone(), to: key });
+    assert!(data.take_writes().is_empty(), "nothing it cannot decode is sent");
+    assert_eq!(ids(&data, &folder), ["text"]);
 }

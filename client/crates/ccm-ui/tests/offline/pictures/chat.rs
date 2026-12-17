@@ -77,7 +77,7 @@ pub const SHORT: [Case; 3] = [
 /// At the smallest window in 16 pt type, where the pane is under 30 em (`Theme::chat_narrow`): the chip's tail, the
 /// context figure and the activity row's tokens and cause drop out, while a turn runs and once it ended; and the model
 /// panel over that chip.
-pub const NARROW_PANE: [Case; 5] = [
+pub const NARROW_PANE: [Case; 6] = [
     Case {
         name: "chat-narrow-mid-turn",
         seed: || large(streaming()),
@@ -114,6 +114,13 @@ pub const NARROW_PANE: [Case; 5] = [
             assert_narrow(app);
         },
         shows: &["model-menu", "model-tab-codex", "model-strip", "level-persistent", "model-default", "chip-text"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-stash-narrow",
+        seed: || large(super::chat_menus::hosted()),
+        setup: super::chat_menus::stash_narrow,
+        shows: &["composer-box", "stash-chip", "stash-count"],
         sidebar: false,
     },
 ];
