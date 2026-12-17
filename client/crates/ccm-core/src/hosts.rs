@@ -182,6 +182,7 @@ impl Hosts {
             Command::WindowClosed { key } => self.step(|s| s.window_closed(&key)),
             Command::WindowFocused { key } => self.step(|s| s.window_focused(&key)),
             Command::WindowShows { key, session } => self.step(|s| s.window_shows(&key, session)),
+            Command::ClaimHosts { key, sessions } => self.step(|s| s.window_claim_hosts(&key, sessions)),
             Command::OpenUrl { url } => self.step(|s| s.open_url(&url)),
             other => return Some(other),
         }

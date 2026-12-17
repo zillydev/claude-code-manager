@@ -129,6 +129,7 @@ impl EngineClient {
             | Command::WindowBlurred { key }
             | Command::WindowListening { key }
             | Command::WindowShows { key, .. }
+            | Command::ClaimHosts { key, .. }
             | Command::Chat { window: key, .. } => {
                 if opened {
                     self.windows

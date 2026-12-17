@@ -2,6 +2,7 @@
 //! one build, waiting on running turns, failed with Retry, and a restart that reopens the shown session and quits past
 //! the busy-session dialog.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ccm_ui::state::quit_request;
@@ -21,6 +22,7 @@ struct Fake {
     restarts: Vec<Vec<String>>,
     failures_dismissed: usize,
     calls: Vec<&'static str>,
+    spaces: BTreeMap<u32, u64>,
 }
 
 impl FakeHost {
@@ -46,6 +48,12 @@ impl FakeHost {
 
     fn calls(&self) -> Vec<&'static str> {
         self.with(|f| f.calls.clone())
+    }
+
+    fn set_space(&self, window_number: u32, space: u64) {
+        self.with(|f| {
+            f.spaces.insert(window_number, space);
+        });
     }
 }
 
@@ -80,6 +88,9 @@ impl UpdateHost for FakeHost {
                 }
             }
         })
+    }
+    fn window_space(&self, window_number: u32) -> Option<u64> {
+        self.with(|f| f.spaces.get(&window_number).copied())
     }
 }
 
@@ -280,14 +291,21 @@ fn a_relaunch_opens_the_session_the_restart_left() {
 #[test]
 fn restart_captures_every_open_window_with_active_first_and_each_sidebar() {
     let host = FakeHost::new(ready("24"));
-    let mut app = started(&host);
+    host.set_space(101, 626);
+    host.set_space(202, 482);
+    host.set_space(303, 636);
+    let mut app = busy(Seed::new().size(ROOMY).update(host.clone()), "inbox/login");
     let first_id = app.sid("inbox/login");
     let second_id = app.sid("inbox/tokens");
+    let main_key = app.rt.state.key().clone();
+    app.rt.state.shared().set_window_number_for_test(&main_key, 101);
     app.rt.update(|s, _| s.select(&first_id));
     settle(&mut app.rt);
 
-    let (_, mut second) = app.second_window(Some(second_id.clone()));
-    let (_, mut third) = app.second_window(None);
+    let (second_key, mut second) = app.second_window(Some(second_id.clone()));
+    let (third_key, mut third) = app.second_window(None);
+    app.rt.state.shared().set_window_number_for_test(&second_key, 202);
+    app.rt.state.shared().set_window_number_for_test(&third_key, 303);
     settle(&mut second);
     settle(&mut third);
     third.update(|s, _| s.toggle_sidebar());
@@ -300,10 +318,19 @@ fn restart_captures_every_open_window_with_active_first_and_each_sidebar() {
     assert_eq!(reopened.len(), 3);
     assert_eq!(reopened[0].session.as_ref().map(|s| &s.id), Some(&second_id), "restarting window comes first");
     assert_eq!(reopened[0].sidebar.map(|s| s.collapsed), Some(false));
+    assert_eq!(reopened[0].space, Some(482));
+    assert!(reopened[0].hosted.is_empty());
     assert_eq!(reopened[1].session.as_ref().map(|s| &s.id), Some(&first_id), "other windows keep oldest-first order");
     assert_eq!(reopened[1].sidebar.map(|s| s.collapsed), Some(false));
+    assert_eq!(reopened[1].space, Some(626));
+    assert_eq!(
+        reopened[1].hosted.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        vec![&first_id],
+        "hosted session stays mapped to its home window"
+    );
     assert_eq!(reopened[2].session, None);
     assert_eq!(reopened[2].sidebar.map(|s| s.collapsed), Some(true));
+    assert_eq!(reopened[2].space, Some(636));
     assert_eq!(second.shell_request, Some(Shell::Quit));
 }
 
@@ -325,4 +352,36 @@ fn a_multi_window_relaunch_reopens_every_window_and_its_sidebar() {
     assert_eq!(app.rt.state.shared().opened_for(&keys[1]), Some(second_id));
     assert_eq!(app.rt.state.shared().sidebar_of(&keys[1]), Some(second_sidebar));
     assert_eq!(app.rt.state.shared().opened_for(&keys[2]), None);
+}
+
+#[test]
+fn relaunch_claims_hosted_sessions_only_when_daemon_supports_claim_hosts() {
+    let mut capable = Seed::new()
+        .unmounted()
+        .remotes(vec![crate::remote::omarchy()])
+        .relaunch_hosted(Some("inbox/login"), &["inbox/login", "inbox/tokens"])
+        .start();
+    let fleet = capable.fleet.clone().unwrap_or_else(|| panic!("no fleet"));
+    fleet.local_offers(&["attach", ccm_domain::backend::wire::CLAIM_HOSTS]);
+    capable.pump_until("sessions loaded and capabilities absorbed", |rt| {
+        !rt.state.data().rows.is_empty() && rt.state.data().claims_hosts(&ccm_domain::MachineId::Local) == Some(true)
+    });
+    let expected = vec![capable.sid("inbox/login"), capable.sid("inbox/tokens")];
+    let claimed = fleet.sent_to("This Mac").into_iter().find_map(|c| match c {
+        ccm_core::Command::ClaimHosts { sessions, .. } => Some(sessions),
+        _ => None,
+    });
+    assert_eq!(claimed, Some(expected), "capable daemon receives ClaimHosts for restored window");
+
+    let mut older =
+        Seed::new().unmounted().remotes(vec![crate::remote::omarchy()]).relaunch_hosted(Some("inbox/login"), &["inbox/login"]).start();
+    let older_fleet = older.fleet.clone().unwrap_or_else(|| panic!("no fleet"));
+    older_fleet.local_offers(&["attach", "barrier"]);
+    older.pump_until("older daemon capabilities absorbed", |rt| {
+        !rt.state.data().rows.is_empty() && rt.state.data().claims_hosts(&ccm_domain::MachineId::Local) == Some(false)
+    });
+    assert!(
+        !older_fleet.sent_to("This Mac").iter().any(|c| matches!(c, ccm_core::Command::ClaimHosts { .. })),
+        "older daemon without claim_hosts capability is never sent ClaimHosts"
+    );
 }

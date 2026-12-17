@@ -157,6 +157,11 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
         key: String,
         session: Option<SessionId>,
     },
+    /// Re-homes live hosts in `sessions` to the open window `key` after an update restart so status badges stay mapped.
+    ClaimHosts {
+        key: String,
+        sessions: Vec<SessionId>,
+    },
     /// A URL the OS handed the app; answered by `Event::OpenSession` naming the window to show it in, or
     /// `Event::LinkRefused`.
     OpenUrl {

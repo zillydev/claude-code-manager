@@ -49,6 +49,12 @@ pub enum RouterInput {
         session: SessionId,
         window: WindowKey,
     },
+    /// A restored window claims a still-live host after an update restart, keeping its current run state.
+    HostClaimed {
+        session: SessionId,
+        window: WindowKey,
+        run: SessionState,
+    },
     /// `window` sent to or answered `session`'s running host: it becomes the host's home.
     HostTouched {
         session: SessionId,
@@ -138,6 +144,11 @@ impl Router {
                 match self.home_for(&window).cloned() {
                     Some(home_window) => drop(self.hosts.insert(session, Host { home_window, run: SessionState::Idle })),
                     None => effects.push(RouterEffect::ReleaseHosts { window, sessions: vec![session] }),
+                }
+            }
+            RouterInput::HostClaimed { session, window, run } => {
+                if let Some(home_window) = self.home_for(&window).cloned() {
+                    self.hosts.insert(session, Host { home_window, run });
                 }
             }
             RouterInput::HostTouched { session, window } => {

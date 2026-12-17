@@ -162,6 +162,8 @@ pub struct State {
     relaunch_extras: Vec<crate::update::RelaunchWindow>,
     /// The sidebar's Usage popover.
     usage: usage::UsagePeek,
+    /// Live hosted sessions to re-claim for this window once its machine's capabilities arrive.
+    relaunch_hosted: Vec<ccm_domain::SessionKey>,
 }
 
 /// The session `State::held` keeps among the unread, and its `turn_mark` when held: any turn since lets it go.
@@ -173,16 +175,17 @@ struct Held {
 impl State {
     /// The window keyed `key` (already open in `shared`), showing `session` once it mounts.
     pub fn new(shared: Arc<Shared>, key: WindowKey, session: Option<SessionId>) -> State {
-        Self::new_restored(shared, key, session, None, Vec::new())
+        Self::new_restored(shared, key, session, None, Vec::new(), Vec::new())
     }
 
-    /// `new`, with a restored sidebar and any sibling windows left to reopen after an update restart.
+    /// `new`, with a restored sidebar, hosted sessions to re-claim, and any sibling windows left to reopen.
     pub(crate) fn new_restored(
         shared: Arc<Shared>,
         key: WindowKey,
         session: Option<SessionId>,
         sidebar: Option<crate::update::RelaunchSidebar>,
         relaunch_extras: Vec<crate::update::RelaunchWindow>,
+        relaunch_hosted: Vec<ccm_domain::SessionKey>,
     ) -> State {
         let defaults = Config::default();
         let sidebar = match sidebar {
@@ -242,6 +245,7 @@ impl State {
             update: Update::default(),
             relaunch_extras,
             usage: usage::UsagePeek::default(),
+            relaunch_hosted,
         };
         state.refresh();
         state

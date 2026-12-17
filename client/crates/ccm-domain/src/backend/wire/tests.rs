@@ -45,6 +45,7 @@ fn every_command() {
         WindowFocused { key: s() },
         WindowBlurred { key: s() },
         WindowShows { key: s(), session: Some(id()) },
+        ClaimHosts { key: s(), sessions: vec![id()] },
         OpenUrl { url: s() },
         OpenInZed { dir: s() },
         ReadImage { path: s() },

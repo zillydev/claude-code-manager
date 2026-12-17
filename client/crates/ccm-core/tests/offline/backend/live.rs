@@ -273,6 +273,13 @@ fn a_hosted_session_keeps_its_cli_and_badges_the_remaining_window_once_its_home_
     let pgid = rig.backend.pgid(&s).unwrap_or_else(|| panic!("the CLI runs"));
     rig.send(Command::WindowClosed { key: MAIN.into() });
     assert_eq!(window(&mut rig), (Some(true), Some(22)), "the window that stays takes it");
+    rig.send(Command::WindowClosed { key: OTHER.into() });
+    assert_eq!(window(&mut rig), (Some(true), None), "with no windows open, the host stays live without a window");
+    rig.send(Command::WindowOpened { key: "main#3".into(), window_number: None });
+    rig.send(Command::ClaimHosts { key: "main#3".into(), sessions: vec![s.clone()] });
+    assert_eq!(window(&mut rig), (Some(true), None), "claimed host stays windowless until the restored window gets its number");
+    rig.send(Command::WindowOpened { key: "main#3".into(), window_number: Some(99) });
+    assert_eq!(window(&mut rig), (Some(true), Some(99)), "status file publishes the restored window number on its new Space");
     assert_eq!(rig.backend.pgid(&s), Some(pgid), "the CLI outlives its home window");
     rig.backend.shutdown();
     assert!(wait_group_gone(pgid, NEVER));

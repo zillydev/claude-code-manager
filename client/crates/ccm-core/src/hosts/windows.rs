@@ -42,6 +42,27 @@ impl Step<'_> {
         }
     }
 
+    /// Re-homes live sessions to a restored window after an update restart; closed or unknown sessions are ignored.
+    pub(super) fn window_claim_hosts(&mut self, key: &str, sessions: Vec<SessionId>) {
+        let Some(window) = WindowKey::parse(key) else { return };
+        for session in sessions {
+            let session = self.st.forwards.get(&session).cloned().unwrap_or(session);
+            let live = self.st.registry.slot(&session).is_some_and(|slot| {
+                matches!(
+                    slot.phase,
+                    ccm_domain::backend::chat::HostPhase::Starting
+                        | ccm_domain::backend::chat::HostPhase::Live
+                        | ccm_domain::backend::chat::HostPhase::Closing
+                )
+            });
+            if !live {
+                continue;
+            }
+            let run = self.st.sessions.get(&session).map(|s| s.state()).unwrap_or_default();
+            self.router(RouterInput::HostClaimed { session, window: window.clone(), run });
+        }
+    }
+
     /// The window is gone: its hosts move home to a window that stays, or lose their home.
     pub(super) fn window_closed(&mut self, key: &str) {
         if let Some(window) = WindowKey::parse(key) {

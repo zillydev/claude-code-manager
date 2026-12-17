@@ -237,6 +237,7 @@ impl ConnectionSupervisor {
                         | Command::WindowFocused { .. }
                         | Command::WindowBlurred { .. }
                         | Command::WindowShows { .. }
+                        | Command::ClaimHosts { .. }
                         | Command::OpenTranscript { .. }
                         | Command::CloseTranscript { .. }
                         | Command::LoadSessions => {}

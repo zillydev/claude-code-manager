@@ -11,7 +11,7 @@ use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_st
 use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
-use ccm_domain::backend::wire::{PROMPT_STASH, WireEvent};
+use ccm_domain::backend::wire::{CLAIM_HOSTS, PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{ComposerCommand, MetaCommand, SessionActivity};
 use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, SessionId, SessionState};
 
@@ -39,7 +39,7 @@ struct RemoteSession {
 
 impl Remote {
     pub fn new(label: &'static str) -> Remote {
-        let capabilities = vec![PROMPT_STASH.to_owned()];
+        let capabilities = vec![PROMPT_STASH.to_owned(), CLAIM_HOSTS.to_owned()];
         Remote { label, sessions: Vec::new(), folders: Vec::new(), online: true, drafts: Vec::new(), capabilities }
     }
 

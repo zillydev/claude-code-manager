@@ -2,11 +2,14 @@
 //! links once its view mounts, what it shows, focused, closed. Further windows open through Rune's `open_window`,
 //! each keyed by the domain's nonce allocator so a reused label never names an older window.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use ccm_core::Command;
 use ccm_domain::backend::settings::UiConfig;
-use ccm_domain::{SessionId, WindowKey};
+use ccm_domain::{MachineId, SessionId, WindowKey};
 use rune::{Tx, WindowSpec};
 
 use super::State;
@@ -59,6 +62,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.follow_links(tx);
     changed |= s.follow_zed_fallback(tx);
     changed |= s.follow_update(false, tx);
+    s.follow_relaunch_hosts();
     s.follow_list(tx);
     changed
 }
@@ -72,30 +76,57 @@ impl State {
             self.shared.send(Command::WindowListening { key: self.key.to_string() });
         }
         let extras = std::mem::take(&mut self.relaunch_extras);
-        let total = extras.len();
-        for (idx, extra) in extras.into_iter().enumerate() {
-            self.open_window_restored(extra, idx + 1 == total);
+        if !extras.is_empty() {
+            let remaining = Arc::new(AtomicUsize::new(extras.len()));
+            for extra in extras {
+                self.open_window_restored(extra, Arc::clone(&remaining));
+            }
         }
         tx.live_only();
     }
 
-    /// Opens a restored sibling window from an update restart; the last one returns focus to this window once ready.
-    fn open_window_restored(&mut self, restored: crate::update::RelaunchWindow, refocus: bool) -> WindowKey {
-        let session = restored.session.map(|s| s.id);
-        let (key, mut app) = crate::another_window_restored(&self.shared, session, restored.sidebar);
-        if refocus {
-            let shared = std::sync::Arc::clone(&self.shared);
-            let focus_key = self.key.clone();
-            app = app.on_ready(move |_| {
-                shared.focus(&focus_key);
-            });
+    /// Re-claims hosted sessions for this window once each target machine's daemon confirms `CLAIM_HOSTS`.
+    fn follow_relaunch_hosts(&mut self) {
+        if self.relaunch_hosted.is_empty() || (self.data.versions.machines == 0 && self.data.versions.sessions == 0) {
+            return;
         }
+        let mut by_machine: BTreeMap<MachineId, Vec<SessionId>> = BTreeMap::new();
+        let mut pending = Vec::new();
+        for key in std::mem::take(&mut self.relaunch_hosted) {
+            match self.data.claims_hosts(&key.machine) {
+                Some(true) => by_machine.entry(key.machine).or_default().push(key.id),
+                Some(false) => {}
+                None => pending.push(key),
+            }
+        }
+        self.relaunch_hosted = pending;
+        for (machine, sessions) in by_machine {
+            self.shared.send_on(&machine, Command::ClaimHosts { key: self.key.to_string(), sessions });
+        }
+    }
+
+    /// Opens a restored sibling window from an update restart, moving it to its saved Space before publishing its
+    /// window number and returning focus to this window once all siblings finish moving.
+    fn open_window_restored(&mut self, restored: crate::update::RelaunchWindow, remaining: Arc<AtomicUsize>) -> WindowKey {
+        let session = restored.session.map(|s| s.id);
+        let target_space = restored.space;
+        let (key, app) = crate::another_window_restored(&self.shared, session, restored.sidebar, restored.hosted);
+        let shared = Arc::clone(&self.shared);
+        let ready_key = key.clone();
+        let focus_key = self.key.clone();
+        let app = app.on_ready(move |handle| {
+            shared.finish_window_ready(ready_key.clone(), handle.clone(), target_space, Some((Arc::clone(&remaining), focus_key.clone())));
+        });
         let mut spec = WindowSpec::from_app(key.to_string(), app);
         if let Some(placement) = restored.placement.filter(crate::update::valid_placement) {
             spec = spec.window_placement(placement);
         }
         let handle = rune::open_window(spec);
-        self.shared.set_handle(&key, handle);
+        // When restoring to a specific macOS Space, defer storing the handle until `on_ready` moves the window there
+        // so `WindowOpened { window_number }` never publishes a CGWindowID on the wrong Space.
+        if target_space.is_none() {
+            self.shared.set_handle(&key, handle);
+        }
         key
     }
 

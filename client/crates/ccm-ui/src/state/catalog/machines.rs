@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ccm_core::Command;
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::backend::wire::{PROMPT_STASH, USAGE};
+use ccm_domain::backend::wire::{CLAIM_HOSTS, PROMPT_STASH, USAGE};
 use ccm_domain::backend::{ComposerDoc, MetaDoc, SessionActivity};
 use ccm_domain::machines::host::Floors;
 use ccm_domain::{MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionRow};
@@ -171,6 +171,14 @@ impl Data {
     pub fn takes_usage(&self) -> bool {
         let said = self.machine(&MachineId::Local).and_then(|m| m.capabilities.as_ref());
         said.is_none_or(|capabilities| capabilities.iter().any(|c| c == USAGE))
+    }
+
+    /// Whether `id`'s daemon decodes `Command::ClaimHosts` to re-home live hosts to restored windows.
+    pub fn claims_hosts(&self, id: &MachineId) -> Option<bool> {
+        match self.machine(id).and_then(|m| m.capabilities.as_ref()) {
+            Some(capabilities) => Some(capabilities.iter().any(|c| c == CLAIM_HOSTS)),
+            None => (*id == MachineId::Local).then_some(true),
+        }
     }
 
     pub fn connected(&self, id: &MachineId) -> bool {

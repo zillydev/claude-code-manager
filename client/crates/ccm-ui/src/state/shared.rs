@@ -4,7 +4,7 @@
 //! polls first drains the backend; each window then copies the catalog parts it has not seen and takes its own inbox.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ccm_core::{Backend, Command, Event, Waker};
@@ -336,6 +336,41 @@ impl Shared {
         lock(&self.registry).windows.get(key)?.sidebar
     }
 
+    /// Wakes `key`'s window alone.
+    pub(crate) fn wake_window(&self, key: &WindowKey) {
+        let waker = lock(&self.registry).windows.get(key).and_then(|slot| slot.waker.clone());
+        if let Some(wake) = waker {
+            wake();
+        }
+    }
+
+    /// Moves a restored window to its saved macOS Space before storing its handle (and publishing its window number),
+    /// returning focus to the restarting window once every sibling finishes moving.
+    pub(crate) fn finish_window_ready(
+        self: &Arc<Self>,
+        key: WindowKey,
+        handle: WindowHandle,
+        target_space: Option<u64>,
+        refocus: Option<(Arc<AtomicUsize>, WindowKey)>,
+    ) {
+        let wid = handle.window_number();
+        let registry = Arc::clone(self);
+        let finish = move || {
+            registry.set_handle(&key, handle);
+            registry.wake_window(&key);
+            if let Some((remaining, focus_key)) = refocus
+                && remaining.fetch_sub(1, Ordering::AcqRel) == 1
+            {
+                registry.focus(&focus_key);
+            }
+        };
+        if let (Some(wid), Some(space)) = (wid, target_space) {
+            self.updates.host().move_window_to_space(wid, space, Box::new(finish));
+        } else {
+            finish();
+        }
+    }
+
     /// Snapshots every open window for an update restart, putting `active` first so Frame 1 reopens where the user was.
     pub(super) fn relaunch_windows(&self, active: &WindowKey) -> Vec<RelaunchWindow> {
         let mut keys = self.open_keys();
@@ -348,13 +383,22 @@ impl Shared {
         keys.into_iter()
             .filter_map(|key| {
                 let slot = registry.windows.get(&key)?;
+                let key_str = key.to_string();
                 let session = slot
                     .showing
                     .clone()
                     .or_else(|| slot.waker.is_none().then(|| slot.opened_for.clone()).flatten())
                     .map(|id| SessionKey { machine: catalog.machine_of(&id), id });
                 let placement = slot.handle.as_ref().and_then(WindowHandle::placement).filter(valid_placement);
-                Some(RelaunchWindow { session, sidebar: slot.sidebar, placement })
+                let wid = slot.handle.as_ref().and_then(WindowHandle::window_number).or(slot.number_for_test);
+                let space = wid.and_then(|wid| self.updates.host().window_space(wid));
+                let hosted = catalog
+                    .activity
+                    .iter()
+                    .filter(|a| super::hosts::is_live(a) && a.window.as_deref() == Some(key_str.as_str()))
+                    .map(|a| SessionKey { machine: catalog.machine_of(&a.session), id: a.session.clone() })
+                    .collect();
+                Some(RelaunchWindow { session, sidebar: slot.sidebar, placement, space, hosted })
             })
             .collect()
     }

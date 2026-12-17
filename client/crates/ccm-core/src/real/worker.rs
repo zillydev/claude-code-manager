@@ -69,6 +69,7 @@ impl Shared {
                 | Command::WindowClosed { .. }
                 | Command::WindowFocused { .. }
                 | Command::WindowBlurred { .. }
+                | Command::ClaimHosts { .. }
         );
         if window_change {
             let looked_at = lock(&self.windows).apply(&command);

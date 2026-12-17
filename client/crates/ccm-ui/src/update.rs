@@ -6,6 +6,8 @@ use crate::tokens::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
 
 /// Cap on windows restored from a relaunch argument so malformed input stays bounded.
 const MAX_RELAUNCH_WINDOWS: usize = 32;
+/// Cap on hosted sessions reclaimed per window from a relaunch argument.
+const MAX_RELAUNCH_HOSTED: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildIdentity {
@@ -40,6 +42,10 @@ pub struct RelaunchWindow {
     pub session: Option<SessionKey>,
     pub sidebar: Option<RelaunchSidebar>,
     pub placement: Option<WindowPlacement>,
+    /// macOS managed desktop Space id (`SLSCopySpacesForWindows`), restored before status numbers publish.
+    pub space: Option<u64>,
+    /// Live hosted sessions whose home window was this window, re-claimed after restart for status badges.
+    pub hosted: Vec<SessionKey>,
 }
 
 pub trait UpdateHost: Send + Sync {
@@ -48,6 +54,12 @@ pub trait UpdateHost: Send + Sync {
     fn force_poll(&self) -> UpdateState;
     fn dismiss_failure(&self);
     fn begin_restart(&self, relaunch_args: &[String]) -> Result<(), String>;
+    fn window_space(&self, _window_number: u32) -> Option<u64> {
+        None
+    }
+    fn move_window_to_space(&self, _window_number: u32, _space: u64, on_done: Box<dyn FnOnce() + Send>) {
+        on_done();
+    }
 }
 
 #[derive(Default)]
@@ -115,9 +127,7 @@ pub fn relaunch_windows(args: &[String]) -> Vec<RelaunchWindow> {
         let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else { return Vec::new() };
         return items.iter().take(MAX_RELAUNCH_WINDOWS).filter_map(decode_window).collect();
     }
-    relaunch_session(args)
-        .map(|session| vec![RelaunchWindow { session: Some(session), sidebar: None, placement: None }])
-        .unwrap_or_default()
+    relaunch_session(args).map(|session| vec![RelaunchWindow { session: Some(session), ..RelaunchWindow::default() }]).unwrap_or_default()
 }
 
 fn encode_window(window: &RelaunchWindow) -> Value {
@@ -131,6 +141,13 @@ fn encode_window(window: &RelaunchWindow) -> Value {
     if let Some(p) = window.placement.filter(valid_placement) {
         obj.insert("placement".into(), encode_placement(&p));
     }
+    if let Some(space) = window.space.filter(|&s| s > 0) {
+        obj.insert("space".into(), json!(space));
+    }
+    if !window.hosted.is_empty() {
+        let hosted: Vec<Value> = window.hosted.iter().take(MAX_RELAUNCH_HOSTED).map(|s| json!(encode_session(s))).collect();
+        obj.insert("hosted".into(), Value::Array(hosted));
+    }
     Value::Object(obj)
 }
 
@@ -143,7 +160,13 @@ fn decode_window(value: &Value) -> Option<RelaunchWindow> {
     };
     let sidebar = obj.get("sidebar").and_then(decode_sidebar);
     let placement = obj.get("placement").and_then(decode_placement);
-    Some(RelaunchWindow { session, sidebar, placement })
+    let space = obj.get("space").and_then(Value::as_u64).filter(|&s| s > 0);
+    let hosted = obj
+        .get("hosted")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().take(MAX_RELAUNCH_HOSTED).filter_map(|v| v.as_str().and_then(decode_session)).collect())
+        .unwrap_or_default();
+    Some(RelaunchWindow { session, sidebar, placement, space, hosted })
 }
 
 fn decode_sidebar(value: &Value) -> Option<RelaunchSidebar> {
@@ -274,13 +297,17 @@ mod tests {
                 session: Some(key(MachineId::Local, "abc-123")),
                 sidebar: Some(RelaunchSidebar { collapsed: false, width: 320 }),
                 placement: Some(placement),
+                space: Some(626),
+                hosted: vec![key(MachineId::Local, "abc-123"), key(MachineId::Local, "bg-1")],
             },
             RelaunchWindow {
                 session: Some(key(MachineId::Remote("box:22".into()), "rem-1")),
                 sidebar: Some(RelaunchSidebar { collapsed: true, width: SIDEBAR_MIN }),
                 placement: None,
+                space: Some(482),
+                hosted: vec![key(MachineId::Remote("box:22".into()), "rem-1")],
             },
-            RelaunchWindow { session: None, sidebar: None, placement: None },
+            RelaunchWindow::default(),
         ];
         let args = relaunch_windows_args(&windows);
         assert_eq!(relaunch_windows(&args), windows);
@@ -291,20 +318,22 @@ mod tests {
         let legacy = relaunch_args(&key(MachineId::Local, "legacy-1"));
         assert_eq!(
             relaunch_windows(&legacy),
-            vec![RelaunchWindow { session: Some(key(MachineId::Local, "legacy-1")), sidebar: None, placement: None }]
+            vec![RelaunchWindow { session: Some(key(MachineId::Local, "legacy-1")), ..RelaunchWindow::default() }]
         );
         let malformed = vec![RELAUNCH_WINDOWS.to_owned(), "not-json".to_owned()];
         assert!(relaunch_windows(&malformed).is_empty());
         let bad_fields = vec![
             RELAUNCH_WINDOWS.to_owned(),
-            r#"[{"session":"bad/id","sidebar":{"collapsed":false,"width":99999},"placement":{"position":[0,0],"content_position":[0,0],"content_size":[0,0],"scale":2.0}}]"#.to_owned(),
+            r#"[{"session":"bad/id","space":0,"hosted":["good-1","bad/2"],"sidebar":{"collapsed":false,"width":99999},"placement":{"position":[0,0],"content_position":[0,0],"content_size":[0,0],"scale":2.0}}]"#.to_owned(),
         ];
         assert_eq!(
             relaunch_windows(&bad_fields),
             vec![RelaunchWindow {
                 session: None,
                 sidebar: Some(RelaunchSidebar { collapsed: false, width: SIDEBAR_MAX }),
-                placement: None
+                placement: None,
+                space: None,
+                hosted: vec![key(MachineId::Local, "good-1")],
             }]
         );
     }

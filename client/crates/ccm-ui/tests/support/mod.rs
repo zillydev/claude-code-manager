@@ -104,7 +104,7 @@ pub struct Seed {
     remotes: Vec<fleet::Remote>,
     update: Option<Arc<dyn ccm_ui::UpdateHost>>,
     /// Windows to reopen on startup, as `--relaunch-windows` asks after an update restart.
-    relaunch: Vec<(Option<String>, Option<ccm_ui::RelaunchSidebar>)>,
+    relaunch: Vec<(Option<String>, Option<ccm_ui::RelaunchSidebar>, Vec<String>)>,
 }
 
 /// Which session a seeded `Replay` plays for, before the ids are known.
@@ -260,13 +260,19 @@ impl Seed {
 
     /// The first window opens fixture `name`'s session, as `--relaunch-session` asks after an update's restart.
     pub fn relaunch(mut self, name: &str) -> Seed {
-        self.relaunch = vec![(Some(name.to_owned()), None)];
+        self.relaunch = vec![(Some(name.to_owned()), None, Vec::new())];
         self
     }
 
     /// Reopens each `(fixture, sidebar)` window, as `--relaunch-windows` asks after a multi-window update restart.
     pub fn relaunch_windows(mut self, windows: Vec<(Option<&str>, Option<ccm_ui::RelaunchSidebar>)>) -> Seed {
-        self.relaunch = windows.into_iter().map(|(name, sidebar)| (name.map(str::to_owned), sidebar)).collect();
+        self.relaunch = windows.into_iter().map(|(name, sidebar)| (name.map(str::to_owned), sidebar, Vec::new())).collect();
+        self
+    }
+
+    /// Reopens one window showing `session` and claiming `hosted` sessions back onto it after an update restart.
+    pub fn relaunch_hosted(mut self, session: Option<&str>, hosted: &[&str]) -> Seed {
+        self.relaunch = vec![(session.map(str::to_owned), None, hosted.iter().map(|s| (*s).to_owned()).collect())];
         self
     }
 
@@ -386,12 +392,14 @@ impl Seed {
         };
         let windows: Vec<ccm_ui::RelaunchWindow> = relaunch
             .into_iter()
-            .map(|(name, sidebar)| {
-                let session = name.map(|name| {
+            .map(|(name, sidebar, hosted)| {
+                let to_key = |name: String| {
                     let id = SessionId::new(id_of(&ids, &name)).unwrap_or_else(|e| panic!("{e}"));
                     ccm_domain::SessionKey { machine: ccm_domain::MachineId::Local, id }
-                });
-                ccm_ui::RelaunchWindow { session, sidebar, placement: None }
+                };
+                let session = name.map(to_key);
+                let hosted = hosted.into_iter().map(to_key).collect();
+                ccm_ui::RelaunchWindow { session, sidebar, hosted, ..ccm_ui::RelaunchWindow::default() }
             })
             .collect();
         let update = update.unwrap_or_else(|| Arc::new(ccm_ui::NoopUpdateHost));

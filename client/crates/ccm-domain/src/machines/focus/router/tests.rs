@@ -197,6 +197,13 @@ fn the_last_window_closing_releases_every_host_and_a_late_start_after_it() {
     let late = r.step(RouterInput::HostStarted { session: a.clone(), window: main.clone() });
     assert_eq!(late, vec![RouterEffect::ReleaseHosts { window: main, sessions: vec![a.clone()] }], "no window left to guard it");
     assert_eq!(r.home_window(&a), None);
+
+    let reborn = app.ready("main");
+    let r = &mut app.r;
+    r.step(RouterInput::Opened { window: reborn.clone(), window_number: Some(99) });
+    assert_eq!(r.step(RouterInput::HostClaimed { session: a.clone(), window: reborn.clone(), run: SessionState::Running }), vec![]);
+    assert_eq!((r.home_window(&a), r.status_window(&a)), (Some(&reborn), Some(99)));
+    assert_eq!(r.guard(GuardScope::App), CloseDecision::Block(BlockReason { running: vec![a], awaiting_input: vec![] }));
 }
 
 #[test]

@@ -9,6 +9,8 @@ pub const PROTOCOL: u32 = 2;
 
 /// A daemon that decodes the stash composer commands and stash blob reads and writes.
 pub const PROMPT_STASH: &str = "prompt_stash";
+/// A daemon that decodes `Command::ClaimHosts` to re-home live hosts to restored windows after a restart.
+pub const CLAIM_HOSTS: &str = "claim_hosts";
 
 /// A daemon that answers `Command::RefreshUsage`, or a desktop that decodes `Event::Usage`.
 pub const USAGE: &str = "usage";

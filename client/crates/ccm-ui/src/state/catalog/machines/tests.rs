@@ -347,9 +347,12 @@ fn a_machine_whose_ccm_predates_the_stash_takes_none_and_keeps_saying_so_while_a
     };
     data.absorb(local(vec!["attach".into()]));
     assert_eq!(data.takes_stashes(&MachineId::Local), Some(false), "an older local daemon says so like any other");
-    data.absorb(local(vec![ccm_domain::backend::wire::PROMPT_STASH.into()]));
+    assert_eq!(data.claims_hosts(&MachineId::Local), Some(false));
+    data.absorb(local(vec![ccm_domain::backend::wire::PROMPT_STASH.into(), ccm_domain::backend::wire::CLAIM_HOSTS.into()]));
     assert_eq!(data.takes_stashes(&MachineId::Local), Some(true));
+    assert_eq!(data.claims_hosts(&MachineId::Local), Some(true));
     assert_eq!(data.takes_stashes(&omarchy()), None, "unknown until it first connects");
+    assert_eq!(data.claims_hosts(&omarchy()), None);
     let old = MachineStatus::Connected {
         rtt_ms: 24,
         build_id: "b".into(),

@@ -1,6 +1,7 @@
 use super::{
     handoff,
     plist::{self, Bundle},
+    space,
 };
 use ccm_ui::{BuildIdentity, NoopUpdateHost, UpdateHost, UpdateState};
 use serde_json::Value;
@@ -217,6 +218,14 @@ impl UpdateHost for MacUpdateHost {
         }
         cache.restarting = true;
         Ok(())
+    }
+
+    fn window_space(&self, window_number: u32) -> Option<u64> {
+        space::window_space(window_number)
+    }
+
+    fn move_window_to_space(&self, window_number: u32, target_space: u64, on_done: Box<dyn FnOnce() + Send>) {
+        space::move_window_to_space(window_number, target_space, on_done);
     }
 }
 

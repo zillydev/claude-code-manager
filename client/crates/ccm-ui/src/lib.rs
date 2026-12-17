@@ -58,7 +58,7 @@ pub fn app_with(
 ) -> App<State> {
     let shared = Shared::watching(backend, draw, update);
     for w in &windows {
-        if let Some(session) = w.session.as_ref().filter(|s| s.machine != ccm_domain::MachineId::Local) {
+        for session in w.session.iter().chain(&w.hosted).filter(|s| s.machine != ccm_domain::MachineId::Local) {
             // A remote's list arrives later; its session's commands go there from the first frame.
             shared.locate(session);
         }
@@ -67,10 +67,12 @@ pub fn app_with(
     let first = iter.next().unwrap_or_default();
     let extras: Vec<RelaunchWindow> = iter.collect();
     let session = first.session.map(|s| s.id);
+    let first_space = first.space;
+    let first_hosted = first.hosted;
     let key = shared.open_window(MAIN_LABEL, session.clone());
     let (registry, ready) = (Arc::clone(&shared), key.clone());
-    let mut app = window(move || State::new_restored(shared, key, session, first.sidebar, extras)).on_ready(move |handle| {
-        registry.set_handle(&ready, handle.clone());
+    let mut app = window(move || State::new_restored(shared, key, session, first.sidebar, extras, first_hosted)).on_ready(move |handle| {
+        registry.finish_window_ready(ready.clone(), handle.clone(), first_space, None);
         registry.start_usage(rune::is_headless());
     });
     if let Some(placement) = first.placement.filter(update::valid_placement) {
@@ -82,17 +84,18 @@ pub fn app_with(
 /// Another window over `shared` showing `session`, with its key: what ⌘N and a link for a new window open through
 /// `open_window`, and what a test runs as a second window beside the first.
 pub fn another_window(shared: &Arc<Shared>, session: Option<SessionId>) -> (WindowKey, App<State>) {
-    another_window_restored(shared, session, None)
+    another_window_restored(shared, session, None, Vec::new())
 }
 
-/// `another_window`, seeded with a restored sidebar from an update restart.
+/// `another_window`, seeded with a restored sidebar and hosted sessions from an update restart.
 pub(crate) fn another_window_restored(
     shared: &Arc<Shared>,
     session: Option<SessionId>,
     sidebar: Option<RelaunchSidebar>,
+    hosted: Vec<ccm_domain::SessionKey>,
 ) -> (WindowKey, App<State>) {
     let key = shared.open_window("window", session.clone());
-    let state = State::new_restored(Arc::clone(shared), key.clone(), session, sidebar, Vec::new());
+    let state = State::new_restored(Arc::clone(shared), key.clone(), session, sidebar, Vec::new(), hosted);
     (key, window(move || state))
 }
 
