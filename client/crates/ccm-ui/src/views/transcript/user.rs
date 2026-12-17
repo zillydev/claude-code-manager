@@ -8,7 +8,7 @@ use rune::{El, col, row, text};
 
 use super::actions::{Hang, slot};
 use super::body::{Sized, cut, label, says, selectable, sized, terminal, time_and_flag};
-use super::cards::images::strip;
+use super::cards::images::{Edge, strip};
 use super::ctx::RowCtx;
 use super::embed::Embed;
 use super::marks::{paint, paint_part};
@@ -27,7 +27,7 @@ use crate::views::parts::glyph;
 pub fn prompt(row_: &Row, tr: &TurnRow, text_: &str, cx: &RowCtx, embed: &dyn Embed) -> El {
     let f = &cx.t.font.t;
     let thumbs: Vec<_> = tr.thumbs(None).collect();
-    let images = strip(&thumbs, 0, "images", THUMB_MAX_H, cx);
+    let images = strip(&thumbs, 0, "images", Edge::End, THUMB_MAX_H, cx);
     let side = col().key("side").w_frac(BUBBLE_MAX).items_end();
     let side = if text_.trim().is_empty() {
         side.children(images.map(|s| s.pt(size::ZERO)))

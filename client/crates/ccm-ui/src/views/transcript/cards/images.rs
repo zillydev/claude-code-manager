@@ -13,16 +13,27 @@ use crate::tokens::transcript::{IMAGE_LOADING, IMAGE_MIN, IMAGE_OFF_ICON, capped
 use crate::tokens::{radii, size};
 use crate::views::parts::{button, glyph};
 
-/// The thumbnails of `thumbs` in a column keyed `key`, each up to `max_h` tall and named in order after the `before`
-/// drawn above them in its row, or nothing without any. The column is as wide as its widest thumbnail wants, narrowed
-/// to its parent's width, which is the room each thumbnail fits.
-pub fn strip(thumbs: &[Thumb], before: usize, key: &str, max_h: f32, cx: &RowCtx) -> Option<El> {
+/// Which edge of the strip its thumbnails line up on: a prompt's at the right, under its bubble; a reply's at the left.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+/// A column of thumbnails lined up on `edge`, or nothing without any. Capped at its widest thumbnail so it hugs
+/// its pictures while narrowing with its parent.
+pub fn strip(thumbs: &[Thumb], before: usize, key: &str, edge: Edge, max_h: f32, cx: &RowCtx) -> Option<El> {
     if thumbs.is_empty() {
         return None;
     }
     let widest = thumbs.iter().map(|t| wanted(t, max_h)).fold(IMAGE_MIN, f32::max);
     let items = thumbs.iter().enumerate().map(|(i, t)| picture(t, format!("image-{i}"), format!("Image {}", before + i + 1), max_h, cx));
-    Some(col().key(key).w_full().max_w(widest).items_start().gap(cx.t.space.sm).pt(cx.t.space.sm).children(items))
+    let column = col().key(key).w_full().max_w(widest);
+    let column = match edge {
+        Edge::Start => column.items_start(),
+        Edge::End => column.items_end(),
+    };
+    Some(column.gap(cx.t.space.sm).pt(cx.t.space.sm).children(items))
 }
 
 /// One image keyed `key`, named `label` (`…, click to view`), up to `max_h` tall: its picture inside the frame's border,

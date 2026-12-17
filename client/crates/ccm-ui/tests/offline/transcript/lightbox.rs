@@ -23,6 +23,21 @@ fn open_lightbox(label: &str) -> TestApp {
     app
 }
 
+/// Wheels the transcript up until the element labelled `label` is drawn whole, as a user scrolls to it before a press.
+fn wheel_to_labelled(rt: &mut Runtime<State>, label: &str) {
+    for _ in 0..32 {
+        let whole = rt.elements().into_iter().any(|e| !e.exiting && e.label.as_deref() == Some(label) && e.visible[3] >= e.rect[3] - 0.5);
+        if whole {
+            return;
+        }
+        let [x, y, w, h] = rect(rt, "transcript-scroll");
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.wheel(x + w / 2.0, y + h / 2.0, h * 0.25);
+        settle(rt);
+    }
+    panic!("{label:?} never scrolled into view");
+}
+
 fn live(rt: &Runtime<State>, key: &str) -> bool {
     rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
 }
@@ -107,6 +122,7 @@ fn double_click_toggles_large_image_to_100_and_small_image_to_200() {
     // Image 4 is 512×512: opens at 100% Fit and toggles to 200%.
     escape(rt);
     settle(rt);
+    wheel_to_labelled(rt, "Image 4, click to view");
     press_labelled(rt, "Image 4, click to view");
     settle(rt);
     assert_eq!(pct_text(rt), "100%");

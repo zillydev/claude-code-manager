@@ -8,7 +8,7 @@ use super::super::ctx::RowCtx;
 use super::super::marks::paint;
 use super::super::prose::plain;
 use super::Sizing;
-use super::images::strip;
+use super::images::{Edge, strip};
 use super::input::fit;
 use crate::state::transcript::{Found, Thumb};
 use crate::tokens::Tone;
@@ -39,7 +39,7 @@ pub fn body(out: &Output, lines: usize, thumbs: Vec<Thumb>, s: Sizing, found: Op
                 let says = (!raw.is_empty()).then(|| {
                     selectable(mark(terminal(&cut(raw, limit), f.mono_body, tone, cx).key("result").wrap_anywhere()), cx).w_full()
                 });
-                let inner = col().w_full().children(says).children(strip(&thumbs, 0, "result-images", THUMB_MAX_H, cx));
+                let inner = col().w_full().children(says).children(strip(&thumbs, 0, "result-images", Edge::Start, THUMB_MAX_H, cx));
                 tool_box("output-box", inner, cx).border_sides(LEFT_RULE, rule)
             };
             sized(fit("output", lines, f.mono_body.line_height, s, cx), body, cx)

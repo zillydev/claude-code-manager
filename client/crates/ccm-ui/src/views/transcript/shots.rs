@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use rune::{El, Tx, col, row, text};
 use rune_kit::Markdown;
 
-use super::cards::images::{picture, strip};
+use super::cards::images::{Edge, picture, strip};
 use super::ctx::RowCtx;
 use crate::state::State;
 use crate::state::transcript::{Shot, Shots, Thumb};
@@ -76,7 +76,7 @@ impl<'a> Placing<'a> {
         let thumbs: Vec<Thumb> = under.iter().filter_map(|&i| self.shots.inline.get(i)).map(|(_, t)| t.clone()).collect();
         let before = drawn.len();
         drawn.extend_from_slice(under);
-        strip(&thumbs, before, "inline-images", INLINE_THUMB_MAX_H, cx)
+        strip(&thumbs, before, "inline-images", Edge::Start, INLINE_THUMB_MAX_H, cx)
     }
 }
 

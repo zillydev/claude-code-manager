@@ -18,8 +18,8 @@ use super::fixtures::write_session;
 /// The prompt's images in pixels: a 2000×405 window strip, a 474×140 crop, a tall portrait, a square, an icon and a
 /// portrait so narrow its capped width is under the 28-point target.
 pub const PROMPT_SHOTS: [(u32, u32); 6] = [(2000, 405), (474, 140), (600, 1400), (512, 512), (40, 24), (100, 1000)];
-/// The tool result's image.
-pub const RESULT_SHOT: (u32, u32) = (2000, 405);
+/// The tool result's images: a 2000×405 window strip and an icon.
+pub const RESULT_SHOTS: [(u32, u32); 2] = [(2000, 405), (40, 24)];
 /// The prompt's text, to find it by.
 pub const PROMPT: &str = "Here are the screenshots of the broken layout.";
 
@@ -61,7 +61,7 @@ const RELATIVE_ID: &str = "3b9e1c47-8f2a-4d6b-a1c3-5e7f9b2d4a68";
 
 /// The image-only session's name among the fixtures' ids: prompts as the composer sends them, an empty text block
 /// before their images. Line 1 is two images and no text, line 3 an image under text of only spaces and newlines,
-/// line 5 an image under `WORDED`; each answered.
+/// line 5 an image and one that cannot be decoded under `WORDED`; each answered.
 pub const IMAGE_ONLY: &str = "image-only";
 pub const IMAGE_ONLY_PROMPTS: [u32; 3] = [1, 3, 5];
 pub const WORDED: &str = "And this one, with words.";
@@ -109,13 +109,23 @@ fn image_only_session(dir: &Path) -> String {
         line(IMAGE_ONLY_ID, alone + 1, Some(alone), reply("msg_alone", "Both show the toolbar cut off at the right.")),
         line(IMAGE_ONLY_ID, blank, Some(alone + 1), user(" \n\n  ", &[((2000, 405), 0)])),
         line(IMAGE_ONLY_ID, blank + 1, Some(blank), reply("msg_blank", "The same strip, wider.")),
-        line(IMAGE_ONLY_ID, worded, Some(blank + 1), user(WORDED, &[((474, 140), 4)])),
+        line(IMAGE_ONLY_ID, worded, Some(blank + 1), unreadable(user(WORDED, &[((474, 140), 4)]))),
         line(IMAGE_ONLY_ID, worded + 1, Some(worded), reply("msg_worded", "That one is fixed.")),
     ]
     .join("\n")
         + "\n";
     write_session(IMAGE_ONLY_ID, "/work", None, &raw, dir);
     IMAGE_ONLY_ID.to_owned()
+}
+
+/// `line` with an image block whose bytes are no PNG at the end of its content.
+fn unreadable(mut line: serde_json::Value) -> serde_json::Value {
+    let data = base64::engine::general_purpose::STANDARD.encode(b"not a png");
+    let block = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": data } });
+    if let Some(content) = line["message"]["content"].as_array_mut() {
+        content.push(block);
+    }
+    line
 }
 
 /// Writes the two PNG files the image sessions name under `dir`'s `work/shots/`; that folder.
@@ -208,7 +218,8 @@ fn raw_session() -> String {
     prompt.extend(PROMPT_SHOTS.iter().enumerate().map(|(i, &(w, h))| image(w, h, i)));
     let assistant = |content: serde_json::Value| json!({ "type": "assistant", "message": { "id": "msg_shots", "role": "assistant", "model": "claude-opus-5-5", "content": content } });
     let read = json!([{ "type": "tool_use", "id": "toolu_shot", "name": "Read", "input": { "file_path": "/work/shot.png" } }]);
-    let result = json!([{ "type": "tool_result", "tool_use_id": "toolu_shot", "content": [image(RESULT_SHOT.0, RESULT_SHOT.1, 5)] }]);
+    let shots: Vec<serde_json::Value> = RESULT_SHOTS.iter().enumerate().map(|(i, &(w, h))| image(w, h, 5 + i)).collect();
+    let result = json!([{ "type": "tool_result", "tool_use_id": "toolu_shot", "content": shots }]);
     [
         line(1, None, json!({ "type": "user", "message": { "role": "user", "content": prompt } })),
         line(2, Some(1), assistant(read)),
