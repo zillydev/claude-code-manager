@@ -9,7 +9,7 @@ use ccm_domain::backend::chat::{
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key, start_key};
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
-use ccm_domain::machines::queue::{Timed, return_to_box};
+use ccm_domain::machines::queue::{ComposerTurn, Timed, return_to_box};
 use ccm_domain::machines::request::{LockEffect, LockInput, LockStep, RequestLock};
 use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 use std::collections::{BTreeMap, BTreeSet};
@@ -331,10 +331,13 @@ impl SessionChat {
         matches!(self.phase, HostPhase::Starting | HostPhase::Live | HostPhase::Closing)
     }
 
-    /// A turn runs or is on its way (the host starts for a sent prompt, or its CLI has one to answer next): a new prompt
-    /// waits behind it.
+    pub fn composer_turn(&self) -> ComposerTurn {
+        ComposerTurn::of(self.run, self.starting() || self.live.turn_pending(), self.activity.as_ref(), self.info.as_ref())
+    }
+
+    /// An open turn still owns its prompts and transcript while it waits on background tasks.
     pub fn busy(&self) -> bool {
-        self.run != RunState::Idle || self.starting() || self.live.turn_pending()
+        self.composer_turn() != ComposerTurn::Idle
     }
 
     /// Work that outlived its turn runs on in the host: Claude's background tasks, Agy's detached work.

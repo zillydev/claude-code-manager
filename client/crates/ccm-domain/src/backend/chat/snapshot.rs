@@ -57,7 +57,7 @@ pub struct HostExit {
 /// tasks); the host adds the turn's clock, how the last turn ended, and Agy's detached work.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
-    /// `requesting`, `thinking`, `responding`, `tool:<name>`, `compacting`, `retrying`, `background` (Agy detached work).
+    /// `requesting`, `thinking`, `responding`, `tool:<name>`, `compacting`, `retrying`, `waiting_tasks` (open RPC), `background` (detached).
     pub label: Option<String>,
     /// When the shown activity started, epoch ms, for the clock.
     pub since_ms: Option<i64>,

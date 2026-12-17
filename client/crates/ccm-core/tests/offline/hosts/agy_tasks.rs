@@ -2,7 +2,10 @@
 //! neither stoppable alone; a row an earlier host left `RUNNING` never shows; a finished step leaves on the next disk
 //! sync, a live subagent joins, and the host's exit clears them all, its snapshot with them.
 
-use ccm_domain::backend::chat::{BackgroundTaskKind, BackgroundTaskRelation, BlockKind, ChatEvent, PromptStage, RunState};
+use ccm_domain::backend::chat::{
+    Activity, BackgroundTaskKind, BackgroundTaskRelation, BlockKind, ChatEvent, PromptStage, RunState, SendMode,
+};
+use ccm_domain::machines::queue::ComposerTurn;
 use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::proto::{Field, Value, encode};
 use claude_code_manager_core::store::agy::testkit::{SummaryFixture, write_summaries};
@@ -80,7 +83,7 @@ fn an_agy_hosts_running_steps_and_live_subagents_are_its_tasks_until_it_exits() 
     assert_eq!(shown.background_tasks[0].started_at_ms, Some(2_000_000));
 
     db.execute("UPDATE steps SET status = 3 WHERE idx = 2", []).unwrap_or_else(|e| panic!("{e}"));
-    let root = h.agy_db(&s).parent().and_then(|p| p.parent()).map(std::path::Path::to_path_buf).unwrap_or_default();
+    let root = h.agy_root.clone();
     let cid = uuid::Uuid::parse_str(s.as_str()).unwrap_or_else(|e| panic!("{e}"));
     let child = uuid::Uuid::new_v4();
     let manifests = root.join("brain").join(s.as_str()).join(".system_generated/subagents");
@@ -140,7 +143,7 @@ fn tasks_that_end_on_disk_alone_leave_the_list_with_no_wire_event_or_view() {
     host.say(ChatEvent::Prompt { prompt, stage: PromptStage::Started });
     host.say(ChatEvent::Run { run: RunState::Running });
     task(&db, 1, "run_command", ("cargo test --workspace", "Workspace unit tests"), false, 1_000);
-    let root = h.agy_db(&s).parent().and_then(|p| p.parent()).map(std::path::Path::to_path_buf).unwrap_or_default();
+    let root = h.agy_root.clone();
     let cid = uuid::Uuid::parse_str(s.as_str()).unwrap_or_else(|e| panic!("{e}"));
     let child = uuid::Uuid::new_v4();
     let manifests = root.join("brain").join(s.as_str()).join(".system_generated/subagents");
@@ -168,4 +171,90 @@ fn tasks_that_end_on_disk_alone_leave_the_list_with_no_wire_event_or_view() {
     h.chat_until(&s, "the idle subagent gone", |e| titles(e).is_some_and(|t| t.is_empty()));
     assert_eq!(snapshot(&mut h, &s).activity.background, 0, "the count follows, so `wait --idle` returns");
     host.crash();
+}
+
+fn activity(name: &str) -> ChatEvent {
+    ChatEvent::Activity { activity: Activity { label: Some(name.into()), ..Activity::default() } }
+}
+
+#[test]
+fn a_fresh_prompt_stays_foreground_over_a_lagging_waiting_summary() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Agy);
+    let db = tasks_db(&h, &s);
+    let prompt = h.send(&s, MAIN, "go");
+    let host = next(&started);
+    host.say(info("1.5.31", None));
+    let id = uuid::Uuid::parse_str(s.as_str()).unwrap();
+    write_summaries(&h.agy_root, &[SummaryFixture { id, not_fully_idle: true, ..Default::default() }]);
+    task(&db, 1, "schedule", ("Check CI", "Timer"), false, 1000);
+    host.say(ChatEvent::Prompt { prompt, stage: PromptStage::Started });
+    host.say(ChatEvent::Run { run: RunState::Running });
+    host.say(activity("requesting"));
+    h.hosts.before_disk_delta(&s);
+    let snap = snapshot(&mut h, &s);
+    assert_eq!(snap.activity.background_tasks[0].relation, BackgroundTaskRelation::Waiting);
+    let turn = ComposerTurn::of(snap.run, false, Some(&snap.activity), snap.info.as_ref());
+    assert_eq!(turn, ComposerTurn::Foreground, "the opening request cannot be a gap between model calls");
+    assert_eq!(snap.activity.label.as_deref(), Some("requesting"));
+}
+
+#[test]
+fn a_parent_can_wait_and_resume_without_its_task_list_changing() {
+    use ccm_domain::SessionState;
+
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Agy);
+    let db = tasks_db(&h, &s);
+    let root = h.agy_root.clone();
+    let id = uuid::Uuid::parse_str(s.as_str()).unwrap();
+    let parent = |status| write_summaries(&root, &[SummaryFixture { id, status, not_fully_idle: true, ..Default::default() }]);
+    let turn = |h: &mut Harness| {
+        h.hosts.before_disk_delta(&s);
+        let snap = snapshot(h, &s);
+        ComposerTurn::of(snap.run, false, Some(&snap.activity), snap.info.as_ref())
+    };
+    parent("CASCADE_RUN_STATUS_RUNNING");
+    let prompt = h.send(&s, MAIN, "go");
+    let host = next(&started);
+    host.say(info("1.5.31", None));
+    host.say(ChatEvent::Prompt { prompt, stage: PromptStage::Started });
+    host.say(ChatEvent::Run { run: RunState::Running });
+    host.say(activity("requesting"));
+    task(&db, 1, "schedule", ("Check CI", "Timer"), false, 1000);
+    host.say(activity("responding"));
+    host.say(activity("requesting"));
+    assert_eq!(turn(&mut h), ComposerTurn::Foreground, "a task alone cannot identify a background wait");
+    let later = h.send(&s, MAIN, "later");
+    parent("CASCADE_RUN_STATUS_IDLE");
+    assert_eq!(turn(&mut h), ComposerTurn::WaitingOnTasks, "the parent went idle with its RPC open");
+    assert!(h.hosts.activity().iter().any(|a| a.session == s && a.state == SessionState::Running));
+    for name in ["thinking", "responding", "tool:run_command"] {
+        host.say(activity(name));
+        assert_eq!(turn(&mut h), ComposerTurn::Foreground, "wire activity outranks a lagging summary");
+    }
+    host.say(activity("requesting"));
+    let wait = turn(&mut h);
+    let next = h.send_as(&s, MAIN, "next", wait.send_mode(SendMode::Queue));
+    assert_eq!(host.prompts(), [("go".into(), false), ("next".into(), true)], "write before the first RPC replies");
+    host.say(ChatEvent::Prompt { prompt: next, stage: PromptStage::Steering });
+    assert_eq!(snapshot(&mut h, &s).withdrawable, [later], "an immediate send leaves the queued prompt withdrawable");
+    assert_eq!(turn(&mut h), ComposerTurn::Foreground, "the next prompt owns the turn right away");
+    parent("CASCADE_RUN_STATUS_RUNNING");
+    host.say(activity("responding"));
+    assert_eq!(turn(&mut h), ComposerTurn::Foreground);
+    db.execute("UPDATE steps SET status = 3 WHERE idx = 1", []).unwrap();
+    host.say(super::agy::ended());
+    host.say(ChatEvent::Run { run: RunState::Idle });
+    assert_eq!(
+        host.prompts(),
+        [("go".into(), false), ("next".into(), true), ("later".into(), false)],
+        "drain the queue once after release"
+    );
+    assert_eq!(turn(&mut h), ComposerTurn::Idle);
+    assert_eq!(snapshot(&mut h, &s).activity.background, 0);
 }

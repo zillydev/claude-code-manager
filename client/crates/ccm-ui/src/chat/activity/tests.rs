@@ -180,7 +180,7 @@ fn named_background_tasks_leave_the_end_line_to_the_chip() {
 #[test]
 fn an_open_agy_turn_says_what_it_waits_on() {
     let waiting = |tasks: Vec<BackgroundTask>| {
-        let a = Activity { background_tasks: tasks, ..turn(None) };
+        let a = Activity { background_tasks: tasks, ..turn(Some(WAITING_TASKS)) };
         row_line(Some(&a), HostPhase::Live, RunState::Running, Provider::Agy, 6000).map(|l| (l.icon, l.phrase))
     };
     let one = vec![task("a", BackgroundTaskRelation::Waiting), task("d", BackgroundTaskRelation::Daemon)];

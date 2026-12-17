@@ -831,7 +831,7 @@ mod tests {
         let s = summaries(&root).unwrap();
         assert_eq!(
             s.rows.get(&cli),
-            Some(&SummaryRow { title: "Renamed".into(), workspace: Some("/work/my app".into()), running: true })
+            Some(&SummaryRow { title: "Renamed".into(), workspace: Some("/work/my app".into()), running: true, waiting: false })
         );
         assert_eq!(s.rows.len(), 1);
         assert_eq!(s.excluded, HashSet::from([desktop, sub, nested]));

@@ -4,6 +4,7 @@
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Activity, HostPhase, RunState, TurnOutcome};
+use ccm_domain::machines::queue::WAITING_TASKS;
 
 use super::tasks::waiting_phrase;
 use crate::transcript::cards::pretty_name;
@@ -161,7 +162,8 @@ pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, pr
         (_, Some("thinking")) => Some(Step::Thinking),
         (_, Some("responding")) => Some(Step::Writing),
         (_, Some(l)) if l.starts_with("tool:") => Some(Step::Phrase(format!("Running {}", pretty_name(&l["tool:".len()..])))),
-        _ if a.turn_since_ms.is_some() => Some(Step::Phrase(waiting_phrase(&a.background_tasks).unwrap_or_else(|| "Working".into()))),
+        (_, Some(WAITING_TASKS)) => Some(Step::Phrase(waiting_phrase(&a.background_tasks).unwrap_or_else(|| "Working".into()))),
+        _ if a.turn_since_ms.is_some() => Some(Step::Phrase("Working".into())),
         _ => None,
     };
     let Some(step) = step else { return ended(a, run) };

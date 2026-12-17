@@ -5,7 +5,7 @@
 
 use ccm_domain::backend::chat::PromptId;
 use ccm_domain::machines::focus::escape::{EscAction, KeyFocus, StopChord, stop_chord};
-use ccm_domain::machines::queue::Direction;
+use ccm_domain::machines::queue::{ComposerTurn, Direction};
 use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockStep};
 use rune::{ClipboardContent, KeyEvent, Tx};
 
@@ -146,7 +146,7 @@ impl State {
     fn queue_press(&mut self, p: &Press) -> Option<bool> {
         let chat = self.chat();
         let cx = QueueCtx {
-            running: chat.is_some_and(|c| c.busy()),
+            running: self.composer_turn() == ComposerTurn::Foreground,
             queued: chat.map_or(0, |c| c.withdrawable().len()),
             request: chat.is_some_and(|c| !c.lock.may_close_idle()),
         };

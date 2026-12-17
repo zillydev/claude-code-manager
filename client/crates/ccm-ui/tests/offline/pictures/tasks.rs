@@ -10,12 +10,12 @@ use rune::{Key, Mods};
 use super::Case;
 use crate::chat::HOSTED;
 use crate::chat::tasks::{BEFORE_TASK_ENDS, opt_b, send_until, three_tasks};
-use crate::support::{BEFORE_RESULT, CMD, Replay, Seed, TestApp, click, new_session, press, settle, type_text};
+use crate::support::{BEFORE_RESULT, CMD, Replay, Seed, TestApp, click, elements, new_session, press, settle, type_text};
 
 /// The conversation `agy-wire/acp-session` runs.
 const AGY_SESSION: &str = "3ee1c1fb-3d5e-4153-97a1-812e39f37596";
 
-pub const CASES: [Case; 5] = [
+pub const CASES: [Case; 6] = [
     Case { name: "chat-tasks-one", seed: one, setup: |app, _| one_between(app), shows: &["tasks-chip", "activity-ended"], sidebar: false },
     Case {
         name: "chat-tasks-mid-turn",
@@ -39,9 +39,27 @@ pub const CASES: [Case; 5] = [
         sidebar: false,
     },
     Case {
+        name: "chat-background-send",
+        seed: agy,
+        setup: |app, _| {
+            agy_waiting(app);
+            type_text(&mut app.rt, "Which tests cover the session store?");
+            settle(&mut app.rt);
+            let tree = elements(&app.rt);
+            assert_eq!(tree.label("chat-action"), Some("Send (Enter)"), "only background tasks remain");
+            assert!(!tree.has("chat-steer") && !tree.has("chat-interrupt"));
+        },
+        shows: &["tasks-chip", "activity-phrase", "chat-action"],
+        sidebar: false,
+    },
+    Case {
         name: "chat-tasks-agy",
         seed: agy,
-        setup: |app, _| agy_panel(app),
+        setup: |app, _| {
+            agy_waiting(app);
+            opt_b(&mut app.rt);
+            settle(&mut app.rt);
+        },
         shows: &["tasks-panel", "task-badge", "tasks-foot"],
         sidebar: false,
     },
@@ -97,8 +115,7 @@ fn agy() -> Seed {
     Seed::new().settings(|c| c.ui.default_new_provider = Provider::Agy).replay_agy(play)
 }
 
-/// A turn open on agy's recorded session while it runs a command, a timer and a subagent, and the panel over them.
-fn agy_panel(app: &mut TestApp) {
+fn agy_waiting(app: &mut TestApp) {
     new_session(&mut app.rt);
     app.pump_until("the new session's pane", |rt| rt.state.active_id().is_some());
     click(&mut app.rt, "composer");
@@ -119,7 +136,5 @@ fn agy_panel(app: &mut TestApp) {
     agy_background(&store, AGY_SESSION, &app.root, &items, app.now_ms() - 192_000).unwrap_or_else(|e| panic!("{e}"));
     app.release("chunk");
     app.hold("reply");
-    app.pump_until("agy's tasks listed", |rt| rt.state.chat().is_some_and(|c| c.background_tasks().len() == 3));
-    opt_b(&mut app.rt);
-    settle(&mut app.rt);
+    app.pump_until("agy waiting after usage", |rt| rt.state.chat_row_line().is_some_and(|line| line.phrase == "Waiting on 2 tasks"));
 }

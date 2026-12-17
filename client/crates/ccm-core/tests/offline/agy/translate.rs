@@ -543,3 +543,28 @@ fn an_ended_call_and_a_finished_tool_read_as_waiting_until_the_stream_resumes() 
     assert_eq!(labels(&t.on_line(&usage, 0)), [l("requesting")], "the text block stays open across the ended call");
     assert_eq!(labels(&t.on_line(&text(" still"), 0)), [l("responding")], "the next chunk names the stream again");
 }
+
+fn ended_call_with_open_tool() -> Translator {
+    let mut t = opened("1.5.31");
+    input(&mut t, prompt("p1", "go"));
+    t.on_line(&tool("tool_call", "c1", "in_progress", Some(json!({}))), 0);
+    t.on_line(&chunk("waiting"), 1);
+    t.on_line(&update(json!({"sessionUpdate":"usage_update", "used":1, "size":2})), 2);
+    t
+}
+
+#[test]
+fn known_tool_progress_preserves_the_call_boundary_for_same_block_text() {
+    let mut t = ended_call_with_open_tool();
+    t.on_line(&tool("tool_call_update", "c1", "in_progress", None), 3);
+    let resumed = t.on_line(&chunk(" again"), 4);
+    assert_eq!(labels(&resumed), [Some("responding".into())], "only a new tool or chunk resumes the ended call");
+    assert!(!resumed.events.iter().any(|e| matches!(e, ChatEvent::BlockStart { .. })));
+}
+
+#[test]
+fn known_tool_completion_does_not_reopen_an_ended_text_call() {
+    let mut t = ended_call_with_open_tool();
+    let done = t.on_line(&tool("tool_call_update", "c1", "completed", None), 3);
+    assert_eq!(labels(&done), [Some("requesting".into())], "a tool finishing after usage leaves the model between calls");
+}

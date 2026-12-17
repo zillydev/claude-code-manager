@@ -20,7 +20,7 @@ mod tests;
 pub use compose::{Direction, Recall, RecallStep, Timed, history_entries, recall_step, return_to_box, session_prompts};
 pub use reducer::Queue;
 
-use crate::backend::chat::{ChatEvent, ChatInfo, ImageAttachment, PromptId, PromptStage, ReturnedPrompt, SendMode};
+use crate::backend::chat::{Activity, ChatEvent, ChatInfo, ImageAttachment, PromptId, PromptStage, ReturnedPrompt, RunState, SendMode};
 use crate::session::Provider;
 
 /// How many of the running turn's prompts an interrupt names (Claude's `for_user_message_uuids`).
@@ -79,6 +79,38 @@ fn at_least(version: &str, (major, minor): (u64, u64)) -> bool {
     let Some(Some(have_major)) = parts.next() else { return false };
     let have_minor = parts.next().flatten().unwrap_or(0);
     (have_major, have_minor) >= (major, minor)
+}
+
+/// Agy keeps its RPC open while the parent trajectory is idle and waits for background tasks.
+pub const WAITING_TASKS: &str = "waiting_tasks";
+
+/// What a composer send would join. An open RPC still owns the turn even when it needs no Stop button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComposerTurn {
+    #[default]
+    Idle,
+    Foreground,
+    WaitingOnTasks,
+}
+
+impl ComposerTurn {
+    pub fn of(run: RunState, pending: bool, activity: Option<&Activity>, info: Option<&ChatInfo>) -> Self {
+        match run {
+            RunState::Idle if !pending => Self::Idle,
+            RunState::Running
+                if activity.and_then(|a| a.label.as_deref()) == Some(WAITING_TASKS)
+                    && info.is_some_and(|i| i.provider == Provider::Agy && Capabilities::of(i).steers) =>
+            {
+                Self::WaitingOnTasks
+            }
+            _ => Self::Foreground,
+        }
+    }
+
+    /// A concurrent prompt takes over the waiting RPC without cancelling its tasks or draining the existing queue.
+    pub fn send_mode(self, mode: SendMode) -> SendMode {
+        if self == Self::WaitingOnTasks { SendMode::Steer } else { mode }
+    }
 }
 
 /// Where a prompt is, as the queue sees it.

@@ -102,13 +102,15 @@ pub fn agy_background(root: &Path, id: &str, cwd: &Path, items: &[AgyBackground]
     }
     session.write();
     let running = "CASCADE_RUN_STATUS_RUNNING";
-    let rows: Vec<SummaryFixture> = children
+    let mut rows: Vec<SummaryFixture> = children
         .iter()
         .map(|(child, ..)| SummaryFixture { id: *child, parent: Some(cid), nesting_depth: 1, status: running, ..SummaryFixture::default() })
         .collect();
     for (child, type_name, role, spawned) in children {
         session.subagent(child, type_name, role, spawned);
     }
+    let waiting = items.iter().any(|i| !matches!(i, AgyBackground::Task { daemon: true, .. }));
+    rows.push(SummaryFixture { id: cid, not_fully_idle: waiting, ..SummaryFixture::default() });
     add_summaries(root, &rows);
     Ok(())
 }

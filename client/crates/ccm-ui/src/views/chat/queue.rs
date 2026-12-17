@@ -20,9 +20,8 @@ pub(super) fn tray(s: &State, t: &Theme) -> Option<El> {
     if rows.is_empty() {
         return None;
     }
-    let request = s.chat().is_some_and(|c| c.lock.head().is_some());
     // Send now acts on the oldest prompt it can run next, which a steer ahead of it never is.
-    let first = s.chat().and_then(|c| c.withdrawable().into_iter().next()).filter(|_| !request);
+    let first = s.chat().and_then(|c| c.withdrawable().into_iter().next()).filter(|_| s.can_interrupt_for_queue());
     let rows = rows.into_iter().map(|q| {
         let send_now = first.as_ref() == Some(&q.prompt);
         queued(s, q, send_now, t)

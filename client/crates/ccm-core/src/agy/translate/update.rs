@@ -58,9 +58,9 @@ impl Translator {
             }
             "tool_call" | "tool_call_update" => {
                 let Some(id) = str_at(update, "toolCallId").map(str::to_string) else { return };
-                self.stream.call_ended = false;
                 self.detach_if_idle(out, now_ms);
                 if !self.stream.tools.contains(&id) {
+                    self.stream.call_ended = false;
                     self.start_tool(out, &id, update, now_ms);
                 } else if let Some(input) = raw_input(update) {
                     self.stop_tool(out, &id, Some(input));

@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use ccm_domain::SessionId;
-use ccm_domain::backend::chat::{BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation};
+use ccm_domain::backend::chat::{Activity, BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, ChatEvent, PromptStage};
+use ccm_domain::machines::queue::WAITING_TASKS;
 use claude_code_manager_core::store::agy::tasks::{LiveSubagent, TaskStep, background};
 use claude_code_manager_core::store::agy::{SessionFiles, summaries};
 
@@ -14,6 +15,10 @@ pub(super) struct Inventory {
     /// The newest step before the host's first prompt; `None` until then, and nothing is read.
     after: Option<Option<i64>>,
     shown: Vec<BackgroundTask>,
+    /// The parent summary can change between wire events, with the same tasks still listed.
+    waiting: bool,
+    gap: Option<Activity>,
+    fresh: bool,
 }
 
 impl Inventory {
@@ -22,23 +27,75 @@ impl Inventory {
         self.after.get_or_insert(baseline);
     }
 
+    pub(super) fn prompt_started(&mut self) {
+        self.gap = None;
+        self.fresh = true;
+    }
+
+    pub(super) fn rpc_ended(&mut self) {
+        self.gap = None;
+        self.fresh = false;
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.shown.is_empty()
     }
 
-    /// The tasks `session` runs now under `root`, when they differ from the last read.
-    pub(super) fn refresh(&mut self, root: &Path, session: &SessionId) -> Option<Vec<BackgroundTask>> {
+    // Only a gap between model calls can be a wait. A new prompt or stream outranks a lagging SQLite row.
+    pub(super) fn wire(&mut self, event: &mut ChatEvent) -> Option<ChatEvent> {
+        match event {
+            ChatEvent::Activity { activity } => {
+                // The opening request starts the first model call, even if SQLite still reports a wait.
+                if std::mem::take(&mut self.fresh) {
+                    return None;
+                }
+                self.gap = (activity.label.as_deref() == Some("requesting")).then(|| activity.clone());
+                if self.gap.is_some() && self.waiting {
+                    activity.label = Some(WAITING_TASKS.into());
+                }
+            }
+            ChatEvent::Prompt { stage: PromptStage::Steering, .. } => {
+                return self.gap.take().filter(|_| self.waiting).map(|activity| ChatEvent::Activity { activity });
+            }
+            ChatEvent::TurnEnded { .. } => self.rpc_ended(),
+            _ => {}
+        }
+        None
+    }
+
+    pub(super) fn refresh(&mut self, root: &Path, session: &SessionId) -> Vec<ChatEvent> {
+        let Some((next, waiting)) = self.read(root, session) else { return Vec::new() };
+        let mut events = Vec::new();
+        if next != self.shown {
+            self.shown.clone_from(&next);
+            events.push(ChatEvent::BackgroundTasks { tasks: next });
+        }
+        if self.waiting != waiting {
+            self.waiting = waiting;
+            if let Some(mut activity) = self.gap.clone() {
+                if waiting {
+                    activity.label = Some(WAITING_TASKS.into());
+                }
+                events.push(ChatEvent::Activity { activity });
+            }
+        }
+        events
+    }
+
+    fn read(&self, root: &Path, session: &SessionId) -> Option<(Vec<BackgroundTask>, bool)> {
         let after = self.after?;
         let id = uuid::Uuid::parse_str(session.as_str()).ok()?;
         let files = SessionFiles { root: root.to_path_buf(), id, db: super::steps::conversation_db(root, session.as_str()) };
-        let read = summaries(root).and_then(|sums| background(&files, &sums, after).map_err(|e| e.to_string()));
-        let (steps, subagents) = read.map_err(|err| eprintln!("ccm-core: reading agy's background tasks for {session}: {err}")).ok()?;
+        let read = summaries(root).and_then(|sums| {
+            let waiting = sums.rows.get(&id).is_some_and(|r| r.waiting);
+            background(&files, &sums, after).map(|tasks| (tasks, waiting)).map_err(|e| e.to_string())
+        });
+        let ((steps, subagents), waiting) =
+            read.map_err(|err| eprintln!("ccm-core: reading agy's background tasks for {session}: {err}")).ok()?;
         let mut next: Vec<BackgroundTask> = steps.into_iter().map(step_task).chain(subagents.into_iter().map(subagent_task)).collect();
         next.sort_by_key(|t| t.started_at_ms.unwrap_or(i64::MAX));
-        (next != self.shown).then(|| {
-            self.shown.clone_from(&next);
-            next
-        })
+        let waiting = waiting && next.iter().any(|t| t.relation == BackgroundTaskRelation::Waiting);
+        Some((next, waiting))
     }
 }
 

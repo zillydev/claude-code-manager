@@ -4,7 +4,7 @@
 
 use ccm_domain::SessionId;
 use ccm_domain::backend::chat::{PromptId, PromptStage};
-use ccm_domain::machines::queue::Capabilities;
+use ccm_domain::machines::queue::{Capabilities, ComposerTurn};
 use rune::{FileDialogOptions, Tx};
 
 use crate::chat::activity::{RowLine, row_line, steered};
@@ -60,11 +60,15 @@ impl State {
         Some(answering(card, state, &self.chat.draft.text))
     }
 
+    pub(super) fn composer_turn(&self) -> ComposerTurn {
+        self.chat().map(|chat| chat.composer_turn()).unwrap_or_default()
+    }
+
     /// The box's primary button as it draws now.
     pub fn chat_button(&self) -> Button {
         let has_text = self.box_has_content();
         let answering = self.chat_answering();
-        let running = self.chat().is_some_and(|c| c.busy());
+        let running = self.composer_turn() == ComposerTurn::Foreground;
         let shown = button::button(button::role(running, has_text, answering.as_ref()), has_text, answering.as_ref());
         Button { enabled: shown.enabled && self.reaches_active(), ..shown }
     }

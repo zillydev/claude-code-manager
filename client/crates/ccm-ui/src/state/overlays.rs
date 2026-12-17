@@ -5,6 +5,7 @@
 use ccm_domain::backend::ChatCommand;
 use ccm_domain::backend::chat::RunState;
 use ccm_domain::machines::focus::escape::{EscAction, EscSnapshot, KeyFocus, Overlay, OverlayKind, TurnActivity, resolve_escape};
+use ccm_domain::machines::queue::ComposerTurn;
 use ccm_domain::{SessionId, SessionState};
 use rune::Tx;
 
@@ -170,6 +171,7 @@ impl State {
         let mut outlived = false;
         if let Some(chat) = self.chat() {
             match chat.run {
+                RunState::Running if chat.composer_turn() == ComposerTurn::WaitingOnTasks => return TurnActivity::Idle,
                 RunState::Running => return TurnActivity::Running,
                 RunState::RequiresAction => return TurnActivity::AwaitingInput,
                 RunState::Idle if chat.starting() => return TurnActivity::Starting,

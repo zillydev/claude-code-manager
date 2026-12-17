@@ -4,6 +4,7 @@
 
 use ccm_domain::backend::chat::{ChatCommand, PromptId};
 use ccm_domain::machines::focus::escape::KeyFocus;
+use ccm_domain::machines::queue::ComposerTurn;
 use ccm_domain::machines::request::{CardKey, LockInput};
 use rune::{KeyEvent, Tx};
 
@@ -93,9 +94,15 @@ impl State {
         self.shared.take_back(&session, &self.key, &prompt, true);
     }
 
-    /// The first queue row's Send now: the reply stops so the queue runs.
+    pub(crate) fn can_interrupt_for_queue(&self) -> bool {
+        self.composer_turn() == ComposerTurn::Foreground && self.chat().is_some_and(|c| c.lock.may_close_idle())
+    }
+
+    /// The first queue row's Send now stops the foreground reply so the queue runs.
     pub fn queue_send_now(&mut self) {
-        self.send_chat(ChatCommand::SendNow);
+        if self.can_interrupt_for_queue() {
+            self.send_chat(ChatCommand::SendNow);
+        }
     }
 
     /// A key on `prompt`'s queue row while it has focus: ↑/↓ move to the row before or after it, and after a Withdraw

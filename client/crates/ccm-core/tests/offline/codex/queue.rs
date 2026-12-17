@@ -598,3 +598,23 @@ fn a_withdraw_of_a_refused_steer_on_the_queue_waits_for_its_row_id() {
     reply_nth(&mut open, "thread/queue/delete", 0, json!({"deleted": true}));
     assert_eq!(open.events.iter().filter(|e| **e == staged("p2", PromptStage::Cancelled)).count(), 1);
 }
+
+#[test]
+fn a_spawned_agents_updates_after_turn_completion_do_not_queue_the_next_prompt() {
+    use ccm_domain::backend::chat::RunState;
+
+    let mut open = queued(&[]);
+    let spawn = json!({"threadId": THREAD, "turnId": TURN, "item": {
+        "type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent", "receiverThreadIds": ["child"]
+    }});
+    open.hear("item/started", spawn.clone());
+    open.hear("item/completed", spawn);
+    assert!(!open.events.contains(&ChatEvent::Run { run: RunState::Idle }), "a spawn does not end its parent's turn");
+    open.hear("turn/completed", completed(TURN, "completed"));
+    assert!(open.take().contains(&ChatEvent::Run { run: RunState::Idle }));
+    open.hear("item/agentMessage/delta", json!({"threadId":"child","turnId":NEXT,"itemId":"msg","delta":"working"}));
+    assert!(!open.events.contains(&ChatEvent::Run { run: RunState::Running }));
+    open.prompt("p2");
+    assert_eq!(count(&open, "turn/start"), 2);
+    assert_eq!(count(&open, "thread/queue/add"), 0);
+}

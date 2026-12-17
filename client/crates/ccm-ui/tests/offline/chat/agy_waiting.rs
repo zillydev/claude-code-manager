@@ -1,16 +1,14 @@
-//! An Agy turn that waits on its background work says so: over agy 1.5.22's recorded handshake and first prompt, a
-//! turn starts a command and a subagent agy keeps running (written to its conversation's database as agy writes
-//! them), then streams nothing, after its last tool call completed and again after a `usage_update` left its text block
-//! open; the activity row reads `Waiting on 2 tasks` both times, from the wire through the real host to `row_line`.
+//! Agy's command and subagent keep the first RPC open. Only a second prompt on stdin releases it.
 
 use ccm_core::testkit::{AgyBackground, agy_background};
 use ccm_domain::Provider;
+use ccm_domain::machines::focus::escape::TurnActivity;
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 use serde_json::{Value, json};
 
-use super::text_of;
-use crate::support::{Replay, Seed, TestApp, click, new_session, press, type_text};
+use super::{box_text, enter, text_of};
+use crate::support::{CMD, Replay, SHIFT, Seed, TestApp, click, elements, escape, focused, new_session, press, type_text};
 
 const SESSION: &str = "3ee1c1fb-3d5e-4153-97a1-812e39f37596";
 
@@ -23,7 +21,7 @@ fn chunk(text: &str) -> String {
     update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } }))
 }
 
-/// `acp-session`'s handshake and first prompt (lines 1–14), a background wait, then that prompt's reply (line 19).
+// The second prompt must reach stdin before the replay releases the first RPC.
 fn waiting_trace(dir: &std::path::Path) -> String {
     let recorded = std::fs::read_to_string(format!("{}/agy-wire/acp-session.jsonl", crate::test_app::fixtures::FIXTURES))
         .unwrap_or_else(|e| panic!("{e}"));
@@ -35,7 +33,7 @@ fn waiting_trace(dir: &std::path::Path) -> String {
     let usage = json!({ "sessionUpdate": "usage_update", "used": 9_322, "size": 1_048_576, "mark": "after-usage" });
     let mut kept: Vec<String> = lines[..14].iter().map(|l| (*l).to_owned()).collect();
     kept.extend([chunk("Starting the tests."), update(started), update(done), chunk("Waiting for them."), update(usage)]);
-    kept.push(lines[18].to_owned());
+    kept.extend([lines[19].to_owned(), lines[18].to_owned(), chunk("Follow-up received."), lines[29].to_owned()]);
     let path = dir.join("acp-waiting.jsonl");
     std::fs::write(&path, kept.join("\n") + "\n").unwrap_or_else(|e| panic!("{e}"));
     path.display().to_string()
@@ -52,19 +50,18 @@ fn waiting(app: &mut TestApp, what: &str, streamed: &str) {
     app.pump_until(what, |rt| folded(rt) && phrase(rt).as_deref() == Some("Waiting on 2 tasks"));
 }
 
-#[test]
-fn an_agy_turn_waiting_on_its_background_work_says_what_it_waits_on() {
+fn send_during_wait(mods: Option<Mods>) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let play = Replay::new(&waiting_trace(dir.path()))
         .hold("chunk", "Starting the tests.")
         .hold("tool", "Waiting for them.")
-        .hold("usage", "\"stopReason\"");
+        .hold("end", "Follow-up received.");
     let mut app = Seed::new().settings(|c| c.ui.default_new_provider = Provider::Agy).replay_agy(play).start();
     new_session(&mut app.rt);
     app.pump_until("the new session's pane", |rt| rt.state.active_id().is_some());
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Run the workspace tests and research the codebase.");
-    press(&mut app.rt, Key::Enter, Mods::default());
+    enter(&mut app.rt);
     app.hold("chunk");
     let store = ccm_core::real::agy_store(&app.config.path().join("agy-home"));
     let items = [
@@ -73,11 +70,62 @@ fn an_agy_turn_waiting_on_its_background_work_says_what_it_waits_on() {
         AgyBackground::Task { tool: "schedule", command: "*/5 * * * *", title: "Every 5m · check CI", daemon: true },
     ];
     agy_background(&store, SESSION, &app.root, &items, app.now_ms() - 60_000).unwrap_or_else(|e| panic!("{e}"));
+    if mods.is_none() {
+        app.pump_until("the first turn", |rt| rt.state.turn() == TurnActivity::Running);
+        type_text(&mut app.rt, "later");
+        enter(&mut app.rt);
+        app.pump_until("an interruptible foreground turn", |rt| elements(rt).has("queued-send-now"));
+    }
     app.release("chunk");
     app.hold("tool");
     waiting(&mut app, "the row waiting once the last tool call completed", "Starting the tests.");
     app.release("tool");
-    app.hold("usage");
+
     waiting(&mut app, "the row waiting once the call ended with its text block open", "Waiting for them.");
-    app.release("usage");
+    assert_eq!(app.rt.state.turn(), TurnActivity::Idle);
+    assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
+    if mods.is_none() {
+        assert!(!elements(&app.rt).has("queued-send-now"), "the queue must not offer to interrupt background tasks");
+        press(&mut app.rt, Key::Tab, SHIFT);
+        assert!(focused(&app.rt).is_some_and(|key| key.starts_with("queue-row-")));
+        press(&mut app.rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
+        press(&mut app.rt, Key::Backspace, Mods::default());
+        app.pump_until("the queued prompt withdrawn", |rt| rt.state.chat_queued().is_empty());
+    }
+    escape(&mut app.rt);
+    click(&mut app.rt, "composer");
+    press(&mut app.rt, Key::Command('.'), CMD);
+    press(&mut app.rt, Key::Text("c".into()), Mods { ctrl: true, ..Mods::default() });
+    type_text(&mut app.rt, "Report");
+    press(&mut app.rt, Key::Enter, SHIFT);
+    type_text(&mut app.rt, "progress");
+    assert_eq!(box_text(&app.rt), "Report\nprogress");
+    let tree = elements(&app.rt);
+    assert_eq!(tree.label("chat-action"), Some("Send (Enter)"));
+    assert!(!tree.has("chat-interrupt") && !tree.has("chat-steer"));
+    match mods {
+        Some(m) => press(&mut app.rt, Key::Enter, m),
+        None => click(&mut app.rt, "chat-action"),
+    }
+    app.hold("end");
+    let input = std::fs::read_to_string(app.config.path().join("cli/stdin-agy.log")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(input.matches("session/prompt").count(), 2, "{input}");
+    assert!(input.contains("Report\\nprogress") && !input.contains("session/cancel"), "{input}");
+    app.pump_until("the follow-up owns the turn", |rt| rt.state.turn() == TurnActivity::Running);
+    assert_eq!(elements(&app.rt).label("chat-action"), Some("Stop (Esc)"));
+    assert!(elements(&app.rt).has("tasks-chip"));
+    type_text(&mut app.rt, "more");
+    let tree = elements(&app.rt);
+    assert_eq!(tree.label("chat-action"), Some("Queue (Enter)"));
+    assert!(tree.has("chat-steer") && tree.has("chat-interrupt"));
+    app.release("end");
+    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
+    assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
+}
+
+#[test]
+fn a_click_and_the_send_keys_reach_agy_before_the_waiting_rpc_ends() {
+    for mods in [None, Some(Mods::default()), Some(CMD), Some(Mods { ctrl: true, ..Mods::default() })] {
+        send_during_wait(mods);
+    }
 }

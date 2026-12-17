@@ -86,6 +86,8 @@ fn a_background_task_keeps_the_session_running_and_guarded_until_the_set_empties
     let more = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2","task_type":"local_bash"}]}"#;
     t.feed(more, 1_000).events.into_iter().for_each(|e| host.say(e));
     assert_eq!(state(&h, &s), Some(SessionState::Running), "a task backgrounded between turns");
+    h.send(&s, MAIN, "next");
+    assert_eq!(host.prompts().last(), Some(&("next".into(), false)), "a task between turns leaves Claude ready for a new prompt");
     h.chat(&s, MAIN, ChatCommand::StopTask { task: "b2".into() });
     assert!(host.inputs().contains(&DriverInput::StopTask { task: "b2".into() }), "the Stop reaches the live driver");
     host.crash();

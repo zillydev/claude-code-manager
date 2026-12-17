@@ -20,7 +20,7 @@ impl State {
         !self.chat.draft.text.trim().is_empty() || !self.chat.attachments.is_empty()
     }
 
-    /// Enter in the box with no card to answer: the box goes as Queue (`submit_as`).
+    /// Enter queues behind foreground work only.
     pub fn submit(&mut self, anyway: bool) -> Option<PromptId> {
         self.submit_as(SendMode::Queue, anyway)
     }
@@ -77,6 +77,7 @@ impl State {
     /// `text` to the shown session as a new prompt in `mode`; the start screen is done with, though the session's texts
     /// stay its folder's until its CLI takes a prompt.
     fn send_prompt(&mut self, text: String, images: Vec<ImageAttachment>, mode: SendMode) -> PromptId {
+        let mode = self.composer_turn().send_mode(mode);
         let prompt = new_prompt_id();
         if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
             fresh.sent = true;

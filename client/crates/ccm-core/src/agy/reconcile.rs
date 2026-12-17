@@ -326,9 +326,7 @@ impl Steps {
 
     /// Reports the background tasks when they changed since the last read.
     fn refresh_tasks(&mut self, out: &mut Vec<ChatEvent>) {
-        if let Some(tasks) = self.tasks.refresh(&self.root, &self.session) {
-            self.out(out, ChatEvent::BackgroundTasks { tasks });
-        }
+        out.extend(self.tasks.refresh(&self.root, &self.session));
     }
 
     /// A wire event, and what goes out for it: the steps agy wrote so far name the prompts and settle the blocks they
@@ -361,6 +359,8 @@ impl Steps {
                 Read::No
             }
             ChatEvent::Prompt { prompt, stage: PromptStage::Started } => {
+                // Automatic continuations hide Started from the outward event stream.
+                self.tasks.prompt_started();
                 self.retry.started(prompt, &mut out);
                 self.sent.remove(prompt);
                 let baseline = self.users.front().map(|(idx, ..)| idx - 1).or(self.read);
@@ -403,6 +403,7 @@ impl Steps {
                     self.retry.user_prompts(&mut f.prompts);
                     // A prompt already written behind this RPC owns the next turn.
                     if !*interrupted && self.sent.is_empty() && self.retry.schedule(f, &self.db(), shared, &mut out) {
+                        self.tasks.rpc_ended();
                         self.live = LiveTurn::new();
                         return out;
                     }
@@ -451,6 +452,7 @@ impl Steps {
         if self.retry.hidden(&mut event) {
             return;
         }
+        out.extend(self.tasks.wire(&mut event));
         self.live.apply(&event);
         if matches!(event, ChatEvent::TurnEnded { .. } | ChatEvent::Detached { active: false } | ChatEvent::Exit { .. }) {
             self.live = LiveTurn::new();

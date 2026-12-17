@@ -616,3 +616,45 @@ fn codex_queue_rows_return_to_the_box_when_its_host_exits() {
     submit(&mut q, "c");
     assert_eq!(event(&mut q, exit()), vec![returned(&["b", "c"])]);
 }
+
+#[test]
+fn a_send_during_turn_release_passes_queued_prompts_without_stopping_the_task() {
+    let info = ChatInfo { provider: Provider::Agy, version: Some("1.5.31".into()), ..ChatInfo::default() };
+    let mut q = running(Capabilities::of(&info));
+    let work = |label: &str| Activity { label: Some(label.into()), background: 2, ..Activity::default() };
+    let turn = |a: &Activity| ComposerTurn::of(RunState::Running, true, Some(a), Some(&info));
+    for label in ["responding", "thinking", "tool:run_command", "requesting", "retrying"] {
+        assert_eq!(turn(&work(label)), ComposerTurn::Foreground, "{label} with background work still has a foreground turn");
+    }
+    assert_eq!(submit(&mut q, "later"), [announced("later", PromptStage::Queued)]);
+    let wait = work(WAITING_TASKS);
+    assert_eq!(turn(&wait), ComposerTurn::WaitingOnTasks);
+    for mode in [SendMode::Queue, SendMode::Steer, SendMode::Interrupt] {
+        let mut branch = q.clone();
+        assert_eq!(send(&mut branch, "next", turn(&wait).send_mode(mode)), [write("next", Placement::Steer)]);
+        assert_eq!(branch.withdrawable(), [id("later")]);
+        stage(&mut branch, "next", PromptStage::Steered);
+        assert_eq!(event(&mut branch, turn_ended()), [write("later", Placement::Turn)]);
+    }
+    assert_eq!(ComposerTurn::of(RunState::RequiresAction, true, Some(&wait), Some(&info)), ComposerTurn::Foreground);
+    let old = ChatInfo { version: Some("1.4.9".into()), ..info };
+    assert_eq!(ComposerTurn::of(RunState::Running, true, Some(&wait), Some(&old)), ComposerTurn::Foreground);
+}
+
+#[test]
+fn detached_tasks_do_not_hold_the_next_turn_on_any_provider() {
+    for provider in Provider::ALL {
+        let info = ChatInfo { provider, version: Some("1.5.31".into()), ..ChatInfo::default() };
+        let mut q = running(Capabilities::of(&info));
+        event(&mut q, turn_ended());
+        event(&mut q, ChatEvent::Run { run: RunState::Idle });
+        if provider == Provider::Agy {
+            event(&mut q, ChatEvent::Detached { active: true });
+        }
+        let work = Activity { background: 1, ..Activity::default() };
+        let turn = ComposerTurn::of(RunState::Idle, false, Some(&work), Some(&info));
+        assert_eq!(turn, ComposerTurn::Idle);
+        assert_eq!(send(&mut q, "next", turn.send_mode(SendMode::Queue)), [write("next", Placement::Turn)]);
+        assert_eq!(ComposerTurn::of(RunState::Idle, true, Some(&work), Some(&info)), ComposerTurn::Foreground);
+    }
+}

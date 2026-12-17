@@ -38,7 +38,7 @@ fn start_with(progress: bool, outcomes: &[Option<&str>], delays: [Duration; 2], 
         wire.push(prompt);
         let mut rows = vec![(idx, 14, 3, None, None)];
         if (i == 0 && progress) || error.is_none() {
-            wire.push(lines[16].clone());
+            wire.extend_from_slice(&lines[16..18]);
             rows.push((idx + 1, 15, 3, None, None));
         }
         if let Some(message) = error {
@@ -218,4 +218,55 @@ fn unexpected_exit_during_the_second_wait_reports_the_404_before_the_crash() {
         if failure.status == Some(404) && failure.prompts == [PromptId("p1".into())]));
     assert_eq!(run.count(|e| matches!(e, ChatEvent::Failure { .. } | ChatEvent::TurnEnded { .. })), 1);
     assert_eq!(prompts(&run), ["go", "continue"]);
+}
+
+fn parent_status(home: &std::path::Path, status: &str) {
+    use claude_code_manager_core::store::agy::testkit::{SummaryFixture, write_summaries};
+
+    let id = uuid::Uuid::parse_str("3ee1c1fb-3d5e-4153-97a1-812e39f37596").unwrap();
+    let root = ccm_core::real::agy_store(home);
+    write_summaries(&root, &[SummaryFixture { id, status, not_fully_idle: true, ..Default::default() }]);
+}
+
+fn retry_with_task(status: &str, delays: [Duration; 2]) -> Run {
+    use ccm_domain::backend::chat::BackgroundTaskRelation;
+
+    let mut run = start_with(true, &[Some(MISSING)], delays, |spec, sink| {
+        parent_status(&spec.cwd, status);
+        // Keep the 404 last so the driver classifies it when the RPC ends.
+        let db = rusqlite::Connection::open(spec.cwd.join("0.db")).unwrap();
+        db.execute_batch(
+            "ALTER TABLE steps ADD COLUMN metadata BLOB;
+             ALTER TABLE steps ADD COLUMN task_details BLOB;
+             UPDATE steps SET idx = 3 WHERE idx = 2;",
+        )
+        .unwrap();
+        db.execute("INSERT INTO steps (idx, step_type, status, task_details) VALUES (2, 132, 2, ?1)", [field(1, b"trajectory/task-2")])
+            .unwrap();
+        sink
+    });
+    retry(&mut run, 1, delays[0]);
+    assert!(run.seen.iter().any(|e| matches!(e, ChatEvent::BackgroundTasks { tasks }
+        if tasks.iter().any(|t| t.relation == BackgroundTaskRelation::Waiting))));
+    run
+}
+
+#[test]
+fn a_parent_status_change_during_backoff_cannot_replace_retrying() {
+    let mut run = retry_with_task("CASCADE_RUN_STATUS_RUNNING", HELD);
+    parent_status(run.home.path(), "CASCADE_RUN_STATUS_IDLE");
+    run.driver.sync_before_disk_delta();
+    let during: Vec<_> = run.events.try_iter().filter(|e| matches!(e, ChatEvent::Activity { .. })).collect();
+    run.close();
+    assert!(during.is_empty(), "end the RPC's activity gap before entering retry backoff: {during:?}");
+}
+
+#[test]
+fn an_automatic_continuation_starts_foreground_even_with_its_started_event_hidden() {
+    let mut run = retry_with_task("CASCADE_RUN_STATUS_IDLE", FAST);
+    let event = run.until("the continuation's first request", |e| matches!(e, ChatEvent::Activity { .. }));
+    run.close();
+    let ChatEvent::Activity { activity } = event else { unreachable!() };
+    assert_eq!(activity.label.as_deref(), Some("requesting"), "mark a fresh RPC before hiding its Started event");
+    assert_eq!(run.count(|e| matches!(e, ChatEvent::Prompt { stage: PromptStage::Started, .. })), 1);
 }
