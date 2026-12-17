@@ -1,35 +1,24 @@
 #!/usr/bin/env bash
-# Land worktrees/<branch> on main as one squash commit, then remove the worktree and branch and close its todos.
-# Run from the main checkout only after the user said "merge". Never pushes. The branch must already hold main (rebased
-# and verified on it), and one land at a time holds the repo's land lock (<git common dir>/land.lock) from its first
-# check through its cleanup, so two landers never both pass the checks and merge onto main.
+# Land worktrees/<branch> on main as one squash commit, remove the worktree and branch, close its todos, then ship:
+# push main to origin, rebuild ccm when CCM_SOURCES changed, and run install-app.sh when APP_SOURCES changed.
+# Pass --no-ship on intermediate branches in a multi-branch batch so the final land pushes and installs once for the
+# whole batch (diffed against origin/main before pushing). Holds <git common dir>/land.lock end to end.
 set -euo pipefail
 
 PROJ="${PROJ:-proj}"
-# Skills go live through their symlinks on landing, `ccm` only on `cargo install`: a land touching these (crates/cli's
-# path deps per `cargo tree`, their manifests and lockfile, the skills that call it) warns until `ccm` is rebuilt.
+# Skills go live through their symlinks on landing; ccm needs `cargo install` when any path dependency or skill changes.
 CCM_SOURCES=(crates/cli crates/core crates/query crates/orch client/crates/ccm-core client/crates/ccm-domain
   Cargo.toml Cargo.lock client/Cargo.toml skills/session-read skills/session-run)
+# Paths whose changes require rebuilding and reinstalling Claude Code Manager.app.
+APP_SOURCES=(client crates/core crates/query crates/orch Cargo.toml Cargo.lock)
 
 usage() {
-  echo 'usage: scripts/land.sh <branch> "<commit message>" [--todo <id> ...]' >&2
+  echo 'usage: scripts/land.sh <branch> "<commit message>" [--todo <id> ...] [--no-ship]' >&2
   exit 2
 }
 die() { printf 'land: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'land: warning: %s\n' "$*" >&2; }
 real() { (cd "$1" && pwd -P); }
-# Unconditional: neither an mtime nor `ccm --version` tells which tree the installed binary was built from.
-ccm_skew_warning() {
-  {
-    echo
-    echo "================================================================================"
-    echo "land: WARNING: this land changed ccm's sources or skills; the installed ccm lacks it until rebuilt"
-    echo "  changed: ${ccm_touched% }"
-    echo "  the symlinked skills now direct agents to this main's ccm; rebuild it before they run:"
-    echo "    cargo install --path \"$TOP/crates/cli\" --locked"
-    echo "================================================================================"
-  } >&2
-}
 
 [[ $# -ge 2 ]] || usage
 BRANCH="$1"
@@ -38,12 +27,17 @@ shift 2
 [[ -n "$BRANCH" && "$BRANCH" != -* ]] || usage
 [[ -n "${MSG//[[:space:]]/}" ]] || usage
 TODOS=()
+NO_SHIP=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --todo)
       [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || usage
       TODOS+=("$2")
       shift 2
+      ;;
+    --no-ship)
+      NO_SHIP=1
+      shift
       ;;
     *) usage ;;
   esac
@@ -73,15 +67,12 @@ fi
 # was; main was clean, so the reset drops only the squash and whatever a hook staged. The lock goes last.
 main_before=""
 landed=""
-ccm_touched=""
-# The skew warning prints last, so it stays on screen even when a cleanup step after the commit fails.
 on_exit() {
   if [[ -n "$main_before" && -z "$landed" ]]; then
     git reset -q --hard "$main_before"
     rm -f "$(git rev-parse --path-format=absolute --git-dir)/SQUASH_MSG"
   fi
   rm -rf "$LOCK"
-  [[ -z "$ccm_touched" ]] || ccm_skew_warning || true
 }
 trap on_exit EXIT
 trap 'exit 129' HUP
@@ -120,9 +111,6 @@ if git diff --cached --quiet; then die "squashing $BRANCH into main changes noth
 git commit -q -m "$MSG" || die "the commit failed (see the hook output above); main is unchanged"
 landed=1
 echo "landed $BRANCH on main as $(git log -1 --format='%h %s')"
-for s in "${CCM_SOURCES[@]}"; do
-  git diff --quiet "$main_before" HEAD -- "$s" || ccm_touched+="$s "
-done
 
 git worktree remove "$WT" || die "committed, but could not remove worktrees/$BRANCH; remove it and delete $BRANCH by hand"
 # A slashed branch leaves its parent dirs (worktrees/fix for fix/x); drop those that are now empty.
@@ -136,10 +124,49 @@ for id in "${TODOS[@]+"${TODOS[@]}"}"; do
   "$PROJ" todo done "$id" || warn "'$PROJ todo done $id' failed; run it by hand"
 done
 
+if [[ -n "$NO_SHIP" ]]; then
+  echo
+  git worktree list
+  if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+    echo "main is $(git rev-list --count refs/remotes/origin/main..main) commit(s) ahead of origin/main (push and install deferred with --no-ship)"
+  else
+    echo "push and install deferred with --no-ship"
+  fi
+  exit 0
+fi
+
+# Inspect every unpushed commit (origin/main..HEAD) so a batch using --no-ship on earlier lands still rebuilds what they touched.
+ship_base="$main_before"
+if git rev-parse -q --verify refs/remotes/origin/main >/dev/null &&
+  git merge-base --is-ancestor refs/remotes/origin/main HEAD; then
+  ship_base="$(git rev-parse refs/remotes/origin/main)"
+fi
+
+ccm_touched=""
+for s in "${CCM_SOURCES[@]}"; do
+  git diff --quiet "$ship_base" HEAD -- "$s" || ccm_touched+="$s "
+done
+app_touched=""
+for s in "${APP_SOURCES[@]}"; do
+  git diff --quiet "$ship_base" HEAD -- "$s" || app_touched+="$s "
+done
+
+if git remote get-url origin >/dev/null 2>&1; then
+  git push origin main || die "landed on main, but 'git push origin main' failed"
+  echo "pushed main to origin/main"
+else
+  echo "no origin remote; skipped push"
+fi
+
+if [[ -n "$ccm_touched" ]]; then
+  echo "land: rebuilding ccm (changed: ${ccm_touched% })"
+  cargo install --path "$TOP/crates/cli" --locked || die "landed and pushed, but rebuilding ccm failed"
+fi
+
+if [[ -n "$app_touched" && -x "$TOP/client/scripts/install-app.sh" ]]; then
+  echo "land: installing Claude Code Manager.app (changed: ${app_touched% })"
+  CCM_ALLOW_AGENT_INSTALL=1 "$TOP/client/scripts/install-app.sh" || die "landed and pushed, but installing the app failed"
+fi
+
 echo
 git worktree list
-if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
-  echo "main is $(git rev-list --count refs/remotes/origin/main..main) commit(s) ahead of origin/main (not pushed)"
-else
-  echo "no origin/main to compare main against (not pushed)"
-fi

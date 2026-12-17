@@ -3,7 +3,7 @@
 # $INSTALL_DIR/Claude Code Manager.app (default /Applications). The new bundle is copied beside the old one, verified
 # there and swapped in, so a failed copy or verification leaves the installed app as it was. Replacing a running copy
 # leaves the running process on the previous build until relaunched. SKIP_BUILD=1 installs APP_SRC (default the last
-# build) without building. It writes the user's Applications folder, so only the user's own terminal runs it.
+# build) without building. Refuses unapproved agent runs unless CCM_ALLOW_AGENT_INSTALL=1 is set (as scripts/land.sh does).
 set -euo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -35,10 +35,12 @@ running_pids() {
   printf '%s' "${pids% }"
 }
 
-for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID; do
-  [[ -z "${!name+set}" ]] ||
-    fail "refusing to install ($name is set): only the user's own terminal installs into $INSTALL_DIR; agents run make build-client-app" 4
-done
+if [[ -z "${CCM_ALLOW_AGENT_INSTALL:-}" ]]; then
+  for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID; do
+    [[ -z "${!name+set}" ]] ||
+      fail "refusing to install ($name is set): run via scripts/land.sh on merge" 4
+  done
+fi
 [[ -d "$INSTALL_DIR" && -w "$INSTALL_DIR" ]] || fail "$INSTALL_DIR is not a folder you can write to"
 # APP_SRC names client/build, so the build goes there whatever BUNDLE_DIR the caller exports.
 [[ -n "${SKIP_BUILD:-}" ]] || env -u BUNDLE_DIR "$SCRIPTS/bundle-app.sh"

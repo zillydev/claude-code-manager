@@ -15,7 +15,7 @@ help:
 	  test-live "the app's and the session daemon's live tests on the installed claude, agy and codex, each in its own sandbox (real model turns)" \
 	  perf "the app's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
 	  app 'client/build/Claude Code Manager.app: the release app, checked and signed ad hoc, never launched' \
-	  install 'make app, then install it into /Applications (your own terminal only)' \
+	  install 'make app, then install it into /Applications (user terminal, or via scripts/land.sh on merge)' \
 	  claude-version 'the upgrade gate: sdk-wire.txt and the current recordings match the installed claude' \
 	  print 'list sessions through the CLI' \
 	  clean 'remove build output' \
@@ -120,8 +120,8 @@ _perf:
 app:
 	client/scripts/bundle-app.sh
 
-# make app, then /Applications/Claude Code Manager.app (client/scripts/install-app.sh), which refuses an agent session:
-# only the user's own terminal writes /Applications.
+# make app, then /Applications/Claude Code Manager.app (client/scripts/install-app.sh); agents only run it via
+# scripts/land.sh on merge (CCM_ALLOW_AGENT_INSTALL=1).
 install:
 	client/scripts/install-app.sh
 

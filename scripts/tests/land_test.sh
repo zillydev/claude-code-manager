@@ -44,7 +44,12 @@ fixture() {
 printf '%s|proj %s\n' "\$(pwd -P)" "\$*" >>"$LOG"
 case "\$1" in todo) [ -z "\${STUB_TODO_FAILS:-}" ] || exit 1 ;; esac
 EOF
-  chmod +x "$ROOT/bin/proj"
+  cat >"$ROOT/bin/cargo" <<EOF
+#!/bin/sh
+printf '%s|cargo %s\n' "\$(pwd -P)" "\$*" >>"$LOG"
+[ -z "\${STUB_CARGO_FAILS:-}" ] || exit 1
+EOF
+  chmod +x "$ROOT/bin/proj" "$ROOT/bin/cargo"
   export PROJ="$ROOT/bin/proj"
   cp "$LAND_SRC" "$ROOT/land.sh"
   LAND="$ROOT/land.sh"
@@ -55,6 +60,13 @@ EOF
   git -C "$REPO" config core.hooksPath "$ROOT/hooks"
   echo /worktrees/ >>"$REPO/.git/info/exclude"
   printf 'one\ntwo\n' >"$REPO/a.txt"
+  mkdir -p "$REPO/client/scripts"
+  cat >"$REPO/client/scripts/install-app.sh" <<EOF
+#!/bin/sh
+printf '%s|install-app allow=%s\n' "\$(pwd -P)" "\${CCM_ALLOW_AGENT_INSTALL:-}" >>"$LOG"
+[ -z "\${STUB_INSTALL_FAILS:-}" ] || exit 1
+EOF
+  chmod +x "$REPO/client/scripts/install-app.sh"
   commit "$REPO" init
   git init -q --bare "$ROOT/origin.git"
   git -C "$REPO" remote add origin "$ROOT/origin.git"
@@ -72,7 +84,7 @@ land_in() {
   local dir="$1"
   shift
   RC=0
-  OUT="$(cd "$dir" && "$BASH" "$LAND" "$@" 2>&1)" || RC=$?
+  OUT="$(cd "$dir" && PATH="$ROOT/bin:$PATH" "$BASH" "$LAND" "$@" 2>&1)" || RC=$?
 }
 
 state() {
@@ -116,9 +128,9 @@ squashes_one_commit_and_removes_the_worktree_branch_and_todos() {
   [[ "$(git -C "$REPO" worktree list --porcelain | grep -c '^worktree ')" == 1 ]] || fail "worktree still registered"
   [[ "$(cat "$LOG")" == "$REPO|proj todo done ab12"$'\n'"$REPO|proj todo done cd34" ]] ||
     fail "calls: $(cat "$LOG")"
-  [[ "$OUT" == *"1 commit(s) ahead of origin/main"* ]] || fail "no ahead count: $OUT"
+  [[ "$OUT" == *"pushed main to origin/main"* ]] || fail "no push confirmation: $OUT"
   [[ "$OUT" != *"WIP cap"* ]] || fail "warned with no other worktrees: $OUT"
-  [[ "$(git -C "$ROOT/origin.git" rev-parse main)" == "$base" ]] || fail "pushed"
+  [[ "$(git -C "$ROOT/origin.git" rev-parse main)" == "$(git -C "$REPO" rev-parse HEAD)" ]] || fail "not pushed to origin/main"
   echo "ok squashes_one_commit_and_removes_the_worktree_branch_and_todos"
 }
 
@@ -129,7 +141,7 @@ a_failed_todo_done_warns_and_keeps_the_merge() {
   [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
   [[ "$(git -C "$REPO" log -1 --format=%s)" == "Land it" ]] || fail "merge undone: $OUT"
   [[ "$OUT" == *"todo done ab12' failed"* ]] || fail "no warning: $OUT"
-  [[ "$OUT" == *"no origin/main"* ]] || fail "no note on the missing origin/main: $OUT"
+  [[ "$OUT" == *"no origin remote; skipped push"* ]] || fail "no note on missing origin: $OUT"
   echo "ok a_failed_todo_done_warns_and_keeps_the_merge"
 }
 
@@ -367,45 +379,83 @@ land_touching() {
   [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
 }
 
-a_land_touching_ccm_warns_last_with_the_rebuild_command() {
+a_land_touching_ccm_rebuilds_ccm() {
   land_touching crates/cli/src/main.rs skills/session-run/SKILL.md
-  [[ "$OUT" == *"WARNING: this land changed ccm's sources or skills"* ]] || fail "no skew warning: $OUT"
-  [[ "$OUT" == *"changed: crates/cli skills/session-run"$'\n'* ]] || fail "touched paths not named: $OUT"
-  [[ "$OUT" == *"cargo install --path \"$REPO/crates/cli\" --locked"$'\n'"===="*"====" ]] ||
-    fail "the quoted rebuild command is not the last thing printed: $OUT"
-  echo "ok a_land_touching_ccm_warns_last_with_the_rebuild_command"
+  [[ "$OUT" == *"rebuilding ccm (changed: crates/cli skills/session-run)"* ]] || fail "no rebuild notice: $OUT"
+  [[ "$(cat "$LOG")" == "$REPO|cargo install --path $REPO/crates/cli --locked" ]] || fail "unexpected calls: $(cat "$LOG")"
+  echo "ok a_land_touching_ccm_rebuilds_ccm"
 }
 
-# Whatever ccm is installed, any one of CCM_SOURCES changing warns: no binary state can prove it was built from this main.
-every_ccm_source_warns_whatever_ccm_is_installed() {
+every_ccm_source_rebuilds_ccm() {
   local p
   for p in crates/orch/src/lib.rs crates/core/x.rs crates/query/x.rs client/crates/ccm-core/x.rs client/crates/ccm-domain/x.rs \
     Cargo.toml Cargo.lock client/Cargo.toml skills/session-read/SKILL.md; do
     land_touching "$p"
-    [[ "$OUT" == *"WARNING: this land changed ccm's sources or skills"* ]] || fail "no skew warning for $p: $OUT"
-    [[ "$OUT" == *"changed: ${p%%/*}"* ]] || fail "$p not named: $OUT"
+    grep -Fq "$REPO|cargo install --path $REPO/crates/cli --locked" "$LOG" || fail "did not rebuild ccm for $p: $(cat "$LOG")"
     cleanup
     TMPS=()
   done
+  echo "ok every_ccm_source_rebuilds_ccm"
+}
+
+a_land_touching_app_installs_app_with_agent_override() {
+  land_touching client/crates/ccm-ui/src/lib.rs
+  [[ "$(cat "$LOG")" == "$REPO|install-app allow=1" ]] || fail "unexpected calls for client-only change: $(cat "$LOG")"
+  cleanup
+  TMPS=()
+  land_touching crates/core/src/lib.rs
+  [[ "$(cat "$LOG")" == "$REPO|cargo install --path $REPO/crates/cli --locked"$'\n'"$REPO|install-app allow=1" ]] ||
+    fail "expected both ccm rebuild and app install for shared crate: $(cat "$LOG")"
+  echo "ok a_land_touching_app_installs_app_with_agent_override"
+}
+
+a_land_touching_unrelated_files_skips_installs() {
+  land_touching README.md crates/cli-extra/x.rs skills/other/SKILL.md
+  [[ ! -s "$LOG" ]] || fail "unexpected install calls for unrelated paths: $(cat "$LOG")"
+  echo "ok a_land_touching_unrelated_files_skips_installs"
+}
+
+no_ship_defers_and_final_land_ships_whole_batch() {
   fixture
-  mkdir -p "$ROOT/.cargo/bin"
-  : >"$ROOT/.cargo/bin/ccm"
-  touch -t 209901010000 "$ROOT/.cargo/bin/ccm"
-  echo changed >"$WT/Cargo.lock"
-  commit "$WT" "touch Cargo.lock"
-  CARGO_HOME="$ROOT/.cargo" land_in "$REPO" "$BR" "Land it"
-  [[ "$RC" == 0 && "$OUT" == *"WARNING: this land changed ccm's sources or skills"* ]] ||
-    fail "a ccm newer than the change silenced the warning: $OUT"
-  echo "ok every_ccm_source_warns_whatever_ccm_is_installed"
+  local base other="$REPO/worktrees/fix/ui"
+  base="$(git -C "$REPO" rev-parse HEAD)"
+  mkdir -p "$WT/crates/cli/src"
+  echo changed >"$WT/crates/cli/src/main.rs"
+  commit "$WT" "touch cli"
+  land_in "$REPO" "$BR" "Land cli" --no-ship
+  [[ "$RC" == 0 ]] || fail "first --no-ship land failed: $OUT"
+  [[ "$(git -C "$ROOT/origin.git" rev-parse main)" == "$base" ]] || fail "--no-ship pushed early"
+  [[ ! -s "$LOG" ]] || fail "--no-ship ran installs early: $(cat "$LOG")"
+  [[ "$OUT" == *"deferred with --no-ship"* ]] || fail "no deferral note: $OUT"
+
+  git -C "$REPO" worktree add -q -b fix/ui "$other" main
+  mkdir -p "$other/client/crates/ccm-ui/src"
+  echo changed >"$other/client/crates/ccm-ui/src/lib.rs"
+  commit "$other" "touch ui"
+  land_in "$REPO" fix/ui "Land ui"
+  [[ "$RC" == 0 ]] || fail "final ship land failed: $OUT"
+  [[ "$(git -C "$ROOT/origin.git" rev-parse main)" == "$(git -C "$REPO" rev-parse HEAD)" ]] || fail "final land did not push batch"
+  [[ "$(cat "$LOG")" == "$REPO|cargo install --path $REPO/crates/cli --locked"$'\n'"$REPO|install-app allow=1" ]] ||
+    fail "final land did not rebuild both ccm (from first commit) and app (from second): $(cat "$LOG")"
+  echo "ok no_ship_defers_and_final_land_ships_whole_batch"
 }
 
-a_land_that_leaves_ccm_alone_does_not_warn() {
-  land_touching README.md client/crates/ccm-ui/src/lib.rs crates/cli-extra/x.rs skills/other/SKILL.md
-  [[ "$OUT" != *ccm* ]] || fail "warned about ccm for unrelated paths: $OUT"
-  echo "ok a_land_that_leaves_ccm_alone_does_not_warn"
+a_failed_push_keeps_landed_commit_and_skips_installs() {
+  fixture
+  mkdir -p "$WT/client/crates/ccm-ui/src"
+  echo changed >"$WT/client/crates/ccm-ui/src/lib.rs"
+  commit "$WT" "touch ui"
+  printf '#!/bin/sh\necho push rejected >&2\nexit 1\n' >"$ROOT/origin.git/hooks/pre-receive"
+  chmod +x "$ROOT/origin.git/hooks/pre-receive"
+  land_in "$REPO" "$BR" "Land ui"
+  [[ "$RC" == 1 ]] || fail "failed push exited $RC: $OUT"
+  [[ "$(git -C "$REPO" log -1 --format=%s)" == "Land ui" ]] || fail "failed push rolled back landed commit"
+  [[ ! -s "$LOG" ]] || fail "failed push still ran installs: $(cat "$LOG")"
+  no_lock
+  echo "ok a_failed_push_keeps_landed_commit_and_skips_installs"
 }
 
-# Every crate `ccm` compiles from this repo lies under land.sh's CCM_SOURCES, so a new path dep cannot skip the warning.
+# Every crate `ccm` compiles from this repo lies under land.sh's CCM_SOURCES, so a new path dep cannot skip the rebuild.
 ccm_sources_cover_the_cli_path_dependencies() {
   local repo tree dirs dir s covered missing=""
   repo="$(cd "$(dirname "$LAND_SRC")/.." && pwd -P)"
@@ -430,8 +480,9 @@ for t in squashes_one_commit_and_removes_the_worktree_branch_and_todos a_failed_
   a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was \
   a_branch_main_moved_past_is_refused_until_rebased two_landers_never_both_merge a_lock_a_gone_lander_left_is_reported_not_taken \
   an_interrupt_during_the_commit_hook_leaves_main_as_it_was \
-  a_land_touching_ccm_warns_last_with_the_rebuild_command every_ccm_source_warns_whatever_ccm_is_installed \
-  a_land_that_leaves_ccm_alone_does_not_warn ccm_sources_cover_the_cli_path_dependencies bad_arguments_print_usage; do
+  a_land_touching_ccm_rebuilds_ccm every_ccm_source_rebuilds_ccm a_land_touching_app_installs_app_with_agent_override \
+  a_land_touching_unrelated_files_skips_installs no_ship_defers_and_final_land_ships_whole_batch \
+  a_failed_push_keeps_landed_commit_and_skips_installs ccm_sources_cover_the_cli_path_dependencies bad_arguments_print_usage; do
   (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
 done
 echo "all ok"
