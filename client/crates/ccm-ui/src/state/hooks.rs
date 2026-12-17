@@ -10,7 +10,11 @@ pub fn close_request(_s: &mut State, _tx: &mut Tx) -> CloseResponse {
     CloseResponse::Close
 }
 
+/// A restart into an installed update quits at once: shutdown detaches from the daemon, whose sessions keep running.
 pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
+    if s.is_restarting_for_update() {
+        return QuitResponse::Quit;
+    }
     let remotes: Vec<String> = s.shared.remote_labels();
     if s.may_quit(&remotes) { QuitResponse::Quit } else { QuitResponse::Defer }
 }
@@ -33,6 +37,7 @@ pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
         s.chat_refocused();
         s.hold_active();
         s.seen_active();
+        s.follow_update(true, tx);
     } else {
         s.shared.send(Command::WindowBlurred { key: s.key.to_string() });
         s.close_menu();

@@ -47,4 +47,5 @@ mod theme;
 mod titlebar;
 mod transcript;
 mod transcript_gates;
+mod update;
 mod windows;

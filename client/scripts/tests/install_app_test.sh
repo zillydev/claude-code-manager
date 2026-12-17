@@ -37,6 +37,11 @@ cat >"$TMP/bin/cargo" <<EOF
 echo "BUNDLE_DIR=\${BUNDLE_DIR-unset}" >>"$TMP/cargo.log"
 exit 99
 EOF
+cat >"$TMP/bin/xattr" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$TMP/xattr.log"
+exit 1
+EOF
 chmod +x "$TMP/bin/"*
 export PATH="$TMP/bin:$PATH" INSTALL_DIR="$TMP/Applications" SKIP_BUILD=1 APP_SRC="$TMP/src/Claude Code Manager.app"
 dest="$INSTALL_DIR/Claude Code Manager.app"
@@ -93,6 +98,7 @@ grep -qF "still running (pid $pid) on the previous build; quit it with ⌘Q and 
 ! grep -q "^install-app: open it with:" "$TMP/out" || fail "an install over a running app also printed bare open: $(cat "$TMP/out")"
 [[ "$(ls -A "$INSTALL_DIR")" == "Claude Code Manager.app" ]] ||
   fail "an install over a running app left files beside the app: $(ls -A "$INSTALL_DIR")"
+grep -qF "will offer Restart" "$TMP/out" || fail "the running app note omits Restart"
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 pid=""
@@ -153,4 +159,43 @@ code=0
 
 code=0; INSTALL_DIR="$TMP/missing" "$SCRIPT" >/dev/null 2>&1 || code=$?
 [[ "$code" == 1 ]] || fail "a missing INSTALL_DIR exits $code, not 1"
+bundle 50 6666666
+export UPDATE_TEST="$TMP"
+: >"$TMP/xattr.log"
+cat >"$APP_SRC/Contents/MacOS/ClaudeCodeManager" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+case "$1" in
+  --stage-warm)
+    [[ "$(wc -l <"$UPDATE_TEST/xattr.log")" -eq 3 ]] || exit 1
+    echo "$0" >"$UPDATE_TEST/warm"
+    exit 1 ;;
+  --swap-bundle)
+    [[ $# -eq 4 && "$0" == "$2/Contents/MacOS/ClaudeCodeManager" && "$3" == "$INSTALL_DIR/Claude Code Manager.app" ]]
+    [[ "$4" == "$INSTALL_DIR/.Claude Code Manager.app.replaced."* ]]
+    [[ -s "$UPDATE_TEST/warm" && -s "$UPDATE_TEST/helper" ]]
+    [[ -z "${FAIL_SWAP:-}" ]] || exit 1
+    /bin/mv "$3" "$4"
+    /bin/mv "$2" "$3"
+    echo "$2" >"$UPDATE_TEST/swapped" ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"$APP_SRC/Contents/MacOS/ccm" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == --version ]] && echo "$0" >"$UPDATE_TEST/helper"
+EOF
+chmod +x "$APP_SRC/Contents/MacOS/"*
+"$SCRIPT" >"$TMP/out" || fail "failed warm or missing quarantine blocked the native swap"
+[[ -s "$TMP/swapped" && "$(installed CFBundleVersion)" == 50 ]] || fail "the installer skipped the supported native swap"
+stage="$(cat "$TMP/swapped")"
+[[ "$(cat "$TMP/warm")" == "$stage/Contents/MacOS/ClaudeCodeManager" && "$(cat "$TMP/helper")" == "$stage/Contents/MacOS/ccm" ]] ||
+  fail "the installer must warm both staged executables"
+for path in "$stage" "$stage/Contents/MacOS/ClaudeCodeManager" "$stage/Contents/MacOS/ccm"; do
+  grep -Fxq -- "-d com.apple.quarantine $path" "$TMP/xattr.log" || fail "no quarantine removal on $path"
+done
+plutil -replace CFBundleVersion -string 51 "$APP_SRC/Contents/Info.plist"
+if FAIL_SWAP=1 "$SCRIPT" >"$TMP/out" 2>&1; then fail "a native swap failure fell through to mv"; fi
+[[ "$(installed CFBundleVersion)" == 50 && "$(ls -A "$INSTALL_DIR")" == "Claude Code Manager.app" ]] ||
+  fail "a failed swap must preserve the destination and clean staging"
 echo "install_app_test: ok"

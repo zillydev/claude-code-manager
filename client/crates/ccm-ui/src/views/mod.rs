@@ -17,6 +17,7 @@ mod settings;
 mod shell;
 mod sidebar;
 pub mod transcript;
+mod update;
 
 use rune::{Anim, Cursor, Cx, El, col, el};
 

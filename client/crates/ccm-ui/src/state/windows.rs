@@ -57,6 +57,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.follow_links(tx);
     changed |= s.follow_zed_fallback(tx);
+    changed |= s.follow_update(false, tx);
     s.follow_list(tx);
     changed
 }

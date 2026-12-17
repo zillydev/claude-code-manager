@@ -11,13 +11,12 @@ ccm-core.workspace = true
 ccm-ui.workspace = true
 rune.workspace = true
 rune-notify.workspace = true
+libc.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 # The dry Agy walk lays out the conversation database its replay appends.
 ccm-core = { workspace = true, features = ["testkit"] }
-# The shared replay support opens its hold FIFOs without blocking.
-libc.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

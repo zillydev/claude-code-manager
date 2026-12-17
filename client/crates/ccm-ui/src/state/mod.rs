@@ -30,6 +30,7 @@ pub mod sidebar;
 mod stats;
 pub mod transcript;
 pub mod turn_menu;
+pub mod update;
 mod windows;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +63,7 @@ pub use sidebar::{Sidebar, Tab};
 pub use stats::ViewStats;
 pub use transcript::TranscriptView;
 pub use turn_menu::{TurnAction, TurnMenu};
+pub use update::{Holdup, Update};
 pub use windows::{poll, setup};
 
 use crate::list::filter::last_turn_ms;
@@ -149,6 +151,8 @@ pub struct State {
     pub chat: chat::ChatPane,
     /// How each remote machine reads, as of this window's last poll.
     links: BTreeMap<ccm_domain::MachineId, catalog::Link>,
+    /// The installed update as of this window's last poll.
+    update: Update,
 }
 
 /// The session `State::held` keeps among the unread, and its `turn_mark` when held: any turn since lets it go.
@@ -207,6 +211,7 @@ impl State {
             view_stats: ViewStats::default(),
             chat: chat::ChatPane::default(),
             links: BTreeMap::new(),
+            update: Update::default(),
         };
         state.refresh();
         state

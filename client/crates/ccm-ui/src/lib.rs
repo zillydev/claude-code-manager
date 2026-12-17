@@ -9,6 +9,7 @@ pub mod search;
 pub mod state;
 pub mod tokens;
 pub mod transcript;
+pub mod update;
 pub mod views;
 
 #[cfg(test)]
@@ -18,10 +19,11 @@ use std::sync::Arc;
 
 use ccm_core::Backend;
 use ccm_domain::window::MAIN_LABEL;
-use ccm_domain::{SessionId, WindowKey};
+use ccm_domain::{SessionId, SessionKey, WindowKey};
 pub use rune;
 use rune::{App, AppSpec, MenuItem, Shortcut};
 pub use state::{Shared, State};
+pub use update::{BuildIdentity, NoopUpdateHost, RELAUNCH_SESSION, UpdateHost, UpdateState, relaunch_args, relaunch_session};
 
 pub const TITLE: &str = "Claude Code Manager";
 /// The Rune revision the app is built on, as Settings → About names it; `src/tests.rs` holds it to the workspace pin.
@@ -35,10 +37,31 @@ pub fn app(backend: Arc<dyn Backend>) -> App<State> {
 
 /// `app` with Copy as image drawn by `draw`.
 pub fn app_drawing(backend: Arc<dyn Backend>, draw: state::capture::Draw) -> App<State> {
-    let shared = Shared::new(backend, draw);
-    let key = shared.open_window(MAIN_LABEL, None);
+    app_with(backend, draw, Arc::new(NoopUpdateHost), None)
+}
+
+/// The desktop launch: `update` watches the installed bundle, and the first window opens `session` (the one a restart
+/// into an update left).
+pub fn app_with_update(backend: Arc<dyn Backend>, update: Arc<dyn UpdateHost>, session: Option<SessionKey>) -> App<State> {
+    app_with(backend, views::transcript::capture::render, update, session)
+}
+
+/// `app_with_update` with Copy as image drawn by `draw`.
+pub fn app_with(
+    backend: Arc<dyn Backend>,
+    draw: state::capture::Draw,
+    update: Arc<dyn UpdateHost>,
+    session: Option<SessionKey>,
+) -> App<State> {
+    let shared = Shared::watching(backend, draw, update);
+    if let Some(session) = session.as_ref().filter(|s| s.machine != ccm_domain::MachineId::Local) {
+        // A remote's list arrives later; its session's commands go there from the first frame.
+        shared.locate(session);
+    }
+    let session = session.map(|s| s.id);
+    let key = shared.open_window(MAIN_LABEL, session.clone());
     let (registry, ready) = (Arc::clone(&shared), key.clone());
-    window(move || State::new(shared, key, None)).on_ready(move |handle| registry.set_handle(&ready, handle.clone()))
+    window(move || State::new(shared, key, session)).on_ready(move |handle| registry.set_handle(&ready, handle.clone()))
 }
 
 /// Another window over `shared` showing `session`, with its key: what ⌘N and a link for a new window open through

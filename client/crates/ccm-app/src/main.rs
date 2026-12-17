@@ -1,8 +1,10 @@
-//! The Claude Code Manager desktop app: the fail-closed headless guard, the chosen backend and notification
-//! clicks around `ccm_ui::app`. Rune's headless flags (`--snap`, `--tree`, `--script`, `--trace`) render it offscreen
-//! instead, with no window or notification.
+//! The Claude Code Manager desktop app: the fail-closed headless guard, the chosen backend, the update watcher and
+//! notification clicks around `ccm_ui::app_with_update`. Rune's headless flags (`--snap`, `--tree`, `--script`,
+//! `--trace`) render it offscreen instead, with no window, watcher or notification.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
+
+use ccm_app::update;
 
 mod backend;
 mod live;
@@ -58,9 +60,14 @@ fn refuse_unless_headless(args: impl IntoIterator<Item = String>, required: bool
 
 fn main() {
     refuse_unless_headless(std::env::args().skip(1), std::env::var_os(REQUIRE_HEADLESS_ENV).is_some_and(|v| v == "1"), rune::is_headless());
+    update::handle_cli_if_asked();
+    update::signal_main_entered();
     // Rune ends the process without `Drop` by default (rune quit.rs:120-131); an orderly exit drops
     // the backend after the windows' `on_quit` has stopped it.
     rune::orderly_exit();
+    if !rune::is_headless() {
+        rune::prewarm_gpu();
+    }
     let backend = match backend::choose(rune::extra_args()) {
         Ok(backend) => backend,
         Err(err) => {
@@ -71,7 +78,18 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let app = ccm_ui::app(backend);
+    let host: std::sync::Arc<dyn ccm_ui::UpdateHost> = if rune::is_headless() {
+        std::sync::Arc::new(ccm_ui::NoopUpdateHost)
+    } else {
+        update::MacUpdateHost::host(backend.paths().config_dir.clone())
+    };
+    let session = ccm_ui::relaunch_session(rune::extra_args());
+    // Signalling is a no-op without a handoff's readiness pipe, so every launch can report its first frame.
+    let app = ccm_ui::app_with_update(backend, host, session).on_frame_presented(|frame| {
+        if frame.presented_at().is_some() {
+            update::signal_first_frame_ready();
+        }
+    });
     // Installing the click handler installs rune-notify's delegate, which a headless run must not.
     if !rune::is_headless() {
         rune_notify::on_click(platform::on_notification_click(app.handle()));
@@ -127,9 +145,16 @@ mod tests {
         ] {
             assert!(asks_for_test_run(args(asks)), "{asks:?}");
         }
-        for plain in
-            [&[][..], &["--snapshot-dir", "x"], &["--scripts"], &["ccm://session/x"], &["--trees"], &["--trace-all"], &["--lively"]]
-        {
+        for plain in [
+            &[][..],
+            &["--snapshot-dir", "x"],
+            &["--scripts"],
+            &["ccm://session/x"],
+            &["--trees"],
+            &["--trace-all"],
+            &["--lively"],
+            &[ccm_ui::RELAUNCH_SESSION, "abc"],
+        ] {
             assert!(!asks_for_test_run(args(plain)), "{plain:?}");
         }
     }

@@ -51,26 +51,46 @@ trap 'rm -rf "$new"' EXIT
 rm -rf "$new"
 ditto "$APP_SRC" "$new"
 codesign --verify --strict "$new" || fail "$APP_SRC does not verify; rebuild it (make build-client-app)"
+app="$new/Contents/MacOS/ClaudeCodeManager"
+helper="$new/Contents/MacOS/ccm"
+for path in "$new" "$app" "$helper"; do
+  xattr -d com.apple.quarantine "$path" 2>/dev/null || true
+done
+
+# An older desktop binary can open a window on an unknown flag. Check for the handler before invoking it.
+if [[ -x "$app" ]] && grep -aqF -- '--stage-warm' "$app"; then
+  perl -e 'alarm 5; exec @ARGV' "$app" --stage-warm </dev/null >/dev/null 2>&1 &
+  warm_pid=$!
+  perl -e 'alarm 5; exec @ARGV' "$helper" --version </dev/null >/dev/null 2>&1 &
+  helper_pid=$!
+  wait "$warm_pid" 2>/dev/null || true
+  wait "$helper_pid" 2>/dev/null || true
+fi
 old_exe=""
 if [[ -d "$dest" ]]; then
   exe="$(plist_value "$dest" CFBundleExecutable)"
   old_exe="$dest/Contents/MacOS/${exe:-ClaudeCodeManager}"
 fi
-if [[ -e "$dest" ]]; then
-  # A ^C or TERM between the two moves would leave no app at $dest, so both run with INT and TERM ignored.
-  trap '' INT TERM
+# Both fallbacks have a two-rename window. The native helper consumes new and leaves any displaced bundle at old.
+[[ ! -e "$old" ]] || fail "backup path already exists: $old"
+trap '' INT TERM
+if [[ -x "$app" ]] && grep -aqF -- '--swap-bundle' "$app"; then
+  "$app" --swap-bundle "$new" "$dest" "$old" || fail "could not swap the verified bundle into place"
+  [[ ! -e "$new" && -d "$dest" ]] || fail "incomplete bundle swap"
+elif [[ -e "$dest" ]]; then
   mv "$dest" "$old"
   mv "$new" "$dest" || { mv "$old" "$dest"; fail "could not move the new bundle into place; the old one is back"; }
-  trap - INT TERM
-  rm -rf "$old"
 else
   mv "$new" "$dest"
 fi
+trap - INT TERM
+rm -rf "$old"
 
 echo "install-app: installed $dest: build $(plist_value "$dest" CFBundleVersion), commit $(plist_value "$dest" CCMCommit)"
 pids="$(running_pids "$old_exe")"
 if [[ -n "$pids" ]]; then
-  echo "install-app: note: $dest is still running (pid $pids) on the previous build; quit it with ⌘Q and reopen it with: open '$dest'"
+  echo "install-app: the running app will offer Restart."
+  echo "install-app: manual alternative while $dest is still running (pid $pids) on the previous build; quit it with ⌘Q and reopen it with: open '$dest'"
 else
   echo "install-app: open it with: open '$dest'"
 fi

@@ -1,11 +1,11 @@
 //! The sidebar, on the surface: a strip of four icon tabs spanning its width (Sessions ⌘1, Bookmarks ⌘2, Find ⌘3,
-//! Open ⌘4, the last badged with the CLIs the app runs) over the selected tab's pane. Each pane's state lives in the
-//! window's state, so it survives a switch.
+//! Open ⌘4, the last badged with the CLIs the app runs) over the selected tab's pane, and under it an installed
+//! update's notice. Each pane's state lives in the window's state, so it survives a switch.
 
 use rune::{El, col, el, row, text};
 
 use super::parts::{button, glyph, hairline};
-use super::{bookmarks, find, open, sessions};
+use super::{bookmarks, find, open, sessions, update};
 use crate::state::{State, Tab};
 use crate::tokens::glyphs;
 use crate::tokens::layout::points;
@@ -26,6 +26,7 @@ pub(super) fn sidebar(s: &State, t: &Theme) -> El {
         .child(tab_strip(s, t))
         .child(hairline(t))
         .child(pane.key(s.sidebar.tab.pane()).w_full().grow(size::FILL).min_h(size::ZERO))
+        .children(update::notice(s, t))
 }
 
 fn tab_strip(s: &State, t: &Theme) -> El {

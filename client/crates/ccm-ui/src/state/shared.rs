@@ -16,6 +16,8 @@ pub(in crate::state) use self::chat::Ran;
 pub use self::route::WindowEvent;
 use super::capture::Draw;
 use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions};
+use super::update::Updates;
+use crate::update::UpdateHost;
 
 pub struct Shared {
     backend: Arc<dyn Backend>,
@@ -30,6 +32,7 @@ pub struct Shared {
     draw: Draw,
     /// A test holds the backend's events in its queue, to fold them after input that would otherwise come later.
     held_for_test: AtomicBool,
+    updates: Updates,
 }
 
 /// One open window's slot.
@@ -76,6 +79,11 @@ impl Shared {
     /// The registry subscribes to the backend once and wakes the windows open at each push, so a closed window's
     /// waker leaves with its slot rather than staying in the backend for the app's lifetime.
     pub fn new(backend: Arc<dyn Backend>, draw: Draw) -> Arc<Shared> {
+        Shared::watching(backend, draw, Arc::new(crate::update::NoopUpdateHost))
+    }
+
+    /// `new`, with `update` watching the installed app for a newer build.
+    pub fn watching(backend: Arc<dyn Backend>, draw: Draw, update: Arc<dyn UpdateHost>) -> Arc<Shared> {
         Arc::new_cyclic(|me: &std::sync::Weak<Shared>| {
             let me = me.clone();
             backend.add_waker(Arc::new(move || {
@@ -83,11 +91,11 @@ impl Shared {
                     shared.wake_all(None);
                 }
             }));
-            Shared::with(backend, draw)
+            Shared::with(backend, draw, update)
         })
     }
 
-    fn with(backend: Arc<dyn Backend>, draw: Draw) -> Shared {
+    fn with(backend: Arc<dyn Backend>, draw: Draw, update: Arc<dyn UpdateHost>) -> Shared {
         let home = std::env::home_dir().map(|h| h.display().to_string());
         let mut catalog = Data::default();
         catalog.local_home.clone_from(&home);
@@ -100,7 +108,17 @@ impl Shared {
             home,
             draw,
             held_for_test: AtomicBool::new(false),
+            updates: Updates::new(update),
         }
+    }
+
+    pub(crate) fn updates(&self) -> &Updates {
+        &self.updates
+    }
+
+    /// `by` moved the update every window shows: the others redraw.
+    pub(super) fn update_moved(&self, by: &WindowKey) {
+        self.wake_all(Some(by));
     }
 
     pub(crate) fn draw(&self) -> Draw {

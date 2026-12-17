@@ -28,6 +28,7 @@ mod select;
 mod sidebar_states;
 mod tasks;
 mod transcript;
+mod update;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -73,6 +74,7 @@ const GROUPS: &[&[Case]] = &[
     &codex::CASES,
     &retitle::CASES,
     &remote::CASES,
+    &update::CASES,
 ];
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.

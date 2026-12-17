@@ -102,6 +102,9 @@ pub struct Seed {
     mounted: bool,
     draw: Option<ccm_ui::state::capture::Draw>,
     remotes: Vec<fleet::Remote>,
+    update: Option<Arc<dyn ccm_ui::UpdateHost>>,
+    /// The fixture whose session the first window opens, as a restart into an update reopens it.
+    relaunch: Option<String>,
 }
 
 /// Which session a seeded `Replay` plays for, before the ids are known.
@@ -129,6 +132,8 @@ impl Seed {
             mounted: true,
             draw: None,
             remotes: Vec::new(),
+            update: None,
+            relaunch: None,
         }
     }
 
@@ -247,6 +252,18 @@ impl Seed {
     }
 
     /// Remote machines beside This Mac, each configured in Settings and served from a store of its own (`fleet`).
+    /// The installed-update watcher the app asks, in place of none.
+    pub fn update(mut self, host: Arc<dyn ccm_ui::UpdateHost>) -> Seed {
+        self.update = Some(host);
+        self
+    }
+
+    /// The first window opens fixture `name`'s session, as `--relaunch-session` asks after an update's restart.
+    pub fn relaunch(mut self, name: &str) -> Seed {
+        self.relaunch = Some(name.to_owned());
+        self
+    }
+
     pub fn remotes(mut self, remotes: Vec<fleet::Remote>) -> Seed {
         let configs: Vec<_> = remotes.iter().map(fleet::Remote::config).collect();
         self.settings.push(Box::new(move |c| c.device.machines = configs));
@@ -255,7 +272,7 @@ impl Seed {
     }
 
     pub fn start(self) -> TestApp {
-        let Seed { size, dark, store, settings, meta, files, plays, login, clock, mounted, draw, remotes } = self;
+        let Seed { size, dark, store, settings, meta, files, plays, login, clock, mounted, draw, remotes, update, relaunch } = self;
         let appends = plays.iter().any(|(_, play)| play.appends());
         assert!(
             !(appends && matches!(store, Store::Shared { .. })),
@@ -361,9 +378,14 @@ impl Seed {
             Some(fleet) => fleet.clone(),
             None => backend.clone(),
         };
+        let session = relaunch.map(|name| {
+            let id = SessionId::new(id_of(&ids, &name)).unwrap_or_else(|e| panic!("{e}"));
+            ccm_domain::SessionKey { machine: ccm_domain::MachineId::Local, id }
+        });
+        let update = update.unwrap_or_else(|| Arc::new(ccm_ui::NoopUpdateHost));
         let app = match draw {
-            Some(draw) => ccm_ui::app_drawing(serving, draw),
-            None => ccm_ui::app(serving),
+            Some(draw) => ccm_ui::app_with(serving, draw, update, session),
+            None => ccm_ui::app_with_update(serving, update, session),
         };
         let rt = strict(app, size, dark);
         let mut app = TestApp {
