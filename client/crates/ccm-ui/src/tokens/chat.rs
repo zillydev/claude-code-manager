@@ -10,6 +10,8 @@ use super::Theme;
 
 /// The composer box's corners (`rounded-xl`).
 pub const COMPOSER_RADIUS: f32 = 12.0;
+/// Upward shadow cast by the dock shelf over the transcript edge while scrolled away from the bottom.
+pub const DOCK_SHELF_SHADOW: (f32, f32) = (-2.0, 10.0);
 /// The box's lines: one at rest, growing to `COMPOSER_MAX_EMS` (or `COMPOSER_MAX_SHARE` of the pane) before it scrolls,
 /// and never squeezed under `COMPOSER_FLOOR_LINES` by a tall card.
 pub const COMPOSER_MIN_LINES: usize = 1;

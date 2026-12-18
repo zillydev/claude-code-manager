@@ -51,7 +51,8 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
 
 /// The transcript over the dock, in the pane below the header that the dock's caps are shares of.
 fn below_header(transcript: El, s: &State, t: &Theme) -> El {
-    chat_body(t).child(transcript).children(chat::dock(s, t))
+    let raised = s.transcript_view().scroll.buttons().down;
+    chat_body(t).child(transcript).children(chat::dock(s, raised, t))
 }
 
 fn chat_body(t: &Theme) -> El {
@@ -61,6 +62,7 @@ fn chat_body(t: &Theme) -> El {
         .w_full()
         .grow(size::FILL)
         .min_h(size::ZERO)
+        .clip_rounded(size::ZERO)
         .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.chat_pane_laid(rect, &theme, tx))
 }
 

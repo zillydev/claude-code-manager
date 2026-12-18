@@ -29,7 +29,7 @@ const ATTACH_TOOLTIP: &str = "Attach images (or paste or drop them in the box)";
 
 /// The box under the dock's other slots; `narrow`: the pane is under 30 em, `compact`: too narrow for labelled pills
 /// beside Queue, `max_h`: the field's tallest, `floor`: the lines a short pane may squeeze it to, if any.
-pub(super) fn composer(s: &State, (narrow, compact): (bool, bool), max_h: f32, floor: Option<usize>, t: &Theme) -> El {
+pub(super) fn composer(s: &State, (narrow, compact): (bool, bool), max_h: f32, floor: Option<usize>, raised: bool, t: &Theme) -> El {
     let p = t.p;
     let field = text_input(&s.chat.draft, t.font.t.prose)
         .key(COMPOSER)
@@ -63,7 +63,7 @@ pub(super) fn composer(s: &State, (narrow, compact): (bool, bool), max_h: f32, f
     };
     let card = card
         .radius(COMPOSER_RADIUS)
-        .fill(p.surface)
+        .fill(if raised { p.inset } else { p.surface })
         .border(size::BORDER, if s.chat.drop_hover { p.accent } else { p.border })
         .focus_within_ring(size::BORDER, -size::BORDER, p.muted)
         .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut Tx| {

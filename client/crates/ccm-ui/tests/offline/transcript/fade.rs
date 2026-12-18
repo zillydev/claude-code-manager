@@ -162,6 +162,85 @@ fn bottom_fade_is_off_at_bottom_and_fades_scrolled_content_under_sharp_jump_butt
     }
 }
 
+/// Samples the single pixel at logical `(x, y)` from a `SCALE`× RGBA buffer.
+fn sample_rgb(rgba: &[u8], pw: u32, ph: u32, x: f32, y: f32) -> [u8; 3] {
+    let px = ((x * SCALE).round().max(0.0) as u32).min(pw.saturating_sub(1));
+    let py = ((y * SCALE).round().max(0.0) as u32).min(ph.saturating_sub(1));
+    let idx = ((py * pw + px) * 4) as usize;
+    [rgba[idx], rgba[idx + 1], rgba[idx + 2]]
+}
+
+fn max_rgb_diff(a: [u8; 3], b: [u8; 3]) -> u8 {
+    a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])).max(a[2].abs_diff(b[2]))
+}
+
+#[test]
+fn dock_shelf_raises_on_scroll_up_without_shifting_layout_and_resets_at_bottom() {
+    for dark in [true, false] {
+        let mut screen = Screen::new();
+        let seed = if dark { Seed::new() } else { Seed::new().light() };
+        let mut app = long_in(seed);
+        let rt = &mut app.rt;
+        let p = palette(dark);
+        let (bg, surface, dim, inset) = (color_rgb(p.bg), color_rgb(p.surface), color_rgb(p.dim), color_rgb(p.inset));
+        let label = if dark { "dark" } else { "light" };
+
+        let dock_at_bottom = rect(rt, "dock-row");
+        let box_at_bottom = rect(rt, "composer-box");
+        let shelf_sample = (dock_at_bottom[0] + 6.0, dock_at_bottom[1] + 10.0);
+        let box_sample = (box_at_bottom[0] + box_at_bottom[2] - 8.0, box_at_bottom[1] + 8.0);
+        let top_edge_strip = [dock_at_bottom[0] + 6.0, dock_at_bottom[1], dock_at_bottom[2] - 12.0, 2.0];
+
+        // 1. At bottom: flat canvas, no raised dock shelf or top edge rule.
+        let (pw, ph, rgba_bottom) = screen.capture(rt, WINDOW);
+        assert!(
+            max_rgb_diff(sample_rgb(&rgba_bottom, pw, ph, shelf_sample.0, shelf_sample.1), bg) <= 2,
+            "{label}: dock-row should match bg at bottom"
+        );
+        assert!(peak_delta(&rgba_bottom, pw, ph, top_edge_strip, bg) <= 2, "{label}: dock-row should have no top edge rule at bottom");
+        assert!(
+            max_rgb_diff(sample_rgb(&rgba_bottom, pw, ph, box_sample.0, box_sample.1), surface) <= 3,
+            "{label}: composer-box should use surface fill at bottom"
+        );
+
+        // 2. Scrolled up: raised dock shelf lifts cleanly with zero layout shift.
+        wheel(rt, 24.0);
+        assert!(!at_bottom(rt), "{label}: scrolled up detaches from bottom");
+        assert_eq!(rect(rt, "dock-row"), dock_at_bottom, "{label}: raising shelf must not shift dock-row");
+        assert_eq!(rect(rt, "composer-box"), box_at_bottom, "{label}: raising shelf must not shift composer-box");
+
+        let (pw, ph, rgba_scrolled) = screen.capture(rt, WINDOW);
+        let shelf_px = sample_rgb(&rgba_scrolled, pw, ph, shelf_sample.0, shelf_sample.1);
+        assert!(max_rgb_diff(shelf_px, surface) <= 3, "{label}: raised dock-row fill should match surface ({shelf_px:?} vs {surface:?})");
+        let edge_delta = peak_delta(&rgba_scrolled, pw, ph, top_edge_strip, bg);
+        let expected_dim_delta = max_rgb_diff(dim, bg);
+        assert!(
+            edge_delta >= expected_dim_delta.saturating_sub(25),
+            "{label}: raised dock-row top rule too faint ({edge_delta} vs expected ~{expected_dim_delta})"
+        );
+        let box_px = sample_rgb(&rgba_scrolled, pw, ph, box_sample.0, box_sample.1);
+        assert!(
+            max_rgb_diff(box_px, inset) <= 3,
+            "{label}: composer-box inside raised shelf should use inset fill ({box_px:?} vs {inset:?})"
+        );
+
+        // 3. Returning to bottom drops the raised shelf cleanly back to flat canvas.
+        let [jx, jy, jw, jh] = rect(rt, "jump-latest");
+        rt.pointer_move(jx + jw / 2.0, jy + jh / 2.0);
+        rt.pointer_down(jx + jw / 2.0, jy + jh / 2.0);
+        rt.frame(FRAME);
+        rt.pointer_up(jx + jw / 2.0, jy + jh / 2.0);
+        settle(rt);
+        assert!(at_bottom(rt), "{label}: jump-latest returns to bottom");
+        let (pw, ph, rgba_back) = screen.capture(rt, WINDOW);
+        assert!(
+            max_rgb_diff(sample_rgb(&rgba_back, pw, ph, shelf_sample.0, shelf_sample.1), bg) <= 2,
+            "{label}: dock-row should return to bg at bottom"
+        );
+        assert_eq!(rt.paint_keep_mismatches(), 0, "{label}: paint keep clean");
+    }
+}
+
 #[test]
 fn pointer_selection_and_clicks_pass_through_the_bottom_fade_band() {
     let mut app = long_in(Seed::new());

@@ -20,7 +20,8 @@ use rune::{Cx, El, Tx, col};
 
 use crate::state::State;
 use crate::state::chat::{DOCK, DockPart};
-use crate::tokens::chat::COMPOSER_MAX_EMS;
+use crate::tokens::chat::{COMPOSER_MAX_EMS, DOCK_SHELF_SHADOW};
+use crate::tokens::transcript::TOP_RULE;
 use crate::tokens::{Theme, size};
 
 pub use start::start;
@@ -49,8 +50,8 @@ pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
     out
 }
 
-/// The dock for the shown session, centred across the pane; none for a session no CLI answers in.
-pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
+/// The dock for the shown session, centred across the pane; `raised` lifts it onto a distinct shelf when scrolled up.
+pub(super) fn dock(s: &State, raised: bool, t: &Theme) -> Option<El> {
     s.chat_provider()?;
     let [_, _, w, h] = s.chat.pane();
     // Before the pane's first layout its size is unknown: the dock draws wide, the box at its usual cap.
@@ -60,7 +61,7 @@ pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
     let dock_h = (h > size::ZERO).then(|| t.dock_max_h(h));
     let notices = notice::notices(s, t).map(|n| n.on_layout_tx(laid(DockPart::Notices)));
     let room = dock_h.map(|d| t.card_room(d, notices.is_some().then(|| s.notices_h())));
-    let (card, tray) = (card::card(s, (h > size::ZERO).then(|| t.request_max_h(h)), room, t), queue::tray(s, t));
+    let (card, tray) = (card::card(s, (h > size::ZERO).then(|| t.request_max_h(h)), room, raised, t), queue::tray(s, raised, t));
     // The queue tray gives up its rows before the box its lines; a card and the
     // box both give way down to their floors, Rune having no shrink weights to make the card go first.
     let box_floor = (card.is_some() || tray.is_none()).then(|| {
@@ -78,7 +79,7 @@ pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
         .children(card)
         .children(tray)
         .child(activity::activity(s, narrow, t))
-        .child(composer::composer(s, (narrow, compact), max_h, box_floor, t));
+        .child(composer::composer(s, (narrow, compact), max_h, box_floor, raised, t));
     let slots = match t.dock_max_w() {
         Some(w) => slots.max_w(w),
         None => slots,
@@ -88,7 +89,13 @@ pub(super) fn dock(s: &State, t: &Theme) -> Option<El> {
         Some(h) => slots.max_h(h),
         None => slots,
     };
-    Some(col().key("dock-row").w_full().items_center().child(slots))
+    let row = col().key("dock-row").w_full().items_center().child(slots);
+    let row = if raised {
+        row.fill(t.p.surface).border_sides(TOP_RULE, t.p.dim).shadow(DOCK_SHELF_SHADOW.0, DOCK_SHELF_SHADOW.1, t.p.shadow_small)
+    } else {
+        row
+    };
+    Some(row)
 }
 
 /// The layout report of the dock's `part`, which its floors are measured from.

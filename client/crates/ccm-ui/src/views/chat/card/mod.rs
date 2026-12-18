@@ -23,7 +23,7 @@ use crate::views::transcript::ctx::RowCtx;
 /// The card at the head of the shown session's lock; `max_h`: half the pane below the header, once laid out.
 /// `max_h` caps the card; `room` (what the dock leaves it beside the activity row and a one-line box) caps its floor
 /// too, so the box stays on screen.
-pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, t: &Theme) -> Option<El> {
+pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, raised: bool, t: &Theme) -> Option<El> {
     let (card, state) = s.chat()?.lock.head()?;
     let p = t.p;
     let (head, rows) = match &card.body {
@@ -43,7 +43,7 @@ pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, t: &Theme) 
         .px(t.space.md)
         .py(t.pill_pad())
         .radius(radii::CARD)
-        .fill(p.surface)
+        .fill(if raised { p.inset } else { p.surface })
         .border(size::BORDER, p.border)
         .focusable(true)
         .no_focus_ring()

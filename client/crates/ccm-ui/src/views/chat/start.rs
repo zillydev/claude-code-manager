@@ -34,7 +34,7 @@ pub fn start(s: &State, t: &Theme) -> Option<El> {
         .grow(size::FILL)
         .min_h(size::ZERO)
         .child(top.child(column(heading(&facts, t), t)))
-        .children(dock(s, t))
+        .children(dock(s, false, t))
         .child(bottom);
     Some(screen)
 }

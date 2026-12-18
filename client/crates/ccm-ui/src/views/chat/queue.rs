@@ -15,7 +15,7 @@ use crate::tokens::glyphs::chat::{CORNER_DOWN_LEFT, PENCIL};
 use crate::tokens::{Theme, opacity, radii, size};
 use crate::views::parts::{glyph, hard_scrolling};
 
-pub(super) fn tray(s: &State, t: &Theme) -> Option<El> {
+pub(super) fn tray(s: &State, raised: bool, t: &Theme) -> Option<El> {
     let rows = s.chat_queued();
     if rows.is_empty() {
         return None;
@@ -24,14 +24,14 @@ pub(super) fn tray(s: &State, t: &Theme) -> Option<El> {
     let first = s.chat().and_then(|c| c.withdrawable().into_iter().next()).filter(|_| s.can_interrupt_for_queue());
     let rows = rows.into_iter().map(|q| {
         let send_now = first.as_ref() == Some(&q.prompt);
-        queued(s, q, send_now, t)
+        queued(s, q, send_now, raised, t)
     });
     // The tray gives way first when the pane is short, scrolling under its own bar.
     let rows = col().key("queue-tray").w_full().gap(t.space.xs).children(rows);
     Some(hard_scrolling(rows, t).w_full().shrink().min_h(size::ZERO))
 }
 
-fn queued(s: &State, q: Queued, send_now: bool, t: &Theme) -> El {
+fn queued(s: &State, q: Queued, send_now: bool, raised: bool, t: &Theme) -> El {
     let p = t.p;
     let open = s.chat.queue_open.contains(&q.prompt);
     let label = match (q.sending, q.steering) {
@@ -72,7 +72,7 @@ fn queued(s: &State, q: Queued, send_now: bool, t: &Theme) -> El {
         .px(t.space.md)
         .py(t.queue_pad_y())
         .radius(radii::CARD)
-        .fill(p.surface)
+        .fill(if raised { p.inset } else { p.surface })
         .border(size::BORDER, p.border)
         .border_dash(QUEUE_DASH.0, QUEUE_DASH.1)
         .focusable(true)
