@@ -68,10 +68,12 @@ pub fn limits(snapshot: &Value) -> UsageSnapshot {
         .filter_map(|slot| {
             let window = snapshot.get(slot).filter(|w| w.is_object())?;
             let used = window.get("usedPercent").and_then(Value::as_f64)?;
-            let span = window_label(window.get("windowDurationMins").and_then(Value::as_i64));
+            let mins = window.get("windowDurationMins").and_then(Value::as_i64);
+            let span = window_label(mins);
             let label = name.as_ref().map_or_else(|| span.clone(), |name| format!("{name} · {span}"));
             let resets_at_ms = window.get("resetsAt").and_then(Value::as_i64).map(|s| s.saturating_mul(1000));
-            Some(UsageBucket { id: format!("{limit}/{slot}"), label, used_percent: percent(used), resets_at_ms })
+            let window_ms = mins.filter(|&m| m > 0).map(|m| m.saturating_mul(60_000));
+            Some(UsageBucket { id: format!("{limit}/{slot}"), label, used_percent: percent(used), resets_at_ms, window_ms })
         })
         .collect();
     UsageSnapshot { plan: str_at(snapshot, "planType").and_then(plan), buckets, meter: Meter::default() }

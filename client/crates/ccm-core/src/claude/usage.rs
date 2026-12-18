@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, rfc3339_ms};
+use ccm_domain::usage::{HOUR_MS, Meter, UsageBucket, UsageSnapshot, WEEK_MS, rfc3339_ms};
 use serde_json::Value;
 
 use super::{hostless, wire};
@@ -78,25 +78,30 @@ fn bucket(entry: &Value) -> Option<UsageBucket> {
     let share = entry.get("percent_precise").or_else(|| entry.get("percent")).and_then(Value::as_f64)?;
     let model = entry.pointer("/scope/model/display_name").and_then(Value::as_str).filter(|m| !m.is_empty());
     let scope = str_at(entry, "scope_key").filter(|k| !k.is_empty());
-    let label = match (kind, str_at(entry, "group")) {
-        ("five_hour" | "session", _) | (_, Some("five_hour")) => "5-hour".to_owned(),
-        ("weekly_all", _) => "Weekly · All models".to_owned(),
-        ("weekly_scoped", _) => format!("Weekly · {}", model.map_or_else(|| title_words(scope.unwrap_or("scoped")), str::to_owned)),
-        (other, _) => title_words(other),
+    let group = str_at(entry, "group");
+    let weekly = |label: String| (label, Some(WEEK_MS));
+    let (label, window_ms) = match (kind, group) {
+        ("five_hour" | "session", _) | (_, Some("five_hour")) => ("5-hour".to_owned(), Some(5 * HOUR_MS)),
+        ("weekly_all", _) => weekly("Weekly · All models".to_owned()),
+        ("weekly_scoped", _) => weekly(format!("Weekly · {}", model.map_or_else(|| title_words(scope.unwrap_or("scoped")), str::to_owned))),
+        (other, Some("weekly")) => weekly(title_words(other)),
+        (other, _) => (title_words(other), None),
     };
     let id = scope.map_or_else(|| kind.to_owned(), |scope| format!("{kind}:{scope}"));
-    Some(UsageBucket { id, label, used_percent: percent(share), resets_at_ms: str_at(entry, "resets_at").and_then(rfc3339_ms) })
+    let resets_at_ms = str_at(entry, "resets_at").and_then(rfc3339_ms);
+    Some(UsageBucket { id, label, used_percent: percent(share), resets_at_ms, window_ms })
 }
 
 /// `five_hour` and `seven_day`, each `{utilization, resets_at}` or null.
 fn windows(limits: &Value) -> Vec<UsageBucket> {
-    [("five_hour", "5-hour"), ("seven_day", "Weekly · All models")]
+    [("five_hour", "5-hour", 5 * HOUR_MS), ("seven_day", "Weekly · All models", WEEK_MS)]
         .into_iter()
-        .filter_map(|(id, label)| {
+        .filter_map(|(id, label, span_ms)| {
             let window = limits.get(id).filter(|w| w.is_object())?;
             let share = window.get("utilization_precise").or_else(|| window.get("utilization")).and_then(Value::as_f64)?;
             let resets_at_ms = str_at(window, "resets_at").and_then(rfc3339_ms);
-            Some(UsageBucket { id: id.to_owned(), label: label.to_owned(), used_percent: percent(share), resets_at_ms })
+            let used_percent = percent(share);
+            Some(UsageBucket { id: id.to_owned(), label: label.to_owned(), used_percent, resets_at_ms, window_ms: Some(span_ms) })
         })
         .collect()
 }

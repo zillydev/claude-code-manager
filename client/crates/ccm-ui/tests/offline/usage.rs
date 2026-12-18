@@ -1,17 +1,17 @@
 //! The sidebar's Usage button and popover through real pointer input, each provider's CLI replaying what it said
 //! (`claude` 2.1.347's `get_usage`, `agy` 1.5.31's `usage --json`, `codex` 0.177.4's `account/rateLimits/read`): hover
 //! opens it and fetches, crossing the gap to the card keeps it, leaving both closes it after the grace and Escape at
-//! once; a stale board fetches again on hover; Refresh and Retry fetch; the footer's dot takes the worst limit; the
-//! footer fits the narrowest sidebar; picked rows put the bulk bar in its place.
+//! once; a stale board fetches again on hover; Refresh and Retry fetch; the footer's dot takes the worst limit; a weekly
+//! limit marks where its window stands now; the footer fits the narrowest sidebar; picked rows put the bulk bar in its place.
 
 use ccm_domain::Provider;
-use ccm_domain::usage::{STALE_MS, UsageStatus};
+use ccm_domain::usage::{STALE_MS, UsageStatus, rfc3339_ms, weekly_pace};
 use ccm_ui::State;
 use ccm_ui::state::usage::LEAVE_GRACE;
 use ccm_ui::tokens::layout::SIDEBAR_MIN;
 use rune::Runtime;
 
-use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, cmd, escape, paints_in, rect, type_text};
+use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, cmd, escape, paints_in, rect, rect_in, type_text};
 use crate::test_app::fixtures::FIXTURES;
 
 /// Every provider's CLI replaying its recorded usage.
@@ -33,6 +33,11 @@ pub fn claude_at(weekly: u8, five_hour: Option<u8>) -> Replay {
             &format!(r#"\"limits\":[{five}{{\"kind\":\"weekly_all\",\"group\":\"weekly\",\"percent\":{weekly},"#),
         )
         .edit(r#"\"is_active\":false,\"percent_precise\":12}"#, &format!(r#"\"is_active\":false,\"percent_precise\":{weekly}}}"#))
+}
+
+/// When agy's recorded answer was given: every recorded weekly window is open, and no limit has reset yet.
+pub fn pace_clock() -> i64 {
+    rfc3339_ms("2026-12-17T16:00:00Z").unwrap_or_else(|| panic!("a bad instant"))
 }
 
 /// Codex answering `account/rateLimits/read` as a signed-out one does.
@@ -200,6 +205,62 @@ fn the_footers_dot_takes_the_worst_limit() {
     assert!(paints_in(&app.rt, "usage-dot", danger), "red from 90%, over any amber");
     assert!(paints_in(&app.rt, "usage-claude", danger) && paints_in(&app.rt, "usage-claude", warning), "each bar in its own");
     assert!(texts(&app.rt, "usage-reset").contains(&"Resets Today 23:00".to_owned()));
+}
+
+/// Whether the bucket keyed `scope` holds a `child`.
+fn holds(rt: &Runtime<State>, scope: &str, child: &str) -> bool {
+    let all = rt.elements();
+    let Some(outer) = all.iter().find(|e| e.key.as_deref() == Some(scope)) else { panic!("no {scope:?}") };
+    all.iter().any(|e| e.path.starts_with(&format!("{}/", outer.path)) && e.key.as_deref() == Some(child))
+}
+
+/// `provider`'s bucket `id` draws its tick at its pace's fraction of the bar less the tick's width, so it stays inside
+/// the bar at either end, centred across it, with the day flush left and the reset flush right on one line.
+fn ticks_at_its_pace(rt: &Runtime<State>, app: &TestApp, provider: Provider, id: &str) {
+    let Some(UsageStatus::Ready(snapshot)) = rt.state.data().usage.get(provider).map(|u| u.status()) else { panic!("no limits") };
+    let Some(b) = snapshot.buckets.iter().find(|b| b.id == id) else { panic!("no bucket {id}") };
+    let Some(pace) = weekly_pace(b, app.now_ms()) else { panic!("{id} has no pace") };
+    let scope = format!("usage-bucket-{id}");
+    let ([bx, by, bw, bh], [tx, ty, tw, th]) = (rect_in(rt, &scope, "usage-bar"), rect_in(rt, &scope, "usage-pace-tick"));
+    assert_eq!((tw, th, bh), (2.0, 10.0, 4.0));
+    let want = bx + pace.fraction * (bw - tw);
+    assert!((tx - want).abs() < 0.5, "{id}: the tick at {:.3} of the bar: {tx} against {want}", pace.fraction);
+    assert!(tx >= bx && tx + tw <= bx + bw, "{id}: inside the bar");
+    assert!(((ty + th / 2.0) - (by + bh / 2.0)).abs() < 0.5, "{id}: centred across the bar: {ty} + {th} against {by} + {bh}");
+    let ([px, py, _, ph], [rx, ry, rw, rh]) = (rect_in(rt, &scope, "usage-pace"), rect_in(rt, &scope, "usage-reset"));
+    assert!(px <= bx + 0.5 && rx + rw >= bx + bw - 0.5, "{id}: the day flush left and the reset flush right");
+    assert!((py + ph / 2.0 - (ry + rh / 2.0)).abs() < 0.5, "{id}: on one line");
+}
+
+#[test]
+fn a_weekly_limit_marks_where_its_window_stands_now() {
+    let mut app = with_usage(Seed::new().clock(pace_clock())).start();
+    peek(&mut app);
+    let rt = &app.rt;
+    let days = ["Now: day 2 of 7", "Now: day 2 of 7", "Now: day 5 of 7", "Now: day 4 of 7", "Now: day 3 of 7"];
+    assert_eq!(texts(rt, "usage-pace"), days, "Claude's two weeks, agy's Gemini and Claude & GPT, Codex's");
+    assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("usage-pace-tick")).count(), days.len());
+    for (bucket, why) in [("usage-bucket-gemini-5h", "a 5-hour limit"), ("usage-bucket-3p-5h", "a limit with no timer")] {
+        assert!(!holds(rt, bucket, "usage-pace-tick") && !holds(rt, bucket, "usage-pace"), "{why} has no pace");
+    }
+    ticks_at_its_pace(rt, &app, Provider::Claude, "weekly_all");
+}
+
+#[test]
+fn a_weekly_limit_whose_reset_has_passed_marks_nothing() {
+    // Gemini's week reset at 21:52 on the 19th; the popover never asks again while it stays open.
+    let at = rfc3339_ms("2026-12-20T12:00:00Z").unwrap_or_else(|| panic!("a bad instant"));
+    let mut app = with_usage(Seed::new().clock(at)).start();
+    hover(&mut app.rt, "usage-button");
+    app.pump_until("every provider's answer", |rt| !rt.state.data().usage.refreshing() && rt.state.data().usage.shown().count() == 3);
+    app.rt.frame(0.0);
+    let rt = &app.rt;
+    let scope = "usage-bucket-gemini-weekly";
+    assert!(!holds(rt, scope, "usage-pace-tick") && !holds(rt, scope, "usage-pace"), "an expired week has no pace");
+    assert!(texts(rt, "usage-reset").contains(&"Reset passed".to_owned()));
+    assert_eq!(texts(rt, "usage-pace"), ["Now: day 4 of 7", "Now: day 4 of 7", "Now: day 7 of 7", "Now: day 6 of 7"]);
+    // Near the week's end, where the tick's width keeps it inside the bar's right edge.
+    ticks_at_its_pace(rt, &app, Provider::Agy, "3p-weekly");
 }
 
 #[test]

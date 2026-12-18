@@ -1,9 +1,9 @@
 //! The sidebar footer's Usage button and the popover it opens above the footer while hovered: each installed provider's
-//! plan and limits as `% used` bars (amber from the meter's warning, red from its critical), when each resets, and a
-//! provider that could not say why, with Retry.
+//! plan and limits as `% used` bars (amber from the meter's warning, red from its critical), when each resets, where a
+//! weekly limit's window stands now, and a provider that could not say why, with Retry.
 
 use ccm_domain::Provider;
-use ccm_domain::usage::{ProviderUsage, Severity, UsageBucket, UsageStatus, reset_label};
+use ccm_domain::usage::{ProviderUsage, Severity, UsageBucket, UsageStatus, reset_label, weekly_pace};
 use rune::{Align, El, Side, Tx, col, el, row, text};
 
 use super::parts::{button, glyph, hairline, padded_scrolling, popover, provider_glyph, small_button};
@@ -17,6 +17,8 @@ use crate::tokens::{Theme, Tone, radii, size};
 pub(super) const FOOTER: &str = "list-footer";
 const CARD_W: f32 = 344.0;
 const BAR_H: f32 = 4.0;
+const TICK_W: f32 = 2.0;
+const TICK_H: f32 = 10.0;
 
 /// `Usage` with its gauge, and a dot in the worst severity once any limit reaches the warning.
 pub(super) fn usage_button(s: &State, t: &Theme) -> El {
@@ -153,7 +155,7 @@ fn section(provider: Provider, usage: &ProviderUsage, now: i64, zone: &dyn Fn(i6
     }
 }
 
-/// A limit's name and `% used`, its bar, and when it resets.
+/// A limit's name and `% used`, its bar, and when it resets; a weekly one also marks where its window stands now.
 fn bucket(b: &UsageBucket, severity: Severity, now: i64, zone: &dyn Fn(i64) -> i32, t: &Theme) -> El {
     let (fill, figure) = match severity {
         Severity::Normal => (t.p.accent, t.p.text),
@@ -161,6 +163,7 @@ fn bucket(b: &UsageBucket, severity: Severity, now: i64, zone: &dyn Fn(i64) -> i
         Severity::Critical => (t.p.danger, t.p.danger),
     };
     let used = f32::from(b.used_percent);
+    let pace = weekly_pace(b, now);
     let bar = row()
         .key("usage-bar")
         .label(format!("{}% used", b.used_percent))
@@ -171,6 +174,17 @@ fn bucket(b: &UsageBucket, severity: Severity, now: i64, zone: &dyn Fn(i64) -> i
         .clip_rounded(radii::PILL)
         .child(el().key("usage-fill").h_full().grow(used).min_w(size::ZERO).radius(radii::PILL).fill(fill))
         .child(el().h_full().grow(100.0 - used).min_w(size::ZERO));
+    let bar = match pace {
+        None => bar,
+        // Spacers around the tick keep it inside the bar at 0% and 100%: its left edge sits at `fraction` of the rest.
+        Some(p) => row().w_full().h(TICK_H).center_y().child(bar).child(
+            row()
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .child(el().grow(p.fraction).min_w(size::ZERO))
+                .child(el().key("usage-pace-tick").size(TICK_W, TICK_H).radius(radii::PILL).fill(t.p.text))
+                .child(el().grow(1.0 - p.fraction).min_w(size::ZERO)),
+        ),
+    };
     let line = row()
         .w_full()
         .gap(t.space.sm)
@@ -179,11 +193,12 @@ fn bucket(b: &UsageBucket, severity: Severity, now: i64, zone: &dyn Fn(i64) -> i
         .child(el().grow(size::FILL))
         .child(text(format!("{}%", b.used_percent)).key("usage-percent").font(t.font.control_bold).color(figure));
     let resets = text(reset_label(b, now, zone)).key("usage-reset").font(t.font.caption).color(t.p.muted);
+    let now_at = pace.map(|p| text(p.label()).key("usage-pace").font(t.font.caption).color(t.p.muted));
     col()
         .key(format!("usage-bucket-{}", b.id))
         .w_full()
         .gap(t.space.xs)
         .child(line)
         .child(bar)
-        .child(row().w_full().justify_end().child(resets))
+        .child(row().w_full().gap(t.space.sm).children(now_at).child(el().grow(size::FILL)).child(resets))
 }

@@ -3,7 +3,12 @@ use super::*;
 const NOW: i64 = 1_797_523_200_000; // 2026-12-17T16:00:00Z
 
 fn bucket(id: &str, used: u8, resets_at_ms: Option<i64>) -> UsageBucket {
-    UsageBucket { id: id.into(), label: id.into(), used_percent: used, resets_at_ms }
+    UsageBucket { id: id.into(), label: id.into(), used_percent: used, resets_at_ms, window_ms: None }
+}
+
+/// A limit of `window_ms` that resets `ahead_ms` after `NOW`.
+fn windowed(window_ms: Option<i64>, ahead_ms: i64) -> UsageBucket {
+    UsageBucket { window_ms, ..bucket("w", 20, Some(NOW + ahead_ms)) }
 }
 
 fn snapshot(plan: Option<&str>, buckets: Vec<UsageBucket>) -> UsageSnapshot {
@@ -160,4 +165,57 @@ fn a_reset_that_has_passed_says_so_and_asks_for_a_fetch() {
     let passed = snapshot(None, vec![bucket("b", 0, None), bucket("a", 92, past)]);
     board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(passed) });
     assert!(board.stale(NOW).contains(&Provider::Agy), "fetched a moment ago, but one limit has already reset");
+}
+
+#[test]
+fn a_weekly_limits_pace_counts_its_days_from_one() {
+    let pace = |elapsed_ms: i64| weekly_pace(&windowed(Some(WEEK_MS), WEEK_MS - elapsed_ms), NOW);
+    let day = |elapsed_ms: i64| pace(elapsed_ms).map(|p| p.day);
+    assert_eq!(day(0), Some(1), "the window's first instant");
+    assert_eq!(day(DAY_MS - 60_000), Some(1), "23h59m");
+    assert_eq!(day(DAY_MS), Some(2), "24h");
+    assert_eq!(day(6 * DAY_MS + 23 * HOUR_MS), Some(7), "6d23h");
+    let Some(p) = pace(40 * HOUR_MS + 33 * 60_000) else { panic!("no pace at 40h33m") };
+    assert_eq!((p.day, p.days, p.label()), (2, 7, "Now: day 2 of 7".to_owned()));
+    assert!((p.fraction - 0.2414).abs() < 0.0005, "{}", p.fraction);
+    assert_eq!(pace(0).map(|p| p.fraction), Some(0.0));
+}
+
+#[test]
+fn only_a_weekly_limit_with_its_reset_ahead_within_a_week_has_a_pace() {
+    assert_eq!(weekly_pace(&windowed(Some(WEEK_MS), 0), NOW), None, "the reset is now: expired");
+    assert_eq!(weekly_pace(&windowed(Some(WEEK_MS), -HOUR_MS), NOW), None, "expired");
+    assert_eq!(weekly_pace(&windowed(Some(WEEK_MS), WEEK_MS + 1), NOW), None, "the window has not begun");
+    assert_eq!(weekly_pace(&windowed(Some(5 * HOUR_MS), HOUR_MS), NOW), None, "a 5-hour limit");
+    assert_eq!(weekly_pace(&windowed(Some(DAY_MS), HOUR_MS), NOW), None, "a daily limit");
+    assert_eq!(weekly_pace(&windowed(None, HOUR_MS), NOW), None, "an unknown window");
+    let untimed = UsageBucket { window_ms: Some(WEEK_MS), ..bucket("w", 0, None) };
+    assert_eq!(weekly_pace(&untimed, NOW), None, "no active timer");
+}
+
+#[test]
+fn a_bucket_without_a_window_reads_and_writes_as_before() {
+    let old = r#"{"id":"weekly_all","label":"Weekly","used_percent":12,"resets_at_ms":5}"#;
+    let read: UsageBucket = serde_json::from_str(old).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(read, UsageBucket { label: "Weekly".into(), ..bucket("weekly_all", 12, Some(5)) });
+    assert_eq!(serde_json::to_string(&read).unwrap_or_else(|e| panic!("{e}")), old, "no window: nothing new on the wire");
+    let weekly = UsageBucket { window_ms: Some(WEEK_MS), ..read };
+    let wire = serde_json::to_string(&weekly).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(serde_json::from_str::<UsageBucket>(&wire).ok(), Some(weekly));
+}
+
+#[test]
+fn a_partial_update_without_a_window_keeps_the_known_one() {
+    let weekly = UsageBucket { label: "Weekly".into(), window_ms: Some(WEEK_MS), ..bucket("codex/primary", 20, Some(1)) };
+    let old = snapshot(None, vec![weekly]);
+    let sparse = UsageBucket { label: "Limit".into(), ..bucket("codex/primary", 30, Some(2)) };
+    let merged = old.merged(snapshot(None, vec![sparse])).buckets.remove(0);
+    assert_eq!(
+        (merged.used_percent, merged.resets_at_ms, merged.window_ms, merged.label.as_str()),
+        (30, Some(2), Some(WEEK_MS), "Weekly"),
+        "the new share and reset, with the known window and its label"
+    );
+    let named = UsageBucket { label: "5-hour".into(), window_ms: Some(5 * HOUR_MS), ..bucket("codex/primary", 31, Some(2)) };
+    let merged = old.merged(snapshot(None, vec![named])).buckets.remove(0);
+    assert_eq!((merged.window_ms, merged.label.as_str()), (Some(5 * HOUR_MS), "5-hour"), "a named window replaces both");
 }

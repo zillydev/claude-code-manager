@@ -1,13 +1,14 @@
-//! The sidebar's Usage popover over real replies: every provider's limits; Claude's limits past the meter's warning
-//! and critical, refreshing over its cached bars, and Codex signed out with Retry; and, closed, the footer's dot.
+//! The sidebar's Usage popover over real replies: every provider's limits, then with each weekly window's pace marked;
+//! Claude's limits past the meter's warning and critical, refreshing over its cached bars, and Codex signed out with
+//! Retry; and, closed, the footer's dot.
 
 use ccm_ui::state::usage::LEAVE_GRACE;
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, click};
-use crate::usage::{claude_at, codex_signed_out, hover, peek, with_usage};
+use crate::usage::{claude_at, codex_signed_out, hover, pace_clock, peek, with_usage};
 
-pub const CASES: [Case; 3] = [
+pub const CASES: [Case; 4] = [
     Case {
         name: "usage-popover",
         seed: every,
@@ -15,6 +16,7 @@ pub const CASES: [Case; 3] = [
         shows: &["usage-popover", "usage-claude", "usage-agy", "usage-codex"],
         sidebar: true,
     },
+    Case { name: "usage-pace", seed: paced, setup: open, shows: &["usage-popover", "usage-pace-tick", "usage-pace"], sidebar: true },
     Case {
         name: "usage-states",
         seed: states,
@@ -31,6 +33,10 @@ const AGAIN: &str = "claude-again";
 
 fn every() -> Seed {
     with_usage(plain())
+}
+
+fn paced() -> Seed {
+    with_usage(plain().clock(pace_clock()))
 }
 
 fn states() -> Seed {

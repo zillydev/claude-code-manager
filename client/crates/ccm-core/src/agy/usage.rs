@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, rfc3339_ms};
+use ccm_domain::usage::{HOUR_MS, Meter, UsageBucket, UsageSnapshot, WEEK_MS, rfc3339_ms};
 use serde_json::Value;
 
 use super::driver;
@@ -61,16 +61,15 @@ fn group_label(name: &str) -> &str {
 
 fn bucket(group: &str, b: &Value) -> Option<UsageBucket> {
     let left = b.get("remaining_fraction").and_then(Value::as_f64)?;
-    let window = match str_at(b, "window") {
-        Some("5h") => "5h".to_owned(),
-        Some("weekly") => "Weekly".to_owned(),
-        _ => str_at(b, "name").unwrap_or("Limit").to_owned(),
+    let (window, window_ms) = match str_at(b, "window") {
+        Some("5h") => ("5h".to_owned(), Some(5 * HOUR_MS)),
+        Some("weekly") => ("Weekly".to_owned(), Some(WEEK_MS)),
+        _ => (str_at(b, "name").unwrap_or("Limit").to_owned(), None),
     };
     let id = str_at(b, "id").map_or_else(|| format!("{group}/{window}"), str::to_owned);
     let used_percent = percent((1.0 - left.clamp(0.0, 1.0)) * 100.0);
-    Some(UsageBucket {
-        id, label: format!("{group} · {window}"), used_percent, resets_at_ms: str_at(b, "reset_time").and_then(rfc3339_ms)
-    })
+    let resets_at_ms = str_at(b, "reset_time").and_then(rfc3339_ms);
+    Some(UsageBucket { id, label: format!("{group} · {window}"), used_percent, resets_at_ms, window_ms })
 }
 
 /// agy signed out says so on stderr and exits 1 ("Please sign in to view account usage").

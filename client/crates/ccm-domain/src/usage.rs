@@ -10,6 +10,9 @@ use crate::find::query::LocalDateTime;
 
 /// A provider is fetched again on hover once its last answer is this old.
 pub const STALE_MS: i64 = 5 * 60 * 1000;
+pub const HOUR_MS: i64 = 60 * 60 * 1000;
+pub const DAY_MS: i64 = 24 * HOUR_MS;
+pub const WEEK_MS: i64 = 7 * DAY_MS;
 
 /// One limit, as the share of it used.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +23,9 @@ pub struct UsageBucket {
     /// 0–100.
     pub used_percent: u8,
     pub resets_at_ms: Option<i64>,
+    /// How long the limit's window runs, when the CLI says: a daemon that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_ms: Option<i64>,
 }
 
 /// Where `% used` turns amber and red.
@@ -67,11 +73,15 @@ pub struct UsageSnapshot {
 
 impl UsageSnapshot {
     /// `update`, holding only what a rolling notification named, folded over this snapshot: its buckets replace theirs
-    /// by id in place (new ones follow), and a plan it leaves out stays.
+    /// by id in place (new ones follow), and a plan it leaves out stays. A bucket that names no window keeps the known
+    /// one with its label, which the parser would otherwise word as an unknown window's.
     pub fn merged(&self, update: UsageSnapshot) -> UsageSnapshot {
         let mut buckets = self.buckets.clone();
         for bucket in update.buckets {
             match buckets.iter_mut().find(|b| b.id == bucket.id) {
+                Some(old) if bucket.window_ms.is_none() && old.window_ms.is_some() => {
+                    *old = UsageBucket { label: std::mem::take(&mut old.label), window_ms: old.window_ms, ..bucket }
+                }
                 Some(old) => *old = bucket,
                 None => buckets.push(bucket),
             }
@@ -234,6 +244,34 @@ pub fn reset_label(bucket: &UsageBucket, now_ms: i64, offset_at: &dyn Fn(i64) ->
     }
     let month = MONTHS.get(usize::from(at.month.saturating_sub(1))).copied().unwrap_or_default();
     format!("Resets {month} {}, {time}", at.day)
+}
+
+/// Where `now_ms` falls in a weekly limit's window: the share of it gone and which of its 7 days it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeeklyPace {
+    /// 0–1.
+    pub fraction: f32,
+    /// 1-indexed.
+    pub day: u8,
+    pub days: u8,
+}
+
+impl WeeklyPace {
+    pub fn label(&self) -> String {
+        format!("Now: day {} of {}", self.day, self.days)
+    }
+}
+
+/// The pace of a 7-day limit whose reset is ahead and within a week; any other limit has none.
+pub fn weekly_pace(bucket: &UsageBucket, now_ms: i64) -> Option<WeeklyPace> {
+    let at_ms = bucket.resets_at_ms.filter(|&at| bucket.window_ms == Some(WEEK_MS) && at > now_ms)?;
+    let elapsed_ms = now_ms - (at_ms - WEEK_MS);
+    if elapsed_ms < 0 {
+        return None;
+    }
+    let fraction = (elapsed_ms as f64 / WEEK_MS as f64).clamp(0.0, 1.0) as f32;
+    let day = (elapsed_ms / DAY_MS + 1).clamp(1, 7) as u8;
+    Some(WeeklyPace { fraction, day, days: 7 })
 }
 
 /// Epoch milliseconds of an RFC 3339 instant (`2026-12-23T13:00:00+00:00`, `2026-12-19T21:52:07Z`, with or without

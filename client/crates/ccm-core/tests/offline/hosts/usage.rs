@@ -2,7 +2,7 @@
 //! `Event::Usage`, never as a session event, so the session's numbered stream has no gap where it was heard.
 
 use ccm_domain::backend::chat::{ChatEvent, RunState};
-use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, UsageUpdate};
+use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, UsageUpdate, WEEK_MS};
 use ccm_domain::{Event, Provider};
 
 use super::Harness;
@@ -18,7 +18,8 @@ fn a_hosts_limits_go_to_every_window_and_take_no_number_in_its_session() {
     h.send(&session, MAIN, "hi");
     let host = next(&started);
     host.say(ChatEvent::Run { run: RunState::Running });
-    let bucket = UsageBucket { id: "codex/primary".into(), label: "Weekly".into(), used_percent: 81, resets_at_ms: None };
+    let bucket =
+        UsageBucket { id: "codex/primary".into(), label: "Weekly".into(), used_percent: 81, resets_at_ms: None, window_ms: Some(WEEK_MS) };
     let usage = UsageSnapshot { plan: None, buckets: vec![bucket], meter: Meter::default() };
     host.say(ChatEvent::Usage { usage: usage.clone() });
     host.say(ChatEvent::Run { run: RunState::Idle });

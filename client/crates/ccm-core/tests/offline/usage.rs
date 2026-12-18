@@ -8,7 +8,7 @@ use std::time::Duration;
 use ccm_core::codex::Translator;
 use ccm_core::driver::{DriverSpec, UsageFailure};
 use ccm_domain::backend::chat::ChatEvent;
-use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, rfc3339_ms};
+use ccm_domain::usage::{HOUR_MS, Meter, UsageBucket, UsageSnapshot, WEEK_MS, rfc3339_ms};
 use serde_json::{Value, json};
 
 use crate::NEVER;
@@ -46,6 +46,13 @@ fn rows(s: &UsageSnapshot) -> Vec<(&str, &str, u8)> {
     s.buckets.iter().map(|b| (b.id.as_str(), b.label.as_str(), b.used_percent)).collect()
 }
 
+fn spans(s: &UsageSnapshot) -> Vec<Option<i64>> {
+    s.buckets.iter().map(|b| b.window_ms).collect()
+}
+
+const FIVE_HOURS: Option<i64> = Some(5 * HOUR_MS);
+const WEEK: Option<i64> = Some(WEEK_MS);
+
 fn failed(why: &str) -> Result<UsageSnapshot, UsageFailure> {
     Err(UsageFailure::Failed(why.to_owned()))
 }
@@ -57,6 +64,7 @@ fn claude_names_its_plan_and_each_limit_from_get_usage() {
     let got = ccm_core::claude::usage(&spec(dir.path(), claude), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(got.plan.as_deref(), Some("Max"));
     assert_eq!(rows(&got), [("weekly_all", "Weekly · All models", 12), ("weekly_scoped:fable", "Weekly · Fable", 12)]);
+    assert_eq!(spans(&got), [WEEK, WEEK]);
     assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-23T13:00:00+00:00"));
     assert_eq!(got.meter, Meter { warning: 75, critical: 90 });
 
@@ -83,6 +91,7 @@ fn claude_reads_the_older_windows_and_a_five_hour_limit() {
     let got = ccm_core::claude::parse_usage(&windows, true).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((got.plan.as_deref(), got.meter), (Some("Pro"), Meter { warning: 60, critical: 85 }));
     assert_eq!(rows(&got), [("five_hour", "5-hour", 92), ("seven_day", "Weekly · All models", 78)]);
+    assert_eq!(spans(&got), [FIVE_HOURS, WEEK]);
 
     let listed = json!({ "subscription_type": "team_premium", "rate_limits_available": true, "rate_limits": { "limits": [
         { "kind": "five_hour", "group": "five_hour", "percent": 40, "resets_at": null },
@@ -94,6 +103,7 @@ fn claude_reads_the_older_windows_and_a_five_hour_limit() {
         rows(&got),
         [("five_hour", "5-hour", 40), ("weekly_scoped:opus", "Weekly · Opus", 100), ("weekly_overflow", "Weekly Overflow", 100)]
     );
+    assert_eq!(spans(&got), [FIVE_HOURS, WEEK, WEEK], "a limit in the weekly group runs a week");
     let unavailable = json!({ "subscription_type": "max", "rate_limits_available": false });
     assert_eq!(ccm_core::claude::parse_usage(&unavailable, true), Err("This sign-in reports no plan limits".into()));
 }
@@ -114,6 +124,7 @@ fn agy_lists_each_groups_five_hour_window_before_its_weekly_one() {
         ]
     );
     assert_eq!(got.buckets[2].resets_at_ms, None, "a full bucket has no timer");
+    assert_eq!(spans(&got), [FIVE_HOURS, WEEK, FIVE_HOURS, WEEK]);
     assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-17T20:12:58Z"));
 }
 
@@ -134,6 +145,7 @@ fn agy_signed_out_garbage_and_an_unknown_group_read_as_the_user_needs() {
         {"id": "img-5h", "window": "5h", "remaining_fraction": -0.5, "reset_time": "2026-12-17T20:00:00Z"}]}]}}});
     let got = ccm_core::agy::parse_usage(&future.to_string()).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&got), [("img-5h", "Imagen Models · 5h", 100), ("img-daily", "Imagen Models · Daily Limit Remaining", 0)]);
+    assert_eq!(spans(&got), [FIVE_HOURS, None], "a window agy names no length for has none");
 }
 
 #[test]
@@ -144,6 +156,7 @@ fn codex_reads_its_plan_and_windows_and_opens_no_thread() {
     codex_kept(&codex, 1);
     assert_eq!(got.plan.as_deref(), Some("Pro Lite"));
     assert_eq!(rows(&got), [("codex/primary", "Weekly", 23)]);
+    assert_eq!(spans(&got), [WEEK]);
     assert_eq!(got.buckets[0].resets_at_ms, Some(1_797_888_056_000));
 }
 
@@ -159,6 +172,9 @@ fn codex_names_a_second_limit_and_says_when_it_is_signed_out() {
         rows(&got),
         [("codex/primary", "5-hour", 10), ("codex/secondary", "Weekly", 80), ("spark/primary", "GPT-6 Spark · 5-hour", 91)]
     );
+    assert_eq!(spans(&got), [FIVE_HOURS, WEEK, FIVE_HOURS]);
+    let unspanned = json!({ "rateLimits": { "primary": { "usedPercent": 5, "windowDurationMins": 0 } } });
+    assert_eq!(ccm_core::codex::usage::read(&unspanned).map(|s| spans(&s)), Ok(vec![None]), "no length: no window");
     assert_eq!(ccm_core::codex::usage::read(&json!({ "rateLimits": { "primary": null } })), Err("Codex reported no limits".into()));
 
     let dir = dir();
@@ -178,7 +194,7 @@ fn a_rolling_notification_is_a_partial_snapshot() {
     let out = translator.on_line(&line.to_string(), 0);
     let usage: Vec<&UsageSnapshot> =
         out.events.iter().filter_map(|e| if let ChatEvent::Usage { usage } = e { Some(usage) } else { None }).collect();
-    let bucket = UsageBucket { id: "codex/primary".into(), label: "Weekly".into(), used_percent: 81, resets_at_ms: None };
+    let bucket = UsageBucket { id: "codex/primary".into(), label: "Weekly".into(), used_percent: 81, resets_at_ms: None, window_ms: WEEK };
     assert_eq!(usage, [&UsageSnapshot { plan: None, buckets: vec![bucket], meter: Meter::default() }], "no plan, only the window named");
     assert_eq!(out.events.len(), 1, "nothing else is said of it");
 }
