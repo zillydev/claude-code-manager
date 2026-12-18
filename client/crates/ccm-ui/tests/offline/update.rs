@@ -456,3 +456,70 @@ fn restart_carries_cold_unread_sessions_on_their_last_home_window() {
         "cold unread session is preserved for its Space while cold read sessions are omitted"
     );
 }
+
+#[test]
+fn a_second_restart_still_carries_cold_unread_sessions_restored_by_the_first_restart() {
+    let host = FakeHost::new(ready("25"));
+    let mut app = Seed::new()
+        .size(ROOMY)
+        .copied()
+        .update(host.clone())
+        .relaunch_hosted(Some("inbox/tokens"), &["inbox/login", "inbox/notes"])
+        .start();
+    let unread_id = app.sid("inbox/login");
+    let tokens_id = app.sid("inbox/tokens");
+    app.pump_until("restored session shown", |rt| rt.state.active().is_some_and(|row| row.id == tokens_id));
+    // inbox/login is cold (no Event::Activity ever names it) and unread; inbox/notes is read.
+    app.advance_clock(60_000);
+    app.land_turn("inbox/login");
+    settle(&mut app.rt);
+
+    click(&mut app.rt, "update-restart");
+    let restarts = host.restarts();
+    assert_eq!(restarts.len(), 1);
+    let reopened = relaunch_windows(&restarts[0]);
+    assert_eq!(
+        reopened[0].hosted.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        vec![&unread_id],
+        "cold unread home seeded by restart #1 survives restart #2"
+    );
+}
+
+#[test]
+fn closing_a_window_migrates_its_cold_unread_home_to_a_surviving_window_for_restart() {
+    let host = FakeHost::new(ready("25"));
+    let mut app = busy(Seed::new().size(ROOMY).copied().update(host.clone()), "inbox/login");
+    let unread_id = app.sid("inbox/login");
+    let tokens_id = app.sid("inbox/tokens");
+    let main_key = app.rt.state.key().clone();
+    let (_second_key, mut second) = app.second_window(Some(tokens_id.clone()));
+    settle(&mut second);
+
+    // Finish and close login's host on main (cold), land an unread reply on it, then close main.
+    app.rt.update(|s, _| s.select(&tokens_id));
+    settle(&mut app.rt);
+    app.release("end");
+    app.until_host("inbox/login", ccm_domain::SessionState::Idle);
+    app.backend.send(ccm_core::Command::Chat {
+        session: unread_id.clone(),
+        window: main_key.to_string(),
+        command: ccm_domain::backend::ChatCommand::Close { force: true },
+    });
+    app.pump_until("login host exited", |rt| !rt.state.data().activity.iter().any(|a| a.session == unread_id));
+    app.advance_clock(60_000);
+    app.land_turn("inbox/login");
+    settle(&mut app.rt);
+    app.rt.update(ccm_ui::state::on_close);
+    settle(&mut second);
+
+    click(&mut second, "update-restart");
+    let restarts = host.restarts();
+    assert_eq!(restarts.len(), 1);
+    let reopened = relaunch_windows(&restarts[0]);
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(
+        reopened[0].hosted.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        vec![&unread_id],
+        "surviving window inherits the closed window's cold unread home"
+    );
+}

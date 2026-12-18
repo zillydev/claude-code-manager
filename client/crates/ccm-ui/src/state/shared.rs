@@ -421,10 +421,23 @@ impl Shared {
             .collect()
     }
 
+    /// Seeds `catalog.last_home` for sessions restored onto `key`, so subsequent restarts preserve cold unread homes.
+    pub(super) fn remember_homes(&self, key: &WindowKey, sessions: &[SessionKey]) {
+        let key_str = key.to_string();
+        let mut catalog = lock(&self.catalog);
+        for session in sessions {
+            catalog.last_home.insert(session.id.clone(), key_str.clone());
+        }
+    }
+
     /// The window is gone: its key leaves the open set, and its slot and views go with it.
     pub(super) fn close_window(&self, key: &WindowKey) {
-        lock(&self.keys).close(key);
-        {
+        let oldest = {
+            let mut keys = lock(&self.keys);
+            keys.close(key);
+            keys.open_keys().next().cloned()
+        };
+        let survivor = {
             let mut registry = lock(&self.registry);
             registry.windows.remove(key);
             registry.views.retain(|_, owner| owner != key);
@@ -435,6 +448,20 @@ impl Shared {
                 registry.last_focused = None;
             }
             registry.version += 1;
+            registry.last_focused.clone().or(oldest)
+        };
+        let closed = key.to_string();
+        {
+            let mut catalog = lock(&self.catalog);
+            match survivor {
+                Some(next) => {
+                    let next = next.to_string();
+                    for home in catalog.last_home.values_mut().filter(|h| **h == closed) {
+                        home.clone_from(&next);
+                    }
+                }
+                None => catalog.last_home.clear(),
+            }
         }
         self.wake_all(Some(key));
     }

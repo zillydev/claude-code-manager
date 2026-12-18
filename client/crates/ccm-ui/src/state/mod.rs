@@ -214,6 +214,9 @@ impl State {
             }
             None => (Filters::default(), Sort::default()),
         };
+        if !relaunch_hosted.is_empty() {
+            shared.remember_homes(&key, &relaunch_hosted);
+        }
         let mut state = State {
             shared,
             key,

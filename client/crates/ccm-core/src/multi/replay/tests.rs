@@ -72,9 +72,20 @@ fn only_advertised_claims_follow_the_latest_local_home_and_canonical_id() -> Res
         "an ended host stays remembered on its last window across reconnects"
     );
     replay.deleted(std::slice::from_ref(&canonical));
-    assert_eq!(replay.commands(&caps), [first, other.clone()], "a deleted session is forgotten");
+    assert_eq!(replay.commands(&caps), [first.clone(), other.clone()], "a deleted session is forgotten");
+
+    // ClaimHosts sent on restart (even for a cold session with no Event::Activity) is recorded for reconnect/hot-swap.
+    let cold = SessionId::new("cold-unread")?;
+    let cold_claim = Command::ClaimHosts { key: "main#1".into(), sessions: vec![cold.clone()] };
+    replay.observe(&cold_claim);
+    assert_eq!(replay.commands(&caps), [first, cold_claim, other.clone()], "observed ClaimHosts survives reconnect");
+
+    // Closing main#1 migrates its live and remembered homes to the surviving window; closing the last drops them.
     replay.activity(&[activity(&canonical, Some("main#1"))]);
     replay.observe(&Command::WindowClosed { key: "main#1".into() });
-    assert_eq!(replay.commands(&caps), [other], "a closed window cannot reclaim a host");
+    let migrated = Command::ClaimHosts { key: "other#2".into(), sessions: vec![cold, canonical] };
+    assert_eq!(replay.commands(&caps), [other, migrated], "a closed window hands its claims to the surviving window");
+    replay.observe(&Command::WindowClosed { key: "other#2".into() });
+    assert!(replay.commands(&caps).is_empty(), "closing the last window drops all claims");
     Ok(())
 }

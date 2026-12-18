@@ -106,8 +106,43 @@ impl Replay {
             Command::WindowFocused { key } => self.focused = Some(key.clone()),
             Command::WindowBlurred { key } | Command::WindowClosed { key } => {
                 self.focused.take_if(|k| k == key);
-                if matches!(cmd, Command::WindowClosed { .. }) {
-                    self.windows.remove(key);
+                if matches!(cmd, Command::WindowClosed { .. })
+                    && let Some(closed) = self.windows.remove(key)
+                {
+                    let survivor = self
+                        .focused
+                        .clone()
+                        .filter(|k| self.windows.contains_key(k))
+                        .or_else(|| self.windows.iter().find(|(_, w)| w.number.is_some()).map(|(k, _)| k.clone()))
+                        .or_else(|| self.windows.keys().next().cloned());
+                    if let Some(target) = survivor
+                        && let Some(dst) = self.windows.get_mut(&target)
+                    {
+                        for session in closed.hosted.into_iter().chain(closed.remembered) {
+                            if !dst.hosted.contains(&session) {
+                                dst.remembered.insert(session);
+                            }
+                        }
+                    }
+                }
+            }
+            Command::ClaimHosts { key, sessions } => {
+                if !self.windows.contains_key(key) {
+                    return;
+                }
+                for (other_key, window) in &mut self.windows {
+                    if other_key != key {
+                        for session in sessions {
+                            window.remembered.remove(session);
+                        }
+                    }
+                }
+                if let Some(entry) = self.windows.get_mut(key) {
+                    for session in sessions {
+                        if !entry.hosted.contains(session) {
+                            entry.remembered.insert(session.clone());
+                        }
+                    }
                 }
             }
             Command::OpenTranscript { view, session, branch } => {
