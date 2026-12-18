@@ -152,15 +152,21 @@ fn escape_closes_it_at_once() {
     assert!(!app.rt.state.usage_open() && app.rt.find("usage-popover").is_none());
 }
 
+fn refresh_spinning(rt: &Runtime<State>) -> bool {
+    rt.presented_pose("usage-refresh-spinning").is_some_and(|p| p.moving())
+}
+
 #[test]
 fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
     let mut app = with_usage(Seed::new()).start();
     peek(&mut app);
+    assert!(!refresh_spinning(&app.rt), "at rest: the refresh icon holds still");
     escape(&mut app.rt);
     app.rt.pointer_leave();
     app.rt.frame(0.0);
     hover(&mut app.rt, "usage-button");
     assert!(!app.rt.state.data().usage.refreshing(), "fetched a moment ago: nothing asked");
+    assert!(!refresh_spinning(&app.rt), "fresh: the refresh icon holds still");
     escape(&mut app.rt);
     app.rt.pointer_leave();
     app.rt.frame(0.0);
@@ -170,8 +176,16 @@ fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
     let board = app.rt.state.data().usage.clone();
     assert!(Provider::ALL.iter().all(|p| board.get(*p).is_some_and(|u| u.refreshing)), "stale: every provider asked");
     assert!(matches!(board.get(Provider::Agy).map(|u| u.status()), Some(UsageStatus::Ready(_))), "cached bars stay meanwhile");
-    assert_eq!(texts(&app.rt, "usage-state"), ["Refreshing…", "Refreshing…", "Refreshing…"]);
+    assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Pro Lite"], "each plan stays visible while refreshing");
+    assert!(refresh_spinning(&app.rt), "refreshing: the refresh icon spins");
+    assert!(
+        paints_in(&app.rt, "usage-refresh-spinning", ccm_ui::tokens::palette(true).accent),
+        "refreshing: the refresh icon takes accent"
+    );
+    assert!(app.rt.frame(1.0 / 60.0), "refreshing: the spin asks for another frame");
     app.pump_until("the fresh answers", |rt| !rt.state.data().usage.refreshing());
+    app.rt.frame(0.0);
+    assert!(!refresh_spinning(&app.rt) && app.rt.find("usage-refresh-icon").is_some(), "done: the refresh icon stops spinning");
 }
 
 #[test]
@@ -185,11 +199,19 @@ fn refresh_fetches_every_provider_and_retry_only_its_own() {
         Provider::ALL.into_iter().filter(|p| rt.state.data().usage.get(*p).is_some_and(|u| u.refreshing)).collect()
     };
     assert_eq!(refreshing(&app.rt), [Provider::Codex], "Retry fetches its provider alone");
+    assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Unavailable"]);
+    assert!(refresh_spinning(&app.rt), "Retry spins the header's refresh icon");
     assert!(app.rt.state.usage_open(), "a press inside keeps it open");
     app.pump_until("Codex's answer", |rt| !rt.state.data().usage.refreshing());
+    app.rt.frame(0.0);
+    assert!(!refresh_spinning(&app.rt), "Retry done: the refresh icon stops");
     click(&mut app.rt, "usage-refresh");
     assert_eq!(refreshing(&app.rt), Provider::ALL, "Refresh fetches every provider");
+    assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Unavailable"]);
+    assert!(refresh_spinning(&app.rt), "Refresh spins the header's refresh icon");
     app.pump_until("every answer", |rt| !rt.state.data().usage.refreshing());
+    app.rt.frame(0.0);
+    assert!(!refresh_spinning(&app.rt), "Refresh done: the refresh icon stops");
 }
 
 #[test]

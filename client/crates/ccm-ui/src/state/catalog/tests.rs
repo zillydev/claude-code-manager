@@ -369,7 +369,7 @@ fn this_macs_reconnect_ends_every_fetch_it_cut_off_so_a_hover_asks_again() {
     assert!(data.usage.refreshing(), "a remote's reconnect answers no fetch of This Mac's");
     let version = data.versions.usage;
     data.absorb(Event::Reattached { epoch_changed: false });
-    assert!(!data.usage.refreshing(), "no provider stays on Refreshing…");
+    assert!(!data.usage.refreshing(), "no provider stays refreshing");
     assert_eq!(data.usage.stale(0), Provider::ALL, "the next hover fetches every one again");
     assert!(data.versions.usage > version, "every window redraws");
 }

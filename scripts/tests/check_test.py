@@ -135,8 +135,14 @@ class CheckTest(unittest.TestCase):
             (self.root / path).unlink()
         self.write(f"{views}/d.rs", "let md = md.streaming(true).streaming_motion(false);\n")
         self.write(f"{views}/e.rs", "let md = md.streaming_motion(false).streaming(true);\n")
+        self.write(f"{views}/f.rs", "let icon = icon.looping(REFRESH_SPIN);\n")
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
+
+        self.write(f"{views}/g.rs", "let icon = icon.looping(LoopSpec::rotation(1.0));\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 1)
+        self.assertIn(f"{views}/g.rs:1", out.stdout)
 
     def test_cache_dir_resolves_only_through_the_cli_or_the_caller(self) -> None:
         self.use_repo_rule("cache-dir")

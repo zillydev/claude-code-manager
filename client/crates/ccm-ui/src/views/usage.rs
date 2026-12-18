@@ -11,6 +11,7 @@ use crate::list::time::ago;
 use crate::state::State;
 use crate::state::usage::Part;
 use crate::tokens::glyphs::{GAUGE, REFRESH};
+use crate::tokens::motion::REFRESH_SPIN;
 use crate::tokens::{Theme, Tone, radii, size};
 
 /// The footer row the popover hangs above, flush with the sidebar's edge and free to overhang a narrow one.
@@ -81,17 +82,24 @@ pub(super) fn usage_popover(s: &State, t: &Theme) -> Option<El> {
         "now" => "Updated just now".to_owned(),
         span => format!("Updated {span} ago"),
     });
+    let refreshing = takes && board.refreshing();
+    // Distinct keys drop the rotation loop track at once when a fetch ends instead of cooling it for 180 ms.
+    let refresh_icon = if refreshing {
+        glyph(&REFRESH, size::TOOL_ICON).key("usage-refresh-spinning").color(t.p.accent).looping(REFRESH_SPIN)
+    } else {
+        glyph(&REFRESH, size::TOOL_ICON).key("usage-refresh-icon").color(t.p.muted)
+    };
     let refresh = button(
         row()
             .key("usage-refresh")
-            .label("Refresh usage")
+            .label(if refreshing { "Refreshing usage" } else { "Refresh usage" })
             .size(size::TOOL, size::TOOL)
             .center()
             .radius(radii::CONTROL)
             .hover_fill(t.p.hover),
     )
     .on_press(|s: &mut State| s.refresh_usage(None))
-    .child(glyph(&REFRESH, size::TOOL_ICON).color(t.p.muted));
+    .child(refresh_icon);
     let header = row()
         .key("usage-header")
         .w_full()
@@ -119,11 +127,10 @@ pub(super) fn usage_popover(s: &State, t: &Theme) -> Option<El> {
     Some(popover(card, t).padding(size::ZERO))
 }
 
-/// One provider: its mark, name and plan (or how its fetch stands), then its limits or why there are none.
+/// One provider: its mark, name and plan (or error state), then its limits or why there are none.
 fn section(provider: Provider, usage: &ProviderUsage, now: i64, zone: &dyn Fn(i64) -> i32, t: &Theme) -> El {
     let key = provider.as_str();
     let (side, tone) = match usage.status() {
-        _ if usage.refreshing => ("Refreshing…".to_owned(), Tone::Accent),
         UsageStatus::Ready(snapshot) => (snapshot.plan.clone().unwrap_or_default(), Tone::Muted),
         UsageStatus::Error(_) => ("Unavailable".to_owned(), Tone::Danger),
         UsageStatus::Loading | UsageStatus::Idle => (String::new(), Tone::Muted),

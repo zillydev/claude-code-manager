@@ -1,6 +1,6 @@
 //! The sidebar's Usage popover over real replies: every provider's limits, then with each weekly window's pace marked;
-//! Claude's limits past the meter's warning and critical, refreshing over its cached bars, and Codex signed out with
-//! Retry; and, closed, the footer's dot.
+//! Claude's limits past the meter's warning and critical, refreshing over its cached bars with the header's refresh icon
+//! spinning, and Codex signed out with Retry; and, closed, the footer's dot.
 
 use ccm_ui::state::usage::LEAVE_GRACE;
 
@@ -21,7 +21,7 @@ pub const CASES: [Case; 4] = [
         name: "usage-states",
         seed: states,
         setup: refreshing,
-        shows: &["usage-popover", "usage-dot", "usage-retry", "usage-error"],
+        shows: &["usage-popover", "usage-refresh-spinning", "usage-dot", "usage-retry", "usage-error"],
         sidebar: true,
     },
     Case { name: "usage-footer-warning", seed: warning, setup: closed, shows: &["usage-button", "usage-dot"], sidebar: true },
@@ -53,7 +53,7 @@ fn open(app: &mut TestApp, _: (f32, f32)) {
     hover(&mut app.rt, "usage-popover");
 }
 
-/// Every answer in, then Refresh: Claude's second run held, so its cached bars show under "Refreshing…".
+/// Every answer in, then Refresh: Claude's second run held, so its cached bars and plan stay while the refresh icon spins.
 fn refreshing(app: &mut TestApp, _: (f32, f32)) {
     open(app, (0.0, 0.0));
     click(&mut app.rt, "usage-refresh");
