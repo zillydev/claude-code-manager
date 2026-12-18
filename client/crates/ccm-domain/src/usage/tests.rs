@@ -104,11 +104,11 @@ fn reset_labels_say_today_a_date_or_why_there_is_no_timer() {
     let today = rfc3339_ms("2026-12-17T23:00:00Z");
     let later = rfc3339_ms("2026-12-23T18:30:00Z");
     assert_eq!(reset_label(&bucket("a", 92, today), NOW, &utc), "Resets Today 23:00");
-    assert_eq!(reset_label(&bucket("a", 12, later), NOW, &utc), "Resets Dec 23, 18:30");
+    assert_eq!(reset_label(&bucket("a", 12, later), NOW, &utc), "Resets Wed, Dec 23, 18:30");
     assert_eq!(reset_label(&bucket("a", 0, None), NOW, &utc), "Full · no active timer");
     assert_eq!(reset_label(&bucket("a", 3, None), NOW, &utc), "No active timer");
-    // Two hours east, 23:00 UTC is already tomorrow's 01:00.
-    assert_eq!(reset_label(&bucket("a", 1, today), NOW, &|_| 120), "Resets Dec 18, 01:00");
+    // Two hours east, 23:00 UTC is already tomorrow's 01:00 (Friday).
+    assert_eq!(reset_label(&bucket("a", 1, today), NOW, &|_| 120), "Resets Fri, Dec 18, 01:00");
 }
 
 #[test]

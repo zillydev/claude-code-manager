@@ -227,8 +227,9 @@ impl UsageBoard {
 }
 
 /// When `bucket` resets, as the popover says it from `now_ms` in the zone `offset_at` (UTC offset in minutes at an
-/// instant): `Resets Today 23:00`, `Resets Dec 23, 18:30`; one with no timer says why.
+/// instant): `Resets Today 23:00`, `Resets Wed, Dec 23, 18:30`; one with no timer says why.
 pub fn reset_label(bucket: &UsageBucket, now_ms: i64, offset_at: &dyn Fn(i64) -> i32) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let Some(at_ms) = bucket.resets_at_ms else {
         return if bucket.used_percent == 0 { "Full · no active timer".to_owned() } else { "No active timer".to_owned() };
@@ -236,14 +237,18 @@ pub fn reset_label(bucket: &UsageBucket, now_ms: i64, offset_at: &dyn Fn(i64) ->
     if at_ms <= now_ms {
         return "Reset passed".to_owned();
     }
-    let local = |ms: i64| LocalDateTime::from_epoch_secs(ms.div_euclid(1000), offset_at(ms));
-    let (Some(at), Some(now)) = (local(at_ms), local(now_ms)) else { return String::new() };
+    let at_offset = offset_at(at_ms);
+    let local = |ms: i64, offset: i32| LocalDateTime::from_epoch_secs(ms.div_euclid(1000), offset);
+    let (Some(at), Some(now)) = (local(at_ms, at_offset), local(now_ms, offset_at(now_ms))) else { return String::new() };
     let time = format!("{:02}:{:02}", at.hour, at.minute);
     if (at.year, at.month, at.day) == (now.year, now.month, now.day) {
         return format!("Resets Today {time}");
     }
+    // 1970-01-01 was a Thursday (index 4).
+    let local_day = (at_ms.div_euclid(1000) + i64::from(at_offset) * 60).div_euclid(86_400);
+    let weekday = WEEKDAYS[(local_day + 4).rem_euclid(7) as usize];
     let month = MONTHS.get(usize::from(at.month.saturating_sub(1))).copied().unwrap_or_default();
-    format!("Resets {month} {}, {time}", at.day)
+    format!("Resets {weekday}, {month} {}, {time}", at.day)
 }
 
 /// Where `now_ms` falls in a weekly limit's window: the share of it gone and which of its 7 days it is.

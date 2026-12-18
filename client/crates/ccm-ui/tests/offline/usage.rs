@@ -97,8 +97,8 @@ fn hovering_the_button_opens_the_popover_on_every_providers_limits() {
     assert_eq!(agy, ["Gemini · Weekly"]);
     assert_eq!(labels(rt, Provider::Codex), [("Weekly".to_owned(), 23)]);
     assert_eq!(texts(rt, "usage-state"), ["Max", "", "Pro Lite"], "each plan beside its provider");
-    assert!(texts(rt, "usage-reset").contains(&"Resets Dec 19, 21:52".to_owned()));
-    assert!(texts(rt, "usage-reset").contains(&"Resets Dec 23, 13:00".to_owned()));
+    assert!(texts(rt, "usage-reset").contains(&"Resets Sat, Dec 19, 21:52".to_owned()));
+    assert!(texts(rt, "usage-reset").contains(&"Resets Wed, Dec 23, 13:00".to_owned()));
     assert_eq!(texts(rt, "usage-updated"), ["Updated just now"]);
     assert!(rt.find("usage-dot").is_none(), "no limit near its end");
 }
