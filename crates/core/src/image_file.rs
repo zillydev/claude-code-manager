@@ -31,7 +31,11 @@ pub fn read_image_file(path: &str) -> Result<RenderedImage, String> {
 
 /// Errors are `not_image`, `not_found` or `too_large`. The extension is
 /// checked again after canonicalising so a symlink can't reach a non-image.
-pub fn read_image_at(path: &str, home: Option<&Path>, cap: u64) -> Result<RenderedImage, String> {
+pub fn read_image_bytes_at(
+    path: &str,
+    home: Option<&Path>,
+    cap: u64,
+) -> Result<(&'static str, Vec<u8>), String> {
     let p: PathBuf = match path.strip_prefix("~/") {
         Some(rest) => home.ok_or("not_found")?.join(rest),
         None => PathBuf::from(path),
@@ -50,6 +54,19 @@ pub fn read_image_at(path: &str, home: Option<&Path>, cap: u64) -> Result<Render
         return Err("too_large".into());
     }
     let bytes = std::fs::read(&real).map_err(|_| "not_found")?;
+    if bytes.is_empty() {
+        return Err("not_image".into());
+    }
+    if bytes.len() as u64 > cap {
+        return Err("too_large".into());
+    }
+    Ok((mt, bytes))
+}
+
+/// Errors are `not_image`, `not_found` or `too_large`. The extension is
+/// checked again after canonicalising so a symlink can't reach a non-image.
+pub fn read_image_at(path: &str, home: Option<&Path>, cap: u64) -> Result<RenderedImage, String> {
+    let (mt, bytes) = read_image_bytes_at(path, home, cap)?;
     image_from_bytes(mt, &bytes, cap)
 }
 
@@ -61,7 +78,10 @@ pub fn image_from_bytes(media_type: &str, bytes: &[u8], cap: u64) -> Result<Rend
     if bytes.len() as u64 > cap {
         return Err("too_large".into());
     }
-    Ok(RenderedImage { media_type: media_type.to_string(), data: base64::engine::general_purpose::STANDARD.encode(bytes) })
+    Ok(RenderedImage {
+        media_type: media_type.to_string(),
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
 }
 
 #[cfg(test)]

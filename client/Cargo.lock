@@ -563,6 +563,7 @@ dependencies = [
  "glob",
  "libc",
  "proptest",
+ "pulldown-cmark",
  "rusqlite",
  "serde",
  "serde_json",

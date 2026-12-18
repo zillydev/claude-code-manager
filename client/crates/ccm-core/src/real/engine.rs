@@ -2,6 +2,7 @@
 use super::{
     RealConfig,
     client::Shared,
+    media::{self, MediaJob},
     poller,
     shared::Runtime,
     views,
@@ -78,6 +79,9 @@ impl Shared {
             match event {
                 Event::SessionRekeyed { from, to } => {
                     self.rekey_read(from, to);
+                    if let Err(e) = self.media.rekey_session(from, to) {
+                        eprintln!("ccm-core: rekeying media {from} -> {to}: {e}");
+                    }
                     if let Some(keys) = keys.as_mut() {
                         keys.insert(from.to_string(), to.to_string());
                     }
@@ -97,6 +101,9 @@ impl Shared {
                     self.views.refresh(&env.session);
                     for client in self.attached() {
                         client.views.refresh(&env.session);
+                    }
+                    if matches!(env.event, ChatEvent::TurnEnded { local: false, .. } | ChatEvent::Exit { .. }) {
+                        self.media_jobs.send(MediaJob::CaptureSession(env.session.clone())).ok();
                     }
                     if matches!(env.event, ChatEvent::TurnEnded { local: false, .. }) && self.start_title(&env.session) {
                         self.regenerate_title(env.session.clone(), None, true);
@@ -133,7 +140,8 @@ impl HostEngine {
             DataPaths { config_dir: config.config_dir.path().to_path_buf(), status_file: config.config_dir.status_json(config.dev_build) };
         let interval = config.poll_interval;
         let (wake, wakes) = mpsc::channel();
-        let shared = Arc::new(Shared::new(config, wake, tx, factory, owner, signal));
+        let (media_tx, media_rx) = mpsc::channel();
+        let shared = Arc::new(Shared::new(config, wake, tx, media_tx, factory, owner, signal));
         let (jobs, queue) = mpsc::channel();
         let threads = vec![];
         let inbox = if daemon {
@@ -161,6 +169,8 @@ impl HostEngine {
         lock(&engine.threads).push(worker);
         let poller = spawn("ccm-poller", &engine.shared, move |s, done| poller::run(s, &wakes, interval, done))?;
         lock(&engine.threads).push(poller);
+        let media_thread = spawn("ccm-media", &engine.shared, move |s, done| media::run(s, &media_rx, done))?;
+        lock(&engine.threads).push(media_thread);
         Ok(engine)
     }
 
@@ -219,6 +229,7 @@ impl HostEngine {
         }
         lock(&self.shared.status).done = true;
         self.jobs.send(Job::Stop).ok();
+        self.shared.media_jobs.send(MediaJob::Stop).ok();
         self.shared.watch.wake(Wake::Stop);
         self.shared.hosts.detach_for_reload();
     }
@@ -229,6 +240,7 @@ impl HostEngine {
         }
         let deadline = Instant::now() + timing::EXIT_AFTER_FLUSH;
         self.jobs.send(Job::Stop).ok();
+        self.shared.media_jobs.send(MediaJob::Stop).ok();
         self.shared.watch.wake(Wake::Stop);
         self.shared.views.close_all();
         self.shared.hosts.shutdown();

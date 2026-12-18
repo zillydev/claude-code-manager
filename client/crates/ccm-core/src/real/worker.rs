@@ -17,6 +17,7 @@ use crate::store::SessionFile;
 use crate::util::{lock, thread};
 
 use super::client::Shared;
+use super::media::MediaJob;
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Title {
@@ -188,6 +189,10 @@ impl Shared {
                 let read = read.map(|i| ImageAttachment { media_type: i.media_type, base64: i.data });
                 self.push([if local { Event::AttachmentRead { path, read } } else { Event::ImageRead { path, read } }]);
             }
+            Command::ReadTurnImage { key } => {
+                let read = self.media.read_turn_image(&key, self.programs.home.as_deref(), self.now_ms());
+                self.push([Event::TurnImageRead { key, read }]);
+            }
             Command::WriteStashBlob { blob, image } => {
                 if let Err(error) = self.composer.blobs().write(&blob, &image) {
                     self.failed("stash attachment", error.to_string());
@@ -317,6 +322,7 @@ impl Shared {
         if let Ok(id) = &made {
             lock(&self.titles).insert(id.clone(), Title::Armed);
             self.refresh(false);
+            self.media_jobs.send(MediaJob::CopyFork { from: session.clone(), to: id.clone() }).ok();
         }
         self.push([Event::Forked { from: session.clone(), ask, made }]);
     }

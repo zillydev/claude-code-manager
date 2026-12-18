@@ -3,19 +3,21 @@
 //! pinch, two-finger double-tap, wheel/⌘+wheel zoom, two-finger trackpad pan, drag-to-pan, double-click toggle,
 //! keyboard zoom/pan shortcuts, and Escape or dark-scrim click to close.
 
+use ccm_domain::backend::transcript::ImageSource;
 use rune::{Cursor, Cx, El, Icon, ImageFilter, SurfaceFit, Tx, el, row, text};
 
+use super::cards::images::source_note;
 use crate::state::{LightboxLayout, State, keys};
-use crate::tokens::glyphs::{CLOSE, MINUS, PLUS};
+use crate::tokens::glyphs::{ARCHIVE, CLOSE, MINUS, PLUS};
 use crate::tokens::transcript::{
-    LIGHTBOX_CLOSE, LIGHTBOX_CLOSE_ICON, LIGHTBOX_INSET, LIGHTBOX_PILL_BTN, LIGHTBOX_PILL_DIV_H, LIGHTBOX_PILL_H, LIGHTBOX_PILL_ICON,
-    LIGHTBOX_PILL_PCT_W, LIGHTBOX_SHADOW,
+    ARCHIVE_BADGE_ICON, LIGHTBOX_CLOSE, LIGHTBOX_CLOSE_ICON, LIGHTBOX_INSET, LIGHTBOX_PILL_BTN, LIGHTBOX_PILL_DIV_H, LIGHTBOX_PILL_H,
+    LIGHTBOX_PILL_ICON, LIGHTBOX_PILL_PCT_W, LIGHTBOX_SHADOW,
 };
 use crate::tokens::{Theme, opacity, radii, size};
 use crate::views::parts::{button, glyph};
 
-/// The lightbox showing image `id`, or nothing when the transcript no longer holds it.
-pub fn lightbox(s: &State, id: u64, cx: &Cx<State>, t: &Theme) -> Option<El> {
+/// The lightbox showing image `id` (with its snapshot status `source`), or nothing when the transcript no longer holds it.
+pub fn lightbox(s: &State, id: u64, source: ImageSource, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let image = s.transcript_view().images.get(id)?;
     let px = image.size()?;
     let (vp_w, vp_h) = cx.window_size();
@@ -55,15 +57,25 @@ pub fn lightbox(s: &State, id: u64, cx: &Cx<State>, t: &Theme) -> Option<El> {
         .child(picture);
 
     let dims = layout.is_fit.then(|| {
-        row()
+        let mut pill = row()
             .key("lightbox-dims")
             .pin(Some(LIGHTBOX_INSET), Some(LIGHTBOX_INSET), None, None)
+            .center_y()
+            .gap(t.space.xs)
             .px(t.space.sm)
             .py(t.space.xs)
             .radius(radii::PILL)
             .fill(t.p.raised)
             .border(size::BORDER, t.p.border)
-            .child(text(format!("{} × {}", px[0], px[1])).font(t.font.t.tabular).color(t.p.muted))
+            .child(text(format!("{} × {}", px[0], px[1])).font(t.font.t.tabular).color(t.p.muted));
+        if let Some((word, tip)) = source_note(source) {
+            pill = pill
+                .help(tip)
+                .child(text("·").font(t.font.t.tabular).color(t.p.dim))
+                .child(glyph(&ARCHIVE, ARCHIVE_BADGE_ICON).color(t.p.muted))
+                .child(text(word).key("lightbox-source").font(t.font.t.chip).color(t.p.muted));
+        }
+        pill
     });
 
     let close = button(row().key("lightbox-close").label("Close image").size(LIGHTBOX_CLOSE, LIGHTBOX_CLOSE).center().radius(radii::PILL))

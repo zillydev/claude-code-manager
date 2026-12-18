@@ -5,15 +5,16 @@
 
 use std::cell::RefCell;
 
+use ccm_domain::backend::transcript::ImageSource;
 use rune::{El, Tx, col, row, text};
 use rune_kit::Markdown;
 
-use super::cards::images::{Edge, picture, strip};
+use super::cards::images::{Edge, picture_with_source, source_note, strip_with_sources};
 use super::ctx::RowCtx;
 use crate::state::State;
 use crate::state::transcript::{Shot, Shots, Thumb};
-use crate::tokens::glyphs::{COPY, IMAGE_OFF};
-use crate::tokens::transcript::{COPY_PATH_ICON, IMAGE_LOADING, IMAGE_OFF_ICON, INLINE_THUMB_MAX_H, THUMB_MAX_H};
+use crate::tokens::glyphs::{ARCHIVE, COPY, IMAGE_OFF};
+use crate::tokens::transcript::{ARCHIVE_BADGE_ICON, COPY_PATH_ICON, IMAGE_LOADING, IMAGE_OFF_ICON, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use crate::tokens::{radii, size};
 use crate::transcript::shots::inline_at;
 use crate::transcript::tables::{Part, parts};
@@ -50,7 +51,7 @@ impl<'a> Placing<'a> {
         let mut drawn = self.drawn.borrow_mut();
         let named: Vec<(usize, usize)> = inline_at(src)
             .into_iter()
-            .filter_map(|(at, path)| self.shots.inline.iter().position(|(p, _)| *p == path).map(|i| (at, i)))
+            .filter_map(|(at, path)| self.shots.inline.iter().position(|(p, _, _)| *p == path).map(|i| (at, i)))
             .filter(|(_, i)| !drawn.contains(i))
             .collect();
         let ends: Vec<usize> = named.iter().map(|&(at, _)| at).collect();
@@ -73,36 +74,47 @@ impl<'a> Placing<'a> {
     }
 
     fn strip(&self, under: &[usize], drawn: &mut Vec<usize>, cx: &RowCtx) -> Option<El> {
-        let thumbs: Vec<Thumb> = under.iter().filter_map(|&i| self.shots.inline.get(i)).map(|(_, t)| t.clone()).collect();
+        let thumbs: Vec<(Thumb, ImageSource)> =
+            under.iter().filter_map(|&i| self.shots.inline.get(i)).map(|(_, t, s)| (t.clone(), *s)).collect();
         let before = drawn.len();
         drawn.extend_from_slice(under);
-        strip(&thumbs, before, "inline-images", Edge::Start, INLINE_THUMB_MAX_H, cx)
+        strip_with_sources(&thumbs, before, "inline-images", Edge::Start, INLINE_THUMB_MAX_H, cx)
     }
 }
 
 fn drawn(shot: &Shot, alt: &str, cx: &RowCtx) -> El {
     let p = cx.t.p;
-    let (body, path, why) = match shot {
-        Shot::Shown { path, thumb } => {
+    let (body, path, why, source) = match shot {
+        Shot::Shown { path, thumb, source } => {
             let label = if alt.is_empty() { path.clone() } else { alt.to_owned() };
-            (Some(picture(thumb, "image".to_owned(), label, THUMB_MAX_H, cx)), path, None)
+            (Some(picture_with_source(thumb, "image".to_owned(), label, THUMB_MAX_H, *source, cx)), path, None, *source)
         }
         Shot::Loading { path } => {
             let room = col().key("loading").size(IMAGE_LOADING.0, IMAGE_LOADING.1).radius(radii::CONTROL);
-            (Some(room.border(size::BORDER, p.border).fill(p.surface)), path, None)
+            (Some(room.border(size::BORDER, p.border).fill(p.surface)), path, None, ImageSource::Live)
         }
-        Shot::Missing { path, why } => (None, path, Some(why.as_str())),
+        Shot::Missing { path, why } => (None, path, Some(why.as_str()), ImageSource::Live),
     };
-    col().w_full().items_start().children(body).child(chip(path, alt, why, cx))
+    col().w_full().items_start().children(body).child(chip(path, alt, why, source, cx))
 }
 
-/// The path under an image (`mono text-[11px]`, dim): why it is not shown, its alt text, the path and its copy button.
-fn chip(path: &str, alt: &str, why: Option<&str>, cx: &RowCtx) -> El {
+/// The path under an image (`mono text-[11px]`, dim): why it is not shown or its snapshot note, its alt text, the path
+/// and its copy button.
+fn chip(path: &str, alt: &str, why: Option<&str>, source: ImageSource, cx: &RowCtx) -> El {
     let (f, p) = (&cx.t.font.t, cx.t.p);
     let mut chip = row().key("path-chip").w_full().items_start().gap(cx.c.chip_x).pt(cx.t.space.xs);
     if let Some(why) = why {
         let said = if why == "too_large" { "image too large ·" } else { "image not found ·" };
         chip = chip.child(glyph(&IMAGE_OFF, IMAGE_OFF_ICON).color(p.dim)).child(text(said).key("why").font(f.mono_chip).color(p.dim));
+    } else if let Some((word, tip)) = source_note(source) {
+        let note = row()
+            .key("archived-note")
+            .center_y()
+            .gap(cx.t.space.xs)
+            .help(tip)
+            .child(glyph(&ARCHIVE, ARCHIVE_BADGE_ICON).color(p.dim))
+            .child(text(format!("{word} ·")).font(f.mono_chip).color(p.dim));
+        chip = chip.child(note);
     }
     if !alt.is_empty() {
         chip = chip.child(text(format!("{alt} ·")).key("alt").font(f.chip).color(p.dim));

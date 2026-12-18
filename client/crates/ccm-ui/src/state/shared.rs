@@ -738,6 +738,23 @@ impl Shared {
         version
     }
 
+    /// Reads of per-turn transcript images `keys` on `machine` (`Data::ask_turn_pictures`); the catalog's picture
+    /// version once asked.
+    pub(super) fn want_turn_pictures(
+        &self,
+        machine: ccm_domain::MachineId,
+        keys: std::collections::BTreeSet<ccm_domain::backend::TurnImageKey>,
+    ) -> u64 {
+        let (asks, version) = {
+            let mut catalog = lock(&self.catalog);
+            (catalog.ask_turn_pictures(machine.clone(), keys), catalog.versions.pictures)
+        };
+        for key in asks {
+            self.backend.send_to(&machine, Command::ReadTurnImage { key });
+        }
+        version
+    }
+
     pub(super) fn take_inbox(&self, window: &WindowKey) -> Vec<WindowEvent> {
         lock(&self.registry).windows.get_mut(window).map(|slot| std::mem::take(&mut slot.inbox)).unwrap_or_default()
     }

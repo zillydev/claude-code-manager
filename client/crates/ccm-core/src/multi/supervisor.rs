@@ -108,8 +108,13 @@ impl ConnectionSupervisor {
             ServerFrame::Event { event, operation } => {
                 if s.events.len() >= 8192 {
                     s.events.retain(|(_, e)| {
-                        matches!(e, Event::ImageRead { .. } | Event::AttachmentRead { .. } | Event::StashBlobRead { .. })
-                            || matches!(e,Event::Chat(c) if matches!(c.event,ccm_domain::backend::ChatEvent::Returned{..}))
+                        matches!(
+                            e,
+                            Event::ImageRead { .. }
+                                | Event::TurnImageRead { .. }
+                                | Event::AttachmentRead { .. }
+                                | Event::StashBlobRead { .. }
+                        ) || matches!(e,Event::Chat(c) if matches!(c.event,ccm_domain::backend::ChatEvent::Returned{..}))
                     });
                     return false;
                 }
@@ -117,7 +122,7 @@ impl ConnectionSupervisor {
                     snapshot.last_seen_ms = Some((self.timing.now)());
                 }
                 match &event.0 {
-                    Event::ImageRead { .. } | Event::AttachmentRead { .. } | Event::StashBlobRead { .. } => {
+                    Event::ImageRead { .. } | Event::TurnImageRead { .. } | Event::AttachmentRead { .. } | Event::StashBlobRead { .. } => {
                         s.replay.answered(&event.0);
                         s.dispatch_reads();
                     }
@@ -327,6 +332,13 @@ impl DaemonBackend {
         }
         let key = match command {
             Command::ReadImage { path } => ImageKey::Transcript(path),
+            Command::ReadTurnImage { key } => {
+                if self.offers(MEDIA_SNAPSHOTS) {
+                    ImageKey::TurnImage(key)
+                } else {
+                    ImageKey::Transcript(key.path)
+                }
+            }
             Command::ReadAttachment { path } => ImageKey::Attachment(path),
             Command::ReadStashBlob { blob } => ImageKey::StashBlob(blob),
             other => {

@@ -15,6 +15,7 @@ mod engine;
 mod executable;
 mod find;
 pub mod live_log;
+mod media;
 mod poller;
 mod programs;
 pub mod scratch;

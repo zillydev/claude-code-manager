@@ -163,6 +163,7 @@ impl EngineClient {
             | Command::FindOnMachine { .. }
             | Command::ReadAttachment { .. }
             | Command::ReadImage { .. }
+            | Command::ReadTurnImage { .. }
             | Command::MessagePreviews { .. }
             | Command::Lineage { .. }
             | Command::Fork { .. }

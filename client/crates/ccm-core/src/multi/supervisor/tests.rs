@@ -303,10 +303,61 @@ fn a_daemon_that_offers_no_usage_is_never_sent_a_refresh_it_cannot_decode() -> R
         backend.ping()?;
         backend.detach();
         let (attach, heard) = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
-        assert_eq!(attach.capabilities, [USAGE], "this desktop says it decodes Event::Usage");
+        assert_eq!(attach.capabilities, desktop_capabilities(), "this desktop declares its wire capabilities");
         let refreshes = heard.iter().filter(|c| matches!(c, Command::RefreshUsage { .. })).count();
         assert_eq!(refreshes, usize::from(!offered.is_empty()), "offered {offered:?}: heard {heard:?}");
         assert!(heard.iter().any(|c| matches!(c, Command::LoadSettings)), "the rest still goes: {heard:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_daemon_without_media_snapshots_gets_downgraded_read_image() -> Result<(), String> {
+    let key = ccm_domain::backend::TurnImageKey {
+        session: SessionId::new("s1").map_err(|e| e.to_string())?,
+        turn: "a1".into(),
+        block: 0,
+        path: "/tmp/shot.png".into(),
+    };
+    for offered in [Vec::<String>::new(), vec![MEDIA_SNAPSHOTS.into()]] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let runtime = dir.path().join("run");
+        crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+        let path = runtime.join("test.sock");
+        let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+        let offers = offered.clone();
+        let server = std::thread::spawn(move || -> io::Result<Vec<Command>> {
+            let (mut s, _) = accept_offering(&listener, 1, offers)?;
+            let mut heard = Vec::new();
+            loop {
+                match framing::read(&mut s)? {
+                    ClientFrame::Command { command, .. } => heard.push(command.0),
+                    ClientFrame::Ping(nonce) => framing::write(&mut s, &ServerFrame::Pong(nonce))?,
+                    ClientFrame::Detach => {
+                        framing::write(&mut s, &ServerFrame::Detached)?;
+                        return Ok(heard);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+        backend.send(Command::ReadTurnImage { key: key.clone() });
+        backend.ping()?;
+        backend.detach();
+        let heard = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
+        if offered.is_empty() {
+            assert!(
+                heard.iter().any(|c| matches!(c, Command::ReadImage { path } if path == "/tmp/shot.png")),
+                "older daemon gets ReadImage: {heard:?}"
+            );
+            assert!(!heard.iter().any(|c| matches!(c, Command::ReadTurnImage { .. })), "never ReadTurnImage: {heard:?}");
+        } else {
+            assert!(
+                heard.iter().any(|c| matches!(c, Command::ReadTurnImage { key: got } if got == &key)),
+                "capable daemon gets ReadTurnImage: {heard:?}"
+            );
+        }
     }
     Ok(())
 }

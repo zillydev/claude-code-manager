@@ -10,6 +10,7 @@ mod config;
 mod file;
 pub(crate) use file::write_json;
 mod infos;
+mod media;
 mod merge;
 mod meta;
 mod pending;
@@ -24,6 +25,7 @@ pub use composer::{ComposerStore, StoredComposer};
 pub use config::ConfigStore;
 pub use file::{tmp_path, write_via};
 pub use infos::InfoStore;
+pub use media::{DEFAULT_BUDGET_BYTES, MediaStore, media_blob_name, valid_media_blob};
 pub use merge::{merged, normalized};
 pub use meta::{MetaStore, PENDING_PREFIX, Stored, TAG_PALETTE, aliased, edited, next_palette_color};
 pub use pending::PendingStore;
@@ -89,6 +91,11 @@ impl ConfigDir {
     /// Content-addressed image attachments for stashed composer drafts.
     pub fn stash_attachments_dir(&self) -> PathBuf {
         self.0.join("stash-attachments")
+    }
+
+    /// Content-addressed per-turn archive of referenced local transcript images.
+    pub fn media_dir(&self) -> PathBuf {
+        self.0.join("media")
     }
 
     /// Prompts written ahead of their CLI.

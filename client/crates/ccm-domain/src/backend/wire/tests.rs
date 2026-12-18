@@ -49,6 +49,7 @@ fn every_command() {
         OpenUrl { url: s() },
         OpenInZed { dir: s() },
         ReadImage { path: s() },
+        ReadTurnImage { key: TurnImageKey { session: id(), turn: s(), block: 0, path: s() } },
     ] {
         check(WireCommand(command));
     }
@@ -105,6 +106,7 @@ fn every_event() {
         OpenSession { window: None, session: id() },
         LinkRefused { url: s(), reason: s() },
         ImageRead { path: s(), read: Err(s()) },
+        TurnImageRead { key: TurnImageKey { session: id(), turn: s(), block: 0, path: s() }, read: Err(s()) },
         Failed { what: s(), error: s() },
     ] {
         check(WireEvent(event));
@@ -184,5 +186,5 @@ fn frames_and_machine_states() {
 fn an_older_desktops_attach_declares_no_capabilities() {
     let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(older.capabilities, Vec::<String>::new());
-    assert_eq!(desktop_capabilities(), [USAGE]);
+    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS]);
 }

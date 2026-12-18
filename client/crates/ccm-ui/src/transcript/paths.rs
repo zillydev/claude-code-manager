@@ -4,31 +4,14 @@
 
 use std::path::PathBuf;
 
-use crate::list::paths::expand;
+pub use ccm_core::shots::{is_path, unescape};
 
-/// The longest extension a bare file name is taken to have.
-const EXT_MAX: usize = 5;
+use crate::list::paths::expand;
 
 /// Schemes the browser opens.
 const WEB: [&str; 3] = ["http://", "https://", "mailto:"];
 /// Schemes whose whole rest can read as a line number (`tel:5551234` beside `Makefile:12`).
 const NUMBERED: [&str; 4] = ["tel", "sms", "fax", "callto"];
-
-pub fn is_path(code: &str) -> bool {
-    let code = code.trim();
-    if code.is_empty() || code.chars().any(char::is_whitespace) || code.contains("://") || code.starts_with('-') {
-        return false;
-    }
-    if code.contains('/') {
-        return code.chars().any(char::is_alphanumeric) && !code.contains("//");
-    }
-    let Some((stem, ext)) = code.rsplit_once('.') else { return false };
-    let named = stem.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)) && stem.chars().any(char::is_alphabetic);
-    named
-        && (1..=EXT_MAX).contains(&ext.len())
-        && ext.chars().all(|c| c.is_ascii_alphanumeric())
-        && ext.chars().any(|c| c.is_ascii_alphabetic())
-}
 
 /// Where a pressed link goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,25 +98,4 @@ fn without_lines(path: &str) -> &str {
         }
     }
     end
-}
-
-/// `%XX` escapes decoded; a malformed one stays as written.
-pub(crate) fn unescape(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while let Some(&b) = bytes.get(at) {
-        let hex = bytes.get(at + 1..at + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (b, hex) {
-            (b'%', Some(v)) => {
-                out.push(v);
-                at += 3;
-            }
-            _ => {
-                out.push(b);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

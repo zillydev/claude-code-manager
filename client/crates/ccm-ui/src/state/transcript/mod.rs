@@ -29,12 +29,12 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ccm_domain::backend::transcript::{Transcript, TranscriptDelta, Turn, TurnKind};
+use ccm_domain::backend::transcript::{ImageSource, Transcript, TranscriptDelta, Turn, TurnImageKey, TurnKind};
 use ccm_domain::jump::Located;
 use ccm_domain::marks::{self, ForkRef, MarkInput, Marks, RefKind};
 use ccm_domain::{LineageRefs, Provider, SessionId, appearance::Mode, rows::row_keys};
 
-use crate::state::catalog::Picture;
+use crate::state::catalog::TurnPicture;
 use crate::state::moment::Moment;
 use crate::transcript::tables::Tables;
 
@@ -64,9 +64,9 @@ pub struct Sources<'a> {
     pub clock: &'a dyn Fn(Option<i64>) -> String,
     /// The find bar's query while it is open.
     pub find: Option<Query<'a>>,
-    /// The session's folder and the image files read so far, which its replies' images draw from.
+    /// The session's folder and the turn-scoped image files read so far, which its replies' images draw from.
     pub cwd: Option<&'a str>,
-    pub pictures: &'a BTreeMap<String, Picture>,
+    pub pictures: &'a BTreeMap<TurnImageKey, TurnPicture>,
     /// A turn runs in the session: its last reply's calls with no result yet are still running.
     pub running: bool,
     /// The running turn wrote no reply yet (its host starts, or its opening prompt is only live): the file's last reply
@@ -243,6 +243,11 @@ impl TranscriptView {
         std::rc::Rc::clone(&self.tables)
     }
 
+    /// Finds a decoded snapshot image id and source for a local file path, preferring the clicked `(row, block)`.
+    pub fn image_for_path(&self, target: &std::path::Path, home: Option<&str>, at: Option<(&str, usize)>) -> Option<(u64, ImageSource)> {
+        self.pictures.image_for_path(target, home, at, &self.images)
+    }
+
     /// The mode changed: it sets every part afresh, so the reader's choices go. A reader scrolled up keeps the row at the
     /// top of the view where it is; one at the bottom stays there.
     pub(crate) fn mode_changed(&mut self) {
@@ -362,8 +367,8 @@ impl TranscriptView {
     }
 
     /// Rows again from the turns under `sources` and the folds; the version bumps only when they differ, so a change
-    /// elsewhere in the list or the meta leaves the virtual list alone. The image files no window has asked for yet.
-    fn rebuild(&mut self, sources: &Sources<'_>) -> BTreeSet<String> {
+    /// elsewhere in the list or the meta leaves the virtual list alone. The turn-scoped image keys not yet asked for.
+    fn rebuild(&mut self, sources: &Sources<'_>) -> BTreeSet<TurnImageKey> {
         let mut wanted = BTreeSet::new();
         (self.running, self.opening) = (sources.running, sources.opening);
         self.carry_folds();
@@ -389,7 +394,7 @@ impl TranscriptView {
                 self.parts.refresh(at, rev.n, turn, &mut self.images);
             }
         }
-        let mut reads = Reads { cwd: sources.cwd, read: sources.pictures, wanted: &mut wanted };
+        let mut reads = Reads { session: &t.session, cwd: sources.cwd, read: sources.pictures, wanted: &mut wanted };
         let mut shots = HashMap::new();
         for (&at, named) in self.kept.iter().filter_map(|at| Some((at, &self.parts.get(*at)?.named))).filter(|(_, n)| !n.is_empty()) {
             let row = self.keys.get(at).map_or("", String::as_str);

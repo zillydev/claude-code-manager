@@ -28,18 +28,18 @@ use crate::transcript::tables::{self, BREAK, Kind, Laid, Part, defs};
 /// One Markdown document in `doc`'s look, keyed `key`, selectable as part of the transcript's one selection; `inset`
 /// is how much narrower than the reading column it lays out (indents, box padding and rules round it).
 pub fn markdown(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Found>, cx: &RowCtx) -> El {
-    render(key, src, doc, inset, Look { paths: Paths::Linked, found, shots: None, thumbs: None, streaming: false }, cx)
+    render(key, src, doc, inset, Look { paths: Paths::Linked, found, shots: None, thumbs: None, streaming: false, turn: None }, cx)
 }
 
 /// `markdown` with inline code always code: tool bodies, task reports and peer
 /// messages, whose drawn text is their source's alone.
 pub fn plain(key: &str, src: &str, doc: &Doc, inset: f32, found: Option<&Found>, cx: &RowCtx) -> El {
-    render(key, src, doc, inset, Look { paths: Paths::Code, found, shots: None, thumbs: None, streaming: false }, cx)
+    render(key, src, doc, inset, Look { paths: Paths::Code, found, shots: None, thumbs: None, streaming: false, turn: None }, cx)
 }
 
 /// Whether inline code naming a file draws as a link to it, the find matches a document paints (source ranges of the
 /// document as drawn, its table cells' breaks in), how its images of local files draw, the reply's thumbnails its
-/// blocks draw under them, and whether its source is still arriving.
+/// blocks draw under them, whether its source is still arriving, and the reply block `(row_id, block)` for link clicks.
 #[derive(Clone, Copy)]
 struct Look<'a> {
     paths: Paths,
@@ -47,6 +47,7 @@ struct Look<'a> {
     shots: Option<&'a Shots>,
     thumbs: Option<&'a Placing<'a>>,
     streaming: bool,
+    turn: Option<(&'a str, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -150,10 +151,13 @@ fn document(src: &str, at: usize, defs: &str, style: &MarkdownStyle, width: Opti
     // Streaming holds an open diagram fence back instead of drawing its source; settled documents keep their memo key.
     let md = if look.streaming { md.streaming(true).streaming_motion(false) } else { md };
     let rule = cx.t.p.border;
-    md.on_link_tx(|s: &mut State, url: &str, tx: &mut Tx| s.open_link(url, tx))
-        .quote_frame(move |quote, _| quote.border_sides(QUOTE_SIDES, rule))
-        .render(sized.as_ref().unwrap_or(style))
-        .selection_group(false)
+    let turn = look.turn.map(|(row_id, block)| (row_id.to_owned(), block));
+    md.on_link_tx(move |s: &mut State, url: &str, tx: &mut Tx| {
+        s.open_link_at(url, turn.as_ref().map(|(r, b)| (r.as_str(), *b)), tx);
+    })
+    .quote_frame(move |quote, _| quote.border_sides(QUOTE_SIDES, rule))
+    .render(sized.as_ref().unwrap_or(style))
+    .selection_group(false)
 }
 
 /// The narrowest the table in `src` lays out.
@@ -203,12 +207,13 @@ pub fn reply_text<'a>(
     found: impl Fn(usize) -> Option<&'a Found>,
     shots: Option<&Shots>,
     streaming: bool,
+    turn: (&str, usize),
     cx: &RowCtx,
 ) -> El {
     let parts = split(src);
     let inset = cx.c.reply_inset();
     let thumbs = Placing::new(shots);
-    let look = |found| Look { paths: Paths::Linked, found, shots, thumbs: thumbs.as_ref(), streaming };
+    let look = |found| Look { paths: Paths::Linked, found, shots, thumbs: thumbs.as_ref(), streaming, turn: Some(turn) };
     let prose = |key: &str, src: &str, found| render(key, src, &cx.md.prose, inset, look(found), cx);
     let text_ = match parts.as_slice() {
         [Segment::Markdown(only)] => prose(key, only, found(0)),

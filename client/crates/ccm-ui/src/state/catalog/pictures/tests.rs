@@ -78,3 +78,41 @@ fn an_afresh_ask_forgets_the_read_until_the_answer() {
     data.picture(AT, PATH.into(), Ok(image("first")));
     assert_eq!(read(&data).base64, "first", "the answer lands even when the file is unchanged");
 }
+
+#[test]
+fn turn_pictures_settle_from_legacy_reads_rekey_forget_and_bound_sessions() {
+    use ccm_domain::SessionId;
+    use ccm_domain::backend::transcript::{ImageSource, TurnImage, TurnImageKey};
+
+    let sid = |s: &str| SessionId::new(s).unwrap_or_else(|e| panic!("{e}"));
+    let key = |s: &str, t: &str| TurnImageKey { session: sid(s), turn: t.into(), block: 0, path: PATH.into() };
+    let mut data = Data::default();
+    let k1 = key("s1", "a1");
+    assert_eq!(data.ask_turn_pictures(MachineId::Local, BTreeSet::from([k1.clone()])), std::slice::from_ref(&k1));
+    assert!(data.ask_turn_pictures(MachineId::Local, BTreeSet::from([k1.clone()])).is_empty(), "in-flight ask is deduped");
+
+    // Legacy remote daemon answering Event::ImageRead settles matching Asked turn pictures as Live.
+    data.picture(Some(MachineId::Local), PATH.into(), Ok(image("legacy")));
+    assert!(matches!(
+        data.turn_pictures.get(&MachineId::Local).and_then(|m| m.get(&k1)),
+        Some(super::TurnPicture::Read(ti)) if ti.image.base64 == "legacy" && ti.source == ImageSource::Live
+    ));
+
+    // Direct TurnImageRead updates source and rekey/forget move or drop entries.
+    data.turn_picture(MachineId::Local, k1.clone(), Ok(TurnImage { image: image("snap"), source: ImageSource::Archived }));
+    data.rekey_turn_pictures(&MachineId::Local, &sid("s1"), &sid("s2"));
+    assert!(!data.turn_pictures[&MachineId::Local].contains_key(&k1));
+    assert!(matches!(
+        data.turn_pictures[&MachineId::Local].get(&key("s2", "a1")),
+        Some(super::TurnPicture::Read(ti)) if ti.source == ImageSource::Archived
+    ));
+    data.forget_turn_pictures(&MachineId::Local, &[sid("s2")]);
+    assert!(data.turn_pictures[&MachineId::Local].is_empty());
+
+    // Bounded to TURN_PICTURE_SESSIONS recent sessions.
+    for i in 0..12 {
+        let k = key(&format!("sess-{i}"), "a1");
+        data.turn_picture(MachineId::Local, k, Ok(TurnImage { image: image("x"), source: ImageSource::Live }));
+    }
+    assert!(data.turn_pictures[&MachineId::Local].len() <= super::TURN_PICTURE_SESSIONS);
+}

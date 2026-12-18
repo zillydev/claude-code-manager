@@ -30,7 +30,7 @@ pub use request::{RequestAnswer, RequestCard};
 pub use settings::Config;
 pub use status::StatusDoc;
 pub use title::TitleFailure;
-pub use transcript::{Transcript, TranscriptDelta};
+pub use transcript::{ImageSource, Transcript, TranscriptDelta, TurnImage, TurnImageKey};
 
 /// A session with a live host (or one that just ended).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +183,10 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     ReadImage {
         path: String,
     },
+    /// A transcript image scoped to one reply block on the session's machine (archived and versioned per turn).
+    ReadTurnImage {
+        key: TurnImageKey,
+    },
     /// Fetch `provider`'s account limits (every provider's for `None`) on threads of their own; each answers
     /// `Event::Usage`, and a provider already being fetched is not asked twice.
     RefreshUsage {
@@ -307,6 +311,11 @@ backend_message!(Event, "Event", EventCodec, "event", {
     ImageRead {
         path: String,
         read: Result<chat::ImageAttachment, String>,
+    },
+    /// A turn-scoped transcript image's bytes and snapshot status, or why there are none.
+    TurnImageRead {
+        key: TurnImageKey,
+        read: Result<TurnImage, String>,
     },
     /// Where fetching `provider`'s account limits stands, sent to every window.
     Usage {

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ccm_core::Command;
 use ccm_domain::backend::chat::TurnOutcome;
-use ccm_domain::backend::transcript::{Transcript, TranscriptDelta};
+use ccm_domain::backend::transcript::{ImageSource, Transcript, TranscriptDelta};
 use ccm_domain::find::query::LocalDateTime;
 use ccm_domain::marks::{RefKind, derived_refs};
 use ccm_domain::{MachineId, SessionId, SessionRow};
@@ -17,7 +17,7 @@ use rune::Tx;
 use super::{FoldKey, Landing, Sources, TranscriptView};
 use crate::list::projects::Folder;
 use crate::search::calendar::clock;
-use crate::state::catalog::{Again, SessionChat};
+use crate::state::catalog::SessionChat;
 use crate::state::moment::{self, Moment};
 use crate::state::{State, Surface, display_name};
 use crate::tokens::size;
@@ -54,7 +54,7 @@ impl State {
     /// `open_transcript` at the rewound branch through message `branch`, or at the file's tip. A turn's menu and an
     /// image over the window name the last view's rows and images, so they close with it.
     pub(in crate::state) fn open_transcript_at(&mut self, branch: Option<String>) {
-        self.overlays.close_where(|s| matches!(s, Surface::TurnMenu(_) | Surface::Lightbox(_)));
+        self.overlays.close_where(|s| matches!(s, Surface::TurnMenu(_) | Surface::Lightbox(..)));
         let next = self.active.clone().map(|session| (self.shared.claim_view(&self.key), session));
         let left = self.transcript.session().filter(|s| next.as_ref().is_none_or(|(_, n)| n != *s)).cloned();
         let old = match &next {
@@ -181,15 +181,17 @@ impl State {
         };
         let empty = std::collections::BTreeMap::new();
         let machine = self.transcript().map(|t| t.machine.clone());
-        let (find, cwd, pictures) =
-            (self.find_bar.query(), data.row(&id).and_then(|r| r.cwd.as_deref()), data.pictures.get(&machine).unwrap_or(&empty));
+        let pictures = machine.as_ref().and_then(|m| data.turn_pictures.get(m)).unwrap_or(&empty);
+        let (find, cwd) = (self.find_bar.query(), data.row(&id).and_then(|r| r.cwd.as_deref()));
         let (running, opening) = (self.session_running(), self.turn_opening());
         let sources =
             Sources { mode, derived: &derived, bookmarks, lineage, chip: &chip, clock: &clock, find, cwd, pictures, running, opening };
         let wanted = self.transcript.rebuild(&sources);
         self.transcript.clocks = clocks.into_inner();
-        if machine.is_some() && !wanted.is_empty() {
-            self.shared.want_pictures(machine, wanted, Again::Check);
+        if let Some(machine) = machine
+            && !wanted.is_empty()
+        {
+            self.shared.want_turn_pictures(machine, wanted);
         }
         if self.transcript.relocate_miss() {
             self.shared.wake(&self.key);
@@ -324,13 +326,18 @@ impl State {
 
     /// Shows image `id` over the window at Fit, resetting any prior zoom or pan.
     pub fn open_image(&mut self, id: u64) {
+        self.open_image_with(id, ImageSource::Live);
+    }
+
+    /// Shows image `id` over the window at Fit with its snapshot status (`Live`, `Archived`, `Snapshot`).
+    pub fn open_image_with(&mut self, id: u64, source: ImageSource) {
         self.lightbox.reset();
-        self.overlays.open(Surface::Lightbox(id));
+        self.overlays.open(Surface::Lightbox(id, source));
     }
 
     pub fn close_image(&mut self) {
         self.lightbox.reset();
-        self.overlays.close_where(|s| matches!(s, Surface::Lightbox(_)));
+        self.overlays.close_where(|s| matches!(s, Surface::Lightbox(..)));
     }
 
     /// The reader lifted a clamped body to its whole text, or put the clamp back.
@@ -340,14 +347,28 @@ impl State {
     }
 
     /// A link pressed in a reply: a web link opens in the browser, a file (a path in inline code or a link to one) shows
-    /// selected in Finder, resolved against the session's folder; a remote session's file opens in Zed over SSH at its
-    /// line, never in Finder. A link Rune refuses does nothing, as in a browser.
+    /// selected in Finder, resolved against the session's folder (or opens its archived snapshot in the lightbox when
+    /// the local file is gone); a remote session's file opens in Zed over SSH at its line, never in Finder.
     pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        self.open_link_at(url, None, tx);
+    }
+
+    /// `open_link` from reply block `at`, so a deleted local image opens that block's pinned snapshot in the lightbox.
+    pub fn open_link_at(&mut self, url: &str, at: Option<(&str, usize)>, tx: &mut Tx) {
         let machine = self.transcript.session().map(|id| self.data.machine_of(id)).unwrap_or_default();
         let cwd = self.transcript.session().and_then(|id| self.data.row(id)).and_then(|r| r.cwd.as_deref());
-        match paths::target(url, cwd, self.data.home_of(&machine)) {
+        let home = self.data.home_of(&machine);
+        match paths::target(url, cwd, home) {
             Some(Target::Web(url)) => drop(tx.open_url(&url)),
-            Some(Target::File(path)) if machine == MachineId::Local => drop(tx.reveal_path(path)),
+            Some(Target::File(path)) if machine == MachineId::Local => {
+                if !path.exists()
+                    && let Some((id, source)) = self.transcript.image_for_path(&path, home, at)
+                {
+                    self.open_image_with(id, source);
+                } else {
+                    let _ = tx.reveal_path(path);
+                }
+            }
             Some(Target::File(path)) => self.open_remote_file(machine, path.display().to_string(), paths::line_in(url), tx),
             None => {}
         }

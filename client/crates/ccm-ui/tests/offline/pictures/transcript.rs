@@ -21,7 +21,7 @@ use crate::test_app::screenshots::{
 use crate::test_app::tool_tokens::{self, with_tool_tokens};
 use crate::test_app::turn_context::{self, with_turn_context};
 
-pub const CASES: [Case; 33] = [
+pub const CASES: [Case; 35] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -77,6 +77,20 @@ pub const CASES: [Case; 33] = [
         seed: || with_relative_images(Seed::new()),
         setup: |app, _| relative_images(app),
         shows: &["inline-images"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-archived-images",
+        seed: || with_relative_images(Seed::new()),
+        setup: |app, _| archived_images(app),
+        shows: &["inline-images", "image-0-note", "image-1-note"],
+        sidebar: false,
+    },
+    Case {
+        name: "lightbox-archived",
+        seed: || with_relative_images(Seed::new()),
+        setup: |app, _| lightbox_archived(app),
+        shows: &["lightbox-scrim", "lightbox-image", "lightbox-dims", "lightbox-source", "lightbox-controls", "lightbox-close"],
         sidebar: false,
     },
     Case { name: "transcript-mermaid", seed: plain, setup: |app, _| open(app, MERMAID), shows: &["transcript-scroll"], sidebar: false },
@@ -233,6 +247,45 @@ fn relative_images(app: &mut TestApp) {
     open(app, RELATIVE);
     crate::transcript::images::read_named(app);
     to_text(app, RELATIVE_REPLY);
+}
+
+/// Captures relative images, deletes the first and overwrites the second, then reopens so both `archived` and
+/// `snapshot` notes draw under their thumbnails.
+fn archived_images(app: &mut TestApp) {
+    use ccm_domain::backend::transcript::ImageSource;
+    use ccm_ui::state::catalog::TurnPicture;
+    open(app, RELATIVE);
+    crate::transcript::images::read_named(app);
+    let local = ccm_domain::MachineId::Local;
+    let find = |app: &TestApp, file: &str| {
+        app.rt.state.data().turn_pictures[&local]
+            .keys()
+            .find(|k| k.path.ends_with(&format!("/work/{file}")))
+            .map(|k| k.path.clone())
+            .unwrap_or_else(|| panic!("missing {file}"))
+    };
+    let bare = find(app, "shots/bare.png");
+    let link = find(app, "shots/link shot.png");
+    std::fs::remove_file(&bare).unwrap_or_else(|e| panic!("{bare}: {e}"));
+    std::fs::write(&link, crate::test_app::screenshots::png(16, 16, 4)).unwrap_or_else(|e| panic!("{link}: {e}"));
+    open(app, "inbox/dark");
+    open(app, RELATIVE);
+    app.pump_until("archived and snapshot sources loaded", |rt| {
+        let pics = &rt.state.data().turn_pictures[&local];
+        let is_arch = pics.iter().any(|(k, v)| k.path == bare && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Archived));
+        let is_snap = pics.iter().any(|(k, v)| k.path == link && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Snapshot));
+        is_arch && is_snap
+    });
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    to_text(app, RELATIVE_REPLY);
+}
+
+/// Opens the deleted `shots/bare.png` link so its archived snapshot renders in the lightbox with the archived pill.
+fn lightbox_archived(app: &mut TestApp) {
+    archived_images(app);
+    app.rt.update(|s, tx| s.open_link("shots/bare.png", tx));
+    settle(&mut app.rt);
 }
 
 /// The image-only session, its images decoded, scrolled to the prompt on line `n`.

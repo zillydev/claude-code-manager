@@ -300,3 +300,48 @@ fn an_image_file_reads_by_path_or_from_home_and_a_missing_one_says_why() {
     let gone = rig.until("the missing one", |e| matches!(e, Event::ImageRead { path, .. } if path == "/nowhere/gone.png"));
     assert!(matches!(gone, Event::ImageRead { read: Err(why), .. } if why == "not_found"));
 }
+
+#[test]
+fn a_turn_image_pins_per_turn_survives_overwrite_and_deletion_and_prunes_on_delete() {
+    use ccm_domain::backend::transcript::{ImageSource, TurnImageKey};
+    let mut rig = rich();
+    let shot = rig.dirs().work.join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nv1").unwrap_or_else(|e| panic!("{e}"));
+    let session = sid(RICH_ID);
+    let k1 = TurnImageKey { session: session.clone(), turn: "t1".into(), block: 0, path: shot.display().to_string() };
+    let k2 = TurnImageKey { session: session.clone(), turn: "t2".into(), block: 0, path: shot.display().to_string() };
+
+    let read = |rig: &mut Rig, key: &TurnImageKey| {
+        rig.send(Command::ReadTurnImage { key: key.clone() });
+        let Event::TurnImageRead { read, .. } = rig.until("turn image", |e| matches!(e, Event::TurnImageRead { key: k, .. } if k == key))
+        else {
+            panic!()
+        };
+        read.unwrap_or_else(|e| panic!("{key:?}: {e}"))
+    };
+
+    let first = read(&mut rig, &k1);
+    assert_eq!(first.source, ImageSource::Live);
+
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nv2-updated").unwrap_or_else(|e| panic!("{e}"));
+    let second = read(&mut rig, &k2);
+    assert_eq!(second.source, ImageSource::Live);
+    assert_ne!(second.image.base64, first.image.base64);
+
+    let earlier = read(&mut rig, &k1);
+    assert_eq!(earlier.image.base64, first.image.base64, "turn 1 keeps v1 after overwrite");
+    assert_eq!(earlier.source, ImageSource::Snapshot);
+
+    std::fs::remove_file(&shot).unwrap_or_else(|e| panic!("{e}"));
+    let gone1 = read(&mut rig, &k1);
+    let gone2 = read(&mut rig, &k2);
+    assert_eq!((gone1.image.base64, gone1.source), (first.image.base64, ImageSource::Archived));
+    assert_eq!((gone2.image.base64, gone2.source), (second.image.base64, ImageSource::Archived));
+
+    let blobs_dir = rig.dirs().config.join("media/blobs");
+    assert_eq!(std::fs::read_dir(&blobs_dir).unwrap_or_else(|e| panic!("{e}")).count(), 2);
+
+    rig.send(Command::Delete { sessions: vec![session] });
+    rig.until("deleted", |e| matches!(e, Event::Deleted { sessions, .. } if sessions.len() == 1));
+    assert_eq!(std::fs::read_dir(&blobs_dir).unwrap_or_else(|e| panic!("{e}")).count(), 0, "blobs pruned on delete");
+}

@@ -11,7 +11,7 @@ use crate::Event;
 use crate::driver::DriverFactory;
 use crate::hosts::{Cli, Clock, EventSink, HostStores, Hosts, Launch};
 use crate::outbox::Outbox;
-use crate::persist::{ComposerStore, ConfigStore, InfoStore, MetaStore, Opener, PendingStore, ReturnedStore, StatusPublisher};
+use crate::persist::{ComposerStore, ConfigStore, InfoStore, MediaStore, MetaStore, Opener, PendingStore, ReturnedStore, StatusPublisher};
 use crate::session_lock::LockDir;
 use crate::store::{DiscoverCache, Roots, Store, branch_of};
 use crate::util::lock;
@@ -21,6 +21,7 @@ use super::client::Shared;
 use super::config::RealConfig;
 use super::engine::HostBatch;
 use super::executable::Search;
+use super::media::MediaJob;
 use super::poller::Status;
 use super::programs::{Programs, RealFactory, STORE_ROOTS, scrubbed};
 use super::watch::{HostWatch, Wake};
@@ -36,6 +37,8 @@ pub(super) struct Runtime {
     pub(super) store: Store,
     pub(super) hosts: Hosts,
     pub(super) meta: MetaStore,
+    pub(super) media: MediaStore,
+    pub(super) media_jobs: Sender<MediaJob>,
     pub(super) composer: ComposerStore,
     /// A new key may appear in a draft reply only after SessionRekeyed is queued.
     pub(super) composer_keys: Mutex<std::collections::BTreeMap<String, String>>,
@@ -66,6 +69,7 @@ impl Shared {
         cfg: RealConfig,
         poller: Sender<Wake>,
         host_events: Sender<HostBatch>,
+        media_jobs: Sender<MediaJob>,
         factory: Option<Arc<dyn DriverFactory>>,
         owner: &str,
         wake: crate::Waker,
@@ -107,6 +111,8 @@ impl Shared {
             store,
             hosts,
             meta: MetaStore::new(cfg.config_dir.meta_json()),
+            media: MediaStore::new(cfg.config_dir.media_dir()),
+            media_jobs,
             composer_keys: Mutex::default(),
             composer: ComposerStore::new(cfg.config_dir.composer_json()),
             returned,
@@ -144,6 +150,7 @@ impl Shared {
             eprintln!("ccm-core: recovering {}: {err}", self.pending.path().display());
         }
         self.hosts.load_infos();
+        self.media_jobs.send(MediaJob::Sweep).ok();
         self.watch.wake(Wake::Poke);
     }
 

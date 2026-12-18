@@ -20,6 +20,7 @@ pub mod real;
 pub mod rpc;
 pub mod session_lock;
 pub mod shim;
+pub mod shots;
 pub mod store;
 #[cfg(feature = "testkit")]
 pub mod testkit;

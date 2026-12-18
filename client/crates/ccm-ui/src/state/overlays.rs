@@ -4,6 +4,7 @@
 
 use ccm_domain::backend::ChatCommand;
 use ccm_domain::backend::chat::RunState;
+use ccm_domain::backend::transcript::ImageSource;
 use ccm_domain::machines::focus::escape::{EscAction, EscSnapshot, KeyFocus, Overlay, OverlayKind, TurnActivity, resolve_escape};
 use ccm_domain::machines::queue::ComposerTurn;
 use ccm_domain::{SessionId, SessionState};
@@ -34,8 +35,8 @@ pub enum Surface {
     Editor(Editor),
     /// Asks before deleting these sessions.
     ConfirmDelete(Vec<SessionId>),
-    /// A transcript image (by its id in the transcript's images) shown as large as the window lets it.
-    Lightbox(u64),
+    /// A transcript image (by its id in the transcript's images) and its snapshot status shown over the window.
+    Lightbox(u64, ImageSource),
     /// The fork and copy family of a session.
     Lineage(SessionId),
 }
@@ -47,7 +48,7 @@ impl Surface {
             | Surface::Guard(_)
             | Surface::Editor(_)
             | Surface::ConfirmDelete(_)
-            | Surface::Lightbox(_)
+            | Surface::Lightbox(..)
             | Surface::Lineage(_) => OverlayKind::Modal,
             Surface::Menu(_) | Surface::RowMenu(_) | Surface::TurnMenu(_) | Surface::Details => OverlayKind::Menu,
         }
@@ -223,7 +224,7 @@ impl State {
             EscAction::CloseModal(KEYS_SHEET) => std::mem::take(&mut self.chat.keys_open),
             EscAction::CloseModal(id) | EscAction::CloseMenu(id) => {
                 let closed = self.overlays.close(id);
-                if closed && !self.overlays.layers().iter().any(|l| matches!(l.surface, Surface::Lightbox(_))) {
+                if closed && !self.overlays.layers().iter().any(|l| matches!(l.surface, Surface::Lightbox(..))) {
                     self.lightbox.reset();
                 }
                 closed

@@ -340,5 +340,41 @@ pub struct Hunk {
     pub lines: Vec<String>,
 }
 
+/// Identifies one local image file referenced by a specific reply block in a session.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TurnImageKey {
+    pub session: SessionId,
+    pub turn: String,
+    pub block: usize,
+    pub path: String,
+}
+
+/// How a turn's local image relates to the current file on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSource {
+    /// Matches the live file on disk (or was just read live).
+    #[default]
+    Live,
+    /// Served from an archived snapshot because the original file is no longer on disk.
+    Archived,
+    /// Served from an archived snapshot because the file on disk was later modified.
+    Snapshot,
+}
+
+impl ImageSource {
+    pub fn is_archived(self) -> bool {
+        !matches!(self, ImageSource::Live)
+    }
+}
+
+/// A turn-scoped local image's bytes alongside whether it came from an archived snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnImage {
+    pub image: ImageAttachment,
+    #[serde(default)]
+    pub source: ImageSource,
+}
+
 #[cfg(test)]
 mod tests;

@@ -256,7 +256,7 @@ impl State {
     /// The image id of the topmost lightbox overlay, if one is active.
     pub fn lightbox_id(&self) -> Option<u64> {
         match &self.overlays.layers().last()?.surface {
-            Surface::Lightbox(id) => Some(*id),
+            Surface::Lightbox(id, _) => Some(*id),
             _ => None,
         }
     }

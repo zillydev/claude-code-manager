@@ -49,6 +49,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             PROMPT_STASH.into(),
             USAGE.into(),
             CLAIM_HOSTS.into(),
+            MEDIA_SNAPSHOTS.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),
@@ -176,6 +177,11 @@ impl Peer {
 
     pub fn event(&mut self, mut event: Event, operation: Option<Operation>) {
         if matches!(event, Event::Usage { .. }) && !self.capabilities.iter().any(|c| c == USAGE) {
+            return;
+        }
+        if matches!(event, Event::TurnImageRead { .. })
+            && !self.capabilities.iter().any(|c| c == MEDIA_SNAPSHOTS)
+        {
             return;
         }
         if !self.client.localize(&mut event) {

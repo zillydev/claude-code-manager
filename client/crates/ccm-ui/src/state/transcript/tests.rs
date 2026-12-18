@@ -107,7 +107,7 @@ fn rebuild_with(
         running,
         opening,
     };
-    tv.rebuild(&sources)
+    tv.rebuild(&sources).into_iter().map(|k| k.path).collect()
 }
 
 fn opened(turns: Vec<Turn>) -> TranscriptView {

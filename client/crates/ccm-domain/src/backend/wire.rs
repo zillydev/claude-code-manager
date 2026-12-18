@@ -15,9 +15,12 @@ pub const CLAIM_HOSTS: &str = "claim_hosts";
 /// A daemon that answers `Command::RefreshUsage`, or a desktop that decodes `Event::Usage`.
 pub const USAGE: &str = "usage";
 
+/// A daemon that archives and serves per-turn transcript images (`ReadTurnImage` / `TurnImageRead`).
+pub const MEDIA_SNAPSHOTS: &str = "media_snapshots";
+
 /// What this desktop decodes beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
-    vec![USAGE.into()]
+    vec![USAGE.into(), MEDIA_SNAPSHOTS.into()]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

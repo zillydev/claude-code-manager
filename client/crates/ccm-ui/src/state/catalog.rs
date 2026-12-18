@@ -17,7 +17,7 @@ use super::names::display_name;
 use crate::list::unread::{self, Viewed};
 pub use chat::{Handed, SessionChat};
 pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
-pub use pictures::{Again, Picture};
+pub use pictures::{Again, Picture, TurnPicture};
 pub use retitle::Retitle;
 use stash::StashMove;
 
@@ -143,8 +143,12 @@ pub struct Data {
     writes: Vec<(MachineId, Command)>,
     /// Per session, per message uuid: only bookmarked messages'.
     pub previews: Arc<BTreeMap<SessionId, BTreeMap<String, Preview>>>,
-    /// The image files replies name, by path: asked for once app-wide.
+    /// The image files composer drafts or legacy daemons name, by path.
     pub pictures: Arc<BTreeMap<Option<ccm_domain::MachineId>, BTreeMap<String, Picture>>>,
+    /// Per-turn archived/live transcript images, bounded to recent sessions (`turn_picture_sessions`).
+    pub turn_pictures: Arc<BTreeMap<MachineId, BTreeMap<ccm_domain::backend::TurnImageKey, TurnPicture>>>,
+    /// Recent `(machine, session)` order for bounding `turn_pictures` memory.
+    turn_picture_sessions: VecDeque<(MachineId, SessionId)>,
     /// Stashed prompt attachment blobs, by machine and blob filename.
     pub stash_blobs: Arc<BTreeMap<ccm_domain::MachineId, BTreeMap<String, Picture>>>,
     /// Stash moves between machines still waiting on their images' reads (`move_stashes`).
@@ -322,6 +326,7 @@ impl Data {
                 v.previews += 1;
             }
             Event::ImageRead { path, read } => self.picture(Some(machine.clone()), path, read),
+            Event::TurnImageRead { key, read } => self.turn_picture(machine.clone(), key, read),
             Event::AttachmentRead { path, read } => self.picture(None, path, read),
             Event::StashBlobRead { blob, read } => self.stash_blob_read(machine.clone(), blob, read),
             Event::DirListing { path, listing } => {
@@ -343,6 +348,7 @@ impl Data {
             Event::Deleted { sessions, refused, warnings } => {
                 self.forget_created(|id| sessions.contains(id));
                 self.forget_titles(&sessions);
+                self.forget_turn_pictures(machine, &sessions);
                 for id in &sessions {
                     self.last_home.remove(id);
                 }
@@ -378,6 +384,7 @@ impl Data {
                 self.born.insert(to.clone(), machine.clone());
                 self.rekey_chat(machine, &from, &to);
                 self.rekey_title(&from, &to);
+                self.rekey_turn_pictures(machine, &from, &to);
                 if self.created.contains_key(&from) {
                     let created = Arc::make_mut(&mut self.created);
                     if let Some(made) = created.remove(&from) {

@@ -19,6 +19,7 @@ use crate::store::{Follower, Generating, SessionFile, Tail};
 use crate::util::lock;
 
 use super::client::Shared;
+use super::media::{DeltaKeys, MediaJob};
 
 #[cfg(test)]
 mod tests;
@@ -141,10 +142,11 @@ impl Shared {
             Err(error) => return self.push([Event::TranscriptFailed { view, error: error.to_string() }]),
         };
         self.hosts.before_disk_delta(session);
+        let initial_keys = DeltaKeys::new(&opened.transcript.turns);
         let shown = Event::Transcript { view, transcript: opened.transcript };
         let Some(number) = self.views.show(&self.outbox, view, shown, None) else { return };
         if let Some(tail) = opened.tail {
-            self.follow(view, number, session, tail);
+            self.follow(view, number, session, row.cwd.clone(), initial_keys, tail);
         }
     }
 
@@ -155,21 +157,32 @@ impl Shared {
             // A file caught mid-write is tried again on the next pass.
             let Ok(opened) = self.store.open(&SessionFile::from(&row), None, generating(&self.hosts, &session)) else { continue };
             self.hosts.before_disk_delta(&session);
-            if self.views.listed(&self.outbox, view, number, opened.transcript.catch_up())
+            let catch_up = opened.transcript.catch_up();
+            let mut initial_keys = DeltaKeys::new(&[]);
+            let keys = initial_keys.extract(&session, row.cwd.as_deref(), &catch_up);
+            if !keys.is_empty() {
+                self.media_jobs.send(MediaJob::CaptureKeys(keys)).ok();
+            }
+            if self.views.listed(&self.outbox, view, number, catch_up)
                 && let Some(tail) = opened.tail
             {
-                self.follow(view, number, &session, tail);
+                self.follow(view, number, &session, row.cwd.clone(), initial_keys, tail);
             }
         }
     }
 
     /// Hands `tail`'s deltas of `session` to open `number` of `view` until that open ends.
-    fn follow(&self, view: u64, number: u64, session: &SessionId, tail: Tail) {
+    fn follow(&self, view: u64, number: u64, session: &SessionId, cwd: Option<String>, mut delta_keys: DeltaKeys, tail: Tail) {
         let (views, outbox) = (Arc::clone(&self.views), Arc::clone(&self.outbox));
         let agy_session = matches!(tail, Tail::Agy(_)).then(|| session.clone());
         let (hosts, watched) = (self.hosts.clone(), session.clone());
         let (synced, delivered) = (self.hosts.clone(), session.clone());
-        let deliver = move |delta| {
+        let media_jobs = self.media_jobs.clone();
+        let deliver = move |delta: TranscriptDelta| {
+            let captured = delta_keys.extract(&delivered, cwd.as_deref(), &delta);
+            if !captured.is_empty() {
+                media_jobs.send(MediaJob::CaptureKeys(captured)).ok();
+            }
             synced.before_disk_delta(&delivered);
             views.deliver(&outbox, view, number, delta)
         };

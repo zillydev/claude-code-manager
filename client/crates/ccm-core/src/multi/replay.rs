@@ -2,7 +2,7 @@
 use ccm_domain::{
     Command, Event, SessionId,
     backend::{
-        ChatCommand, ChatEnvelope, ChatEvent, SessionActivity,
+        ChatCommand, ChatEnvelope, ChatEvent, SessionActivity, TurnImageKey,
         chat::{PromptId, PromptStage, ReturnedPrompt},
         wire::{Attach, CLAIM_HOSTS, ClientFrame, WireCommand},
     },
@@ -31,6 +31,7 @@ pub(super) struct Replay {
 pub(super) enum ImageKey {
     Attachment(String),
     Transcript(String),
+    TurnImage(TurnImageKey),
     StashBlob(String),
 }
 
@@ -39,6 +40,7 @@ impl ImageKey {
         match self {
             Self::Attachment(path) => Command::ReadAttachment { path: path.clone() },
             Self::Transcript(path) => Command::ReadImage { path: path.clone() },
+            Self::TurnImage(key) => Command::ReadTurnImage { key: key.clone() },
             Self::StashBlob(blob) => Command::ReadStashBlob { blob: blob.clone() },
         }
     }
@@ -48,6 +50,7 @@ impl ImageKey {
             (Self::Attachment(key), Event::AttachmentRead { path, .. }) | (Self::Transcript(key), Event::ImageRead { path, .. }) => {
                 key == path
             }
+            (Self::TurnImage(key), Event::TurnImageRead { key: got, .. }) => key == got,
             (Self::StashBlob(key), Event::StashBlobRead { blob, .. }) => key == blob,
             _ => false,
         }
@@ -72,6 +75,7 @@ impl Replay {
         Some(match self.active.remove(&id)? {
             ImageKey::Attachment(path) => Event::AttachmentRead { path, read: Err(message.into()) },
             ImageKey::Transcript(path) => Event::ImageRead { path, read: Err(message.into()) },
+            ImageKey::TurnImage(key) => Event::TurnImageRead { key, read: Err(message.into()) },
             ImageKey::StashBlob(blob) => Event::StashBlobRead { blob, read: Err(message.into()) },
         })
     }

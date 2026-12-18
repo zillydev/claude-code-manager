@@ -56,7 +56,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Surface::Details => details::details(s, &t).into_iter().collect(),
         Surface::Editor(editor) => vec![sessions::editor(s, editor, &t)],
         Surface::ConfirmDelete(ids) => vec![sessions::confirm(s, ids, &t)],
-        Surface::Lightbox(id) => transcript::lightbox::lightbox(s, *id, cx, &t).into_iter().collect(),
+        Surface::Lightbox(id, source) => transcript::lightbox::lightbox(s, *id, *source, cx, &t).into_iter().collect(),
         Surface::Lineage(focus) => vec![lineage::tree(s, focus, &t)],
     });
     // Under the root every mount, unmount, layout and colour change lands in the frame that commits it.

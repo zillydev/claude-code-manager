@@ -79,6 +79,9 @@ impl Shared {
         if let Err(error) = self.returned.forget_sessions(&deleted.sessions) {
             deleted.warnings.push(format!("the deleted sessions' handed-back prompts stay noted: {error}"));
         }
+        if let Err(error) = self.media.forget_sessions(&deleted.sessions) {
+            deleted.warnings.push(format!("the deleted sessions' archived images stay: {error}"));
+        }
         crate::util::lock(&self.titles).retain(|id, _| !deleted.sessions.contains(id));
         self.push([Event::Deleted { sessions: deleted.sessions, refused: deleted.refused, warnings: deleted.warnings }]);
         self.refresh(false);

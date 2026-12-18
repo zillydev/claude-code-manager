@@ -65,10 +65,19 @@ fn an_image_read_round_trips_with_its_bytes_or_its_reason() {
     let (back, json) = round_trip(&command);
     assert_eq!((back, &json["cmd"]), (command, &serde_json::json!("read_image")));
     let image = super::chat::ImageAttachment { media_type: "image/png".into(), base64: "iVBORw0KGgo=".into() };
-    for read in [Ok(image), Err("too_large".to_owned())] {
+    for read in [Ok(image.clone()), Err("too_large".to_owned())] {
         let event = Event::ImageRead { path: "/tmp/shot.png".into(), read };
         let (back, json) = round_trip(&event);
         assert_eq!((back, &json["event"]), (event, &serde_json::json!("image_read")));
+    }
+    let key = super::TurnImageKey { session: sid("s1"), turn: "a1".into(), block: 2, path: "/tmp/shot.png".into() };
+    let cmd = Command::ReadTurnImage { key: key.clone() };
+    let (back, json) = round_trip(&cmd);
+    assert_eq!((back, &json["cmd"]), (cmd, &serde_json::json!("read_turn_image")));
+    for source in [super::ImageSource::Live, super::ImageSource::Archived, super::ImageSource::Snapshot] {
+        let event = Event::TurnImageRead { key: key.clone(), read: Ok(super::TurnImage { image: image.clone(), source }) };
+        let (back, json) = round_trip(&event);
+        assert_eq!((back, &json["event"]), (event, &serde_json::json!("turn_image_read")));
     }
 }
 

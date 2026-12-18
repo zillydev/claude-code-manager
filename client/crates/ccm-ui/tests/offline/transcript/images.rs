@@ -13,7 +13,7 @@
 //! thumbnail focused from the keyboard, flush with the row's right edge and its bottom, draws its whole focus ring.
 
 use ccm_ui::State;
-use ccm_ui::state::catalog::Picture;
+use ccm_ui::state::catalog::TurnPicture;
 use ccm_ui::tokens::transcript::{IMAGE_MIN, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use rune::{ElementInfo, Key, Mods, Runtime};
 
@@ -122,7 +122,7 @@ fn an_image_only_prompt_draws_its_images_under_its_head_with_no_empty_bubble() {
 /// Pumps until every image file the open transcript asked for came back, then lets their pictures decode and draw.
 pub fn read_named(app: &mut TestApp) {
     app.pump_until("the named image files' reads", |rt| {
-        rt.state.data().pictures.values().flat_map(|m| m.values()).all(|p| !matches!(p, Picture::Asked))
+        rt.state.data().turn_pictures.values().flat_map(|m| m.values()).all(|p| !matches!(p, TurnPicture::Asked))
     });
     app.rt.state.transcript_view().images.wait();
     settle(&mut app.rt);
@@ -160,8 +160,10 @@ fn image_files_a_reply_lists_draw_as_thumbnails_under_the_list_above_the_next_pa
     read_named(&mut app);
     let rt = &mut app.rt;
     let read: Vec<&String> =
-        rt.state.data().pictures.values().flatten().filter(|(_, p)| matches!(p, Picture::Read(_))).map(|(path, _)| path).collect();
-    let names: Vec<&str> = read.iter().filter_map(|p| p.rsplit_once('/')).map(|(_, name)| name).collect();
+        rt.state.data().turn_pictures.values().flatten().filter(|(_, p)| matches!(p, TurnPicture::Read(_))).map(|(k, _)| &k.path).collect();
+    let mut names: Vec<&str> = read.iter().filter_map(|p| p.rsplit_once('/')).map(|(_, name)| name).collect();
+    names.sort_unstable();
+    names.dedup();
     assert_eq!(names, ["bare.png", "link shot.png"], "the link's href decoded without its fragment, and the bare path, read");
     let strips = reply_strips(rt, LINKS_ITEM);
     assert_eq!(strips.len(), 1, "the closing paragraph names the bare file again, which draws once: {strips:?}");
@@ -238,13 +240,13 @@ fn relative_image_paths_draw_their_files_and_example_paths_stay_text() {
     open(&mut app, RELATIVE);
     read_named(&mut app);
     let rt = &mut app.rt;
-    let pictures = &rt.state.data().pictures[&Some(ccm_domain::MachineId::Local)];
-    let read = |file: &str| pictures.iter().find(|(p, _)| p.ends_with(&format!("/work/{file}"))).map(|(_, pic)| pic);
+    let pictures = &rt.state.data().turn_pictures[&ccm_domain::MachineId::Local];
+    let read = |file: &str| pictures.iter().find(|(k, _)| k.path.ends_with(&format!("/work/{file}"))).map(|(_, pic)| pic);
     for file in ["shots/bare.png", "shots/link shot.png"] {
-        assert!(matches!(read(file), Some(Picture::Read(_))), "{file} read in the session's folder: {:?}", pictures.keys());
+        assert!(matches!(read(file), Some(TurnPicture::Read(_))), "{file} read in the session's folder: {:?}", pictures.keys());
     }
     for file in RELATIVE_MISSING {
-        assert!(matches!(read(file), Some(Picture::Missing(_))), "{file} looked for in the session's folder: {:?}", pictures.keys());
+        assert!(matches!(read(file), Some(TurnPicture::Missing(_))), "{file} looked for in the session's folder: {:?}", pictures.keys());
     }
     let strips = reply_strips(rt, RELATIVE_REPLY);
     assert_eq!(strips.len(), 1, "one strip, under the paragraph that first names the files: {strips:?}");
@@ -268,17 +270,19 @@ fn relative_image_paths_draw_their_files_and_example_paths_stay_text() {
     }
 }
 
-/// Files overwritten or created at the paths a reply names draw as they are now once the session opens again: the
-/// narrow shot rewritten wide redraws at its new ratio, and an example path a file now stands at reads.
+/// Once a reply's image is archived, overwriting or deleting the file keeps that turn's pinned snapshot viewable
+/// with a subtle `snapshot`/`archived` note, while an unpinned missing path draws once created and clicking a deleted
+/// local image link opens its archived snapshot in the lightbox.
 #[test]
-fn a_reopened_reply_draws_its_files_as_they_are_now() {
+fn archived_snapshots_survive_overwrite_and_deletion_and_missing_files_draw_once_created() {
+    use ccm_domain::backend::transcript::ImageSource;
     let mut app = with_relative_images(Seed::new()).start();
     open(&mut app, RELATIVE);
     read_named(&mut app);
-    let local = Some(ccm_domain::MachineId::Local);
+    let local = ccm_domain::MachineId::Local;
     let path = |rt: &Runtime<State>, file: &str| {
-        let pictures = &rt.state.data().pictures[&local];
-        let found = pictures.keys().find(|p| p.ends_with(&format!("/work/{file}"))).cloned();
+        let pictures = &rt.state.data().turn_pictures[&local];
+        let found = pictures.keys().find(|k| k.path.ends_with(&format!("/work/{file}"))).map(|k| k.path.clone());
         found.unwrap_or_else(|| panic!("{file} was never read: {:?}", pictures.keys()))
     };
     let (bare, next) = (path(&app.rt, "shots/bare.png"), path(&app.rt, RELATIVE_MISSING[0]));
@@ -290,11 +294,11 @@ fn a_reopened_reply_draws_its_files_as_they_are_now() {
 
     open(&mut app, "inbox/dark");
     open(&mut app, RELATIVE);
-    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &wide);
-    app.pump_until("fresh reads of the rewritten and the created files", |rt| {
-        let pictures = &rt.state.data().pictures[&local];
-        let rewritten = matches!(pictures.get(&bare), Some(Picture::Read(image)) if image.base64 == encoded);
-        rewritten && matches!(pictures.get(&next), Some(Picture::Read(_)))
+    app.pump_until("reopen reports snapshot for overwritten bare.png and reads created file", |rt| {
+        let pictures = &rt.state.data().turn_pictures[&local];
+        let snap = pictures.iter().any(|(k, v)| k.path == bare && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Snapshot));
+        let created = pictures.iter().any(|(k, v)| k.path == next && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Live));
+        snap && created
     });
     app.rt.state.transcript_view().images.wait();
     settle(&mut app.rt);
@@ -302,14 +306,36 @@ fn a_reopened_reply_draws_its_files_as_they_are_now() {
     let strip = reply_strips(rt, RELATIVE_REPLY).swap_remove(0);
     scroll_to(rt, &strip.path);
     let strip = reply_strips(rt, RELATIVE_REPLY).swap_remove(0);
-    let ratio = |i: usize| {
-        let [_, _, pw, ph] = at(rt, &format!("{}/image-{i}/#0", strip.path)).rect;
-        pw / ph
-    };
-    let wide_ratio = LINK_SHOT.0 as f32 / LINK_SHOT.1 as f32;
-    assert!((ratio(0) - wide_ratio).abs() / wide_ratio < 0.01, "the rewritten shot draws at its new ratio: {}", ratio(0));
+    let [_, _, pw, ph] = at(rt, &format!("{}/slot-0/image-0/#0", strip.path)).rect;
+    let bare_ratio = BARE_SHOT.0 as f32 / BARE_SHOT.1 as f32;
+    assert!(((pw / ph) - bare_ratio).abs() / bare_ratio < 0.01, "earlier reply keeps its pinned narrow ratio: {pw}×{ph}");
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting && e.path.ends_with("/image-0-note")),
+        "overwritten snapshot draws subtle snapshot note"
+    );
     let third = format!("{}/image-2", strip.path);
     assert!(rt.elements().iter().any(|e| !e.exiting && e.path == third), "the created file draws a thumbnail too");
+
+    // Delete bare.png completely and reopen: still viewable as Archived, and clicking its link opens the lightbox.
+    std::fs::remove_file(&bare).unwrap_or_else(|e| panic!("{bare}: {e}"));
+    open(&mut app, "inbox/dark");
+    open(&mut app, RELATIVE);
+    app.pump_until("reopen reports archived for deleted bare.png", |rt| {
+        let pictures = &rt.state.data().turn_pictures[&local];
+        pictures.iter().any(|(k, v)| k.path == bare && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Archived))
+    });
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    app.rt.update(|s, tx| s.open_link("shots/bare.png", tx));
+    settle(&mut app.rt);
+    assert!(
+        app.rt.elements().iter().any(|e| !e.exiting && e.path.ends_with("/lightbox-scrim")),
+        "clicking a deleted local image link opens its archived snapshot in the lightbox"
+    );
+    assert!(
+        app.rt.elements().iter().any(|e| !e.exiting && e.path.ends_with("/lightbox-source") && e.text.as_deref() == Some("archived")),
+        "lightbox pill shows subtle archived label"
+    );
 }
 
 fn right(r: [f32; 4]) -> f32 {

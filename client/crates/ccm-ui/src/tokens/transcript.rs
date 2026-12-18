@@ -120,6 +120,7 @@ pub const FIND_ICON: f32 = 14.0;
 pub const ASK_ICON: f32 = 14.0;
 pub const COPY_PATH_ICON: f32 = 11.0;
 pub const IMAGE_OFF_ICON: f32 = 12.0;
+pub const ARCHIVE_BADGE_ICON: f32 = 11.0;
 
 /// A clamped body's fade over its cut, in its lines (`1.5lh`).
 pub const CLAMP_FADE_LINES: f32 = 1.5;
