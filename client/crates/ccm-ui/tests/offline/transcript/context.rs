@@ -88,11 +88,12 @@ fn a_delta_settling_the_last_replys_usage_redraws_its_footer() {
 }
 
 #[test]
-fn settled_tool_calls_show_context_tokens_by_tier_and_changes_separator() {
+fn settled_tool_calls_show_inline_context_token_chips_before_right_aligned_changes() {
     let app = opened(with_tool_tokens(Seed::new()), tool_tokens::NAME);
+    let elements = app.rt.elements();
     let tokens: Vec<String> =
-        app.rt.elements().into_iter().filter(|e| !e.exiting && e.path.ends_with("tool-tokens")).filter_map(|e| e.text).collect();
-    assert_eq!(tokens.len(), 8, "every settled call draws its badge: {tokens:?}");
+        elements.iter().filter(|e| !e.exiting && e.path.ends_with("tool-tokens")).filter_map(|e| e.text.clone()).collect();
+    assert_eq!(tokens.len(), 8, "every settled call draws its chip: {tokens:?}");
     assert_eq!(tokens[0], "+420");
     assert_eq!(tokens[1], "+4.2k");
     assert!(tokens[2].starts_with('~') && tokens[3].starts_with('~'), "parallel split is ~: {:?}", &tokens[2..4]);
@@ -100,8 +101,12 @@ fn settled_tool_calls_show_context_tokens_by_tier_and_changes_separator() {
     assert_eq!(tokens[5], "+28.4k");
     assert_eq!(tokens[6], "+2.1k");
     assert!(tokens[7].starts_with('~'), "unfollowed settled call falls back to ~ estimate: {:?}", tokens[7]);
-    let seps = app.rt.elements().into_iter().filter(|e| !e.exiting && e.path.ends_with("tool-tokens-sep")).count();
-    assert_eq!(seps, 1, "the one card with file changes draws the · separator beside its tokens");
+    let changes = elements.iter().find(|e| !e.exiting && e.path.ends_with("changes")).expect("changes badge");
+    let chip = elements
+        .iter()
+        .find(|e| !e.exiting && e.path.ends_with("tool-tokens-chip") && (e.rect[1] - changes.rect[1]).abs() < 8.0)
+        .expect("token chip on same card header as changes");
+    assert!(chip.rect[0] + chip.rect[2] < changes.rect[0], "inline token chip sits left of right-aligned changes");
 }
 
 #[test]

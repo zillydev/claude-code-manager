@@ -3,6 +3,7 @@
 //! ruler's ticks by role, and terminal output's styled runs.
 
 use ccm_domain::ansi::{Ink, Run};
+use ccm_domain::details::ToolTokenTier;
 use rune::color::hex;
 use rune::{Color, Span};
 
@@ -13,6 +14,8 @@ use super::palette::Palette;
 
 /// A status chip's border, on a tool card or a turn's blocks.
 const CHIP_BORDER_ALPHA: f32 = 0.45;
+/// Soft tinted fill for warning/danger tool-token chips.
+const TOKEN_CHIP_FILL_ALPHA: f32 = 0.10;
 /// An answered question's picked row and a question body's picked line.
 const PICKED_ALPHA: f32 = 0.14;
 const ASK_LINE_ALPHA: f32 = 0.12;
@@ -189,6 +192,20 @@ impl Palette {
     pub fn peer_pair(&self, session: bool, team: Option<&str>) -> Pair {
         let c = self.peer(session, team);
         Pair { ink: c, edge: c }
+    }
+
+    /// A tool-call token chip's text, border, and optional tinted fill by severity tier.
+    pub fn token_chip(&self, tier: ToolTokenTier) -> (Pair, Option<Color>) {
+        match tier {
+            ToolTokenTier::Small => (Pair { ink: self.dim, edge: self.border }, None),
+            ToolTokenTier::Normal => (Pair { ink: self.muted, edge: self.border }, None),
+            ToolTokenTier::Warning => {
+                (Pair { ink: self.warning, edge: self.warning.alpha(CHIP_BORDER_ALPHA) }, Some(self.warning.alpha(TOKEN_CHIP_FILL_ALPHA)))
+            }
+            ToolTokenTier::Danger => {
+                (Pair { ink: self.danger, edge: self.danger.alpha(CHIP_BORDER_ALPHA) }, Some(self.danger.alpha(TOKEN_CHIP_FILL_ALPHA)))
+            }
+        }
     }
 }
 

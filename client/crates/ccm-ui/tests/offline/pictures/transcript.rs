@@ -150,7 +150,7 @@ pub const CASES: [Case; 33] = [
         name: "transcript-tool-tokens",
         seed: || with_tool_tokens(Seed::new()),
         setup: |app, _| at_top(app, tool_tokens::NAME),
-        shows: &["tool-tokens", "tool-tokens-sep"],
+        shows: &["tool-tokens-chip", "tool-tokens", "changes"],
         sidebar: false,
     },
     Case {

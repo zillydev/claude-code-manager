@@ -41,35 +41,32 @@ pub fn line(card: &Card, open: bool, keys: Vec<FoldKey>, found: [Option<&Found>;
         let chips = card.chips.iter().enumerate().map(|(i, c)| chip(&format!("chip-{i}"), c.clone(), p.plain_pair(), cx));
         head = head.child(row().key("chips").ml(cx.t.space.sm).gap(cx.t.space.xs).center_y().children(chips));
     }
+    if let Some(tok) = card.tokens {
+        head = head.child(tokens_chip(tok, cx).ml(cx.t.space.sm));
+    }
     head = head.child(rune::el().grow(size::FILL));
-    match (&card.changes, card.tokens) {
-        (Some(ch), Some(tok)) => {
-            head = head
-                .child(badge(ch, cx).pl(cx.c.bubble_x))
-                .child(label("·", "tool-tokens-sep", f.meta).color(p.dim).px(cx.t.space.xs))
-                .child(tokens_badge(tok, cx));
-        }
-        (Some(ch), None) => {
-            head = head.child(badge(ch, cx).pl(cx.c.bubble_x));
-        }
-        (None, Some(tok)) => {
-            head = head.child(tokens_badge(tok, cx).pl(cx.c.bubble_x));
-        }
-        (None, None) => {}
+    if let Some(ch) = &card.changes {
+        head = head.child(badge(ch, cx).pl(cx.c.bubble_x));
     }
     button(head).hover_fill(p.hover).on_press(move |s: &mut State| s.set_folds(keys.clone(), !open))
 }
 
-/// `+4.2k` or `~6.8k` at the header's right edge, coloured by severity tier.
-fn tokens_badge(tok: ToolTokens, cx: &RowCtx) -> El {
+/// Inline bordered `+4.2k` / `~6.8k` chip immediately after the summary and metadata chips.
+fn tokens_chip(tok: ToolTokens, cx: &RowCtx) -> El {
     let (f, p) = (&cx.t.font.t, cx.t.p);
-    let (font, color) = match tool_token_tier(tok.tokens) {
-        ToolTokenTier::Small => (f.tabular, p.dim),
-        ToolTokenTier::Normal => (f.tabular, p.muted),
-        ToolTokenTier::Warning => (f.tabular_medium, p.warning),
-        ToolTokenTier::Danger => (f.tabular_strong, p.danger),
+    let tier = tool_token_tier(tok.tokens);
+    let font = match tier {
+        ToolTokenTier::Small | ToolTokenTier::Normal => f.tabular,
+        ToolTokenTier::Warning => f.tabular_medium,
+        ToolTokenTier::Danger => f.tabular_strong,
     };
-    label(tool_tokens_label(tok.tokens, tok.exact), "tool-tokens", font).color(color)
+    let (pair, fill) = p.token_chip(tier);
+    let text = label(tool_tokens_label(tok.tokens, tok.exact), "tool-tokens", font).color(pair.ink);
+    let mut pill = row().key("tool-tokens-chip").px(cx.c.chip_x).radius(radii::CONTROL).border(size::BORDER, pair.edge).child(text);
+    if let Some(bg) = fill {
+        pill = pill.fill(bg);
+    }
+    pill
 }
 
 /// A task's status, coloured by what it says; a deleted task's struck through.
