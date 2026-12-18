@@ -48,7 +48,7 @@ pub(super) fn parts(s: &State, card: &RequestCard, state: &CardState, perm: &Per
 
 /// What the call would do: the path it touches, then its input as the transcript's card draws it.
 fn body(s: &State, perm: &Permission, path: Option<String>, t: &Theme) -> El {
-    let shown = tool_card(&perm.tool, &perm.input_json, &perm.summary, None, &Names::default());
+    let shown = tool_card(&perm.tool, &perm.input_json, &perm.summary, None, None, &Names::default());
     let drawn = match &shown.input {
         Input::Diff(d) => diff(d, t),
         _ => whole_input(&shown, s, &row_ctx(s, t)),

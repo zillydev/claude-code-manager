@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn find_selects_its_own_line_and_leaves_the_readers_selection_alone() {
         let input = r#"{"file_path":"/a.rs","old_string":"a\nb\nc\n","new_string":"a\nB\nc\n"}"#;
-        let Input::Diff(d) = card("Edit", input, "", None, &Names::default()).input else { panic!("not a diff") };
+        let Input::Diff(d) = card("Edit", input, "", None, None, &Names::default()).input else { panic!("not a diff") };
         let mut diffs = Diffs::default();
         diffs.keep("k".into(), 1, &d.hunks);
         let mine = Some(LineRange::line(0, LineRef::new(Side::New, 1)));
@@ -266,7 +266,7 @@ mod tests {
     fn a_diff_is_read_again_only_when_its_patch_changes() {
         let edit = |new: &str| {
             let input = format!(r#"{{"file_path":"/a.rs","old_string":"a\nb\n","new_string":"a\n{new}\n"}}"#);
-            let Input::Diff(d) = card("Edit", &input, "", None, &Names::default()).input else { panic!("not a diff") };
+            let Input::Diff(d) = card("Edit", &input, "", None, None, &Names::default()).input else { panic!("not a diff") };
             d.hunks
         };
         let (b, c) = (edit("B"), edit("C"));

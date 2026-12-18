@@ -17,9 +17,10 @@ use crate::test_app::screenshots::{
     IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, uuid, with_image_links, with_image_only,
     with_relative_images, with_screenshots,
 };
+use crate::test_app::tool_tokens::{self, with_tool_tokens};
 use crate::test_app::turn_context::{self, with_turn_context};
 
-pub const CASES: [Case; 31] = [
+pub const CASES: [Case; 32] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -142,6 +143,13 @@ pub const CASES: [Case; 31] = [
         seed: || with_turn_context(Seed::new()),
         setup: |app, _| open(app, turn_context::NAME),
         shows: &["context-footer", "context-tokens"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-tool-tokens",
+        seed: || with_tool_tokens(Seed::new()),
+        setup: |app, _| at_top(app, tool_tokens::NAME),
+        shows: &["tool-tokens", "tool-tokens-sep"],
         sidebar: false,
     },
 ];

@@ -79,8 +79,10 @@ pub struct TranscriptFonts {
     pub tick: TextStyle,
     /// The body size on its 1.5 line: a slash command's `›`.
     pub glyph_line: TextStyle,
-    /// `text-xs tabular-nums`: the find bar's `n/N`, a reply's time and a peer message's.
+    /// `text-xs tabular-nums`: the find bar's `n/N`, a reply's time, a peer message's and tool token counts.
     pub tabular: TextStyle,
+    pub tabular_medium: TextStyle,
+    pub tabular_strong: TextStyle,
 }
 
 /// Spacing steps, already scaled by the density.
@@ -217,6 +219,8 @@ fn transcript(size: f32, ui: Family, mono: Family) -> TranscriptFonts {
         tick: style(size * TICK_EM, BOLD).lh(size * TICK_EM * LEADING_NONE),
         glyph_line: style(size, REGULAR).lh(size * LEADING_BODY),
         tabular: TextStyle { features: TABULAR_NUMS, ..style(xs, REGULAR).lh(xs * LEADING_XS) },
+        tabular_medium: TextStyle { features: TABULAR_NUMS, ..style(xs, MEDIUM).lh(xs * LEADING_XS) },
+        tabular_strong: TextStyle { features: TABULAR_NUMS, ..style(xs, SEMIBOLD).lh(xs * LEADING_XS) },
     }
 }
 

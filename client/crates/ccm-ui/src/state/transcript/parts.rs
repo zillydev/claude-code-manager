@@ -148,8 +148,8 @@ fn blocks(turn: &Turn) -> &[Block] {
 
 /// The card for `block` when it is a tool call.
 fn card_of(block: &Block, names: &Names) -> Option<CardRef> {
-    let Block::ToolCall { name, input_json, summary, result, .. } = block else { return None };
-    Some(CardRef(Arc::new(card(name, input_json, summary, result.as_ref(), names))))
+    let Block::ToolCall { name, input_json, summary, result, context_tokens, .. } = block else { return None };
+    Some(CardRef(Arc::new(card(name, input_json, summary, result.as_ref(), *context_tokens, names))))
 }
 
 impl TurnParts {

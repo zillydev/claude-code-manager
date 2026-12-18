@@ -18,6 +18,7 @@ use super::results;
 use super::secret::redact;
 use super::{file_path, rollout_id, root_of, titles};
 use crate::session::reader::{assign_ids, one_line, Call, CallResult, Doc, Kind, Origin, Part, Turn};
+use crate::session::render::ToolTokens;
 use crate::store::Provider;
 
 const TITLE_CHARS: usize = 100;
@@ -79,6 +80,7 @@ pub struct CallInfo {
     pub started: Option<DateTime<Utc>>,
     pub completed: Option<DateTime<Utc>>,
     pub exit_code: Option<i64>,
+    pub context_tokens: Option<ToolTokens>,
 }
 
 /// A Codex turn that completed: the `Doc` turn it ended on, when, and how long it ran.
@@ -229,6 +231,7 @@ struct Builder {
     first_prompt: Option<String>,
     context: u64,
     last_at: Option<DateTime<Utc>>,
+    step_usage: results::StepUsage,
 }
 
 impl Builder {
@@ -271,6 +274,7 @@ impl Builder {
                     let i = self.assistant(&t, at);
                     self.info[i].usage.get_or_insert_default().add(Usage::of(p.get("usage").unwrap_or(&Value::Null)));
                     if let Some(n) = input {
+                        self.step_usage.on_usage(t, n, &self.turns, &mut self.calls);
                         self.context = n;
                         self.info[i].context = Some(n);
                     }
@@ -315,6 +319,7 @@ impl Builder {
 
     /// A prompt, or a message handing this agent its task: the Codex turn's next content starts a new assistant turn.
     fn prompt(&mut self, turn: &str, uuid: Option<String>, at: Option<DateTime<Utc>>, parts: Vec<Part>) {
+        self.step_usage.reset();
         self.push(turn, Kind::User, uuid, at, parts);
         self.codex.entry(turn.to_string()).or_default().part = None;
     }
@@ -350,8 +355,11 @@ impl Builder {
     fn call(&mut self, turn: &str, at: Option<DateTime<Utc>>, mut call: Call, info: CallInfo) -> (usize, usize) {
         let i = self.assistant(turn, at);
         call.k = self.turns[i].call_count() + 1;
-        self.calls.insert(call.id.clone(), info);
-        self.add(turn, at, Part::Call(call))
+        let id = call.id.clone();
+        self.calls.insert(id.clone(), info);
+        let placed = self.add(turn, at, Part::Call(call));
+        self.step_usage.push_call(placed.0, placed.1, id);
+        placed
     }
 
     fn item(&mut self, turn: &str, item: &Value, at: Option<DateTime<Utc>>) {
@@ -378,6 +386,7 @@ impl Builder {
             "AgentMessage" => {
                 let text = texts(item.get("content"), "Text");
                 if !text.trim().is_empty() {
+                    self.step_usage.add_prose(text.len());
                     let (i, _) = self.add(turn, at, Part::Text(text));
                     self.carry(i, &id);
                 }
@@ -400,7 +409,7 @@ impl Builder {
                     let n = |k: &str| d.get(k).and_then(Value::as_i64).unwrap_or(0);
                     chrono::Duration::milliseconds(n("secs") * 1000 + n("nanos") / 1_000_000)
                 });
-                let info = CallInfo { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: results::exit_code(item) };
+                let info = CallInfo { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: results::exit_code(item), context_tokens: None };
                 let (i, _) = self.call(turn, at, call(id.clone(), "exec_command", input, results::text(item, ""), 0), info);
                 self.carry(i, &id);
             }
@@ -411,20 +420,20 @@ impl Builder {
                     let field = |f: &str| change.get(f).and_then(Value::as_str).unwrap_or_default();
                     let diff = [field("unified_diff"), field("content")].into_iter().find(|d| !d.is_empty()).unwrap_or_default();
                     let input = json!({ "path": path, "kind": field("type"), "unified_diff": diff });
-                    let info = CallInfo { started, completed: done, exit_code: None };
+                    let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
                     let (i, _) = self.call(turn, at, call(format!("{id}#{}", k + 1), "apply_patch", input, out.clone(), 0), info);
                     self.carry(i, &id);
                 }
             }
             "ImageView" => {
-                let info = CallInfo { started, completed: done, exit_code: None };
+                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
                 let input = json!({ "path": file_path(&s("path")) });
                 let (i, _) = self.call(turn, at, call(id.clone(), "view_image", input, results::text(item, ""), 1), info);
                 self.carry(i, &id);
             }
             "Extension" if s("kind") == "web.search" => {
                 let input = super::web_input(item);
-                let info = CallInfo { started, completed: done, exit_code: None };
+                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
                 let (i, _) = self.call(turn, at, call(id.clone(), "web__run", input, results::text(item, ""), 0), info);
                 self.carry(i, &id);
             }
@@ -432,7 +441,7 @@ impl Builder {
             "McpToolCall" if !self.pending.contains_key(&id) && !self.placed.contains_key(&id) => {
                 let text = results::text(item, "");
                 let input = item.get("arguments").cloned().unwrap_or(Value::Null);
-                let info = CallInfo { started, completed: done, exit_code: None };
+                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
                 let (i, _) = self.call(turn, at, call(id.clone(), &format!("mcp__{}__{}", s("server"), s("tool")), input, text, 0), info);
                 self.carry(i, &id);
             }
@@ -475,7 +484,7 @@ impl Builder {
                 self.spawned.insert(task, call_id.to_string());
             }
         }
-        let info = CallInfo { started: c.at, completed: at, exit_code: None };
+        let info = CallInfo { started: c.at, completed: at, exit_code: None, context_tokens: None };
         let call = Call { k: 0, id: call_id.to_string(), name: c.name, input: c.input, result: Some(CallResult { text, is_error: false, images: 0 }) };
         let at_part = self.call(&c.turn, at, call, info);
         self.carry(at_part.0, call_id);

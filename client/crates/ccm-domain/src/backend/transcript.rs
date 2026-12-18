@@ -175,7 +175,17 @@ pub enum Block {
         input_json: String,
         summary: String,
         result: Option<ToolResult>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<ToolTokens>,
     },
+}
+
+/// How many tokens a tool call added to the context window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ToolTokens {
+    pub tokens: u64,
+    /// `true` when measured unambiguously from the next request's context delta; `false` when split or estimated.
+    pub exact: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

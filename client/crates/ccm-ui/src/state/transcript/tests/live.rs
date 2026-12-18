@@ -72,7 +72,7 @@ fn settled_open(tv: &TranscriptView, at: usize) -> Vec<Slot> {
 
 fn bash() -> Block {
     let Block::ToolCall { id, name, result, .. } = bash_call("toolu_1") else { unreachable!() };
-    Block::ToolCall { id, name, input_json: BASH.into(), summary: "cargo test".into(), result }
+    Block::ToolCall { id, name, input_json: BASH.into(), summary: "cargo test".into(), result, context_tokens: None }
 }
 
 #[test]
@@ -268,6 +268,7 @@ fn a_live_call_reads_the_sessions_names_as_its_settled_card_will() {
         input_json: r#"{"command":"cargo build","description":"Build and test"}"#.into(),
         summary: "cargo build".into(),
         result: Some(ccm_domain::backend::transcript::ToolResult::text("toolu_0", "Command running in background with ID: b7k2", false)),
+        context_tokens: None,
     };
     let mut tv = opened(vec![user("u1", "go"), held(vec![launch.clone()])]);
     let stop_input = r#"{"task_id":"b7k2"}"#;
@@ -287,7 +288,7 @@ fn a_live_call_reads_the_sessions_names_as_its_settled_card_will() {
     let live_card = ext.cards.first().map(|(_, c)| (*c.0).clone());
     let summary = ccm_core::store::tool_summary("TaskStop", stop_input);
     let names = crate::transcript::cards::Names::of(tv.turns());
-    let settled = crate::transcript::cards::card("TaskStop", stop_input, &summary, None, &names);
+    let settled = crate::transcript::cards::card("TaskStop", stop_input, &summary, None, None, &names);
     assert_eq!(live_card, Some(settled), "the live card heads as the settled one will");
 }
 

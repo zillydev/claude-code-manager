@@ -1,6 +1,8 @@
 //! A card's header line: `▸ Name: summary`, then a task's status chip, the chips saying how it runs or whom it
 //! messages, and at the right edge the files a shell command changed; a press opens or closes every part.
 
+use ccm_domain::backend::transcript::ToolTokens;
+use ccm_domain::details::{ToolTokenTier, tool_token_tier, tool_tokens_label};
 use rune::{El, Span, rich, row, text};
 
 use super::super::body::{chevron, chip, label};
@@ -40,10 +42,34 @@ pub fn line(card: &Card, open: bool, keys: Vec<FoldKey>, found: [Option<&Found>;
         head = head.child(row().key("chips").ml(cx.t.space.sm).gap(cx.t.space.xs).center_y().children(chips));
     }
     head = head.child(rune::el().grow(size::FILL));
-    if let Some(ch) = &card.changes {
-        head = head.child(badge(ch, cx).pl(cx.c.bubble_x));
+    match (&card.changes, card.tokens) {
+        (Some(ch), Some(tok)) => {
+            head = head
+                .child(badge(ch, cx).pl(cx.c.bubble_x))
+                .child(label("·", "tool-tokens-sep", f.meta).color(p.dim).px(cx.t.space.xs))
+                .child(tokens_badge(tok, cx));
+        }
+        (Some(ch), None) => {
+            head = head.child(badge(ch, cx).pl(cx.c.bubble_x));
+        }
+        (None, Some(tok)) => {
+            head = head.child(tokens_badge(tok, cx).pl(cx.c.bubble_x));
+        }
+        (None, None) => {}
     }
     button(head).hover_fill(p.hover).on_press(move |s: &mut State| s.set_folds(keys.clone(), !open))
+}
+
+/// `+4.2k` or `~6.8k` at the header's right edge, coloured by severity tier.
+fn tokens_badge(tok: ToolTokens, cx: &RowCtx) -> El {
+    let (f, p) = (&cx.t.font.t, cx.t.p);
+    let (font, color) = match tool_token_tier(tok.tokens) {
+        ToolTokenTier::Small => (f.tabular, p.dim),
+        ToolTokenTier::Normal => (f.tabular, p.muted),
+        ToolTokenTier::Warning => (f.tabular_medium, p.warning),
+        ToolTokenTier::Danger => (f.tabular_strong, p.danger),
+    };
+    label(tool_tokens_label(tok.tokens, tok.exact), "tool-tokens", font).color(color)
 }
 
 /// A task's status, coloured by what it says; a deleted task's struck through.

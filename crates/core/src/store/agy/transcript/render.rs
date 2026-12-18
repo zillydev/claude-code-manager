@@ -13,8 +13,9 @@ use super::system::{notices, spawned_conversation, system_body, task_failed, tas
 use super::{load, read_manifests, Loaded, Pairing, StepView, CANCELED_TEXT};
 use crate::image_file::{image_from_bytes, MAX_IMAGE_BYTES};
 use crate::session::display::tool_input_summary;
+use crate::session::render::tool_tokens::{attribute_blocks, positive_diff};
 use crate::session::render::{
-    EffortUsage, ModelUsage, RenderedBlock, RenderedImage, RenderedSession, RenderedTurn, SessionStats, TokenBreakdown,
+    EffortUsage, ModelUsage, RenderedBlock, RenderedImage, RenderedSession, RenderedTurn, SessionStats, StepMeta, TokenBreakdown,
     ToolCallResult,
 };
 use crate::store::Provider;
@@ -39,6 +40,14 @@ fn image_at(files: &SessionFiles, media: &Media) -> Option<RenderedImage> {
     crate::image_file::read_image_file(&path).ok()
 }
 
+/// One planner step's slice of its assistant turn, kept to attribute its next-request context delta.
+struct PlannerStep {
+    turn: usize,
+    blocks: std::ops::Range<usize>,
+    request: Option<u64>,
+    closed_by_other: bool,
+}
+
 /// The transcript under construction.
 struct Builder {
     cid: Uuid,
@@ -54,6 +63,7 @@ struct Builder {
     /// The step being rendered, and for each turn the steps it was built from.
     step: u64,
     turn_steps: Vec<Vec<u64>>,
+    planner_steps: Vec<PlannerStep>,
 }
 
 impl Builder {
@@ -71,8 +81,15 @@ impl Builder {
 
     /// A turn that is not part of a reply ends the reply before it.
     fn push_closing(&mut self, turn: RenderedTurn) {
-        self.open = None;
+        self.close_reply();
         self.push(turn);
+    }
+
+    fn close_reply(&mut self) {
+        self.open = None;
+        if let Some(last) = self.planner_steps.last_mut() {
+            last.closed_by_other = true;
+        }
     }
 
     fn api_error(&mut self, timestamp: Option<DateTime<Utc>>, text: String) {
@@ -106,6 +123,7 @@ impl Builder {
                         uuids: Vec::new(),
                         message_ids: Vec::new(),
                         context_tokens: None,
+                        step_meta: StepMeta::default(),
                         editable: true,
                     }
                 );
@@ -120,12 +138,14 @@ impl Builder {
         else {
             unreachable!("the open turn is an assistant turn");
         };
+        let start = all.len();
         for (i, block) in blocks.iter().enumerate() {
             if let RenderedBlock::ToolCall { id, .. } = block {
-                self.calls.insert(id.clone(), (turn, all.len() + i));
+                self.calls.insert(id.clone(), (turn, start + i));
             }
         }
         all.extend(blocks);
+        let end = all.len();
         if m.is_none() {
             *m = model;
         }
@@ -140,9 +160,11 @@ impl Builder {
         *fork_index = message;
         *fork_uuid = uuid.clone();
         uuids.push(uuid);
-        if let Some(request) = step.line.map(StepLine::request).filter(|&n| n > 0) {
+        let request = step.line.map(StepLine::request).filter(|&n| n > 0);
+        if let Some(request) = request {
             *context_tokens = Some(request);
         }
+        self.planner_steps.push(PlannerStep { turn, blocks: start..end, request, closed_by_other: false });
     }
 
     /// Show `result` under the call it answers; a result step extends the reply's fork cutoff.
@@ -187,7 +209,7 @@ impl Builder {
 
     /// A checkpoint closes the segment above it: those turns can no longer be cut at.
     fn checkpoint(&mut self, timestamp: Option<DateTime<Utc>>, summary: &str) {
-        self.open = None;
+        self.close_reply();
         for turn in &mut self.turns {
             if let RenderedTurn::User { editable, .. } | RenderedTurn::Assistant { editable, .. } = turn {
                 *editable = false;
@@ -197,6 +219,21 @@ impl Builder {
         self.push(RenderedTurn::Compaction { messages_before });
         if !summary.trim().is_empty() {
             self.push(RenderedTurn::Summary { timestamp, content: summary.to_string() });
+        }
+    }
+
+    fn attribute_tool_tokens(&mut self) {
+        for pair in self.planner_steps.windows(2) {
+            let (prev, next) = (&pair[0], &pair[1]);
+            if prev.closed_by_other || prev.turn != next.turn {
+                continue;
+            }
+            let Some(delta) = positive_diff(prev.request, next.request) else { continue };
+            if let Some(RenderedTurn::Assistant { blocks, .. }) = self.turns.get_mut(prev.turn) {
+                if let Some(slice) = blocks.get_mut(prev.blocks.clone()) {
+                    attribute_blocks(slice, Some(delta));
+                }
+            }
         }
     }
 }
@@ -310,6 +347,7 @@ fn render_steps(
         segment_turns: 0,
         step: 0,
         turn_steps: Vec::new(),
+        planner_steps: Vec::new(),
     };
 
     for step in &steps {
@@ -317,7 +355,7 @@ fn render_steps(
         let timestamp = step.timestamp();
         match (step.kind(), step.line) {
             (StepKind::UserInput, Some(line)) => {
-                b.open = None;
+                b.close_reply();
                 let text = user_text(&line.content);
                 if text.is_empty() && line.media.is_empty() {
                     continue;
@@ -374,6 +412,7 @@ fn render_steps(
                             input_summary: tool_input_summary(name, &call.args),
                             input_full: call.args.clone(),
                             result: None,
+                            context_tokens: None,
                         });
                     }
                 }
@@ -468,6 +507,8 @@ fn render_steps(
             (_, None) => {}
         }
     }
+
+    b.attribute_tool_tokens();
 
     let summary = summaries(&files.root).ok().and_then(|s| s.rows.get(&files.id).cloned());
     let meta = loaded.db.as_ref().map(|d| &d.meta);
@@ -922,6 +963,46 @@ mod tests {
         })
         .step(|st| st.status = DONE);
         assert_eq!(contexts(&rendered(&mut s)), vec![Some(1003 + 200), Some(15_200)], "smaller after the checkpoint");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn planner_steps_attribute_exact_and_parallel_tool_deltas() {
+        let root = temp_root("tool-tokens");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("inspect")
+            .planner("", &[("read_file", json!({ "Path": "/a" }))])
+            .line(|l| {
+                l["input_tokens"] = json!(10_000);
+                l["cache_read_tokens"] = json!(0);
+            })
+            .result("file a")
+            .planner("", &[("read_file", json!({ "Path": "/b" })), ("read_file", json!({ "Path": "/c" }))])
+            .line(|l| {
+                l["input_tokens"] = json!(14_200);
+                l["cache_read_tokens"] = json!(0);
+            })
+            .result(&"b".repeat(1_000))
+            .result(&"c".repeat(3_000))
+            .planner("All read.", &[])
+            .line(|l| {
+                l["input_tokens"] = json!(22_200);
+                l["cache_read_tokens"] = json!(0);
+            });
+        let r = rendered(&mut s);
+        let RenderedTurn::Assistant { blocks, .. } = &r.turns[1] else { panic!() };
+        let tokens: Vec<_> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                RenderedBlock::ToolCall { context_tokens, .. } => Some(*context_tokens),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tokens[0], Some(crate::session::render::ToolTokens { tokens: 4_200, exact: true }));
+        let (t1, t2) = (tokens[1].unwrap(), tokens[2].unwrap());
+        assert!(!t1.exact && !t2.exact);
+        assert_eq!(t1.tokens + t2.tokens, 8_000);
+        assert!(t2.tokens > t1.tokens * 2, "{t1:?} vs {t2:?}");
         std::fs::remove_dir_all(&root).ok();
     }
 

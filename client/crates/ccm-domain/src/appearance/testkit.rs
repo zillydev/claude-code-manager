@@ -35,6 +35,7 @@ pub fn call(name: &str, result: Option<&str>) -> Block {
         input_json: "{}".to_owned(),
         summary: String::new(),
         result: result.map(|r| ToolResult::text(format!("t-{name}"), r.to_owned(), false)),
+        context_tokens: None,
     }
 }
 

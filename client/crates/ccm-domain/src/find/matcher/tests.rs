@@ -92,6 +92,7 @@ pub(super) fn tool(name: &str, summary: &str, input: &str, result: Option<&str>)
         input_json: input.to_string(),
         summary: summary.to_string(),
         result: result.map(|text| ToolResult::text("", text, false)),
+        context_tokens: None,
     }
 }
 

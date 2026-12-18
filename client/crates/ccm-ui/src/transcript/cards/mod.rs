@@ -16,7 +16,8 @@ mod tests;
 
 use ccm_domain::ansi;
 use ccm_domain::appearance::line_count;
-use ccm_domain::backend::transcript::ToolResult;
+use ccm_domain::backend::transcript::{ToolResult, ToolTokens};
+use ccm_domain::details::estimate_tool_tokens;
 use serde_json::Value;
 
 pub use ask::{AskItem, AskKind, AskLine, AskOption, AskReply, AskRow, outcome_text};
@@ -47,6 +48,8 @@ pub struct Card {
     /// Lines the result's body runs to (0 with no result).
     pub output_lines: usize,
     pub changes: Option<Changes>,
+    /// Context tokens this call added once settled (`None` while pending).
+    pub tokens: Option<ToolTokens>,
     /// An answered question: drawn as the user's answer instead of a card.
     pub answer: Option<AskReply>,
     /// The session names it read, so it is read again only when one of them changes.
@@ -108,7 +111,14 @@ pub fn pretty_name(name: &str) -> String {
 
 /// The card for the call `name` made with `input_json` (the store's `summary` its header's), answered by `result`;
 /// `names` are the session's names for background tasks and created tasks.
-pub fn card(name: &str, input_json: &str, summary: &str, result: Option<&ToolResult>, names: &Names) -> Card {
+pub fn card(
+    name: &str,
+    input_json: &str,
+    summary: &str,
+    result: Option<&ToolResult>,
+    context_tokens: Option<ToolTokens>,
+    names: &Names,
+) -> Card {
     let input: Value = serde_json::from_str(input_json).unwrap_or(Value::Null);
     let text = result.map(|r| r.text.as_str());
     let mut names = names::Lookup::new(names);
@@ -125,6 +135,9 @@ pub fn card(name: &str, input_json: &str, summary: &str, result: Option<&ToolRes
     let answer = if ask_tool(name) { ask::reply(&input, text) } else { None };
     let body = input_view(name, &input, input_json, text);
     let output = result.map(|r| output_view(name, r));
+    let tokens = result.map(|r| {
+        context_tokens.unwrap_or_else(|| ToolTokens { tokens: estimate_tool_tokens(input_json, &r.text, r.images.len()), exact: false })
+    });
     Card {
         name: pretty_name(name),
         summary: one_line(task.as_ref().and_then(|t| t.header.as_deref()).unwrap_or(summary)),
@@ -136,6 +149,7 @@ pub fn card(name: &str, input_json: &str, summary: &str, result: Option<&ToolRes
         output_lines: output.as_ref().map_or(0, Output::lines),
         output,
         changes: result.and_then(|r| r.file_changes.as_ref()).map(diff::changes),
+        tokens,
         answer,
         names: names.into_read(),
     }

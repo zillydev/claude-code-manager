@@ -6,12 +6,13 @@ use std::collections::HashSet;
 
 use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::backend::transcript::{
-    Block, EffortUsage, FileChange, FileChanges, Hunk, ModelUsage, PeerKind, ToolResult, Turn, TurnKind, TurnStats,
+    Block, EffortUsage, FileChange, FileChanges, Hunk, ModelUsage, PeerKind, ToolResult, ToolTokens, Turn, TurnKind, TurnStats,
 };
 use claude_code_manager_core::session::display;
 use claude_code_manager_core::session::event::Event;
 use claude_code_manager_core::session::file_changes;
 use claude_code_manager_core::session::reader::call_summary;
+use claude_code_manager_core::session::render::tool_tokens::{CallPayload, StepMeta, attribute_step};
 use claude_code_manager_core::session::render::{RenderedBlock, RenderedImage, RenderedTurn, SessionStats, ToolResultUpdate};
 use claude_code_manager_core::session::tree;
 
@@ -29,14 +30,23 @@ pub(super) fn compact_summaries(events: &[Event]) -> HashSet<String> {
 /// Every turn of a render, joined.
 pub(super) fn map_all(rendered: &[RenderedTurn], compact: &HashSet<String>) -> Vec<Turn> {
     let mut turns = Vec::with_capacity(rendered.len());
+    let mut last_step = None;
     for t in rendered {
-        push(&mut turns, t, compact);
+        push_with_step(&mut turns, &mut last_step, t, compact);
     }
     turns
 }
 
-/// Appends `t` to `turns`, joining it into the last turn where it continues that one.
-pub(super) fn push(turns: &mut Vec<Turn>, t: &RenderedTurn, compact: &HashSet<String>) {
+/// The step metadata of `t` when it is an assistant turn.
+pub(super) fn step_meta(t: &RenderedTurn) -> Option<StepMeta> {
+    match t {
+        RenderedTurn::Assistant { step_meta, .. } => Some(step_meta.clone()),
+        _ => None,
+    }
+}
+
+/// Appends `t` to `turns`, joining it into the last turn where it continues that one and updating `last_step`.
+pub(super) fn push_with_step(turns: &mut Vec<Turn>, last_step: &mut Option<StepMeta>, t: &RenderedTurn, compact: &HashSet<String>) {
     match t {
         // An output whose command is not the turn before draws nothing, as in core.
         RenderedTurn::CommandOutput { parent, text, uuids, .. } => {
@@ -62,15 +72,20 @@ pub(super) fn push(turns: &mut Vec<Turn>, t: &RenderedTurn, compact: &HashSet<St
                     timestamp.map(|t| t.timestamp_millis()),
                     TurnKind::System { text: content.clone() },
                 ));
+                *last_step = None;
             }
         }
         RenderedTurn::User { uuid, text, timestamp, .. }
             if compact.contains(uuid) && fold_summary(turns, text, Some(uuid), timestamp.map(|t| t.timestamp_millis())) => {}
         t => {
+            let next_step = step_meta(t);
             let turn = turn(t);
             match turns.last_mut() {
-                Some(last) if is_reply(last) && is_reply(&turn) => continue_reply(last, turn),
-                _ => turns.push(turn),
+                Some(last) if is_reply(last) && is_reply(&turn) => continue_reply(last, last_step, turn, next_step),
+                _ => {
+                    turns.push(turn);
+                    *last_step = next_step;
+                }
             }
         }
     }
@@ -122,7 +137,7 @@ fn fold_summary(turns: &mut [Turn], text: &str, uuid: Option<&str>, at_ms: Optio
 }
 
 /// `next`'s blocks and lines carry on the reply `last`: the head stays, the fork cut moves to `next`'s last line.
-pub(super) fn continue_reply(last: &mut Turn, next: Turn) {
+pub(super) fn continue_reply(last: &mut Turn, last_step: &mut Option<StepMeta>, next: Turn, next_step: Option<StepMeta>) {
     let Turn { uuids, message_ids, fork_uuid, kind, .. } = next;
     let (
         TurnKind::Assistant { model, effort, blocks, context_tokens },
@@ -131,7 +146,15 @@ pub(super) fn continue_reply(last: &mut Turn, next: Turn) {
     else {
         return;
     };
+    let last_len = blocks.len();
+    let same_message = last.message_ids.last().is_some() && last.message_ids.last() == message_ids.first();
     blocks.extend(b2);
+    if let (Some(step), Some(sm2)) = (last_step.as_mut(), next_step)
+        && let Some((range, delta)) = step.merge(last_len, same_message, sm2)
+        && let Some(slice) = blocks.get_mut(range)
+    {
+        attribute_domain_blocks(slice, delta);
+    }
     if c2.is_some() {
         *context_tokens = c2;
     }
@@ -145,6 +168,36 @@ pub(super) fn continue_reply(last: &mut Turn, next: Turn) {
     last.message_ids.extend(message_ids);
     if fork_uuid.is_some() {
         last.fork_uuid = fork_uuid;
+    }
+}
+
+fn attribute_domain_blocks(blocks: &mut [Block], delta: Option<u64>) {
+    let mut prose_bytes = 0usize;
+    let mut indices = Vec::new();
+    let mut payloads = Vec::new();
+    for (idx, block) in blocks.iter().enumerate() {
+        match block {
+            Block::Text { text } => prose_bytes = prose_bytes.saturating_add(text.len()),
+            Block::ToolCall { input_json, result, .. } => {
+                indices.push(idx);
+                payloads.push(CallPayload {
+                    has_result: result.is_some(),
+                    input_bytes: input_json.len(),
+                    result_bytes: result.as_ref().map_or(0, |r| r.text.len()),
+                    images: result.as_ref().map_or(0, |r| r.images.len()),
+                });
+            }
+            Block::Thinking { .. } | Block::Narration { .. } => {}
+        }
+    }
+    if indices.is_empty() {
+        return;
+    }
+    let attributed = attribute_step(&payloads, prose_bytes, delta);
+    for (idx, tokens) in indices.into_iter().zip(attributed) {
+        if let Block::ToolCall { context_tokens, .. } = &mut blocks[idx] {
+            *context_tokens = tokens.map(|t| ToolTokens { tokens: t.tokens, exact: t.exact });
+        }
     }
 }
 
@@ -260,7 +313,7 @@ fn block(b: &RenderedBlock) -> Block {
         RenderedBlock::Thinking { thinking } => Block::Thinking { text: thinking.clone(), summarized: false },
         RenderedBlock::ThinkingSummary { text } => Block::Thinking { text: text.clone(), summarized: true },
         RenderedBlock::Narration { text } => Block::Narration { text: text.clone() },
-        RenderedBlock::ToolCall { id, name, input_summary, input_full, result } => Block::ToolCall {
+        RenderedBlock::ToolCall { id, name, input_summary, input_full, result, context_tokens } => Block::ToolCall {
             id: id.clone(),
             name: name.clone(),
             input_json: input_full.to_string(),
@@ -272,6 +325,7 @@ fn block(b: &RenderedBlock) -> Block {
                 images: images(&r.images),
                 file_changes: r.file_changes.as_deref().map(changes),
             }),
+            context_tokens: context_tokens.map(|t| ToolTokens { tokens: t.tokens, exact: t.exact }),
         },
     }
 }

@@ -38,7 +38,14 @@ fn text(t: &str) -> Block {
 }
 
 fn bash_call(id: &str) -> Block {
-    Block::ToolCall { id: id.into(), name: "Bash".into(), input_json: "{}".into(), summary: "ls".into(), result: None }
+    Block::ToolCall {
+        id: id.into(),
+        name: "Bash".into(),
+        input_json: "{}".into(),
+        summary: "ls".into(),
+        result: None,
+        context_tokens: None,
+    }
 }
 
 fn transcript(n: u32, turns: Vec<Turn>) -> Transcript {
@@ -336,6 +343,7 @@ fn a_turns_cards_are_read_once_per_revision_and_a_diff_kept_only_while_its_card_
         input_json: r#"{"file_path":"/a.rs","old_string":"a","new_string":"b"}"#.into(),
         summary: "/a.rs".into(),
         result: None,
+        context_tokens: None,
     };
     let mut tv = opened(vec![user("u1", "go"), reply("a1", vec![edit, bash_call("t2")])]);
     let first = card_at(&tv, 1, 0);
@@ -361,6 +369,7 @@ fn a_new_name_reads_again_only_the_cards_that_read_it() {
         input_json: input.into(),
         summary: String::new(),
         result: Some(ToolResult::text(id, result, false)),
+        context_tokens: None,
     };
     let update = call("t1", "TaskUpdate", r#"{"taskId":"3","status":"completed"}"#, "Updated task #3 status");
     let stop = call("t2", "TaskStop", r#"{"task_id":"b7k2"}"#, "stopped");
@@ -385,6 +394,7 @@ fn hidden_tool_calls_keep_a_question_only_where_its_card_reads_the_answer() {
         input_json: r#"{"questions":[{"question":"Which database?","options":[{"label":"SQLite"}]}]}"#.into(),
         summary: "Which database?".into(),
         result: Some(ToolResult::text(id, result, false)),
+        context_tokens: None,
     };
     let answered = ask("q1", r#"User has answered your questions: "Which database?"="SQLite"."#);
     // The domain keeps any `"=` result; the answer names no question the card asked, so no bubble draws.

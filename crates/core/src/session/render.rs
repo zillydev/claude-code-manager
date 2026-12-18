@@ -14,12 +14,17 @@ use uuid::Uuid;
 
 mod command;
 mod join;
+mod results;
 mod thinking;
 mod tail;
+pub mod tool_tokens;
 pub(crate) use join::push_turn;
 use command::{bare_command, command_turn, printed, push_output};
+use results::{collect_tool_results, ToolResultEntry};
+pub use results::{tool_result_updates, ToolResultUpdate};
 use thinking::render_thinking;
 pub use tail::{render_appended, tail_seam, HeldLines, TailSeam};
+pub use tool_tokens::{CallPayload, StepMeta, ToolTokens};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderedSession {
@@ -149,6 +154,8 @@ pub enum RenderedTurn {
         /// The context window its last request that reported usage filled; `None` before any did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_tokens: Option<u64>,
+        #[serde(skip)]
+        step_meta: StepMeta,
         editable: bool,
     },
     #[serde(rename = "system")]
@@ -302,6 +309,8 @@ pub enum RenderedBlock {
         input_summary: String,
         input_full: serde_json::Value,
         result: Option<ToolCallResult>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<ToolTokens>,
     },
 }
 
@@ -394,18 +403,13 @@ fn render_turns_with_results(
                     blocks.push(render_thinking(thinking, signature.as_deref()));
                 }
                 Block::ToolUse { id, name, input } => {
-                    let result = tool_results.get(id.as_str()).map(|r| ToolCallResult {
-                        text: r.text.clone(),
-                        is_error: r.is_error,
-                        images: r.images.clone(),
-                        file_changes: r.file_changes.clone().map(Box::new),
-                    });
                     blocks.push(RenderedBlock::ToolCall {
                         id: id.clone(),
                         name: name.clone(),
                         input_summary: crate::session::display::tool_input_summary(name, input),
                         input_full: input.clone(),
-                        result,
+                        result: tool_results.get(id.as_str()).map(ToolResultEntry::to_call_result),
+                        context_tokens: None,
                     });
                 }
                 Block::Unknown => {}
@@ -566,13 +570,16 @@ fn render_turns_with_results(
                 }
                 let uuid = ev.uuid().map(|u| u.to_string()).unwrap_or_default();
                 let idx = msg_index[i];
+                let blocks = render_assistant_blocks(a);
+                let ctx = a.context_tokens();
+                let step_meta = StepMeta::single(blocks.len(), ctx);
                 push_turn(
                     &mut turns,
                     RenderedTurn::Assistant {
                         timestamp: ev.timestamp(),
                         model: a.message.model.clone(),
                         effort: a.turn_effort().map(str::to_string),
-                        blocks: render_assistant_blocks(a),
+                        blocks,
                         uuid: uuid.clone(),
                         edit_index: idx,
                         fork_index: idx,
@@ -580,7 +587,8 @@ fn render_turns_with_results(
                         fork_uuid: uuid.clone(),
                         uuids: vec![uuid],
                         message_ids: a.message.id.clone().into_iter().collect(),
-                        context_tokens: a.context_tokens(),
+                        context_tokens: ctx,
+                        step_meta,
                         editable,
                     },
                 );
@@ -864,96 +872,6 @@ impl SessionStats {
             .collect();
         self.models.sort_by(|a, b| b.turn_count.cmp(&a.turn_count).then_with(|| a.model.cmp(&b.model)));
     }
-}
-
-struct ToolResultEntry {
-    text: String,
-    is_error: bool,
-    images: Vec<RenderedImage>,
-    file_changes: Option<FileChanges>,
-}
-
-/// A tool_result observed in a batch of events. Used by the live tail to
-/// back-fill a tool_call rendered in an EARLIER batch: a slow tool's result
-/// lands minutes after its call, in a separate tail read, so the mini-render
-/// of that batch alone can never pair it (the cause of a permanent
-/// "(no result)" on long-running calls in a watched session).
-#[derive(Debug, Clone, Serialize)]
-pub struct ToolResultUpdate {
-    pub tool_use_id: String,
-    pub text: String,
-    pub is_error: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<RenderedImage>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file_changes: Option<FileChanges>,
-}
-
-/// Extract every tool_result in `events` (a tail batch), keyed for back-fill.
-pub fn tool_result_updates(events: &[Event]) -> Vec<ToolResultUpdate> {
-    let refs: Vec<&Event> = events.iter().collect();
-    collect_tool_results(&refs)
-        .into_iter()
-        .map(|(id, e)| ToolResultUpdate {
-            tool_use_id: id,
-            text: e.text,
-            is_error: e.is_error,
-            images: e.images,
-            file_changes: e.file_changes,
-        })
-        .collect()
-}
-
-fn collect_tool_results(path: &[&Event]) -> HashMap<String, ToolResultEntry> {
-    let mut out = HashMap::new();
-    for ev in path {
-        if let Event::User(u) = ev {
-            if let MessageContent::Blocks(blocks) = &u.message.content {
-                // `toolUseResult` belongs to the line, so it's only attributable when the line holds one result.
-                let results_on_line = blocks
-                    .iter()
-                    .filter(|b| matches!(b, UserBlock::ToolResult { .. }))
-                    .count();
-                for b in blocks {
-                    if let UserBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        is_error,
-                    } = b
-                    {
-                        let images = match content {
-                            super::event::ToolResultContent::Blocks(bs) => bs
-                                .iter()
-                                .filter_map(|b| match b {
-                                    super::event::ToolResultBlock::Image { source } => {
-                                        RenderedImage::from_source(source)
-                                    }
-                                    _ => None,
-                                })
-                                .collect(),
-                            _ => Vec::new(),
-                        };
-                        out.insert(
-                            tool_use_id.clone(),
-                            ToolResultEntry {
-                                text: content.as_text(),
-                                is_error: *is_error,
-                                images,
-                                file_changes: if results_on_line == 1 {
-                                    super::file_changes::from_tool_use_result(
-                                        u.tool_use_result.as_ref(),
-                                    )
-                                } else {
-                                    None
-                                },
-                            },
-                        );
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// The plain text of an assistant event's blocks, joined — used for the API
@@ -2127,6 +2045,7 @@ mod render_tests {
                 message_ids: vec![format!("m{idx}")],
                 // The last line reported no usage: the reply keeps the one before.
                 context_tokens: (idx < 3).then_some(idx as u64 * 100),
+                step_meta: StepMeta::default(),
                 editable: idx == 1,
             }
         };
@@ -2150,6 +2069,7 @@ mod render_tests {
             message_ids,
             context_tokens,
             editable,
+            ..
         }] = &turns[..]
         else {
             panic!("{turns:#?}")
@@ -2399,9 +2319,6 @@ mod render_tests {
 
     /// `batch` joined onto the view `out`, and `results` settled on the calls it shows.
     fn join(out: &mut Vec<RenderedTurn>, batch: Vec<RenderedTurn>, results: &[ToolResultUpdate]) {
-        for t in batch {
-            push_turn(out, t);
-        }
         for t in out.iter_mut() {
             let RenderedTurn::Assistant { blocks, .. } = t else { continue };
             for b in blocks {
@@ -2415,6 +2332,9 @@ mod render_tests {
                     });
                 }
             }
+        }
+        for t in batch {
+            push_turn(out, t);
         }
     }
 

@@ -60,7 +60,7 @@ fn the_live_branch_maps_every_turn_with_its_ids() {
     assert_eq!(reply.fork_uuid.as_deref(), Some(u(5).as_str()), "a fork takes the whole reply");
     let TurnKind::Assistant { model, blocks, .. } = &reply.kind else { panic!("{reply:?}") };
     assert_eq!(model.as_deref(), Some("claude-opus-5-5"));
-    let [Block::Thinking { summarized: false, .. }, Block::ToolCall { id, name, input_json, summary, result }, Block::Text { text }] =
+    let [Block::Thinking { summarized: false, .. }, Block::ToolCall { id, name, input_json, summary, result, .. }, Block::Text { text }] =
         blocks.as_slice()
     else {
         panic!("{blocks:?}")

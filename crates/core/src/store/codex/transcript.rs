@@ -19,7 +19,7 @@ use crate::image_file::read_image_file;
 use crate::session::reader::tool::call_summary;
 use crate::session::reader::{Kind, Part};
 use crate::session::render::{
-    EffortUsage, ModelUsage, RenderedBlock, RenderedSession, RenderedTurn, SessionStats, TokenBreakdown, ToolCallResult,
+    EffortUsage, ModelUsage, RenderedBlock, RenderedSession, RenderedTurn, SessionStats, StepMeta, TokenBreakdown, ToolCallResult,
 };
 use crate::store::{turn_find, BranchSnippet, Hits, MessageFilters, MessagePreview, Provider, SearchFile};
 
@@ -121,6 +121,7 @@ fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
                 uuids,
                 message_ids: Vec::new(),
                 context_tokens: info.context,
+                step_meta: StepMeta::default(),
                 editable: false,
             }),
             _ => out.push(RenderedTurn::User {
@@ -166,6 +167,7 @@ fn block(part: &Part, reading: &Reading, previews: Option<&mut Previews>) -> Opt
                     Vec::new()
                 }
             });
+            let context_tokens = reading.calls.get(&c.id).and_then(|info| info.context_tokens);
             RenderedBlock::ToolCall {
                 id: c.id.clone(),
                 name: c.name.clone(),
@@ -181,6 +183,7 @@ fn block(part: &Part, reading: &Reading, previews: Option<&mut Previews>) -> Opt
                     images,
                     file_changes: None,
                 }),
+                context_tokens,
             }
         }
         Part::Image => return None,

@@ -356,6 +356,7 @@ fn a_saved_screenshot_pairs_with_the_path_its_tool_said() {
         input_json: "{}".into(),
         summary: String::new(),
         result: Some(ToolResult { tool_id: "t".into(), text: text.into(), is_error: false, images, file_changes: None }),
+        context_tokens: None,
     };
     let blocks = vec![
         call("Took it.\n  Screenshot saved to: /tmp/one.png\n", vec![img("1")]),

@@ -82,6 +82,7 @@ fn any_turn() -> impl Strategy<Value = Turn> {
                     input_json: "{}".into(),
                     summary: String::new(),
                     result: r.map(|r| ToolResult::text(format!("t{n}"), r, false)),
+                    context_tokens: None,
                 })
                 .collect();
             assistant(&[uuid.as_str()], blocks)

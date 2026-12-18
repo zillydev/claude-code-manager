@@ -73,6 +73,54 @@ pub fn turn_context(now: u64, before: Option<u64>) -> String {
     }
 }
 
+/// Visual emphasis tier for a tool call's context-window addition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolTokenTier {
+    /// Under 1k tokens: dim.
+    Small,
+    /// 1k to under 10k tokens: muted.
+    Normal,
+    /// 10k to under 20k tokens: amber warning.
+    Warning,
+    /// 20k tokens and above: red danger.
+    Danger,
+}
+
+const TOOL_TOKENS_SMALL: u64 = 1_000;
+const TOOL_TOKENS_WARNING: u64 = 10_000;
+const TOOL_TOKENS_DANGER: u64 = 20_000;
+const TOOL_BYTES_PER_TOKEN: u64 = 3;
+const TOOL_IMAGE_TOKENS: u64 = 1_500;
+
+/// Fallback token estimate for a settled tool call when no next-request usage delta is available.
+pub fn estimate_tool_tokens(input_json: &str, result_text: &str, images: usize) -> u64 {
+    let text_tokens = (input_json.len().saturating_add(result_text.len()) as u64).div_ceil(TOOL_BYTES_PER_TOKEN);
+    text_tokens.saturating_add((images as u64).saturating_mul(TOOL_IMAGE_TOKENS)).max(1)
+}
+
+/// Emphasis tier for a tool call's token count.
+pub fn tool_token_tier(tokens: u64) -> ToolTokenTier {
+    match tokens {
+        0..TOOL_TOKENS_SMALL => ToolTokenTier::Small,
+        TOOL_TOKENS_SMALL..TOOL_TOKENS_WARNING => ToolTokenTier::Normal,
+        TOOL_TOKENS_WARNING..TOOL_TOKENS_DANGER => ToolTokenTier::Warning,
+        _ => ToolTokenTier::Danger,
+    }
+}
+
+/// Compact label for a tool call's context-window addition (`+420`, `+4.2k`, `~6.8k`, `+14.8k`, `+128k`, `+1.3M`).
+pub fn tool_tokens_label(tokens: u64, exact: bool) -> String {
+    let prefix = if exact { "+" } else { "~" };
+    match tokens {
+        0..1_000 => format!("{prefix}{tokens}"),
+        1_000..100_000 => {
+            let tenths = (tokens + 50) / 100;
+            if tenths >= 1_000 { format!("{prefix}{}k", tenths / 10) } else { format!("{prefix}{}.{}k", tenths / 10, tenths % 10) }
+        }
+        _ => format!("{prefix}{}", compact_tokens(tokens)),
+    }
+}
+
 /// `n / 1e6` in tenths as JavaScript's `toFixed(1)` rounds it: the double's exact value, ties up (so 1,150,000, whose
 /// double sits just below 1.15, gives 1.1). `n` is at least a million, so the double is `mantissa / 2^shift`, shift > 0.
 fn millions_tenths(n: u64) -> u128 {
@@ -191,6 +239,28 @@ mod tests {
         for (now, before, s) in cases {
             assert_eq!(turn_context(now, before), s, "{now} after {before:?}");
         }
+    }
+
+    #[test]
+    fn tool_tokens_format_with_precision_and_tiers() {
+        let cases = [
+            (420, true, "+420", ToolTokenTier::Small),
+            (999, false, "~999", ToolTokenTier::Small),
+            (1_000, true, "+1.0k", ToolTokenTier::Normal),
+            (4_249, true, "+4.2k", ToolTokenTier::Normal),
+            (6_800, false, "~6.8k", ToolTokenTier::Normal),
+            (14_800, true, "+14.8k", ToolTokenTier::Warning),
+            (28_400, true, "+28.4k", ToolTokenTier::Danger),
+            (99_950, true, "+100k", ToolTokenTier::Danger),
+            (128_400, true, "+128k", ToolTokenTier::Danger),
+            (1_250_000, true, "+1.3M", ToolTokenTier::Danger),
+        ];
+        for (n, exact, label, tier) in cases {
+            assert_eq!(tool_tokens_label(n, exact), label, "{n} exact={exact}");
+            assert_eq!(tool_token_tier(n), tier, "{n}");
+        }
+        assert_eq!(estimate_tool_tokens("{}", "abcdef", 0), 3);
+        assert_eq!(estimate_tool_tokens("{}", "", 2), 3_001);
     }
 
     #[test]

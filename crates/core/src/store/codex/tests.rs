@@ -376,3 +376,29 @@ fn an_all_zero_usage_record_keeps_the_last_context_size() {
     let r = with_zero_usage(&tmp, |v| v["payload"]["usage"]["input_tokens"] = 0.into());
     assert_eq!(r.context, 0, "no record ever measured an input");
 }
+
+#[test]
+fn codex_tool_calls_attribute_usage_deltas_between_responses() {
+    let line = |ord: u64, kind: &str, payload: &str| {
+        format!(r#"{{"timestamp":"2026-12-10T10:00:{ord:02}Z","ordinal":{ord},"type":"{kind}","payload":{payload}}}"#)
+    };
+    let turn = r#""turn_id":"turn_tok""#;
+    let lines = [
+        line(0, "session_meta", r#"{"id":"01a25f75-32be-7711-876b-9482da13a830","cwd":"/w","cli_version":"0.175.0","originator":"t"}"#),
+        line(1, "event_msg", &format!(r#"{{"type":"task_started",{turn}}}"#)),
+        line(2, "event_msg", &format!(r#"{{"type":"item_completed",{turn},"item":{{"type":"UserMessage","id":"u1","content":[{{"type":"text","text":"run"}}]}}}}"#)),
+        line(3, "token_usage_record", &format!(r#"{{{turn},"response_id":"r1","usage":{{"input_tokens":15000,"cached_input_tokens":0,"output_tokens":50}}}}"#)),
+        line(4, "event_msg", &format!(r#"{{"type":"item_completed",{turn},"item":{{"type":"CommandExecution","id":"cmd_1","command":["/bin/zsh","-lc","ls"],"cwd":"/w","status":"completed","aggregated_output":"lots of output","exit_code":0}}}}"#)),
+        line(5, "token_usage_record", &format!(r#"{{{turn},"response_id":"r2","usage":{{"input_tokens":24723,"cached_input_tokens":15000,"output_tokens":40}}}}"#)),
+        line(6, "event_msg", &format!(r#"{{"type":"task_complete",{turn}}}"#)),
+    ];
+    let tmp = Root::of(&[]);
+    let day = tmp.dir.join("sessions/2026/12/10");
+    std::fs::create_dir_all(&day).unwrap();
+    let path = day.join("rollout-2026-12-10T10-00-00-01a25f75-32be-7711-876b-9482da13a830.jsonl");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let rendered = super::transcript::open(&path, "w".into(), false).unwrap();
+    let crate::session::render::RenderedTurn::Assistant { blocks, .. } = &rendered.turns[1] else { panic!() };
+    let crate::session::render::RenderedBlock::ToolCall { context_tokens, .. } = &blocks[0] else { panic!() };
+    assert_eq!(*context_tokens, Some(crate::session::render::ToolTokens { tokens: 9_723, exact: true }));
+}

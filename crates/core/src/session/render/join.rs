@@ -1,5 +1,6 @@
 //! The join every render shares: a reply's next line carries on the reply, and a command's output goes into its command.
 
+use super::tool_tokens::attribute_blocks;
 use super::{RenderedBlock, RenderedTurn};
 
 /// Appends `t`, merging an assistant turn into an assistant turn just before it: the one rule for a reply. A command's
@@ -29,7 +30,7 @@ pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
     let last = turns.last_mut();
     let (
         Some(RenderedTurn::Assistant {
-            model, effort, blocks, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, context_tokens, ..
+            model, effort, blocks, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, context_tokens, step_meta, ..
         }),
         RenderedTurn::Assistant {
             model: m2,
@@ -42,6 +43,7 @@ pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
             uuids: u2,
             message_ids: ids2,
             context_tokens: c2,
+            step_meta: sm2,
             ..
         },
     ) = (last, t)
@@ -53,7 +55,12 @@ pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
         *edit_index = ei2;
         *edit_uuid = eu2;
     }
+    let last_len = blocks.len();
+    let same_message = message_ids.last().is_some() && message_ids.last() == ids2.first();
     blocks.extend(b2);
+    if let Some((range, delta)) = step_meta.merge(last_len, same_message, sm2) {
+        attribute_blocks(&mut blocks[range], delta);
+    }
     uuids.extend(u2);
     message_ids.extend(ids2);
     *fork_index = fi2;

@@ -125,3 +125,88 @@ fn a_tailed_request_updates_the_shown_reply() {
     assert_eq!(contexts(&shown), vec![Some(1055)]);
     assert_eq!(contexts(&shown), contexts(&render_session(&sess(events)).turns), "as a whole render draws it");
 }
+
+fn call_tokens(turns: &[RenderedTurn]) -> Vec<(String, Option<ToolTokens>)> {
+    turns
+        .iter()
+        .filter_map(|t| match t {
+            RenderedTurn::Assistant { blocks, .. } => Some(blocks),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|b| match b {
+            RenderedBlock::ToolCall { id, context_tokens, .. } => Some((id.clone(), *context_tokens)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A single-call step attributes its exact next-request delta; parallel calls in one API message split
+/// their step delta proportionally as approximate; a call with no next request stays `None`.
+#[test]
+fn tool_calls_attribute_exact_and_parallel_step_deltas_across_splits() {
+    let reply_with_msg = |n: u8, p: u8, mid: &str, content: &str, [input, write, read]: [u64; 3]| {
+        line(&format!(
+            r#"{{"type":"assistant","uuid":"{}","parentUuid":{},"timestamp":"2026-09-18T10:00:{n:02}Z","message":{{"id":"{mid}","role":"assistant","model":"claude-opus-5","content":[{content}],"usage":{{"input_tokens":{input},"output_tokens":7,"cache_creation_input_tokens":{write},"cache_read_input_tokens":{read}}}}}}}"#,
+            id(n),
+            parent(Some(p))
+        ))
+    };
+    let result_text = |n: u8, p: u8, cid: &str, body: &str| {
+        line(&format!(
+            r#"{{"type":"user","uuid":"{}","parentUuid":{},"timestamp":"2026-09-18T10:00:{n:02}Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{cid}","content":"{body}"}}]}}}}"#,
+            id(n),
+            parent(Some(p))
+        ))
+    };
+    let small = "x".repeat(980);
+    let big = "y".repeat(2_980);
+    let events = vec![
+        user(1, None, "go"),
+        reply_with_msg(2, 1, "msg_1", &call("c1"), [100, 0, 10_000]),
+        result_text(3, 2, "c1", "short"),
+        reply_with_msg(4, 3, "msg_2", &call("p1"), [100, 0, 14_200]),
+        reply_with_msg(5, 4, "msg_2", &call("p2"), [100, 0, 14_200]),
+        result_text(6, 5, "p1", &small),
+        result_text(7, 6, "p2", &big),
+        reply_with_msg(8, 7, "msg_3", &call("last"), [100, 0, 22_200]),
+        result_text(9, 8, "last", "unfollowed"),
+    ];
+    let whole = render_session(&sess(events.clone()));
+    let got = call_tokens(&whole.turns);
+    assert_eq!(got[0], ("c1".into(), Some(ToolTokens { tokens: 4_200, exact: true })));
+    assert_eq!(got[1].0, "p1");
+    assert_eq!(got[2].0, "p2");
+    let (t1, t2) = (got[1].1.unwrap(), got[2].1.unwrap());
+    assert!(!t1.exact && !t2.exact);
+    assert_eq!(t1.tokens + t2.tokens, 8_000);
+    assert!(t2.tokens > t1.tokens * 2, "larger result takes the larger share: {t1:?} vs {t2:?}");
+    assert_eq!(got[3], ("last".into(), None), "no next request means UI falls back to estimate");
+
+    // Splitting mid-message (between p1 and p2) still matches the whole render.
+    let opened = sess(events[..4].to_vec());
+    let mut shown = render_session(&opened).turns;
+    let mut seam = tail_seam(&opened, &render_session(&opened));
+    let rest = render_appended(&events[4..], &mut seam).expect("carries on");
+    let results = tool_result_updates(&events[4..]);
+    for t in &mut shown {
+        if let RenderedTurn::Assistant { blocks, .. } = t {
+            for b in blocks {
+                if let RenderedBlock::ToolCall { id, result: slot @ None, .. } = b {
+                    if let Some(u) = results.iter().find(|u| &u.tool_use_id == id) {
+                        *slot = Some(ToolCallResult {
+                            text: u.text.clone(),
+                            is_error: u.is_error,
+                            images: u.images.clone(),
+                            file_changes: u.file_changes.clone().map(Box::new),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for t in rest {
+        push_turn(&mut shown, t);
+    }
+    assert_eq!(call_tokens(&shown), got, "split mid-parallel-message matches whole render");
+}

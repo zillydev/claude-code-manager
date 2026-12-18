@@ -2,7 +2,66 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::read::DecoderReader;
+use std::collections::HashMap;
 use serde_json::Value;
+
+use super::read::CallInfo;
+use crate::session::reader::{Part, Turn};
+use crate::session::render::tool_tokens::{attribute_step, positive_diff, CallPayload};
+
+/// Tracks completed calls and prose between consecutive Codex `token_usage_record` lines in one turn.
+#[derive(Default)]
+pub(super) struct StepUsage {
+    last: Option<(String, u64)>,
+    calls: Vec<(usize, usize, String)>,
+    prose_bytes: usize,
+}
+
+impl StepUsage {
+    pub(super) fn reset(&mut self) {
+        self.calls.clear();
+        self.prose_bytes = 0;
+        self.last = None;
+    }
+
+    pub(super) fn push_call(&mut self, turn_idx: usize, part_idx: usize, id: String) {
+        self.calls.push((turn_idx, part_idx, id));
+    }
+
+    pub(super) fn add_prose(&mut self, bytes: usize) {
+        self.prose_bytes = self.prose_bytes.saturating_add(bytes);
+    }
+
+    pub(super) fn on_usage(&mut self, turn_id: String, input_tokens: u64, turns: &[Turn], info: &mut HashMap<String, CallInfo>) {
+        if let Some((prev_turn, prev_in)) = &self.last {
+            if prev_turn == &turn_id && !self.calls.is_empty() {
+                if let Some(delta) = positive_diff(Some(*prev_in), Some(input_tokens)) {
+                    let payloads: Vec<CallPayload> = self
+                        .calls
+                        .iter()
+                        .map(|(ti, pi, _)| match turns.get(*ti).and_then(|t| t.parts.get(*pi)) {
+                            Some(Part::Call(c)) => CallPayload {
+                                has_result: c.result.is_some(),
+                                input_bytes: c.input.to_string().len(),
+                                result_bytes: c.result.as_ref().map_or(0, |r| r.text.len()),
+                                images: c.result.as_ref().map_or(0, |r| r.images),
+                            },
+                            _ => CallPayload { has_result: false, input_bytes: 0, result_bytes: 0, images: 0 },
+                        })
+                        .collect();
+                    for ((_, _, id), tokens) in self.calls.iter().zip(attribute_step(&payloads, self.prose_bytes, Some(delta))) {
+                        if let Some(c) = info.get_mut(id) {
+                            c.context_tokens = tokens;
+                        }
+                    }
+                }
+            }
+        }
+        self.calls.clear();
+        self.prose_bytes = 0;
+        self.last = Some((turn_id, input_tokens));
+    }
+}
 
 use super::secret;
 use crate::image_file::MAX_IMAGE_BYTES;

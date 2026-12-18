@@ -32,8 +32,8 @@ fn cards_of(of: Of) -> Vec<(String, Card)> {
             _ => Vec::new(),
         })
         .filter_map(|b| match b {
-            Block::ToolCall { name, input_json, summary, result, .. } => {
-                let c = card(&name, &input_json, &summary, result.as_ref(), &names);
+            Block::ToolCall { name, input_json, summary, result, context_tokens, .. } => {
+                let c = card(&name, &input_json, &summary, result.as_ref(), context_tokens, &names);
                 Some((name, c))
             }
             _ => None,

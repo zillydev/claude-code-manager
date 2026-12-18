@@ -10,7 +10,7 @@ use ccm_domain::backend::transcript::{Block, ToolResult, TranscriptDelta, Turn, 
 use claude_code_manager_core::session::Session;
 use claude_code_manager_core::session::parse::parse_tail;
 use claude_code_manager_core::session::render::{
-    RenderedSession, RenderedTurn, TailSeam, render_appended, render_session, tail_seam, tool_result_updates,
+    RenderedSession, RenderedTurn, StepMeta, TailSeam, render_appended, render_session, tail_seam, tool_result_updates,
 };
 use claude_code_manager_core::session::summary::Naming;
 use claude_code_manager_core::store::{agy, codex, open_session};
@@ -58,6 +58,7 @@ pub struct ClaudeTail {
     /// How many turns the view holds, and its last one, which the next batch may carry on.
     count: usize,
     last: Option<Turn>,
+    last_step: Option<StepMeta>,
 }
 
 impl ClaudeTail {
@@ -72,6 +73,7 @@ impl ClaudeTail {
             events: rendered.event_count,
             count: shown.len(),
             last: shown.last().cloned(),
+            last_step: rendered.turns.last().and_then(turns::step_meta),
         }
     }
 
@@ -103,10 +105,12 @@ impl ClaudeTail {
             });
         }
         let compact = turns::compact_summaries(&events);
+        let mut last_step = self.last_step.take();
         let (from, new) = self.extend(|work| {
             turns::fold_leading_results(work, &events);
-            rendered.iter().for_each(|t| turns::push(work, t, &compact));
+            rendered.iter().for_each(|t| turns::push_with_step(work, &mut last_step, t, &compact));
         });
+        self.last_step = last_step;
         Ok(Some(TranscriptDelta {
             from,
             turns: new,

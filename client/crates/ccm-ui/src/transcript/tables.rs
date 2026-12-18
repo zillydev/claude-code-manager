@@ -31,7 +31,7 @@ pub fn in_turn(turn: &Turn) -> bool {
         TurnKind::User { text, images: _ } | TurnKind::System { text } | TurnKind::ApiError { text } => text.contains('|'),
         TurnKind::Assistant { blocks, .. } => blocks.iter().any(|b| match b {
             Block::Text { text } | Block::Thinking { text, summarized: _ } | Block::Narration { text } => text.contains('|'),
-            Block::ToolCall { id: _, name: _, input_json, summary, result } => {
+            Block::ToolCall { id: _, name: _, input_json, summary, result, context_tokens: _ } => {
                 any(&[Some(input_json.as_str()), Some(summary.as_str()), result.as_ref().map(|r| r.text.as_str())])
             }
         }),

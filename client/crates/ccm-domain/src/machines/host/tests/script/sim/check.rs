@@ -35,6 +35,7 @@ pub(in crate::machines::host::tests) fn render(lines: &[Line]) -> Vec<Turn> {
                         input_json: text.clone(),
                         summary: String::new(),
                         result: None,
+                        context_tokens: None,
                     },
                 };
                 if let Some(Turn { uuids, message_ids, kind: TurnKind::Assistant { blocks, .. }, .. }) = turns.last_mut() {

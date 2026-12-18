@@ -96,7 +96,7 @@ impl LivePiece {
                 // Codex sends whole web requests, including a placeholder while the action is pending.
                 let summary = if self.done || name == "web__run" { tool_summary(&name, &self.text) } else { String::new() };
                 let id = self.tool_id.clone().unwrap_or_default();
-                Block::ToolCall { id, name, input_json: self.text.clone(), summary, result: None }
+                Block::ToolCall { id, name, input_json: self.text.clone(), summary, result: None, context_tokens: None }
             }
         }
     }
@@ -175,7 +175,7 @@ impl Cards<'_> {
         let cached = match self.was.remove(id) {
             Some(c) if c.from == from && c.result == result && self.names.still(&c.card.names) => c,
             _ => {
-                let card = CardRef(Arc::new(card(name, input, summary, result.as_deref(), self.names)));
+                let card = CardRef(Arc::new(card(name, input, summary, result.as_deref(), None, self.names)));
                 let images = result.iter().flat_map(|r| &r.images).map(|a| self.images.request(a)).collect();
                 Cached { from, result, card, images }
             }
