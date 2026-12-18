@@ -121,6 +121,7 @@ enum Play {
     AnyClaude,
     Hostless,
     Agy,
+    AgyUsage,
     Codex,
 }
 
@@ -235,6 +236,12 @@ impl Seed {
         self
     }
 
+    /// `play` for `agy usage --json`, ahead of `replay_agy` (which still answers `agy acp`).
+    pub fn replay_agy_usage(mut self, play: Replay) -> Seed {
+        self.plays.push((Play::AgyUsage, play));
+        self
+    }
+
     /// `play` for every `codex app-server` a host starts (Codex is started without its thread's id).
     pub fn replay_codex(mut self, play: Replay) -> Seed {
         self.plays.push((Play::Codex, play));
@@ -343,12 +350,13 @@ impl Seed {
                     Play::AnyClaude => For::AnyClaude,
                     Play::Hostless => For::Hostless,
                     Play::Agy => For::Agy,
+                    Play::AgyUsage => For::AgyUsage,
                     Play::Codex => For::Codex,
                 };
                 (who, replay)
             })
             .collect();
-        let agy_runs = by_id.contains_key(&For::Agy);
+        let agy_runs = by_id.contains_key(&For::Agy) || by_id.contains_key(&For::AgyUsage);
         let cli = config.path().join("cli");
         let holds = replay::install(&cli, &by_id);
         let mut config_doc = Config::default();

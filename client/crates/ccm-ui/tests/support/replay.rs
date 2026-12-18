@@ -70,6 +70,8 @@ pub enum For {
     Hostless,
     /// Every agy session (agy is started without its session id).
     Agy,
+    /// `agy usage --json`, ahead of `Agy` so `agy acp` and `agy usage` can replay separate traces.
+    AgyUsage,
     /// Every Codex session (`codex app-server` is started without its thread's id).
     Codex,
 }
@@ -87,6 +89,7 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
             For::AnyClaude => "any-claude".to_owned(),
             For::Hostless => "hostless".to_owned(),
             For::Agy => "agy".to_owned(),
+            For::AgyUsage => "agy-usage".to_owned(),
             For::Codex => "codex".to_owned(),
         };
         let log = dir.join(format!("stdin-{name}.log"));
@@ -113,9 +116,12 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
          [ -z \"${{id:-}}\" ] && [ -x \"$d/hostless\" ] && exec \"$d/hostless\" \"$@\"\n[ -x \"$d/any-claude\" ] && exec \"$d/any-claude\" \"$@\"\nexit 1\n"
     );
     executable(&dir.join("claude"), &claude);
-    for cli in ["agy", "codex"] {
-        executable(&dir.join(cli), &format!("#!/bin/sh\nd={plays_dir}\n[ -x \"$d/{cli}\" ] && exec \"$d/{cli}\" \"$@\"\nexit 1\n"));
-    }
+    let agy = format!(
+        "#!/bin/sh\nd={plays_dir}\n[ \"$1\" = usage ] && [ -x \"$d/agy-usage\" ] && exec \"$d/agy-usage\" \"$@\"\n\
+         [ -x \"$d/agy\" ] && exec \"$d/agy\" \"$@\"\nexit 1\n"
+    );
+    executable(&dir.join("agy"), &agy);
+    executable(&dir.join("codex"), &format!("#!/bin/sh\nd={plays_dir}\n[ -x \"$d/codex\" ] && exec \"$d/codex\" \"$@\"\nexit 1\n"));
     fifos
 }
 

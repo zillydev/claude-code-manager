@@ -28,7 +28,12 @@ fn each_provider_is_fetched_once_however_often_it_is_asked_and_agy_holds_up_neit
         config.claude_binary = Some(claude(dirs, "get-usage", &["--log".into(), path(&dirs.bin.join("claude.log"))]));
         let release = fifo(&dirs.bin, "agy-hold");
         let runs = dirs.bin.join("agy.runs");
-        let agy = format!("echo \"$1\" >> '{}'\nread _ < '{}'\n{}", path(&runs), path(&release), agy_usage());
+        let agy = format!(
+            "if [ \"$1\" = usage ]; then echo \"$1\" >> '{}'\nread _ < '{}'\n{}\nelse exit 1\nfi",
+            path(&runs),
+            path(&release),
+            agy_usage()
+        );
         script(&dirs.bin.join("agy"), &agy);
         *hold.borrow_mut() = release;
         *codex.borrow_mut() = codex_replay(&dirs.bin.join("codex"), &codex_trace("rate-limits-0.177.4"), &[Vec::new()]);

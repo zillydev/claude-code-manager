@@ -1,21 +1,28 @@
-//! Antigravity's account limits: `agy usage --json` (about 6 s, from the network), keeping Gemini's weekly quota as
-//! `% used` and dropping the 5-hour and Claude/GPT buckets.
+//! Antigravity's account limits: `agy usage --json` (about 6 s, from the network) keeping Gemini's weekly quota as
+//! `% used`, followed by a short `agy acp` `authenticate` lookup (~50 ms) for the subscription plan name (`Google AI Ultra`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, WEEK_MS, rfc3339_ms};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::driver;
+use super::rpc::{self, Incoming};
+use super::{ACP_ARGS, driver};
 use crate::driver::{DriverSpec, UsageFailure};
-use crate::process::{Heard, ask_once};
+use crate::process::{Heard, ask_once, converse};
 use crate::usage::{failure, percent};
 use crate::util::str_at;
 
+const INITIALIZE: u64 = 1;
+const AUTHENTICATE: u64 = 2;
+/// `agy acp` tier lookup finishes in ~50 ms; bound it tightly so a slow/older binary never stalls the quota answer.
+const TIER_TIMEOUT: Duration = Duration::from_secs(3);
 const SIGNED_OUT: &str = "Not signed in — run agy to sign in";
 
-/// What `agy usage --json` prints for the CLI `spec` names; `within` bounds the whole run.
+/// What `agy usage --json` prints for the CLI `spec` names, enriched with the account's plan name from `agy acp`;
+/// `within` bounds the whole run.
 pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, UsageFailure> {
+    let started = Instant::now();
     let mut out = String::new();
     let asked = ask_once(driver::command(spec, &["usage", "--json"]), &[], within, |heard| match heard {
         Heard::Line(line) => {
@@ -25,7 +32,52 @@ pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, Usage
         }
         Heard::End { stderr } => Some(parse(&out).map_err(|why| signed_out(stderr).unwrap_or(why))),
     });
-    asked.map_err(failure)
+    let mut snapshot = asked.map_err(failure)?;
+    let remaining = within.saturating_sub(started.elapsed()).min(TIER_TIMEOUT);
+    if !remaining.is_zero() {
+        snapshot.plan = tier(spec, remaining);
+    }
+    Ok(snapshot)
+}
+
+/// Best-effort subscription plan name from `agy acp` (`initialize` -> `authenticate` with `oauth-personal`), only when
+/// `initialize` advertises `_meta.antigravity.tier: true`. Any error leaves the quota snapshot intact without a plan.
+fn tier(spec: &DriverSpec, within: Duration) -> Option<String> {
+    let init = rpc::request(
+        INITIALIZE,
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+            "clientInfo": {"name": "claude-code-manager", "version": env!("CARGO_PKG_VERSION")},
+        }),
+    );
+    let asked = converse(driver::command(spec, &ACP_ARGS), &[init], true, within, |heard, say| match heard {
+        Heard::Line(line) => {
+            let Incoming::Response { id, outcome } = rpc::parse(line)? else { return None };
+            match id.as_u64()? {
+                INITIALIZE => {
+                    let supports =
+                        outcome.ok().and_then(|r| r.pointer("/agentCapabilities/_meta/antigravity/tier").and_then(Value::as_bool))
+                            == Some(true);
+                    if !supports {
+                        return Some(Ok(None));
+                    }
+                    say.push(rpc::request(AUTHENTICATE, "authenticate", json!({"methodId": "oauth-personal"})));
+                    None
+                }
+                AUTHENTICATE => Some(Ok(outcome.ok().as_ref().and_then(tier_name))),
+                _ => None,
+            }
+        }
+        Heard::End { .. } => Some(Ok(None)),
+    });
+    asked.ok().flatten()
+}
+
+/// The tier's human name from an ACP `authenticate` result (`_meta.antigravity.tier.name`).
+pub fn tier_name(result: &Value) -> Option<String> {
+    result.pointer("/_meta/antigravity/tier/name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
 /// Weekly buckets from non-third-party model groups (Gemini weekly), turning `remaining_fraction` into `% used`.

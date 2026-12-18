@@ -24,6 +24,9 @@ pub fn limits(provider: Provider) {
         other => other.unwrap_or_else(|why| panic!("{} said no limits: {why}", provider.as_str())),
     };
     assert!(!snapshot.buckets.is_empty(), "{} listed no limit: {snapshot:#?}", provider.as_str());
+    if provider == Provider::Agy {
+        assert!(snapshot.plan.as_deref().is_some_and(|p| !p.is_empty()), "agy reported no plan tier: {snapshot:#?}");
+    }
     for bucket in &snapshot.buckets {
         assert!(!bucket.label.is_empty() && bucket.used_percent <= 100, "{bucket:#?}");
     }

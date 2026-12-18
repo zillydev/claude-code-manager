@@ -113,10 +113,46 @@ fn agy_keeps_only_the_gemini_weekly_limit() {
     let dir = dir();
     let agy = script(&dir.path().join("agy"), &format!("[ \"$1 $2\" = 'usage --json' ] || exit 9\n{}", agy_usage()));
     let got = ccm_core::agy::usage(&spec(dir.path(), agy), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(got.plan, None);
+    assert_eq!(got.plan, None, "a CLI whose acp fails still reports its quota without a plan");
     assert_eq!(rows(&got), [("gemini-weekly", "Gemini · Weekly", 24)]);
     assert_eq!(spans(&got), [WEEK]);
     assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-19T21:52:07Z"));
+
+    let both = script(
+        &dir.path().join("agy-both"),
+        &format!(
+            "if [ \"$1\" = usage ]; then {}\nelif [ \"$1\" = acp ]; then exec '{REPLAY}' '{}' \"$@\"\nelse exit 9\nfi",
+            agy_usage(),
+            crate::cli::agy_trace("tier-1.5.31"),
+        ),
+    );
+    let got = ccm_core::agy::usage(&spec(dir.path(), both), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(got.plan.as_deref(), Some("Google AI Ultra"));
+    assert_eq!(rows(&got), [("gemini-weekly", "Gemini · Weekly", 24)]);
+
+    // An older agy that does not advertise `_meta.antigravity.tier` is never sent `authenticate`.
+    let old_acp = script(
+        &dir.path().join("agy-old"),
+        &format!(
+            "if [ \"$1\" = usage ]; then {}\nelse\nread _\nprintf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1}}}}'\nfi",
+            agy_usage()
+        ),
+    );
+    let got = ccm_core::agy::usage(&spec(dir.path(), old_acp), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(got.plan, None);
+    assert_eq!(rows(&got), [("gemini-weekly", "Gemini · Weekly", 24)]);
+
+    // An `authenticate` error leaves the quota intact with no plan.
+    let err_acp = script(
+        &dir.path().join("agy-err"),
+        &format!(
+            "if [ \"$1\" = usage ]; then {}\nelse\nread _\nprintf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"agentCapabilities\":{{\"_meta\":{{\"antigravity\":{{\"tier\":true}}}}}}}}}}'\nread _\nprintf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{{\"code\":-32800,\"message\":\"Sign-in was cancelled.\"}}}}'\nfi",
+            agy_usage()
+        ),
+    );
+    let got = ccm_core::agy::usage(&spec(dir.path(), err_acp), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(got.plan, None);
+    assert_eq!(rows(&got), [("gemini-weekly", "Gemini · Weekly", 24)]);
 }
 
 #[test]

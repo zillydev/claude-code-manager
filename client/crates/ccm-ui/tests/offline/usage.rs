@@ -17,7 +17,8 @@ use crate::test_app::fixtures::FIXTURES;
 /// Every provider's CLI replaying its recorded usage.
 pub fn with_usage(seed: Seed) -> Seed {
     seed.replay_hostless(Replay::new("claude-wire/get-usage"))
-        .replay_agy(Replay::new("agy-wire/usage-1.5.31"))
+        .replay_agy_usage(Replay::new("agy-wire/usage-1.5.31"))
+        .replay_agy(Replay::new("agy-wire/tier-1.5.31"))
         .replay_codex(Replay::new("codex-wire/rate-limits-0.177.4"))
 }
 
@@ -96,7 +97,7 @@ fn hovering_the_button_opens_the_popover_on_every_providers_limits() {
     let agy: Vec<String> = labels(rt, Provider::Agy).into_iter().map(|(l, _)| l).collect();
     assert_eq!(agy, ["Gemini · Weekly"]);
     assert_eq!(labels(rt, Provider::Codex), [("Weekly".to_owned(), 23)]);
-    assert_eq!(texts(rt, "usage-state"), ["Max", "", "Pro Lite"], "each plan beside its provider");
+    assert_eq!(texts(rt, "usage-state"), ["Max", "Google AI Ultra", "Pro Lite"], "each plan beside its provider");
     assert!(texts(rt, "usage-reset").contains(&"Resets Sat, Dec 19, 21:52".to_owned()));
     assert!(texts(rt, "usage-reset").contains(&"Resets Wed, Dec 23, 13:00".to_owned()));
     assert_eq!(texts(rt, "usage-updated"), ["Updated just now"]);
