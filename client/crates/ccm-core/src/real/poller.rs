@@ -168,7 +168,9 @@ impl Shared {
     /// Writes the status file when publishing is on and what it says changed; removes this process's file when off.
     pub(super) fn publish(&self, rows: &[SessionRow]) {
         let publish = self.config().integrations.publish_status;
-        let (activity, numbers): (Vec<_>, Vec<_>) = self.hosts.activity_numbered().into_iter().unzip();
+        let snapshot = self.hosts.status_snapshot();
+        let (activity, numbers): (Vec<_>, Vec<_>) = snapshot.hosted.into_iter().unzip();
+        let windows = snapshot.unhosted_windows;
         // Asked ahead of the status lock: a hosted session no list holds yet runs on the provider `SetProvider` named.
         let hosted_info: BTreeMap<_, _> = activity
             .iter()
@@ -223,7 +225,15 @@ impl Shared {
             .collect();
         let outside = self.outside(&mut status);
         let status = &mut *status;
-        let inputs = StatusInputs { publish, rows, hosted: &hosted, outside: &outside, last_viewed: &status.last_viewed, now_ms: now };
+        let inputs = StatusInputs {
+            publish,
+            rows,
+            hosted: &hosted,
+            outside: &outside,
+            windows: &windows,
+            last_viewed: &status.last_viewed,
+            now_ms: now,
+        };
         if let Err(err) = status.publisher.tick(&inputs) {
             eprintln!("ccm-core: publishing {}: {err}", status.publisher.path().display());
         }

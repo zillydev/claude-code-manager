@@ -24,7 +24,9 @@ enum Op {
     /// A send or answer to session `.0` from window `.1`.
     HostTouch(usize, usize),
     HostRun(usize, SessionState),
+    HostRekey(usize, usize),
     HostEnd(usize),
+    Remember(usize, usize),
     Link(usize, u64),
 }
 
@@ -45,7 +47,9 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         (s(), w()).prop_map(|(s, w)| Op::HostStart(s, w)),
         (s(), w()).prop_map(|(s, w)| Op::HostTouch(s, w)),
         (s(), state()).prop_map(|(s, st)| Op::HostRun(s, st)),
+        (s(), s()).prop_map(|(a, b)| Op::HostRekey(a, b)),
         s().prop_map(Op::HostEnd),
+        (s(), w()).prop_map(|(s, w)| Op::Remember(s, w)),
         (s(), 0..3_000u64).prop_map(|(s, dt)| Op::Link(s, dt)),
     ];
     prop::collection::vec(op, 0..64)
@@ -65,6 +69,8 @@ struct Model {
     shows: BTreeMap<WindowKey, SessionId>,
     /// Each host's home window and run state.
     hosts: BTreeMap<SessionId, (WindowKey, SessionState)>,
+    /// Last home window remembered after a host ended.
+    last_home: BTreeMap<SessionId, WindowKey>,
     last_focused: Option<WindowKey>,
     clock: u64,
     last_link: Option<(SessionId, u64)>,
@@ -81,9 +87,24 @@ impl Model {
         if ends { self.hosts.values().filter(|(_, run)| run.is_busy()).count() } else { 0 }
     }
 
-    /// Where a closed window's hosts go: the last focused, else `main`, else the oldest.
+    /// Where a closed window's hosts go: the last focused, else a numbered window (`main`, then oldest), else `main`,
+    /// else the oldest.
     fn fallback(&self) -> Option<WindowKey> {
-        self.last_focused.clone().or_else(|| self.live.iter().min_by_key(|k| (!k.is_main(), k.nonce())).cloned())
+        self.last_focused
+            .clone()
+            .or_else(|| self.live.iter().filter(|k| self.numbers.contains_key(*k)).min_by_key(|k| (!k.is_main(), k.nonce())).cloned())
+            .or_else(|| self.live.iter().min_by_key(|k| (!k.is_main(), k.nonce())).cloned())
+    }
+
+    fn status_window(&self, session: &SessionId) -> Option<i64> {
+        if let Some((home, _)) = self.hosts.get(session) {
+            return self.numbers.get(home).copied();
+        }
+        self.last_home.get(session).and_then(|home| self.numbers.get(home).copied()).or_else(|| {
+            let mut keys: Vec<&WindowKey> = self.live.iter().collect();
+            keys.sort_by_key(|k| (!k.is_main(), k.nonce()));
+            keys.into_iter().filter(|k| self.shows.get(*k) == Some(session)).find_map(|k| self.numbers.get(k).copied())
+        })
     }
 }
 
@@ -103,7 +124,9 @@ fn input(m: &mut Model, op: &Op) -> Option<RouterInput> {
         Op::HostStart(s, w) => RouterInput::HostStarted { session: sid(s), window: m.key(w)? },
         Op::HostTouch(s, w) => RouterInput::HostTouched { session: sid(s), window: m.key(w)? },
         Op::HostRun(s, run) => RouterInput::HostRun { session: sid(s), run },
+        Op::HostRekey(a, b) => RouterInput::HostRekeyed { from: sid(a), to: sid(b) },
         Op::HostEnd(s) => RouterInput::HostEnded { session: sid(s) },
+        Op::Remember(s, w) => RouterInput::RememberHome { session: sid(s), window: m.key(w)? },
         Op::Link(s, dt) => {
             m.clock += dt;
             RouterInput::Link { session: sid(s), now_ms: m.clock }
@@ -128,14 +151,29 @@ fn apply(m: &mut Model, input: &RouterInput) -> bool {
                 m.last_focused = None;
             }
             match m.fallback() {
-                Some(survivor) => m.hosts.values_mut().filter(|(home, _)| home == window).for_each(|h| h.0 = survivor.clone()),
-                None => m.hosts.clear(),
+                Some(survivor) => {
+                    m.hosts.values_mut().filter(|(home, _)| home == window).for_each(|h| h.0 = survivor.clone());
+                    m.last_home.values_mut().filter(|home| *home == window).for_each(|h| *h = survivor.clone());
+                }
+                None => {
+                    m.hosts.clear();
+                    m.last_home.clear();
+                }
             }
         }
         RouterInput::HostStarted { session, window } => {
+            m.last_home.remove(session);
             let home = if m.live.contains(window) { Some(window.clone()) } else { m.fallback() };
             if let Some(home) = home {
                 m.hosts.insert(session.clone(), (home, SessionState::Idle));
+            }
+        }
+        RouterInput::RememberHome { session, window } => {
+            if !m.hosts.contains_key(session) {
+                let home = if m.live.contains(window) { Some(window.clone()) } else { m.fallback() };
+                if let Some(home) = home {
+                    m.last_home.insert(session.clone(), home);
+                }
             }
         }
         RouterInput::HostTouched { session, window } if m.live.contains(window) => {
@@ -148,7 +186,19 @@ fn apply(m: &mut Model, input: &RouterInput) -> bool {
                 host.1 = *run;
             }
         }
-        RouterInput::HostEnded { session } => drop(m.hosts.remove(session)),
+        RouterInput::HostRekeyed { from, to } => {
+            if let Some(host) = m.hosts.remove(from) {
+                m.last_home.remove(to);
+                m.hosts.insert(to.clone(), host);
+            } else if let Some(home) = m.last_home.remove(from) {
+                m.last_home.insert(to.clone(), home);
+            }
+        }
+        RouterInput::HostEnded { session } => {
+            if let Some((home, _)) = m.hosts.remove(session) {
+                m.last_home.insert(session.clone(), home);
+            }
+        }
         RouterInput::Link { session, now_ms } => {
             let repeat = m.last_link.as_ref().is_some_and(|(s, at)| s == session && now_ms - at < REPEAT_WINDOW_MS);
             if !repeat {
@@ -207,6 +257,16 @@ proptest! {
             for (session, (home, _)) in &m.hosts {
                 prop_assert!(m.live.contains(home), "{} is homed on a closed window", session);
                 prop_assert_eq!(r.status_window(session), m.numbers.get(home).copied(), "status names another number");
+            }
+            let unhosted = r.status_windows();
+            for i in 0..SESSIONS.len() {
+                let s = sid(i);
+                prop_assert_eq!(r.status_window(&s), m.status_window(&s), "status_window disagrees for {}", s);
+                if !m.hosts.contains_key(&s) {
+                    prop_assert_eq!(unhosted.get(&s).copied(), m.status_window(&s), "status_windows disagrees for {}", s);
+                } else {
+                    prop_assert!(!unhosted.contains_key(&s), "live host {} leaked into unhosted status_windows", s);
+                }
             }
             prop_assert_eq!(r.last_focused(), m.last_focused.as_ref());
 

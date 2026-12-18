@@ -131,6 +131,9 @@ impl ConnectionSupervisor {
                             pending.session.clone_from(to);
                         }
                     }
+                    Event::Deleted { sessions, .. } => {
+                        s.replay.deleted(sessions);
+                    }
                     _ => {}
                 }
                 s.events.push((operation, event.0));

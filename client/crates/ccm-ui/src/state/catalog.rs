@@ -174,6 +174,8 @@ pub struct Data {
     pub failure: Option<Failure>,
     /// What every window has shown of each session (`list::unread`), seeded by the first list.
     pub viewed: Arc<Viewed>,
+    /// Last home window key reported for each session, so update restarts preserve cold unread Space badges.
+    pub last_home: BTreeMap<SessionId, String>,
     /// Each session's regenerated title while out or failed (`retitle`).
     pub titles: Arc<BTreeMap<SessionId, Retitle>>,
     /// Titles answered and not yet stored as aliases, which the shared state sends once the fold is done.
@@ -260,6 +262,11 @@ impl Data {
                 }
             }
             Event::Activity(activity) => {
+                for a in &activity {
+                    if let Some(window) = &a.window {
+                        self.last_home.insert(a.session.clone(), window.clone());
+                    }
+                }
                 self.docs_mut(machine).activity = Arc::new(activity);
                 self.merge_activity();
                 self.versions.activity += 1;
@@ -336,6 +343,9 @@ impl Data {
             Event::Deleted { sessions, refused, warnings } => {
                 self.forget_created(|id| sessions.contains(id));
                 self.forget_titles(&sessions);
+                for id in &sessions {
+                    self.last_home.remove(id);
+                }
                 let deleted = Arc::make_mut(&mut self.deleted);
                 let number = deleted.back().map_or(1, |(n, _)| n + 1);
                 deleted.push_back((number, Arc::new(Deleted { sessions, refused, warnings })));
@@ -380,6 +390,9 @@ impl Data {
                         viewed.insert(to.clone(), seen);
                     }
                     self.versions.viewed += 1;
+                }
+                if let Some(window) = self.last_home.remove(&from) {
+                    self.last_home.insert(to.clone(), window);
                 }
                 Arc::make_mut(&mut self.rekeyed).insert(from, to);
                 self.versions.outcomes += 1;

@@ -117,6 +117,12 @@ struct State {
     reprobe: BTreeSet<Provider>,
 }
 
+/// Live hosts with their OS window numbers plus OS window numbers for non-hosted sessions, read under one lock.
+pub struct StatusSnapshot {
+    pub hosted: Vec<(ccm_domain::backend::SessionActivity, Option<i64>)>,
+    pub unhosted_windows: BTreeMap<SessionId, i64>,
+}
+
 impl Hosts {
     /// A manager starting drivers from `factory` as `launch` says, sending its events to `events` and keeping what
     /// outlives it in `stores`. Nothing is read until `load_infos`.
@@ -216,6 +222,15 @@ impl Hosts {
     pub fn activity_numbered(&self) -> Vec<(ccm_domain::backend::SessionActivity, Option<i64>)> {
         let state = self.inner.lock();
         state.activity.iter().map(|a| (a.clone(), state.router.status_window(&a.session))).collect()
+    }
+
+    /// Live hosts with their OS window numbers plus OS window numbers for non-hosted sessions (ended hosts' remembered
+    /// homes and sessions currently shown in a numbered window), read under one lock.
+    pub fn status_snapshot(&self) -> StatusSnapshot {
+        let state = self.inner.lock();
+        let hosted = state.activity.iter().map(|a| (a.clone(), state.router.status_window(&a.session))).collect();
+        let unhosted_windows = state.router.status_windows();
+        StatusSnapshot { hosted, unhosted_windows }
     }
 
     /// Asks Claude for a fresh title from `description` with no session, in Claude's own folder as a probe runs, beside

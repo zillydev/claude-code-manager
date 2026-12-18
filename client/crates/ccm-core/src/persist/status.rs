@@ -46,6 +46,8 @@ pub struct StatusInputs<'a> {
     pub hosted: &'a [HostedSession],
     /// What the activity probe and this app's host exits say of every other session.
     pub outside: &'a Outside,
+    /// OS window numbers for non-hosted sessions (remembered home windows and sessions currently shown in a window).
+    pub windows: &'a BTreeMap<SessionId, i64>,
     /// When the user last looked at each session, epoch milliseconds.
     pub last_viewed: &'a BTreeMap<SessionId, i64>,
     /// Epoch milliseconds, published as `updated`.
@@ -135,7 +137,7 @@ fn unhosted(row: &SessionRow, inputs: &StatusInputs<'_>) -> Option<(String, Sess
         last_event_at: v.last_event_at?,
         cwd: row.cwd.clone(),
         title: row.title.clone(),
-        window: None,
+        window: inputs.windows.get(&row.id).copied(),
         hosted: false,
         provider: row.provider,
     };

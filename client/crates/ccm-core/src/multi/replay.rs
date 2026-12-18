@@ -15,6 +15,8 @@ struct Window {
     listening: bool,
     showing: Option<SessionId>,
     hosted: BTreeSet<SessionId>,
+    /// Ended hosts last homed in this window, re-claimed on reconnect so cold unread badges keep their Space.
+    remembered: BTreeSet<SessionId>,
 }
 #[derive(Default)]
 pub(super) struct Replay {
@@ -95,7 +97,10 @@ impl Replay {
 
     pub(super) fn observe(&mut self, cmd: &Command) {
         match cmd {
-            Command::WindowOpened { key, window_number } => self.windows.entry(key.clone()).or_default().number = *window_number,
+            Command::WindowOpened { key, window_number } => {
+                let entry = self.windows.entry(key.clone()).or_default();
+                entry.number = window_number.or(entry.number);
+            }
             Command::WindowListening { key } => self.windows.entry(key.clone()).or_default().listening = true,
             Command::WindowShows { key, session } => self.windows.entry(key.clone()).or_default().showing.clone_from(session),
             Command::WindowFocused { key } => self.focused = Some(key.clone()),
@@ -116,8 +121,14 @@ impl Replay {
     }
 
     pub(super) fn activity(&mut self, rows: &[SessionActivity]) {
+        let now_hosted: BTreeSet<&SessionId> = rows.iter().map(|r| &r.session).collect();
         for window in self.windows.values_mut() {
-            window.hosted.clear();
+            for session in std::mem::take(&mut window.hosted) {
+                if !now_hosted.contains(&session) {
+                    window.remembered.insert(session);
+                }
+            }
+            window.remembered.retain(|s| !now_hosted.contains(s));
         }
         for row in rows {
             if let Some(window) = row.window.as_ref().and_then(|key| self.windows.get_mut(key)) {
@@ -126,10 +137,21 @@ impl Replay {
         }
     }
 
+    pub(super) fn deleted(&mut self, sessions: &[SessionId]) {
+        for window in self.windows.values_mut() {
+            for session in sessions {
+                window.remembered.remove(session);
+            }
+        }
+    }
+
     pub(super) fn rekey(&mut self, from: &SessionId, to: &SessionId) {
         for window in self.windows.values_mut() {
             if window.hosted.remove(from) {
                 window.hosted.insert(to.clone());
+            }
+            if window.remembered.remove(from) {
+                window.remembered.insert(to.clone());
             }
         }
         for id in self.windows.values_mut().filter_map(|w| w.showing.as_mut()).chain(self.views.values_mut().map(|(id, _)| id)) {
@@ -145,8 +167,11 @@ impl Replay {
         let mut visible = BTreeSet::new();
         for (key, w) in &self.windows {
             out.push(Command::WindowOpened { key: key.clone(), window_number: w.number });
-            if can_claim && !w.hosted.is_empty() {
-                out.push(Command::ClaimHosts { key: key.clone(), sessions: w.hosted.iter().cloned().collect() });
+            if can_claim {
+                let sessions: Vec<SessionId> = w.hosted.iter().chain(&w.remembered).cloned().collect();
+                if !sessions.is_empty() {
+                    out.push(Command::ClaimHosts { key: key.clone(), sessions });
+                }
             }
             if w.listening {
                 out.push(Command::WindowListening { key: key.clone() });

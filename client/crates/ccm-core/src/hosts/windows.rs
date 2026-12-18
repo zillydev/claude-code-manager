@@ -42,7 +42,7 @@ impl Step<'_> {
         }
     }
 
-    /// Re-homes live sessions to a restored window after an update restart; closed or unknown sessions are ignored.
+    /// Re-homes live sessions and remembers ended sessions' last window after a restart or daemon hot-swap.
     pub(super) fn window_claim_hosts(&mut self, key: &str, sessions: Vec<SessionId>) {
         let Some(window) = WindowKey::parse(key) else { return };
         for session in sessions {
@@ -56,6 +56,7 @@ impl Step<'_> {
                 )
             });
             if !live {
+                self.router(RouterInput::RememberHome { session, window: window.clone() });
                 continue;
             }
             let run = self.st.sessions.get(&session).map(|s| s.state()).unwrap_or_default();

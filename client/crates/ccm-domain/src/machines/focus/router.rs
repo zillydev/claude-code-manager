@@ -55,6 +55,11 @@ pub enum RouterInput {
         window: WindowKey,
         run: SessionState,
     },
+    /// A restored window claims the last home of an ended session (e.g. cold unread) without marking it live.
+    RememberHome {
+        session: SessionId,
+        window: WindowKey,
+    },
     /// `window` sent to or answered `session`'s running host: it becomes the host's home.
     HostTouched {
         session: SessionId,
@@ -64,6 +69,11 @@ pub enum RouterInput {
     HostRun {
         session: SessionId,
         run: SessionState,
+    },
+    /// A session moved to its CLI's canonical id; its live or remembered home moves with it.
+    HostRekeyed {
+        from: SessionId,
+        to: SessionId,
     },
     HostEnded {
         session: SessionId,
@@ -114,6 +124,8 @@ pub struct Router {
     /// Nonces of closed windows: a late `Opened` for one never brings it back.
     retired: BTreeSet<u64>,
     hosts: BTreeMap<SessionId, Host>,
+    /// Last home window of sessions whose host ended, so unread Space badges survive idle reaps.
+    last_home: BTreeMap<SessionId, WindowKey>,
     last_focused: Option<WindowKey>,
     /// One link waits at a time; a newer distinct link replaces it.
     pending: Option<SessionId>,
@@ -140,6 +152,7 @@ impl Router {
             RouterInput::Shows { window, session } => self.with_window(&window, |w| w.shows = session),
             RouterInput::Closed { window } => self.close(&window, &mut effects),
             RouterInput::HostStarted { session, window } => {
+                self.last_home.remove(&session);
                 // With no window to hold it, nothing would ever guard this host, so it goes.
                 match self.home_for(&window).cloned() {
                     Some(home_window) => drop(self.hosts.insert(session, Host { home_window, run: SessionState::Idle })),
@@ -148,7 +161,15 @@ impl Router {
             }
             RouterInput::HostClaimed { session, window, run } => {
                 if let Some(home_window) = self.home_for(&window).cloned() {
+                    self.last_home.remove(&session);
                     self.hosts.insert(session, Host { home_window, run });
+                }
+            }
+            RouterInput::RememberHome { session, window } => {
+                if !self.hosts.contains_key(&session)
+                    && let Some(home_window) = self.home_for(&window).cloned()
+                {
+                    self.last_home.insert(session, home_window);
                 }
             }
             RouterInput::HostTouched { session, window } => {
@@ -163,8 +184,18 @@ impl Router {
                     host.run = run;
                 }
             }
+            RouterInput::HostRekeyed { from, to } => {
+                if let Some(host) = self.hosts.remove(&from) {
+                    self.last_home.remove(&to);
+                    self.hosts.insert(to, host);
+                } else if let Some(home) = self.last_home.remove(&from) {
+                    self.last_home.insert(to, home);
+                }
+            }
             RouterInput::HostEnded { session } => {
-                self.hosts.remove(&session);
+                if let Some(host) = self.hosts.remove(&session) {
+                    self.last_home.insert(session, host.home_window);
+                }
             }
             RouterInput::Link { session, now_ms } => {
                 if self.is_repeat(&session, now_ms) {
@@ -205,8 +236,12 @@ impl Router {
             for host in self.hosts.values_mut().filter(|h| &h.home_window == key) {
                 host.home_window = survivor.clone();
             }
+            for home in self.last_home.values_mut().filter(|h| *h == key) {
+                *home = survivor.clone();
+            }
             return;
         }
+        self.last_home.clear();
         let released: Vec<SessionId> = std::mem::take(&mut self.hosts).into_keys().collect();
         if !released.is_empty() {
             effects.push(RouterEffect::ReleaseHosts { window: key.clone(), sessions: released });
@@ -225,9 +260,10 @@ impl Router {
         }
     }
 
-    /// The window that takes over when another goes: the last focused, else `main`, else the oldest.
+    /// The window that takes over when another goes: the last focused, else a numbered window (`main`, then oldest),
+    /// else `main`, else the oldest.
     fn fallback(&self) -> Option<&WindowKey> {
-        self.last_focused.as_ref().or_else(|| self.windows().next())
+        self.last_focused.as_ref().or_else(|| self.windows().find(|k| self.window_number(k).is_some())).or_else(|| self.windows().next())
     }
 
     fn is_repeat(&self, session: &SessionId, now_ms: u64) -> bool {
@@ -287,9 +323,40 @@ impl Router {
         self.windows.get(window).and_then(|w| w.window_number)
     }
 
-    /// `session-status.json`'s `window` for `session`: the number of its host's home window.
+    /// `session-status.json`'s `window` for `session`: its live host's home window, else its remembered home after its
+    /// host ended, else a numbered window currently showing it.
     pub fn status_window(&self, session: &SessionId) -> Option<i64> {
-        self.home_window(session).and_then(|home| self.window_number(home))
+        if let Some(home) = self.home_window(session) {
+            return self.window_number(home);
+        }
+        self.last_home.get(session).and_then(|home| self.window_number(home)).or_else(|| {
+            self.windows()
+                .filter(|k| self.windows.get(*k).is_some_and(|w| w.shows.as_ref() == Some(session)))
+                .find_map(|k| self.window_number(k))
+        })
+    }
+
+    /// OS window numbers for non-hosted sessions the router can place on a Space: ended hosts' remembered homes, and
+    /// sessions currently shown in a numbered window.
+    pub fn status_windows(&self) -> BTreeMap<SessionId, i64> {
+        let mut out = BTreeMap::new();
+        for window in self.windows() {
+            if let Some(entry) = self.windows.get(window)
+                && let Some(number) = entry.window_number
+                && let Some(session) = &entry.shows
+                && !self.hosts.contains_key(session)
+            {
+                out.entry(session.clone()).or_insert(number);
+            }
+        }
+        for (session, home) in &self.last_home {
+            if !self.hosts.contains_key(session)
+                && let Some(number) = self.window_number(home)
+            {
+                out.insert(session.clone(), number);
+            }
+        }
+        out
     }
 
     /// Every hosted session with its home window and the driver's run state.

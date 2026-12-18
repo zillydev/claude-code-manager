@@ -63,10 +63,16 @@ fn only_advertised_claims_follow_the_latest_local_home_and_canonical_id() -> Res
     replay.rekey(&id, &canonical);
     let caps = [CLAIM_HOSTS.to_owned()];
     let claim = Command::ClaimHosts { key: "main#1".into(), sessions: vec![canonical.clone()] };
-    assert_eq!(replay.commands(&caps), [first.clone(), claim, other.clone()], "claim only the host's latest home after opening it");
+    assert_eq!(replay.commands(&caps), [first.clone(), claim.clone(), other.clone()], "claim only the host's latest home after opening it");
     assert_eq!(replay.commands(&[]), [first.clone(), other.clone()], "an older peer cannot decode ClaimHosts");
     replay.activity(&[]);
-    assert_eq!(replay.commands(&caps), [first, other.clone()]);
+    assert_eq!(
+        replay.commands(&caps),
+        [first.clone(), claim.clone(), other.clone()],
+        "an ended host stays remembered on its last window across reconnects"
+    );
+    replay.deleted(std::slice::from_ref(&canonical));
+    assert_eq!(replay.commands(&caps), [first, other.clone()], "a deleted session is forgotten");
     replay.activity(&[activity(&canonical, Some("main#1"))]);
     replay.observe(&Command::WindowClosed { key: "main#1".into() });
     assert_eq!(replay.commands(&caps), [other], "a closed window cannot reclaim a host");

@@ -251,3 +251,37 @@ fn the_quit_prompt_goes_to_the_focused_window_else_main() {
     app.r.step(RouterInput::Focused { window: w.clone() });
     assert_eq!(app.r.quit_prompt_window(), Some(&w));
 }
+
+#[test]
+fn ended_hosts_keep_their_status_window_and_unhosted_sessions_use_a_showing_window() {
+    let mut app = App::default();
+    let cli = app.ready("ccm-session");
+    let main = app.ready("1:main#1");
+    let other = app.ready("1:window#2");
+    let (a, b, c) = (id("a"), id("b"), id("c"));
+    let r = &mut app.r;
+    r.step(RouterInput::Opened { window: main.clone(), window_number: Some(10) });
+    r.step(RouterInput::Opened { window: other.clone(), window_number: Some(20) });
+
+    r.step(RouterInput::HostStarted { session: a.clone(), window: other.clone() });
+    r.step(RouterInput::HostEnded { session: a.clone() });
+    assert_eq!(r.home_window(&a), None);
+    assert_eq!(r.status_window(&a), Some(20), "ended host keeps its home window for unread badges");
+    r.step(RouterInput::Shows { window: main.clone(), session: Some(a.clone()) });
+    assert_eq!(r.status_window(&a), Some(20), "peeking in another window keeps the remembered home");
+
+    // Closing the focused desktop window moves homes to another numbered window, not the unnumbered CLI pseudo-window.
+    r.step(RouterInput::Focused { window: other.clone() });
+    r.step(RouterInput::Closed { window: other });
+    assert_eq!(r.status_window(&a), Some(10), "survivor prefers a numbered desktop window over ccm-session#1");
+
+    r.step(RouterInput::Shows { window: main.clone(), session: Some(b.clone()) });
+    assert_eq!(r.status_window(&b), Some(10));
+    r.step(RouterInput::RememberHome { session: c.clone(), window: main.clone() });
+    assert_eq!((r.home_window(&c), r.status_window(&c)), (None, Some(10)));
+    assert_eq!(r.status_windows(), BTreeMap::from([(a, 10), (b, 10), (c, 10)]));
+
+    r.step(RouterInput::Closed { window: main });
+    assert_eq!(r.status_windows(), BTreeMap::new());
+    let _ = cli;
+}

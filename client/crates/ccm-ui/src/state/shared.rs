@@ -406,12 +406,16 @@ impl Shared {
                 let placement = slot.handle.as_ref().and_then(WindowHandle::placement).filter(valid_placement);
                 let wid = slot.handle.as_ref().and_then(WindowHandle::window_number).or(slot.number_for_test);
                 let space = wid.and_then(|wid| self.updates.host().window_space(wid));
-                let hosted = catalog
-                    .activity
-                    .iter()
-                    .filter(|a| super::hosts::is_live(a) && a.window.as_deref() == Some(key_str.as_str()))
-                    .map(|a| SessionKey { machine: catalog.machine_of(&a.session), id: a.session.clone() })
-                    .collect();
+                let mut claimed = std::collections::BTreeSet::new();
+                for a in catalog.activity.iter().filter(|a| super::hosts::is_live(a) && a.window.as_deref() == Some(key_str.as_str())) {
+                    claimed.insert(a.session.clone());
+                }
+                for row in catalog.rows.iter() {
+                    if catalog.unread(row) && catalog.last_home.get(&row.id).map(String::as_str) == Some(key_str.as_str()) {
+                        claimed.insert(row.id.clone());
+                    }
+                }
+                let hosted = claimed.into_iter().map(|id| SessionKey { machine: catalog.machine_of(&id), id }).collect();
                 Some(RelaunchWindow { session, sidebar: slot.sidebar, filters: slot.filters.clone(), placement, space, hosted })
             })
             .collect()

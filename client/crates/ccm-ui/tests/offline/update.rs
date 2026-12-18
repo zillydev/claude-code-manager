@@ -422,3 +422,37 @@ fn relaunch_claims_hosted_sessions_only_when_daemon_supports_claim_hosts() {
         "older daemon without claim_hosts capability is never sent ClaimHosts"
     );
 }
+
+#[test]
+fn restart_carries_cold_unread_sessions_on_their_last_home_window() {
+    let host = FakeHost::new(ready("24"));
+    let mut app = busy(Seed::new().size(ROOMY).copied().update(host.clone()), "inbox/login");
+    let unread_id = app.sid("inbox/login");
+    let read_id = app.sid("inbox/tokens");
+    let main_key = app.rt.state.key().clone();
+
+    // Move focus to another session, finish and close login's host (cold), then land an unread reply on login.
+    app.rt.update(|s, _| s.select(&read_id));
+    settle(&mut app.rt);
+    app.release("end");
+    app.until_host("inbox/login", ccm_domain::SessionState::Idle);
+    app.backend.send(ccm_core::Command::Chat {
+        session: unread_id.clone(),
+        window: main_key.to_string(),
+        command: ccm_domain::backend::ChatCommand::Close { force: true },
+    });
+    app.pump_until("login host exited", |rt| !rt.state.data().activity.iter().any(|a| a.session == unread_id));
+    app.advance_clock(60_000);
+    app.land_turn("inbox/login");
+    settle(&mut app.rt);
+
+    click(&mut app.rt, "update-restart");
+    let restarts = host.restarts();
+    assert_eq!(restarts.len(), 1);
+    let reopened = relaunch_windows(&restarts[0]);
+    assert_eq!(
+        reopened[0].hosted.iter().map(|s| &s.id).collect::<Vec<_>>(),
+        vec![&unread_id],
+        "cold unread session is preserved for its Space while cold read sessions are omitted"
+    );
+}

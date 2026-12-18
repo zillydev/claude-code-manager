@@ -307,7 +307,7 @@ fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_
     let state = |rig: &mut Rig, what: &str| {
         wait_for_window_commands(rig, what);
         rig.backend.poll_now();
-        status(&path).and_then(|(_, doc)| state_of(&doc, &s))
+        status(&path).and_then(|(_, doc)| state_of(&doc, &s).map(|st| (st, doc["sessions"][s.as_str()]["window"].as_i64())))
     };
     let reply = |rig: &mut Rig, n: u8, second: u32| {
         // The poller can discover the append before LoadSessions and mark it read under the old focus.
@@ -325,7 +325,11 @@ fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_
     rig.send(Command::WindowFocused { key: OTHER.into() });
     reply(&mut rig, 3, 120);
     clock.store(at(180), Ordering::Relaxed);
-    assert_eq!(state(&mut rig, "focus in the other window").as_deref(), Some("unread"), "shown, but in a window nobody is looking at");
+    assert_eq!(
+        state(&mut rig, "focus in the other window"),
+        Some(("unread".to_owned(), Some(42))),
+        "shown, but in a window nobody is looking at, still badges MAIN's Space"
+    );
     rig.send(Command::WindowFocused { key: MAIN.into() });
     assert_eq!(state(&mut rig, "its window focused again"), None, "read once its window has focus");
 
@@ -333,9 +337,71 @@ fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_
     rig.send(Command::WindowBlurred { key: MAIN.into() });
     reply(&mut rig, 4, 240);
     clock.store(at(300), Ordering::Relaxed);
-    assert_eq!(state(&mut rig, "the app in the background").as_deref(), Some("unread"));
+    assert_eq!(state(&mut rig, "the app in the background"), Some(("unread".to_owned(), Some(42))));
     rig.send(Command::WindowFocused { key: MAIN.into() });
     assert_eq!(state(&mut rig, "the app back"), None);
+}
+
+#[test]
+fn an_unread_session_keeps_its_window_in_the_status_file_after_its_host_exits() {
+    let clock = Arc::new(AtomicI64::new(LINES_FROM_MS + 60_000));
+    let at = |second: i64| LINES_FROM_MS + second * 1_000;
+    let ticks = Arc::clone(&clock);
+    let mut rig = Rig::with(|dirs, real| {
+        let store = ConfigStore::new(dirs.config.join("config.json"));
+        let mut settings = store.load();
+        settings.integrations.publish_status = true;
+        store.save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
+        real.claude_binary = Some(claude(dirs, "turn-interrupt-text", &[]));
+        real.clock = Arc::new(move || ticks.load(Ordering::Relaxed));
+    });
+    let path = rig.dirs().config.join("session-status.json");
+    for (key, number) in [(MAIN, 11), (OTHER, 22)] {
+        rig.send(Command::WindowOpened { key: key.into(), window_number: Some(number) });
+        rig.send(Command::WindowListening { key: key.into() });
+    }
+    rig.send(Command::WindowFocused { key: MAIN.into() });
+    let s = rig.new_session(Provider::Claude);
+    rig.send(Command::WindowShows { key: MAIN.into(), session: Some(s.clone()) });
+    rig.prompt(&s, "rivers");
+    rig.host_state(&s, SessionState::Running);
+
+    // Leave MAIN unfocused while the turn finishes so the reply lands unread.
+    rig.send(Command::WindowBlurred { key: MAIN.into() });
+    wait_for_window_commands(&mut rig, "MAIN blurred");
+    let file = rig.dirs().claude.join("projects/-work-app").join(format!("{s}.jsonl"));
+    write_session(&rig.dirs().claude, "-work-app", s.as_str(), &exchange(1, None, "first"));
+    append(&file, &line(text_reply("msg_3", "done"), s.as_str(), 3, Some(2), 120));
+    rig.chat(&s, ChatCommand::Stop);
+    rig.host_state(&s, SessionState::Idle);
+    rig.send(Command::LoadSessions);
+    rig.sessions_until("unread reply listed", |rows| rows.iter().any(|r| r.id == s && r.last_event_ms == Some(at(120))));
+    clock.store(at(180), Ordering::Relaxed);
+
+    let entry = |rig: &mut Rig| {
+        wait_for_window_commands(rig, "window state");
+        rig.backend.poll_now();
+        status(&path).and_then(|(_, doc)| {
+            let v = doc["sessions"].get(s.as_str())?;
+            Some((v["state"].as_str()?.to_owned(), v["hosted"].as_bool()?, v["window"].as_i64()))
+        })
+    };
+    assert_eq!(entry(&mut rig), Some(("unread".to_owned(), true, Some(11))));
+
+    // Simulate idle TTL reaping the host: the session goes cold, yet stays unread on MAIN's Space.
+    rig.chat(&s, ChatCommand::Close { force: true });
+    rig.chat_until(&s, "host exited", |e| matches!(e, ChatEvent::Exit { .. }));
+    assert_eq!(entry(&mut rig), Some(("unread".to_owned(), false, Some(11))), "reaped host keeps MAIN's window number");
+
+    // Closing MAIN re-homes the remembered unread badge to OTHER.
+    rig.send(Command::WindowClosed { key: MAIN.into() });
+    assert_eq!(entry(&mut rig), Some(("unread".to_owned(), false, Some(22))));
+
+    // Focusing OTHER on the session clears unread.
+    rig.send(Command::WindowShows { key: OTHER.into(), session: Some(s.clone()) });
+    rig.send(Command::WindowFocused { key: OTHER.into() });
+    assert_eq!(entry(&mut rig), None);
+    rig.backend.shutdown();
 }
 
 /// A prompt line written `ago` seconds before now, so its turn is the CLI's move.

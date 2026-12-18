@@ -47,9 +47,10 @@ fn host(id: &str, state: SessionState, window_number: Option<i64>) -> HostedSess
 }
 
 static NOTHING_OUTSIDE: std::sync::LazyLock<Outside> = std::sync::LazyLock::new(Outside::default);
+static NO_WINDOWS: std::sync::LazyLock<BTreeMap<SessionId, i64>> = std::sync::LazyLock::new(BTreeMap::new);
 
 fn inputs<'a>(rows: &'a [SessionRow], hosted: &'a [HostedSession], viewed: &'a BTreeMap<SessionId, i64>) -> StatusInputs<'a> {
-    StatusInputs { publish: true, rows, hosted, outside: &NOTHING_OUTSIDE, last_viewed: viewed, now_ms: NOW_MS }
+    StatusInputs { publish: true, rows, hosted, outside: &NOTHING_OUTSIDE, windows: &NO_WINDOWS, last_viewed: viewed, now_ms: NOW_MS }
 }
 
 fn states(doc: &StatusDoc) -> Vec<(&str, Indicator, bool)> {
@@ -142,6 +143,24 @@ fn a_session_no_host_here_runs_is_read_out_by_cores_verdict() {
     assert_eq!(doc.sessions["probed-newer"].last_event_at, fresh / 1000, "the probe's newer turn");
     assert_eq!(outside.state(&rows[0], NOW_MS), SessionState::Running, "the row a list shows");
     assert_eq!(outside.state(&rows[1], NOW_MS), SessionState::Idle);
+}
+
+#[test]
+fn an_unhosted_unread_session_publishes_its_remembered_window_even_for_a_sub_second_reply() {
+    let t = NOW_MS - 60_000 + 500;
+    let rows = [row("reaped-unread", Some(t), true), row("same-second-unread", Some(t), true)];
+    let viewed: BTreeMap<SessionId, i64> = [(sid("reaped-unread"), t - 10_000), (sid("same-second-unread"), t - 1)].into();
+    let windows: BTreeMap<SessionId, i64> = [(sid("reaped-unread"), 44686), (sid("same-second-unread"), 45445)].into();
+    let doc = status_doc(&StatusInputs { windows: &windows, ..inputs(&rows, &[], &viewed) });
+    assert_eq!(
+        (doc.sessions["reaped-unread"].state, doc.sessions["reaped-unread"].hosted, doc.sessions["reaped-unread"].window),
+        (Indicator::Unread, false, Some(44686))
+    );
+    assert_eq!(
+        (doc.sessions["same-second-unread"].state, doc.sessions["same-second-unread"].window),
+        (Indicator::Unread, Some(45445)),
+        "a reply in the same second as last_viewed still reads as unread"
+    );
 }
 
 #[test]

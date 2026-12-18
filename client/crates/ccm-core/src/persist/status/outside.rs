@@ -51,10 +51,20 @@ impl Outside {
             Holder::Parked { since_ms } => ExternalState::IdleParked { since: secs(since_ms) },
             Holder::Free => ExternalState::Free,
         });
+        let turn_ms = match (awaiting, holder) {
+            (true, _) => last,
+            (false, Some(Holder::Parked { since_ms })) => Some(since_ms),
+            _ => None,
+        };
+        // Core's verdict compares whole seconds; keep sub-second newer replies unread like hosted entries and the UI.
+        let viewed = viewed_ms.map(|v| {
+            let vs = secs(v);
+            if turn_ms.is_some_and(|t| t > v && secs(t) == vs) { vs - 1 } else { vs }
+        });
         let state = machine::SessionState {
             file: FileTurn::from_last(last.map(secs), awaiting),
             exited_at: self.exited.get(&row.id).copied().map(secs),
-            viewed: viewed_ms.map(secs),
+            viewed,
             external,
         };
         verdict(&state, secs(now_ms))

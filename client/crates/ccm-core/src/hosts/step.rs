@@ -304,11 +304,7 @@ impl<'a> Step<'a> {
         }
         self.st.forwards.insert(from.clone(), to.clone());
         self.st.generations.insert(host, to.clone());
-        let home = self.st.router.home_window(from).cloned();
-        self.router(RouterInput::HostEnded { session: from.clone() });
-        if let Some(window) = home {
-            self.router(RouterInput::HostStarted { session: to.clone(), window });
-        }
+        self.router(RouterInput::HostRekeyed { from: from.clone(), to: to.clone() });
         self.emit(Event::SessionRekeyed { from: from.clone(), to: to.clone() });
     }
 
