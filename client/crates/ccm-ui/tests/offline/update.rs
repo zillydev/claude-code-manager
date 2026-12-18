@@ -377,18 +377,21 @@ fn a_multi_window_relaunch_restores_filters_without_default_project_overwriting_
     };
     let cleared_filters = ccm_ui::RelaunchFilters::default();
     let mut app = Seed::new()
-        .settings(|c| c.ui.default_project = "name:other".into())
+        .settings(|c| {
+            c.ui.default_project = "name:other".into();
+            c.ui.default_provider = Some(ccm_domain::Provider::Codex);
+        })
         .relaunch_filtered(vec![(Some("inbox/login"), Some(first_filters.clone())), (None, Some(cleared_filters.clone()))])
         .start();
     let first_id = app.sid("inbox/login");
     app.pump_until("settings and sessions loaded", |rt| rt.state.active().is_some_and(|row| row.id == first_id));
     assert_eq!(app.rt.state.filters.project, first_filters.project, "restored project filter survives Settings defaultProject");
-    assert_eq!(app.rt.state.filters.provider, first_filters.provider, "restored provider filter survives relaunch");
+    assert_eq!(app.rt.state.filters.provider, first_filters.provider, "restored provider filter survives Settings defaultProvider");
     assert_eq!(app.rt.state.sort, first_filters.sort);
 
     let keys = app.rt.state.open_window_keys();
     assert_eq!(keys.len(), 2);
-    assert_eq!(app.rt.state.shared().filters_of(&keys[1]), Some(cleared_filters), "cleared sibling keeps All projects");
+    assert_eq!(app.rt.state.shared().filters_of(&keys[1]), Some(cleared_filters), "cleared sibling keeps All projects and All providers");
 }
 
 #[test]

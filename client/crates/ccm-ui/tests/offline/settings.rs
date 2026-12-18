@@ -1,6 +1,7 @@
 //! Settings (⌘,): opened and closed by ⌘, wherever focus is, closed by Escape after a picker or field takes its own;
 //! every control saves the whole document at once; the dialog fits a small window and scrolls; About names the build.
 
+use ccm_domain::Provider;
 use ccm_domain::backend::settings::Config;
 use ccm_ui::State;
 use ccm_ui::tokens::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
@@ -98,6 +99,10 @@ fn every_control_saves_the_whole_document() {
     pick(&mut app, "settings-ui-font", "Inter", |c| c.typography.ui_font = "inter".into());
     pick(&mut app, "settings-default-project", "core", |c| c.ui.default_project = "name:core".into());
     pick(&mut app, "settings-default-project", "None", |c| c.ui.default_project.clear());
+    pick(&mut app, "settings-default-provider", "Antigravity (agy)", |c| c.ui.default_provider = Some(Provider::Agy));
+    assert_eq!(app.rt.state.filters.provider, None, "changing default provider leaves the current window unfiltered");
+    assert_eq!(app.rt.state.config().ui.default_new_provider, Provider::Claude, "default_new_provider stays independent");
+    pick(&mut app, "settings-default-provider", "All providers", |c| c.ui.default_provider = None);
     saves(&mut app, "setting-skip-permissions", |c| c.sessions.even_more_dangerously_skip_permissions = true);
     for retired in ["setting-chat-pane", "setting-capture-chats"] {
         assert!(!elements(&app.rt).has(retired), "{retired}: Settings offers no switch that nothing at runtime reads");

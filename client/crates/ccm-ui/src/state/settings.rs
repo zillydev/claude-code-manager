@@ -8,7 +8,7 @@ use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use super::State;
-use super::menus::{Menu, MenuItem, Pick};
+use super::menus::{Menu, MenuItem, Pick, provider_items};
 use super::overlays::Surface;
 use crate::list::ProjectPick;
 use crate::tokens::typography::{FontPreset, MONO_FONTS, UI_FONTS, font_preset};
@@ -197,6 +197,7 @@ impl State {
                 let selected = ProjectPick::parse(&c.ui.default_project, &self.data.places());
                 self.project_items(&self.data.rows, selected.as_ref(), query, "None", Pick::DefaultProject)
             }
+            Menu::DefaultProvider => provider_items(c.ui.default_provider, Pick::DefaultProvider),
             Menu::DefaultMode => {
                 let current = appearance::by_id(&c.appearance.default_mode).id;
                 let item = |m: &appearance::Mode| MenuItem::new(Pick::DefaultMode(m.id), m.name, m.id == current);
@@ -220,6 +221,7 @@ impl State {
                 let setting = project.as_ref().map(|p| p.setting(&places)).unwrap_or_default();
                 self.save_settings(|c| c.ui.default_project = setting);
             }
+            Pick::DefaultProvider(provider) => self.save_settings(|c| c.ui.default_provider = *provider),
             Pick::DefaultMode(id) => self.save_settings(|c| (*id).clone_into(&mut c.appearance.default_mode)),
             Pick::Font(kind, preset) => self.pick_font(*kind, *preset),
             _ => return false,

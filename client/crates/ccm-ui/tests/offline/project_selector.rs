@@ -197,6 +197,27 @@ fn a_default_project_with_no_sessions_left_is_dropped_at_launch() {
 }
 
 #[test]
+fn the_default_provider_from_settings_filters_a_new_window() {
+    for provider in ccm_domain::Provider::ALL {
+        let app = tall(inbox().settings(move |c| c.ui.default_provider = Some(provider)));
+        let rt = &app.rt;
+        assert_eq!(rt.state.filters.provider, Some(provider), "{provider:?}");
+        assert!(rt.state.visible().all(|r| r.provider == provider), "{provider:?}");
+        let expected = rt.state.rows().iter().filter(|r| r.provider == provider).count();
+        assert_eq!(rt.state.visible_len(), expected, "{provider:?}: kept even when 0 sessions match");
+    }
+
+    let mut app = tall(inbox());
+    assert_eq!(app.rt.state.filters.provider, None);
+    app.rt.state.save_settings(|c| c.ui.default_provider = Some(ccm_domain::Provider::Agy));
+    app.rt.frame(0.0);
+    assert_eq!(app.rt.state.filters.provider, None, "existing window keeps its own provider filter");
+    let (_, second) = app.second_window(None);
+    assert_eq!(second.state.filters.provider, Some(ccm_domain::Provider::Agy), "new window seeds from defaultProvider");
+    assert!(second.state.visible().all(|r| r.provider == ccm_domain::Provider::Agy) && second.state.visible_len() > 0);
+}
+
+#[test]
 fn while_the_provider_narrows_the_project_menu_lists_its_projects_and_the_pick() {
     let mut app = tall(inbox());
     let agy_project = app.listed("agy-tool-cards").project;

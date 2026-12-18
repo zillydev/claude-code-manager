@@ -143,14 +143,20 @@ fn an_unknown_provider_defaults_only_its_own_field() {
     let dir = temp();
     let store = ConfigStore::new(dir.path().join("config.json"));
     for unknown in [json!("gemini"), json!(7), json!(null)] {
-        let doc =
-            json!({"theme": "light", "ui": {"sidebarWidth": 400, "defaultNewProvider": unknown}, "sessions": {"codex": {"sandbox": true}}});
+        let doc = json!({
+            "theme": "light",
+            "ui": {"sidebarWidth": 400, "defaultProvider": unknown, "defaultNewProvider": unknown},
+            "sessions": {"codex": {"sandbox": true}},
+        });
         write(store.path(), &doc.to_string());
         let config = store.load();
+        assert_eq!(config.ui.default_provider, None, "{unknown} reads as All providers");
         assert_eq!(config.ui.default_new_provider, Provider::Claude, "{unknown} reads as the default provider");
         let kept = (config.theme.as_str(), config.ui.sidebar_width, config.sessions.codex.sandbox);
         assert_eq!(kept, ("light", 400, true), "{unknown} keeps every other setting");
     }
-    write(store.path(), r#"{"ui":{"defaultNewProvider":"codex"}}"#);
-    assert_eq!(store.load().ui.default_new_provider, Provider::Codex, "a known provider still reads as itself");
+    write(store.path(), r#"{"ui":{"defaultProvider":"agy","defaultNewProvider":"codex"}}"#);
+    let config = store.load();
+    assert_eq!(config.ui.default_provider, Some(Provider::Agy), "a known defaultProvider reads as itself");
+    assert_eq!(config.ui.default_new_provider, Provider::Codex, "a known provider still reads as itself");
 }

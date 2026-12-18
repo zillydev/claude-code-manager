@@ -97,12 +97,14 @@ pub struct UiConfig {
     pub sidebar_collapsed: bool,
     /// `""`, `name:<label>` or `dir:<cwd>`.
     pub default_project: String,
+    #[serde(deserialize_with = "known_or_none")]
+    pub default_provider: Option<Provider>,
     #[serde(deserialize_with = "known_or_default")]
     pub default_new_provider: Provider,
 }
 
-/// A provider this build does not know (a newer build's) reads as the default, so it costs only its own field.
-fn known_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<Provider, D::Error> {
+/// An optional provider this build does not know (a newer build's) reads as `None`, so it costs only its own field.
+fn known_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Provider>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Named {
@@ -110,9 +112,14 @@ fn known_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<Provider, D::Erro
         Unknown(IgnoredAny),
     }
     Ok(match Named::deserialize(d)? {
-        Named::Known(provider) => provider,
-        Named::Unknown(_) => Provider::default(),
+        Named::Known(provider) => Some(provider),
+        Named::Unknown(_) => None,
     })
+}
+
+/// A provider this build does not know (a newer build's) reads as the default, so it costs only its own field.
+fn known_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<Provider, D::Error> {
+    known_or_none(d).map(Option::unwrap_or_default)
 }
 
 impl Default for UiConfig {
@@ -122,6 +129,7 @@ impl Default for UiConfig {
             sidebar_width: 320,
             sidebar_collapsed: false,
             default_project: String::new(),
+            default_provider: None,
             default_new_provider: Provider::Claude,
         }
     }

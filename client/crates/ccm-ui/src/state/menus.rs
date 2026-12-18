@@ -39,6 +39,7 @@ pub enum Menu {
     Mode,
     /// Settings' pickers.
     DefaultProject,
+    DefaultProvider,
     DefaultMode,
     Font(FontKind),
 }
@@ -55,6 +56,7 @@ impl Menu {
             Menu::NewSession | Menu::Browse => "new-session",
             Menu::Mode => "header-mode",
             Menu::DefaultProject => "settings-default-project",
+            Menu::DefaultProvider => "settings-default-provider",
             Menu::DefaultMode => "settings-default-mode",
             Menu::Font(FontKind::Ui) => "settings-ui-font",
             Menu::Font(FontKind::Mono) => "settings-mono-font",
@@ -72,6 +74,7 @@ impl Menu {
             Menu::Browse => "Browse a remote machine",
             Menu::Mode => "Appearance mode",
             Menu::DefaultProject => "Default project",
+            Menu::DefaultProvider => "Default provider",
             Menu::DefaultMode => "Default appearance mode",
             Menu::Font(FontKind::Ui) => "UI font",
             Menu::Font(FontKind::Mono) => "Mono font",
@@ -85,7 +88,7 @@ impl Menu {
             Menu::Tags => Some("Filter tags"),
             Menu::NewSession => Some("Filter folders, or type a path"),
             Menu::Browse => Some("A folder, or ~/path"),
-            Menu::Time | Menu::Provider | Menu::Machine | Menu::Mode | Menu::DefaultMode | Menu::Font(_) => None,
+            Menu::Time | Menu::Provider | Menu::Machine | Menu::Mode | Menu::DefaultProvider | Menu::DefaultMode | Menu::Font(_) => None,
         }
     }
 
@@ -133,6 +136,8 @@ pub enum Pick {
     OtherFolder,
     /// Settings' default project; `None` starts windows unfiltered.
     DefaultProject(Option<ProjectPick>),
+    /// Settings' default provider; `None` lists every provider.
+    DefaultProvider(Option<Provider>),
     DefaultMode(&'static str),
     /// A font preset's key, or `None` for a custom family.
     Font(FontKind, Option<&'static str>),
@@ -200,6 +205,11 @@ pub fn provider_filter_label(provider: Option<Provider>) -> &'static str {
         Some(Provider::Agy) => "Antigravity (agy)",
         Some(Provider::Codex) => "Codex",
     }
+}
+
+/// The provider filter's items: All providers, then each CLI in `Provider::ALL`'s order.
+pub(super) fn provider_items(selected: Option<Provider>, pick: fn(Option<Provider>) -> Pick) -> Vec<MenuItem> {
+    std::iter::once(None).chain(Provider::ALL.map(Some)).map(|p| MenuItem::new(pick(p), provider_filter_label(p), selected == p)).collect()
 }
 
 /// The tag menu's header over the archived tags.
@@ -283,10 +293,7 @@ impl State {
                 let windows = TimeWindow::ALL.map(|w| MenuItem::new(Pick::Window(Some(w)), w.label(), self.filters.window == Some(w)));
                 [any].into_iter().chain(windows).collect()
             }
-            Menu::Provider => std::iter::once(None)
-                .chain(Provider::ALL.map(Some))
-                .map(|p| MenuItem::new(Pick::Provider(p), provider_filter_label(p), self.filters.provider == p))
-                .collect(),
+            Menu::Provider => provider_items(self.filters.provider, Pick::Provider),
             Menu::Machine => self.machine_items(),
             Menu::NewSession => self.folder_items(&query),
             Menu::Browse => self.browse_items(),
@@ -380,7 +387,13 @@ impl State {
                     self.new_session_on(&folder.machine, &folder.path);
                 }
             }
-            Pick::DefaultProject(_) | Pick::DefaultMode(_) | Pick::Font(..) | Pick::Browse(_) | Pick::Enter(_) | Pick::Note => {}
+            Pick::DefaultProject(_)
+            | Pick::DefaultProvider(_)
+            | Pick::DefaultMode(_)
+            | Pick::Font(..)
+            | Pick::Browse(_)
+            | Pick::Enter(_)
+            | Pick::Note => {}
             Pick::OtherFolder => {
                 if menu != Menu::NewSession {
                     return;

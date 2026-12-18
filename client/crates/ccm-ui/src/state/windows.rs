@@ -237,13 +237,14 @@ impl State {
         drawn
     }
 
-    /// A window's first settings: its sidebar and project filter start from them.
+    /// A window's first settings: its sidebar, project filter and provider filter start from them.
     fn seed(&mut self, ui: &UiConfig) {
         self.sidebar.seed(ui);
         self.shared.sidebar(&self.key, self.sidebar.snapshot());
         if !self.filters_restored {
             self.default_pending = Some(ui.default_project.clone()).filter(|s| !s.is_empty());
             self.default_unchecked = self.default_pending.is_some();
+            self.filters.provider = ui.default_provider;
             self.resolve_default();
         }
         self.sync_relaunch_filters();

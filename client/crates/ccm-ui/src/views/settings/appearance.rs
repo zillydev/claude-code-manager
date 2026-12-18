@@ -1,5 +1,5 @@
 //! Settings → Theme, Typography (font size, density, the UI and Mono fonts: a preset, or a custom family typed in) and
-//! Behavior (the project and sidebar new windows start with, the default appearance mode, and the reading column).
+//! Behavior (the project, provider and sidebar new windows start with, the default appearance mode, and the reading column).
 
 use ccm_domain::appearance;
 use ccm_domain::backend::settings::Config;
@@ -9,6 +9,7 @@ use super::controls::{Options, Stepper, checkbox, choice, field, hint, labelled,
 use super::titled;
 use crate::list::ProjectPick;
 use crate::list::projects::{groups, pick_label};
+use crate::state::menus::provider_filter_label;
 use crate::state::{FontKind, Menu, State};
 use crate::tokens::typography::{base_size, font_preset};
 use crate::tokens::{Theme, Tone, ems};
@@ -43,6 +44,14 @@ pub(super) fn behavior(s: &State, t: &Theme) -> El {
     let shown = project.as_ref().map_or_else(|| "None".to_owned(), |p| pick_label(p, &groups(s.rows()), &places));
     let label = "Default project on launch";
     let project = picker(label, shown, Menu::DefaultProject, project.is_some(), t);
+    let label_provider = "Default provider on launch";
+    let provider = picker(
+        label_provider,
+        provider_filter_label(c.ui.default_provider).to_owned(),
+        Menu::DefaultProvider,
+        c.ui.default_provider.is_some(),
+        t,
+    );
     let mode = appearance::by_id(&c.appearance.default_mode);
     let label_mode = "Default appearance mode";
     let mode = picker(label_mode, mode.name.to_owned(), Menu::DefaultMode, !std::ptr::eq(mode, appearance::default_mode()), t);
@@ -69,6 +78,7 @@ pub(super) fn behavior(s: &State, t: &Theme) -> El {
     );
     titled("settings-behavior", "Behavior", t)
         .child(labelled(label, project, t))
+        .child(labelled(label_provider, provider, t))
         .child(labelled(label_mode, mode, t))
         .child(labelled("Reading column", reading, t))
         .child(hint("reading-hint", READING_HINT, Tone::Muted, t))

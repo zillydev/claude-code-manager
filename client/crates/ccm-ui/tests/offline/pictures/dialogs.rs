@@ -9,7 +9,7 @@ use rune::{Key, Mods, Runtime};
 use super::{Case, cases};
 use crate::support::{CMD, TestApp, click, click_with, cmd, inbox, press, rect, reveal, right_click, settle, type_text};
 
-pub const CASES: [Case; 15] = [
+pub const CASES: [Case; 16] = [
     Case { name: "quit-guard", seed: cases::quit_seed, setup: quit, shows: &["guard", "guard-title", "guard-confirm"], sidebar: false },
     Case { name: "host-guard", seed: cases::rich_live, setup: end_host, shows: &["guard", "guard-confirm"], sidebar: false },
     Case {
@@ -49,7 +49,14 @@ pub const CASES: [Case; 15] = [
         name: "settings-behavior",
         seed: inbox,
         setup: |app, _| settings_at(&mut app.rt, "settings-behavior"),
-        shows: &["settings-behavior", "setting-sidebar-collapsed", "sidebar-width", "sidebar-hint"],
+        shows: &[
+            "settings-behavior",
+            "settings-default-project",
+            "settings-default-provider",
+            "setting-sidebar-collapsed",
+            "sidebar-width",
+            "sidebar-hint",
+        ],
         sidebar: false,
     },
     Case { name: "settings-about", seed: inbox, setup: settings_about, shows: &["settings-about", "about-version"], sidebar: false },
@@ -57,6 +64,13 @@ pub const CASES: [Case; 15] = [
         name: "menu-default-project",
         seed: inbox,
         setup: |app, _| picker(&mut app.rt, "settings-default-project"),
+        shows: &["menu", "menu-items"],
+        sidebar: false,
+    },
+    Case {
+        name: "menu-default-provider",
+        seed: inbox,
+        setup: |app, _| picker(&mut app.rt, "settings-default-provider"),
         shows: &["menu", "menu-items"],
         sidebar: false,
     },
