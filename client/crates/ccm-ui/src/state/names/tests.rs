@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::{Applied, ChatInfo, HostPhase, ModelChoice};
-use ccm_domain::{Provider, SessionRow};
+use ccm_domain::{Provider, SessionRow, SessionState};
 
-use super::row_model_label;
+use super::{row_model_label, status};
+use crate::list::tier::Tier;
 use crate::state::catalog::tests::{row, sid};
 use crate::state::catalog::{Data, SessionChat};
+use crate::tokens::glyphs::Status;
 
 fn ran(provider: Provider, model: Option<&str>, effort: Option<&str>) -> SessionRow {
     SessionRow { provider, model: model.map(str::to_owned), effort: effort.map(str::to_owned), ..row("s") }
@@ -88,4 +91,22 @@ fn a_running_hosts_settings_win_over_what_the_file_says() {
     let chat = Arc::make_mut(Arc::make_mut(&mut d.chat).get_mut(&sid("s")).unwrap_or_else(|| panic!("no fold")));
     chat.info = Some(own);
     assert_eq!(row_model_label(&d, &x).as_deref(), Some("GPT-6.3-Astra · medium"), "the host's list, the level it runs at unpicked");
+}
+
+#[test]
+fn status_and_tiers_distinguish_waiting_unread_running_and_background() {
+    let finished = SessionRow { awaiting_input: true, ..row("s") };
+    let mid_turn = SessionRow { awaiting_input: false, ..row("s") };
+    let host = |state| SessionActivity { session: sid("s"), state, phase: HostPhase::Live, window: None };
+
+    assert_eq!(status(&mid_turn, Some(&host(SessionState::AwaitingInput)), false), Status::Waiting);
+    assert_eq!(status(&finished, Some(&host(SessionState::Idle)), true), Status::Unread);
+    assert_eq!(status(&mid_turn, Some(&host(SessionState::Running)), true), Status::Running);
+    assert_eq!(status(&finished, Some(&host(SessionState::Background)), false), Status::Background);
+    assert_eq!(status(&mid_turn, Some(&host(SessionState::Background)), true), Status::Background);
+    assert_eq!(status(&finished, Some(&host(SessionState::Background)), true), Status::Unread);
+    assert!(Tier::of(Status::Waiting) < Tier::of(Status::Unread));
+    assert!(Tier::of(Status::Unread) < Tier::of(Status::Running));
+    assert!(Tier::of(Status::Running) < Tier::of(Status::Background));
+    assert!(Tier::of(Status::Background) < Tier::of(Status::Idle));
 }

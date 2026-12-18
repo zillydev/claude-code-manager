@@ -65,6 +65,9 @@ fn only_running_unread_and_hosted_sessions_are_published() {
         row("never-viewed", Some(t), true),
         row("unread", Some(t), true),
         row("hosted-running", Some(t), false),
+        row("hosted-background", Some(t), true),
+        row("hosted-background-unread", Some(t), true),
+        row("hosted-background-midturn", Some(t), false),
         row("hosted-idle", Some(t), true),
         row("hosted-asking", Some(t), false),
         row("no-turns", None, false),
@@ -72,24 +75,44 @@ fn only_running_unread_and_hosted_sessions_are_published() {
     ];
     let hosted = [
         host("hosted-running", SessionState::Running, Some(41)),
+        host("hosted-background", SessionState::Background, Some(44)),
+        host("hosted-background-unread", SessionState::Background, Some(45)),
+        host("hosted-background-midturn", SessionState::Background, Some(46)),
         host("hosted-idle", SessionState::Idle, Some(42)),
         host("hosted-asking", SessionState::AwaitingInput, None),
         host("hosted-no-turns", SessionState::Running, Some(43)),
     ];
-    let viewed: BTreeMap<SessionId, i64> = [("idle-seen", t), ("unread", t - 1), ("hosted-idle", t), ("hosted-asking", t), ("no-turns", t)]
-        .map(|(id, at)| (sid(id), at))
-        .into();
+    let viewed: BTreeMap<SessionId, i64> = [
+        ("idle-seen", t),
+        ("unread", t - 1),
+        ("hosted-background", t),
+        ("hosted-background-unread", t - 1),
+        ("hosted-background-midturn", t - 1),
+        ("hosted-idle", t),
+        ("hosted-asking", t),
+        ("no-turns", t),
+    ]
+    .map(|(id, at)| (sid(id), at))
+    .into();
     let doc = status_doc(&inputs(&rows, &hosted, &viewed));
     assert_eq!(
         states(&doc),
         [
-            ("hosted-asking", Indicator::Idle, true),
+            ("hosted-asking", Indicator::Waiting, true),
+            ("hosted-background", Indicator::Background, true),
+            ("hosted-background-midturn", Indicator::Background, true),
+            ("hosted-background-unread", Indicator::Unread, true),
             ("hosted-idle", Indicator::Idle, true),
             ("hosted-no-turns", Indicator::Running, true),
             ("hosted-running", Indicator::Running, true),
             ("unread", Indicator::Unread, false),
         ]
     );
+    assert!(doc.sessions["hosted-background"].background);
+    assert!(doc.sessions["hosted-background-midturn"].background);
+    assert!(doc.sessions["hosted-background-unread"].background, "an unread finished turn with background work exposes both");
+    assert!(!doc.sessions["hosted-running"].background);
+    assert!(!doc.sessions["unread"].background);
     let running = &doc.sessions["hosted-running"];
     assert_eq!((running.window, running.last_event_at, running.provider), (Some(41), t / 1000, Provider::Claude));
     assert_eq!(running.title, "title hosted-running");

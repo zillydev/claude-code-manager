@@ -100,6 +100,7 @@ fn card(s: &State, h: &OpenHost, by_machine: bool, t: &Theme) -> El {
     let gutter = row().w(size::OPEN_GUTTER).h_full().center();
     let gutter = match host.state {
         SessionState::Running => gutter.child(dot(Status::Running, size::ROW_DOT, t)),
+        SessionState::Background => gutter.child(dot(Status::Background, size::ROW_DOT, t)),
         SessionState::AwaitingInput => gutter.child(dot(Status::Waiting, size::ROW_DOT, t)),
         SessionState::Idle => gutter,
     };
@@ -133,6 +134,7 @@ fn card(s: &State, h: &OpenHost, by_machine: bool, t: &Theme) -> El {
     if by_machine {
         whose.push_str(match host.state {
             SessionState::Running => "Running",
+            SessionState::Background => "Background",
             SessionState::AwaitingInput => "Waiting for you",
             SessionState::Idle => "Idle",
         });

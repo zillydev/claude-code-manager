@@ -545,7 +545,7 @@ impl State {
     pub fn row_status(&self, row: &SessionRow) -> Status {
         let live = status(row, self.data.activity_of(&row.id), self.data.unread(row));
         match live {
-            Status::Running | Status::Waiting if self.offline(&row.machine) => {
+            Status::Running | Status::Background | Status::Waiting if self.offline(&row.machine) => {
                 if self.data.unread(row) {
                     Status::Unread
                 } else {

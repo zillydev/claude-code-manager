@@ -115,7 +115,7 @@ pub fn close_decision<'a>(sessions: impl IntoIterator<Item = (&'a SessionId, Ses
     for (id, state) in sessions {
         match state {
             SessionState::Idle => {}
-            SessionState::Running => reason.running.push(id.clone()),
+            SessionState::Running | SessionState::Background => reason.running.push(id.clone()),
             SessionState::AwaitingInput => reason.awaiting_input.push(id.clone()),
         }
     }

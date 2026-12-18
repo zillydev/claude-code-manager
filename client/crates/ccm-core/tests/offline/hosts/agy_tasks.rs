@@ -240,9 +240,10 @@ fn a_parent_can_wait_and_resume_without_its_task_list_changing() {
         "the oldest queued prompt drains as soon as only background tasks remain"
     );
     assert_eq!(snapshot(&mut h, &s).withdrawable, std::slice::from_ref(&second), "further queued prompts stay withdrawable");
-    assert!(h.hosts.activity().iter().any(|a| a.session == s && a.state == SessionState::Running));
+    assert!(h.hosts.activity().iter().any(|a| a.session == s && a.state == SessionState::Background));
     host.say(ChatEvent::Prompt { prompt: first.clone(), stage: PromptStage::Steering });
     assert_eq!(turn(&mut h), ComposerTurn::Foreground, "the drained prompt owns the turn right away");
+    assert!(h.hosts.activity().iter().any(|a| a.session == s && a.state == SessionState::Running));
     host.say(ChatEvent::Prompt { prompt: first, stage: PromptStage::Steered });
     for name in ["thinking", "responding", "tool:run_command"] {
         host.say(activity(name));

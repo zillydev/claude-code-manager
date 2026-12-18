@@ -228,12 +228,14 @@ pub fn provider(provider: Provider) -> (&'static Icon, &'static str) {
 pub enum Status {
     /// A turn is streaming: green.
     Running,
+    /// Only background tasks or detached work run on: teal.
+    Background,
     /// A question or permission card waits: amber.
     Waiting,
     /// A finished reply not yet read: accent.
     Unread,
     Idle,
-    /// Running or waiting when its machine went offline: a hollow muted ring.
+    /// Running, background, or waiting when its machine went offline: a hollow muted ring.
     Offline,
 }
 
@@ -241,6 +243,7 @@ impl Status {
     pub fn color(self, p: &Palette) -> Option<rune::Color> {
         match self {
             Status::Running => Some(p.working),
+            Status::Background => Some(p.background),
             Status::Waiting => Some(p.warning),
             Status::Unread => Some(p.accent),
             Status::Idle | Status::Offline => None,
@@ -250,6 +253,7 @@ impl Status {
     pub fn label(self) -> &'static str {
         match self {
             Status::Running => "running",
+            Status::Background => "background",
             Status::Waiting => "waiting for you",
             Status::Unread => "unread",
             Status::Idle => "idle",

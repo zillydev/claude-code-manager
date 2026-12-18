@@ -14,8 +14,8 @@ pub(super) fn integrations(s: &State, t: &Theme) -> El {
     let status = &s.shared().backend().paths().status_file;
     let file = status.file_name().unwrap_or(status.as_os_str()).to_string_lossy();
     let says = format!(
-        "Writes each session's state (running, unread, idle) to {file} in the config folder for other tools to read, and \
-         removes it when switched off."
+        "Writes each session's state (waiting, unread, running, background, idle) to {file} in the config folder for other \
+         tools to read, and removes it when switched off."
     );
     let publish = s.config().integrations.publish_status;
     titled("settings-integrations", "Integrations", t)

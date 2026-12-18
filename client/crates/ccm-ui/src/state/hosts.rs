@@ -60,7 +60,14 @@ impl State {
             .filter(|o| !self.offline(&o.machine))
             .collect();
         let machine = |o: &OpenHost<'_>| machines.iter().position(|m| *m == o.machine).unwrap_or(machines.len());
-        live.sort_by_key(|o| (machine(o), rank(&o.home), o.host.state != SessionState::Running, std::cmp::Reverse(last_turn(o.host))));
+        live.sort_by_key(|o| {
+            (
+                machine(o),
+                rank(&o.home),
+                !matches!(o.host.state, SessionState::Running | SessionState::Background),
+                std::cmp::Reverse(last_turn(o.host)),
+            )
+        });
         live
     }
 
@@ -93,7 +100,7 @@ impl State {
         let Some(host) = self.data.activity_of(session) else { return };
         match host.state {
             SessionState::Idle => self.close_host_now(session.clone(), false),
-            SessionState::Running => self.ask_host(session, true),
+            SessionState::Running | SessionState::Background => self.ask_host(session, true),
             SessionState::AwaitingInput => self.ask_host(session, false),
         }
     }

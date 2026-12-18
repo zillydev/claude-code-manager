@@ -56,6 +56,8 @@ pub struct Palette {
     pub warning: Color,
     /// A CLI mid-turn: the running dot and the Open tab's badge, Tailwind's green-500 in both appearances.
     pub working: Color,
+    /// Only background tasks or detached work running with no active foreground turn: cyan/teal in both appearances.
+    pub background: Color,
     /// No colour: a border kept only so its `hover_border` can show (the task panel's Stop).
     pub clear: Color,
     /// Text on a `working` fill: dark, as white on the bright green reads at barely 2:1.
@@ -245,6 +247,7 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     danger: c("#f85149"),
     warning: c("#d29922"),
     working: c("#00c950"),
+    background: c("#39c5cf"),
     clear: Color::TRANSPARENT,
     on_working: c("#0d1117"),
     scrim: c("#010409b3"),
@@ -310,6 +313,7 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     danger: c("#cf222e"),
     warning: c("#9a6700"),
     working: c("#00c950"),
+    background: c("#1b7c83"),
     clear: Color::TRANSPARENT,
     on_working: c("#1f2328"),
     scrim: c("#1f232866"),

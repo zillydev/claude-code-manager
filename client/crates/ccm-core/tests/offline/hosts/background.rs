@@ -69,12 +69,12 @@ fn a_background_task_keeps_the_session_running_and_guarded_until_the_set_empties
         [
             at("running", SessionState::Running, true),
             at("tasks:1", SessionState::Running, true),
-            at("idle", SessionState::Running, true),
+            at("idle", SessionState::Background, true),
             at("tasks:0", SessionState::Idle, false),
             at("running", SessionState::Running, true),
             at("idle", SessionState::Idle, false),
         ],
-        "the idle with a task still running reads running and guards the window and the quit"
+        "the idle with a task still running reads background and guards the window and the quit"
     );
 
     let Some(between) = between else { panic!("no idle with the task running") };
@@ -85,7 +85,7 @@ fn a_background_task_keeps_the_session_running_and_guarded_until_the_set_empties
 
     let more = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2","task_type":"local_bash"}]}"#;
     t.feed(more, 1_000).events.into_iter().for_each(|e| host.say(e));
-    assert_eq!(state(&h, &s), Some(SessionState::Running), "a task backgrounded between turns");
+    assert_eq!(state(&h, &s), Some(SessionState::Background), "a task backgrounded between turns");
     h.send(&s, MAIN, "next");
     assert_eq!(host.prompts().last(), Some(&("next".into(), false)), "a task between turns leaves Claude ready for a new prompt");
     h.chat(&s, MAIN, ChatCommand::StopTask { task: "b2".into() });

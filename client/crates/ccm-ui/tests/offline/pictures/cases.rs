@@ -111,24 +111,29 @@ pub(super) fn rich() -> Seed {
 }
 
 /// `rich` on a writable copy whose hosts `ccm-replay` plays: `inbox/login` holds mid-turn, `inbox/dark` asks a
-/// question and `inbox/store` replies and idles.
+/// question, `inbox/links` ends its turn with a background task still running, and `inbox/store` replies and idles.
 pub(super) fn rich_live() -> Seed {
     let turn = Replay::new("claude-wire/turn-reply");
+    let bg = Replay::new("claude-wire/background").hold("bg-task", "\"subtype\":\"task_updated\"");
     rich()
         .copied()
         .replay("inbox/login", turn.clone().hold("end", BEFORE_RESULT))
         .replay("inbox/dark", Replay::new("claude-wire/question"))
+        .replay("inbox/links", bg)
         .replay("inbox/store", turn)
 }
 
-/// Every status a row's dot draws: running, waiting for an answer, unread and idle hosts.
+/// Every status a row's dot draws: running, background, waiting for an answer, unread and idle hosts.
 pub(super) fn statuses(app: &mut TestApp) {
     app.send("inbox/login", "Fix it without a retry.");
     app.hold("end");
     app.send("inbox/dark", "Which one?");
+    app.send("inbox/links", "Start the dev server in the background.");
+    app.hold("bg-task");
     app.send("inbox/store", "Split it.");
     app.until_host("inbox/login", SessionState::Running);
     app.until_host("inbox/dark", SessionState::AwaitingInput);
+    app.until_host("inbox/links", SessionState::Background);
     app.until_host("inbox/store", SessionState::Idle);
     app.land_turn("inbox/notes");
 }

@@ -181,10 +181,9 @@ impl State {
         }
         let state = self.data.activity_of(active).map(|a| a.state).or_else(|| self.data.row(active).map(|r| r.state));
         match state {
-            // The host reads running for that work too, which a Stop would cancel (Agy's `session/cancel`).
             Some(SessionState::Running) if !outlived => TurnActivity::Running,
             Some(SessionState::AwaitingInput) => TurnActivity::AwaitingInput,
-            Some(SessionState::Running | SessionState::Idle) | None => TurnActivity::Idle,
+            Some(SessionState::Running | SessionState::Background | SessionState::Idle) | None => TurnActivity::Idle,
         }
     }
 

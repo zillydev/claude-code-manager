@@ -23,7 +23,9 @@ fn keys_between_turns_leave_claudes_background_task_alone() {
     app.hold("task");
     let row = app.row(HOSTED);
     let dot = |rt: &Runtime<State>| elements(rt).label_in(&row, "status").map(str::to_owned);
-    app.pump_until("the turn over, its task running", |rt| rt.state.turn() == TurnActivity::Idle && dot(rt).as_deref() == Some("running"));
+    app.pump_until("the turn over, its task running in background", |rt| {
+        rt.state.turn() == TurnActivity::Idle && dot(rt).as_deref() == Some("background")
+    });
     click(&mut app.rt, "composer");
     escape(&mut app.rt);
     assert_eq!(app.rt.state.focus(), KeyFocus::Body, "Esc hides the box");

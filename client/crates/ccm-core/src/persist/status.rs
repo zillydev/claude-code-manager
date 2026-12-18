@@ -105,13 +105,18 @@ struct Fact<'a> {
 /// A hosted session: its host's state is the truth, and it is always published.
 fn entry(fact: Fact<'_>, host: &HostedSession, last_viewed: &BTreeMap<SessionId, i64>) -> (String, SessionStatus) {
     let unread = last_viewed.get(fact.id).is_some_and(|viewed| fact.last_event_ms > *viewed);
+    let background = fact.state == SessionState::Background;
     let state = match fact.state {
+        SessionState::AwaitingInput => Indicator::Waiting,
         SessionState::Running => Indicator::Running,
-        _ if unread => Indicator::Unread,
-        _ => Indicator::Idle,
+        SessionState::Background if unread && fact.awaiting_input => Indicator::Unread,
+        SessionState::Background => Indicator::Background,
+        SessionState::Idle if unread => Indicator::Unread,
+        SessionState::Idle => Indicator::Idle,
     };
     let status = SessionStatus {
         state,
+        background,
         awaiting_input: fact.awaiting_input || fact.state == SessionState::AwaitingInput,
         last_event_at: fact.last_event_ms.div_euclid(1000),
         cwd: fact.cwd,
@@ -133,6 +138,7 @@ fn unhosted(row: &SessionRow, inputs: &StatusInputs<'_>) -> Option<(String, Sess
     };
     let status = SessionStatus {
         state,
+        background: false,
         awaiting_input: v.awaiting_input,
         last_event_at: v.last_event_at?,
         cwd: row.cwd.clone(),

@@ -10,7 +10,7 @@ use ccm_domain::backend::chat::{
     Activity, Applied, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, PromptId, RunState, TurnFailure,
 };
 use ccm_domain::machines::host::{LiveTurn, TurnClock};
-use ccm_domain::machines::queue::{Capabilities, Pending, Queue};
+use ccm_domain::machines::queue::{Capabilities, Pending, Queue, WAITING_TASKS};
 use ccm_domain::machines::request::{LockInput, RequestLock};
 use ccm_domain::session::{Provider, SessionState};
 
@@ -162,9 +162,9 @@ impl Session {
         self.named.clear();
     }
 
-    /// What the session list and the close guard read: asked while a card pends or an answer is in flight, running
-    /// from the moment a turn's first prompt is written (the CLI says `Running` only once it starts it) and while work
-    /// that outlived its turn runs on (Claude's background tasks, Agy's detached work), since it dies with the CLI.
+    /// What the session list and the close guard read: `AwaitingInput` while a card pends or an answer is in flight,
+    /// `Running` from the first prompt through a foreground turn, and `Background` while only background tasks or
+    /// detached work run on (since they die with the CLI).
     pub(super) fn state(&self) -> SessionState {
         if let Some(remote) = &self.remote {
             return remote.state;
@@ -172,8 +172,10 @@ impl Session {
         match self.run {
             _ if !self.lock.may_close_idle() => SessionState::AwaitingInput,
             RunState::RequiresAction => SessionState::AwaitingInput,
+            RunState::Running if self.activity.label.as_deref() == Some(WAITING_TASKS) => SessionState::Background,
             RunState::Running => SessionState::Running,
-            RunState::Idle if self.queue.turn_active() || self.activity.background > 0 => SessionState::Running,
+            RunState::Idle if self.queue.turn_active() => SessionState::Running,
+            RunState::Idle if self.activity.background > 0 => SessionState::Background,
             RunState::Idle => SessionState::Idle,
         }
     }
@@ -299,12 +301,19 @@ mod tests {
     }
 
     #[test]
-    fn background_work_keeps_an_idle_cli_running_until_it_ends_or_the_host_does() {
+    fn background_work_keeps_an_idle_cli_in_background_until_it_ends_or_the_host_does() {
         let mut s = Session::new(Provider::Claude, PathBuf::from("/work"));
         s.activity.background = 1;
-        assert_eq!(s.state(), SessionState::Running, "the turn ended but a background task runs on");
+        assert_eq!(s.state(), SessionState::Background, "the turn ended but a background task runs on");
         s.activity.background = 0;
         assert_eq!(s.state(), SessionState::Idle, "the set emptied");
+
+        s.run = RunState::Running;
+        s.activity.label = Some(WAITING_TASKS.into());
+        assert_eq!(s.state(), SessionState::Background, "agy waiting on background tasks reports background");
+        s.activity.label = Some("thinking".into());
+        assert_eq!(s.state(), SessionState::Running, "foreground work reports running");
+        s.run = RunState::Idle;
 
         s.activity.background = 2;
         s.lock.step(LockInput::Arrived(card()));

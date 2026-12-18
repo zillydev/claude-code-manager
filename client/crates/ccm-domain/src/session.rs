@@ -113,8 +113,10 @@ impl Provider {
 pub enum SessionState {
     #[default]
     Idle,
-    /// A turn is streaming, or work that outlived its turn (background tasks, Agy's detached work) runs on in the host.
+    /// A turn is streaming.
     Running,
+    /// Background tasks or detached work run on with no active foreground turn.
+    Background,
     /// A question or permission card waits for the user.
     AwaitingInput,
 }
@@ -129,6 +131,7 @@ impl SessionState {
         match self {
             SessionState::Idle => "idle",
             SessionState::Running => "running",
+            SessionState::Background => "background",
             SessionState::AwaitingInput => "waiting for you",
         }
     }
@@ -205,6 +208,7 @@ mod tests {
     fn only_idle_is_not_busy() {
         assert!(!SessionState::Idle.is_busy());
         assert!(SessionState::Running.is_busy());
+        assert!(SessionState::Background.is_busy());
         assert!(SessionState::AwaitingInput.is_busy());
     }
 }

@@ -1,4 +1,4 @@
-//! Work that outlives its turn, on the installed Claude: a backgrounded `sleep` keeps the session `Running` (the
+//! Work that outlives its turn, on the installed Claude: a backgrounded `sleep` keeps the session `Background` (the
 //! sidebar's `Event::Activity` and `session-status.json`) after Claude reports itself idle, and both clear once the
 //! sleep exits; a quit while one sleeps reaps it with the rest of the CLI's process group.
 
@@ -14,15 +14,6 @@ fn background(command: &str) -> String {
         "Use the Bash tool with run_in_background set to true to run exactly this command: {command}. Do not wait for it or \
          check on it. Then reply with exactly: started"
     )
-}
-
-/// The session's state in the last `Event::Activity` among `rig.seen[..to]` that lists it.
-fn state_at(rig: &Rig, to: usize) -> Option<SessionState> {
-    let session = rig.session();
-    rig.seen[..to].iter().rev().find_map(|e| match e {
-        Event::Activity(list) => list.iter().find(|a| a.session == session).map(|a| a.state),
-        _ => None,
-    })
 }
 
 /// Waits until `session-status.json` shows the session in a state `want` accepts.
@@ -46,19 +37,21 @@ pub fn keeps_running_past_idle() {
     let (idle, _) = rig.chat_wait_at(running, "Claude idle after the turn", |e| *e == ChatEvent::Run { run: RunState::Idle });
     rig.chat_wait(from, "the background task counted", |e| matches!(e, ChatEvent::Activity { activity } if activity.background > 0));
     rig.note_group();
-    assert_eq!(state_at(&rig, idle + 1), Some(SessionState::Running), "the session runs on once Claude is idle: {:#?}", rig.chats(from));
-    published(&rig, "running", |s| s == Some(Indicator::Running));
+    let session = rig.session();
+    let in_background =
+        |e: &Event| matches!(e, Event::Activity(list) if list.iter().any(|a| a.session == session && a.state == SessionState::Background));
+    rig.wait(idle, "the session in background", in_background);
+    published(&rig, "background", |s| s == Some(Indicator::Background));
 
     let done = rig
         .chat_wait_at(idle, "the background task's end", |e| matches!(e, ChatEvent::Activity { activity } if activity.background == 0))
         .0;
-    let session = rig.session();
     let went_idle =
         |e: &Event| matches!(e, Event::Activity(list) if list.iter().any(|a| a.session == session && a.state == SessionState::Idle));
     let early: Vec<&Event> = rig.seen[idle..done].iter().filter(|e| went_idle(e)).collect();
     assert!(early.is_empty(), "the session went idle while the sleep still ran: {early:#?}");
     rig.wait(done, "the session idle", went_idle);
-    published(&rig, "no longer running", |s| s.is_some_and(|s| s != Indicator::Running));
+    published(&rig, "no longer background", |s| s.is_some_and(|s| s != Indicator::Background));
     rig.finish();
 }
 

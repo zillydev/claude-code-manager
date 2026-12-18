@@ -8,6 +8,7 @@ pub enum Tier {
     Waiting,
     Unread,
     Running,
+    Background,
     Other,
 }
 
@@ -17,6 +18,7 @@ impl Tier {
             Status::Waiting => Tier::Waiting,
             Status::Unread => Tier::Unread,
             Status::Running => Tier::Running,
+            Status::Background => Tier::Background,
             Status::Idle | Status::Offline => Tier::Other,
         }
     }

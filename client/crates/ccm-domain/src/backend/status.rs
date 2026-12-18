@@ -19,15 +19,22 @@ pub struct StatusDoc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Indicator {
-    Running,
+    /// A permission or question card waits for the user.
+    Waiting,
     /// Finished since the user last looked.
     Unread,
+    Running,
+    /// Only background tasks or detached work are running.
+    Background,
     Idle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionStatus {
     pub state: Indicator,
+    /// True when background tasks or detached work are running in the host (also set alongside `state: "unread"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     pub awaiting_input: bool,
     /// Epoch seconds of the last real turn.
     pub last_event_at: i64,
