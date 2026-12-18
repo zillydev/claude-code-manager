@@ -17,7 +17,7 @@ pub use self::route::WindowEvent;
 use super::capture::Draw;
 use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions};
 use super::update::Updates;
-use crate::update::{RelaunchSidebar, RelaunchWindow, UpdateHost, valid_placement};
+use crate::update::{RelaunchFilters, RelaunchSidebar, RelaunchWindow, UpdateHost, valid_placement};
 
 pub struct Shared {
     backend: Arc<dyn Backend>,
@@ -51,6 +51,8 @@ struct Slot {
     showing: Option<SessionId>,
     /// The window's own sidebar collapse and requested width, preserved across an update restart.
     sidebar: Option<RelaunchSidebar>,
+    /// The window's own list filters and sort, preserved across an update restart.
+    filters: Option<RelaunchFilters>,
     flushed: bool,
 }
 
@@ -336,6 +338,18 @@ impl Shared {
         lock(&self.registry).windows.get(key)?.sidebar
     }
 
+    /// Mirrors `key`'s list filters and sort for multi-window update restart.
+    pub(super) fn filters(&self, key: &WindowKey, filters: RelaunchFilters) {
+        if let Some(slot) = lock(&self.registry).windows.get_mut(key) {
+            slot.filters = Some(filters);
+        }
+    }
+
+    /// The list filters mirrored for `key`, if set.
+    pub fn filters_of(&self, key: &WindowKey) -> Option<RelaunchFilters> {
+        lock(&self.registry).windows.get(key)?.filters.clone()
+    }
+
     /// Wakes `key`'s window alone.
     pub(crate) fn wake_window(&self, key: &WindowKey) {
         let waker = lock(&self.registry).windows.get(key).and_then(|slot| slot.waker.clone());
@@ -398,7 +412,7 @@ impl Shared {
                     .filter(|a| super::hosts::is_live(a) && a.window.as_deref() == Some(key_str.as_str()))
                     .map(|a| SessionKey { machine: catalog.machine_of(&a.session), id: a.session.clone() })
                     .collect();
-                Some(RelaunchWindow { session, sidebar: slot.sidebar, placement, space, hosted })
+                Some(RelaunchWindow { session, sidebar: slot.sidebar, filters: slot.filters.clone(), placement, space, hosted })
             })
             .collect()
     }

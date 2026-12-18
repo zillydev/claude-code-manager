@@ -109,6 +109,8 @@ impl State {
     /// The ✕: every filter off, the name box emptied.
     pub fn clear_filters(&mut self) {
         self.filters.clear();
+        self.default_unchecked = false;
+        self.default_pending = None;
         self.resort();
     }
 

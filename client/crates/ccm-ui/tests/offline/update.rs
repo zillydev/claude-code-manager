@@ -299,13 +299,22 @@ fn restart_captures_every_open_window_with_active_first_and_each_sidebar() {
     let second_id = app.sid("inbox/tokens");
     let main_key = app.rt.state.key().clone();
     app.rt.state.shared().set_window_number_for_test(&main_key, 101);
-    app.rt.update(|s, _| s.select(&first_id));
+    app.rt.update(|s, _| {
+        s.select(&first_id);
+        s.set_project(Some(ccm_ui::list::ProjectPick::Name("inbox".into())));
+        s.set_provider(Some(ccm_domain::Provider::Claude));
+    });
     settle(&mut app.rt);
 
     let (second_key, mut second) = app.second_window(Some(second_id.clone()));
     let (third_key, mut third) = app.second_window(None);
     app.rt.state.shared().set_window_number_for_test(&second_key, 202);
     app.rt.state.shared().set_window_number_for_test(&third_key, 303);
+    settle(&mut second);
+    second.update(|s, _| {
+        s.set_provider(Some(ccm_domain::Provider::Agy));
+        s.sort_by(ccm_ui::list::Column::Title);
+    });
     settle(&mut second);
     settle(&mut third);
     third.update(|s, _| s.toggle_sidebar());
@@ -318,10 +327,14 @@ fn restart_captures_every_open_window_with_active_first_and_each_sidebar() {
     assert_eq!(reopened.len(), 3);
     assert_eq!(reopened[0].session.as_ref().map(|s| &s.id), Some(&second_id), "restarting window comes first");
     assert_eq!(reopened[0].sidebar.map(|s| s.collapsed), Some(false));
+    assert_eq!(reopened[0].filters.as_ref().and_then(|f| f.provider), Some(ccm_domain::Provider::Agy));
+    assert_eq!(reopened[0].filters.as_ref().map(|f| f.sort.column), Some(ccm_ui::list::Column::Title));
     assert_eq!(reopened[0].space, Some(482));
     assert!(reopened[0].hosted.is_empty());
     assert_eq!(reopened[1].session.as_ref().map(|s| &s.id), Some(&first_id), "other windows keep oldest-first order");
     assert_eq!(reopened[1].sidebar.map(|s| s.collapsed), Some(false));
+    assert_eq!(reopened[1].filters.as_ref().and_then(|f| f.project.clone()), Some(ccm_ui::list::ProjectPick::Name("inbox".into())));
+    assert_eq!(reopened[1].filters.as_ref().and_then(|f| f.provider), Some(ccm_domain::Provider::Claude));
     assert_eq!(reopened[1].space, Some(626));
     assert_eq!(
         reopened[1].hosted.iter().map(|s| &s.id).collect::<Vec<_>>(),
@@ -352,6 +365,30 @@ fn a_multi_window_relaunch_reopens_every_window_and_its_sidebar() {
     assert_eq!(app.rt.state.shared().opened_for(&keys[1]), Some(second_id));
     assert_eq!(app.rt.state.shared().sidebar_of(&keys[1]), Some(second_sidebar));
     assert_eq!(app.rt.state.shared().opened_for(&keys[2]), None);
+}
+
+#[test]
+fn a_multi_window_relaunch_restores_filters_without_default_project_overwriting_them() {
+    let first_filters = ccm_ui::RelaunchFilters {
+        project: Some(ccm_ui::list::ProjectPick::Name("inbox".into())),
+        provider: Some(ccm_domain::Provider::Agy),
+        sort: ccm_ui::list::Sort { column: ccm_ui::list::Column::Title, descending: false },
+        ..ccm_ui::RelaunchFilters::default()
+    };
+    let cleared_filters = ccm_ui::RelaunchFilters::default();
+    let mut app = Seed::new()
+        .settings(|c| c.ui.default_project = "name:other".into())
+        .relaunch_filtered(vec![(Some("inbox/login"), Some(first_filters.clone())), (None, Some(cleared_filters.clone()))])
+        .start();
+    let first_id = app.sid("inbox/login");
+    app.pump_until("settings and sessions loaded", |rt| rt.state.active().is_some_and(|row| row.id == first_id));
+    assert_eq!(app.rt.state.filters.project, first_filters.project, "restored project filter survives Settings defaultProject");
+    assert_eq!(app.rt.state.filters.provider, first_filters.provider, "restored provider filter survives relaunch");
+    assert_eq!(app.rt.state.sort, first_filters.sort);
+
+    let keys = app.rt.state.open_window_keys();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(app.rt.state.shared().filters_of(&keys[1]), Some(cleared_filters), "cleared sibling keeps All projects");
 }
 
 #[test]

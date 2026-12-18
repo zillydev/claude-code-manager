@@ -88,6 +88,8 @@ pub struct State {
     default_unchecked: bool,
     /// A default project on a remote this window does not know by name yet.
     default_pending: Option<String>,
+    /// Filters came from an update restart, so Settings' `defaultProject` leaves them alone.
+    filters_restored: bool,
     /// When the time filter next lets a listed row go, by the backend's clock.
     relist_at: Option<i64>,
     /// The native chrome last asked for, from Settings' theme.
@@ -175,15 +177,16 @@ struct Held {
 impl State {
     /// The window keyed `key` (already open in `shared`), showing `session` once it mounts.
     pub fn new(shared: Arc<Shared>, key: WindowKey, session: Option<SessionId>) -> State {
-        Self::new_restored(shared, key, session, None, Vec::new(), Vec::new())
+        Self::new_restored(shared, key, session, None, None, Vec::new(), Vec::new())
     }
 
-    /// `new`, with a restored sidebar, hosted sessions to re-claim, and any sibling windows left to reopen.
+    /// `new`, with a restored sidebar, filters, hosted sessions to re-claim, and any sibling windows left to reopen.
     pub(crate) fn new_restored(
         shared: Arc<Shared>,
         key: WindowKey,
         session: Option<SessionId>,
         sidebar: Option<crate::update::RelaunchSidebar>,
+        restored_filters: Option<crate::update::RelaunchFilters>,
         relaunch_extras: Vec<crate::update::RelaunchWindow>,
         relaunch_hosted: Vec<ccm_domain::SessionKey>,
     ) -> State {
@@ -195,6 +198,22 @@ impl State {
             }
             None => Sidebar::new(&defaults.ui),
         };
+        let filters_restored = restored_filters.is_some();
+        let (filters, sort) = match restored_filters {
+            Some(restored) => {
+                shared.filters(&key, restored.clone());
+                let filters = Filters {
+                    text: rune::TextEdit::new(restored.text),
+                    project: restored.project,
+                    provider: restored.provider,
+                    machine: restored.machine,
+                    tags: restored.tags,
+                    window: restored.window,
+                };
+                (filters, restored.sort)
+            }
+            None => (Filters::default(), Sort::default()),
+        };
         let mut state = State {
             shared,
             key,
@@ -202,6 +221,7 @@ impl State {
             window_focused: false,
             default_unchecked: false,
             default_pending: None,
+            filters_restored,
             relist_at: None,
             scheme: None,
             seen_windows: 0,
@@ -211,8 +231,8 @@ impl State {
             active: session,
             sidebar,
             mode: appearance::by_id(&defaults.appearance.default_mode),
-            filters: Filters::default(),
-            sort: Sort::default(),
+            filters,
+            sort,
             menu: MenuState::default(),
             editing: EditorState::default(),
             renaming: Renaming::default(),
@@ -437,7 +457,23 @@ impl State {
     /// A user's re-sort or filter: the open session leaves the unread for its true tier.
     fn resort(&mut self) {
         self.held = None;
+        self.sync_relaunch_filters();
         self.relist();
+    }
+
+    pub(super) fn sync_relaunch_filters(&self) {
+        self.shared.filters(
+            &self.key,
+            crate::update::RelaunchFilters {
+                text: self.filters.text.text.clone(),
+                project: self.filters.project.clone(),
+                provider: self.filters.provider,
+                machine: self.filters.machine.clone(),
+                tags: self.filters.tags.clone(),
+                window: self.filters.window,
+                sort: self.sort,
+            },
+        );
     }
 
     fn list(&mut self, always: bool) {

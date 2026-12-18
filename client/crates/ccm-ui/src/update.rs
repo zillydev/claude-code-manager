@@ -1,13 +1,21 @@
-use ccm_domain::{MachineId, SessionId, SessionKey};
+use std::collections::BTreeSet;
+
+use ccm_domain::{MachineId, Provider, SessionId, SessionKey};
 use rune::WindowPlacement;
 use serde_json::{Map, Value, json};
 
+use crate::list::projects::Folder;
+use crate::list::{Column, ProjectPick, Sort, TimeWindow};
 use crate::tokens::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
 
 /// Cap on windows restored from a relaunch argument so malformed input stays bounded.
 const MAX_RELAUNCH_WINDOWS: usize = 32;
 /// Cap on hosted sessions reclaimed per window from a relaunch argument.
 const MAX_RELAUNCH_HOSTED: usize = 256;
+/// Cap on filter tags restored per window from a relaunch argument.
+const MAX_RELAUNCH_TAGS: usize = 64;
+/// Cap on filter query length restored per window.
+const MAX_RELAUNCH_TEXT: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildIdentity {
@@ -37,10 +45,22 @@ pub struct RelaunchSidebar {
     pub width: u32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelaunchFilters {
+    pub text: String,
+    pub project: Option<ProjectPick>,
+    pub provider: Option<Provider>,
+    pub machine: Option<MachineId>,
+    pub tags: BTreeSet<String>,
+    pub window: Option<TimeWindow>,
+    pub sort: Sort,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RelaunchWindow {
     pub session: Option<SessionKey>,
     pub sidebar: Option<RelaunchSidebar>,
+    pub filters: Option<RelaunchFilters>,
     pub placement: Option<WindowPlacement>,
     /// macOS managed desktop Space id (`SLSCopySpacesForWindows`), restored before status numbers publish.
     pub space: Option<u64>,
@@ -138,6 +158,9 @@ fn encode_window(window: &RelaunchWindow) -> Value {
     if let Some(sidebar) = window.sidebar {
         obj.insert("sidebar".into(), json!({"collapsed": sidebar.collapsed, "width": sidebar.width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)}));
     }
+    if let Some(filters) = &window.filters {
+        obj.insert("filters".into(), encode_filters(filters));
+    }
     if let Some(p) = window.placement.filter(valid_placement) {
         obj.insert("placement".into(), encode_placement(&p));
     }
@@ -159,6 +182,7 @@ fn decode_window(value: &Value) -> Option<RelaunchWindow> {
         Some(_) => None,
     };
     let sidebar = obj.get("sidebar").and_then(decode_sidebar);
+    let filters = obj.get("filters").and_then(decode_filters);
     let placement = obj.get("placement").and_then(decode_placement);
     let space = obj.get("space").and_then(Value::as_u64).filter(|&s| s > 0);
     let hosted = obj
@@ -166,7 +190,115 @@ fn decode_window(value: &Value) -> Option<RelaunchWindow> {
         .and_then(Value::as_array)
         .map(|arr| arr.iter().take(MAX_RELAUNCH_HOSTED).filter_map(|v| v.as_str().and_then(decode_session)).collect())
         .unwrap_or_default();
-    Some(RelaunchWindow { session, sidebar, placement, space, hosted })
+    Some(RelaunchWindow { session, sidebar, filters, placement, space, hosted })
+}
+
+fn encode_machine(machine: &MachineId) -> String {
+    match machine {
+        MachineId::Local => "local".to_owned(),
+        MachineId::Remote(id) => format!("remote:{id}"),
+    }
+}
+
+fn decode_machine(value: &str) -> Option<MachineId> {
+    if value == "local" {
+        return Some(MachineId::Local);
+    }
+    value.strip_prefix("remote:").filter(|id| !id.is_empty()).map(|id| MachineId::Remote(id.to_owned()))
+}
+
+fn encode_filters(filters: &RelaunchFilters) -> Value {
+    let mut obj = Map::new();
+    if !filters.text.is_empty() {
+        let text: String = filters.text.chars().take(MAX_RELAUNCH_TEXT).collect();
+        obj.insert("text".into(), json!(text));
+    }
+    if let Some(project) = &filters.project {
+        let encoded = match project {
+            ProjectPick::Name(name) => json!({"name": name}),
+            ProjectPick::Dir(Folder { machine: MachineId::Local, path }) => json!({"dir": path}),
+            ProjectPick::Dir(Folder { machine: MachineId::Remote(id), path }) => json!({"dir": path, "machine": id}),
+        };
+        obj.insert("project".into(), encoded);
+    }
+    if let Some(provider) = filters.provider {
+        obj.insert("provider".into(), json!(provider.as_str()));
+    }
+    if let Some(machine) = &filters.machine {
+        obj.insert("machine".into(), json!(encode_machine(machine)));
+    }
+    if !filters.tags.is_empty() {
+        let tags: Vec<Value> = filters.tags.iter().take(MAX_RELAUNCH_TAGS).map(|t| json!(t)).collect();
+        obj.insert("tags".into(), Value::Array(tags));
+    }
+    if let Some(window) = filters.window {
+        let w = match window {
+            TimeWindow::Day => "day",
+            TimeWindow::Week => "week",
+            TimeWindow::Month => "month",
+        };
+        obj.insert("window".into(), json!(w));
+    }
+    if filters.sort != Sort::default() {
+        let column = match filters.sort.column {
+            Column::Project => "project",
+            Column::Title => "title",
+            Column::Updated => "updated",
+            Column::Tokens => "tokens",
+        };
+        obj.insert("sort".into(), json!({"column": column, "descending": filters.sort.descending}));
+    }
+    Value::Object(obj)
+}
+
+fn decode_filters(value: &Value) -> Option<RelaunchFilters> {
+    let obj = value.as_object()?;
+    let text = obj.get("text").and_then(Value::as_str).map(|s| s.chars().take(MAX_RELAUNCH_TEXT).collect()).unwrap_or_default();
+    let project = obj.get("project").and_then(Value::as_object).and_then(|p| {
+        if let Some(name) = p.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return Some(ProjectPick::Name(name.to_owned()));
+        }
+        let path = p.get("dir").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+        let machine = match p.get("machine").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            Some(id) => MachineId::Remote(id.to_owned()),
+            None => MachineId::Local,
+        };
+        Some(ProjectPick::Dir(Folder { machine, path: path.to_owned() }))
+    });
+    let provider = obj.get("provider").and_then(Value::as_str).and_then(|s| match s {
+        "claude" => Some(Provider::Claude),
+        "agy" => Some(Provider::Agy),
+        "codex" => Some(Provider::Codex),
+        _ => None,
+    });
+    let machine = obj.get("machine").and_then(Value::as_str).and_then(decode_machine);
+    let tags = obj
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().take(MAX_RELAUNCH_TAGS).filter_map(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let window = obj.get("window").and_then(Value::as_str).and_then(|s| match s {
+        "day" => Some(TimeWindow::Day),
+        "week" => Some(TimeWindow::Week),
+        "month" => Some(TimeWindow::Month),
+        _ => None,
+    });
+    let sort = obj
+        .get("sort")
+        .and_then(Value::as_object)
+        .and_then(|s| {
+            let column = match s.get("column")?.as_str()? {
+                "project" => Column::Project,
+                "title" => Column::Title,
+                "updated" => Column::Updated,
+                "tokens" => Column::Tokens,
+                _ => return None,
+            };
+            let descending = s.get("descending")?.as_bool()?;
+            Some(Sort { column, descending })
+        })
+        .unwrap_or_default();
+    Some(RelaunchFilters { text, project, provider, machine, tags, window, sort })
 }
 
 fn decode_sidebar(value: &Value) -> Option<RelaunchSidebar> {
@@ -292,10 +424,26 @@ mod tests {
             display: Some(((0, 0), (3840, 2160))),
             work_area: Some(((0, 50), (3840, 2110))),
         };
+        let filters_one = RelaunchFilters {
+            text: "login".into(),
+            project: Some(ProjectPick::Dir(Folder { machine: MachineId::Local, path: "/Users/z/dev/app".into() })),
+            provider: Some(Provider::Agy),
+            machine: Some(MachineId::Local),
+            tags: ["bug".to_owned(), "wip".to_owned()].into_iter().collect(),
+            window: Some(TimeWindow::Week),
+            sort: Sort { column: Column::Title, descending: false },
+        };
+        let filters_two = RelaunchFilters {
+            project: Some(ProjectPick::Dir(Folder { machine: MachineId::Remote("box:22".into()), path: "/home/z/repo".into() })),
+            provider: Some(Provider::Codex),
+            machine: Some(MachineId::Remote("box:22".into())),
+            ..RelaunchFilters::default()
+        };
         let windows = vec![
             RelaunchWindow {
                 session: Some(key(MachineId::Local, "abc-123")),
                 sidebar: Some(RelaunchSidebar { collapsed: false, width: 320 }),
+                filters: Some(filters_one),
                 placement: Some(placement),
                 space: Some(626),
                 hosted: vec![key(MachineId::Local, "abc-123"), key(MachineId::Local, "bg-1")],
@@ -303,10 +451,12 @@ mod tests {
             RelaunchWindow {
                 session: Some(key(MachineId::Remote("box:22".into()), "rem-1")),
                 sidebar: Some(RelaunchSidebar { collapsed: true, width: SIDEBAR_MIN }),
+                filters: Some(filters_two),
                 placement: None,
                 space: Some(482),
                 hosted: vec![key(MachineId::Remote("box:22".into()), "rem-1")],
             },
+            RelaunchWindow { filters: Some(RelaunchFilters::default()), ..RelaunchWindow::default() },
             RelaunchWindow::default(),
         ];
         let args = relaunch_windows_args(&windows);
@@ -324,13 +474,18 @@ mod tests {
         assert!(relaunch_windows(&malformed).is_empty());
         let bad_fields = vec![
             RELAUNCH_WINDOWS.to_owned(),
-            r#"[{"session":"bad/id","space":0,"hosted":["good-1","bad/2"],"sidebar":{"collapsed":false,"width":99999},"placement":{"position":[0,0],"content_position":[0,0],"content_size":[0,0],"scale":2.0}}]"#.to_owned(),
+            r#"[{"session":"bad/id","space":0,"hosted":["good-1","bad/2"],"sidebar":{"collapsed":false,"width":99999},"filters":{"project":{"name":"inbox"},"provider":"nope","machine":"remote:","tags":["ok",""],"window":"century","sort":{"column":"bogus","descending":false}},"placement":{"position":[0,0],"content_position":[0,0],"content_size":[0,0],"scale":2.0}}]"#.to_owned(),
         ];
         assert_eq!(
             relaunch_windows(&bad_fields),
             vec![RelaunchWindow {
                 session: None,
                 sidebar: Some(RelaunchSidebar { collapsed: false, width: SIDEBAR_MAX }),
+                filters: Some(RelaunchFilters {
+                    project: Some(ProjectPick::Name("inbox".into())),
+                    tags: ["ok".to_owned()].into_iter().collect(),
+                    ..RelaunchFilters::default()
+                }),
                 placement: None,
                 space: None,
                 hosted: vec![key(MachineId::Local, "good-1")],

@@ -24,8 +24,8 @@ pub use rune;
 use rune::{App, AppSpec, MenuItem, Shortcut};
 pub use state::{Shared, State};
 pub use update::{
-    BuildIdentity, NoopUpdateHost, RELAUNCH_SESSION, RELAUNCH_WINDOWS, RelaunchSidebar, RelaunchWindow, UpdateHost, UpdateState,
-    relaunch_args, relaunch_session, relaunch_windows, relaunch_windows_args,
+    BuildIdentity, NoopUpdateHost, RELAUNCH_SESSION, RELAUNCH_WINDOWS, RelaunchFilters, RelaunchSidebar, RelaunchWindow, UpdateHost,
+    UpdateState, relaunch_args, relaunch_session, relaunch_windows, relaunch_windows_args,
 };
 
 pub const TITLE: &str = "Claude Code Manager";
@@ -71,10 +71,12 @@ pub fn app_with(
     let first_hosted = first.hosted;
     let key = shared.open_window(MAIN_LABEL, session.clone());
     let (registry, ready) = (Arc::clone(&shared), key.clone());
-    let mut app = window(move || State::new_restored(shared, key, session, first.sidebar, extras, first_hosted)).on_ready(move |handle| {
-        registry.finish_window_ready(ready.clone(), handle.clone(), first_space, None);
-        registry.start_usage(rune::is_headless());
-    });
+    let mut app = window(move || State::new_restored(shared, key, session, first.sidebar, first.filters, extras, first_hosted)).on_ready(
+        move |handle| {
+            registry.finish_window_ready(ready.clone(), handle.clone(), first_space, None);
+            registry.start_usage(rune::is_headless());
+        },
+    );
     if let Some(placement) = first.placement.filter(update::valid_placement) {
         app = app.window_placement(placement);
     }
@@ -84,18 +86,19 @@ pub fn app_with(
 /// Another window over `shared` showing `session`, with its key: what ⌘N and a link for a new window open through
 /// `open_window`, and what a test runs as a second window beside the first.
 pub fn another_window(shared: &Arc<Shared>, session: Option<SessionId>) -> (WindowKey, App<State>) {
-    another_window_restored(shared, session, None, Vec::new())
+    another_window_restored(shared, session, None, None, Vec::new())
 }
 
-/// `another_window`, seeded with a restored sidebar and hosted sessions from an update restart.
+/// `another_window`, seeded with a restored sidebar, filters, and hosted sessions from an update restart.
 pub(crate) fn another_window_restored(
     shared: &Arc<Shared>,
     session: Option<SessionId>,
     sidebar: Option<RelaunchSidebar>,
+    filters: Option<RelaunchFilters>,
     hosted: Vec<ccm_domain::SessionKey>,
 ) -> (WindowKey, App<State>) {
     let key = shared.open_window("window", session.clone());
-    let state = State::new_restored(Arc::clone(shared), key.clone(), session, sidebar, Vec::new(), hosted);
+    let state = State::new_restored(Arc::clone(shared), key.clone(), session, sidebar, filters, Vec::new(), hosted);
     (key, window(move || state))
 }
 

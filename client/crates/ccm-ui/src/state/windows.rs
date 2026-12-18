@@ -110,7 +110,7 @@ impl State {
     fn open_window_restored(&mut self, restored: crate::update::RelaunchWindow, remaining: Arc<AtomicUsize>) -> WindowKey {
         let session = restored.session.map(|s| s.id);
         let target_space = restored.space;
-        let (key, app) = crate::another_window_restored(&self.shared, session, restored.sidebar, restored.hosted);
+        let (key, app) = crate::another_window_restored(&self.shared, session, restored.sidebar, restored.filters, restored.hosted);
         let shared = Arc::clone(&self.shared);
         let ready_key = key.clone();
         let focus_key = self.key.clone();
@@ -241,9 +241,12 @@ impl State {
     fn seed(&mut self, ui: &UiConfig) {
         self.sidebar.seed(ui);
         self.shared.sidebar(&self.key, self.sidebar.snapshot());
-        self.default_pending = Some(ui.default_project.clone()).filter(|s| !s.is_empty());
-        self.default_unchecked = self.default_pending.is_some();
-        self.resolve_default();
+        if !self.filters_restored {
+            self.default_pending = Some(ui.default_project.clone()).filter(|s| !s.is_empty());
+            self.default_unchecked = self.default_pending.is_some();
+            self.resolve_default();
+        }
+        self.sync_relaunch_filters();
     }
 
     /// The default project once the machine it names is known; true when the filter took it.
@@ -251,6 +254,7 @@ impl State {
         let Some(pick) = self.default_pending.as_ref().and_then(|s| ProjectPick::parse(s, &self.data.places())) else { return false };
         self.filters.project = Some(pick);
         self.default_pending = None;
+        self.sync_relaunch_filters();
         true
     }
 
@@ -276,6 +280,7 @@ impl State {
         self.default_unchecked = false;
         if !self.data.rows.iter().any(|r| pick.admits(r)) {
             self.filters.project = None;
+            self.sync_relaunch_filters();
             self.relist();
         }
     }
