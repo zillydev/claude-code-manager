@@ -29,6 +29,9 @@ pub struct OrchConfig {
     /// A desktop launch resolves provider exports inside the daemon, outside its command line.
     #[serde(default)]
     pub desktop: bool,
+    /// An embedding process can supply the ccm helper when its own executable has no _shim command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shim_exe: Option<PathBuf>,
     /// Diagnostic identity, independent of wire compatibility.
     pub build_id: String,
     pub timers: Timers,
@@ -117,6 +120,7 @@ impl OrchConfig {
             home,
             path: var("PATH"),
             desktop: false,
+            shim_exe: None,
             build_id: build_id(),
             timers: Timers::default(),
         })
@@ -136,6 +140,7 @@ impl OrchConfig {
             home: Some(dir.join("home")),
             path: None,
             desktop: false,
+            shim_exe: None,
             build_id: "test".to_owned(),
             timers: Timers::default(),
         }
@@ -268,9 +273,56 @@ pub fn build_id() -> String {
     )
 }
 
+/// Only comparable executable stamps authorize automatic replacement across installation paths.
+pub fn is_newer_build(client_build: &str, daemon_build: &str) -> bool {
+    fn stamp(build: &str) -> Option<u128> {
+        let (prefix, time) = build.rsplit_once('-')?;
+        let (version, size) = prefix.rsplit_once('-')?;
+        if version.is_empty()
+            || version.chars().any(char::is_whitespace)
+            || !size
+                .bytes()
+                .chain(time.bytes())
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        u64::from_str_radix(size, 16).ok()?;
+        u128::from_str_radix(time, 16).ok()
+    }
+    stamp(client_build)
+        .zip(stamp(daemon_build))
+        .is_some_and(|(client, daemon)| client > daemon)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_strictly_newer_valid_stamp_reloads() {
+        let old = "1.2.3-ffff-f";
+        let new = "1.2.3-beta-1-10";
+        assert!(is_newer_build(new, old));
+        assert!(!is_newer_build(old, new));
+        assert!(!is_newer_build("9.9.9-1-0F", old));
+        for bad in [
+            "",
+            "test",
+            "1-unknown",
+            "v-1",
+            "-a-1",
+            "v-xy-1",
+            "v-1-+2",
+            "v--3",
+            "v-1-",
+        ] {
+            assert!(
+                !is_newer_build(bad, old) && !is_newer_build(new, bad),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn linux_runtime_uses_override_then_xdg_then_private_user_dir_then_temp() -> std::io::Result<()>

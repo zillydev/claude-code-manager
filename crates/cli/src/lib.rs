@@ -72,8 +72,13 @@ enum Command {
         #[command(subcommand)]
         op: machines::Op,
     },
+    #[command(name = "_shim", hide = true)]
+    Shim,
     #[command(name = "_attach", hide = true)]
-    Attach,
+    Attach {
+        #[arg(long)]
+        probe: bool,
+    },
     #[command(name = "_bridge", hide = true)]
     Bridge,
     /// The session daemon, foreground under systemd or detached on demand.
@@ -552,7 +557,11 @@ pub fn run() -> Result<ExitCode> {
     };
     match &cli.command {
         Some(Command::Machine { op }) => return machines::run(op),
-        Some(Command::Attach) => return live::attach(),
+        Some(Command::Shim) => {
+            claude_code_manager_orch::serve_shim(std::io::stdin().lock())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Command::Attach { probe }) => return live::attach(*probe),
         Some(Command::Daemon { op }) => return daemon::run(op),
         Some(Command::Serve { config, persist }) => return live::daemon(config.as_deref(), *persist),
         Some(Command::Bridge) => return live::bridge(),
@@ -568,7 +577,7 @@ pub fn run() -> Result<ExitCode> {
     match &cli.command {
         Some(Command::Session { op }) => session(&roots, op)?,
         Some(Command::Sessions { op }) => sessions::run(&roots, cli.cache_dir.as_deref(), op)?,
-        Some(Command::Daemon { .. } | Command::Serve { .. } | Command::Attach | Command::Bridge | Command::Machine { .. }) => {}
+        Some(Command::Daemon { .. } | Command::Serve { .. } | Command::Shim | Command::Attach { .. } | Command::Bridge | Command::Machine { .. }) => {}
         None => {
             // Bare invocation. There is no interactive mode here — the desktop app is
             // the interface — so show what this binary can do instead of doing nothing.

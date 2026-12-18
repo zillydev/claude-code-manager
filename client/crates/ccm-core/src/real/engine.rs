@@ -208,6 +208,21 @@ impl HostEngine {
         if remaining.is_empty() { Ok(()) } else { Err(format!("hosts still closing: {remaining:?}")) }
     }
 
+    pub fn publish_status(&self) {
+        self.shared.publish(&self.shared.rows());
+    }
+
+    /// Freeze publication before detach so the outgoing daemon never publishes an empty host list.
+    pub fn detach_for_reload(&self) {
+        if self.shared.stopping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        lock(&self.shared.status).done = true;
+        self.jobs.send(Job::Stop).ok();
+        self.shared.watch.wake(Wake::Stop);
+        self.shared.hosts.detach_for_reload();
+    }
+
     pub fn shutdown(&self) -> bool {
         if self.shared.stopping.swap(true, Ordering::SeqCst) {
             return false;

@@ -2,9 +2,9 @@
 use ccm_domain::{
     Command, Event, SessionId,
     backend::{
-        ChatCommand, ChatEnvelope, ChatEvent,
+        ChatCommand, ChatEnvelope, ChatEvent, SessionActivity,
         chat::{PromptId, PromptStage, ReturnedPrompt},
-        wire::{Attach, ClientFrame, WireCommand},
+        wire::{Attach, CLAIM_HOSTS, ClientFrame, WireCommand},
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +14,7 @@ struct Window {
     number: Option<i64>,
     listening: bool,
     showing: Option<SessionId>,
+    hosted: BTreeSet<SessionId>,
 }
 #[derive(Default)]
 pub(super) struct Replay {
@@ -114,7 +115,23 @@ impl Replay {
         }
     }
 
+    pub(super) fn activity(&mut self, rows: &[SessionActivity]) {
+        for window in self.windows.values_mut() {
+            window.hosted.clear();
+        }
+        for row in rows {
+            if let Some(window) = row.window.as_ref().and_then(|key| self.windows.get_mut(key)) {
+                window.hosted.insert(row.session.clone());
+            }
+        }
+    }
+
     pub(super) fn rekey(&mut self, from: &SessionId, to: &SessionId) {
+        for window in self.windows.values_mut() {
+            if window.hosted.remove(from) {
+                window.hosted.insert(to.clone());
+            }
+        }
         for id in self.windows.values_mut().filter_map(|w| w.showing.as_mut()).chain(self.views.values_mut().map(|(id, _)| id)) {
             if id == from {
                 id.clone_from(to);
@@ -122,11 +139,15 @@ impl Replay {
         }
     }
 
-    pub(super) fn commands(&self) -> Vec<Command> {
+    pub(super) fn commands(&self, capabilities: &[String]) -> Vec<Command> {
+        let can_claim = capabilities.iter().any(|c| c == CLAIM_HOSTS);
         let mut out = Vec::new();
         let mut visible = BTreeSet::new();
         for (key, w) in &self.windows {
             out.push(Command::WindowOpened { key: key.clone(), window_number: w.number });
+            if can_claim && !w.hosted.is_empty() {
+                out.push(Command::ClaimHosts { key: key.clone(), sessions: w.hosted.iter().cloned().collect() });
+            }
             if w.listening {
                 out.push(Command::WindowListening { key: key.clone() });
             }

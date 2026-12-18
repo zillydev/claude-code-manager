@@ -50,6 +50,9 @@ impl Step<'_> {
     }
 
     pub(super) fn chat(&mut self, session: &SessionId, window: &str, command: ChatCommand, owner: Option<u64>) {
+        if !matches!(command, ChatCommand::Send { .. }) && self.st.sessions.get(session).is_some_and(|s| s.remote.is_some()) {
+            return self.forward(session, window, command, owner);
+        }
         match command {
             ChatCommand::Send { prompt, text, images, mode } => {
                 if let Some(client) = owner {
@@ -110,7 +113,8 @@ impl Step<'_> {
                 self.st.generations.insert(host, session.clone());
                 self.router(RouterInput::HostStarted { session: session.clone(), window });
                 let started = self.start(session, host);
-                self.queue(session, QueueInput::Submit { prompt, text, images, mode });
+                let current = self.current(session);
+                self.submit(&current, prompt, text, images, mode);
                 if let Err(why) = started {
                     // Nothing ran, so nothing was written: a new session may still go to the other provider.
                     if let Some(minted) = self.st.minted.get_mut(session) {
@@ -129,7 +133,7 @@ impl Step<'_> {
             }
             Claim::Reuse { .. } => {
                 self.router(RouterInput::HostTouched { session: session.clone(), window });
-                self.queue(session, QueueInput::Submit { prompt, text, images, mode });
+                self.submit(session, prompt, text, images, mode);
             }
             Claim::Wait => {
                 let back = ReturnedPrompt { text, images };
@@ -163,12 +167,6 @@ impl Step<'_> {
 
     /// Starts generation `host`'s driver; its events come back through `Inner::on_driver`.
     fn start(&mut self, session: &SessionId, host: u64) -> Result<(), String> {
-        let weak = Arc::downgrade(self.inner);
-        let sink: Sink = Arc::new(move |event| {
-            if let Some(inner) = weak.upgrade() {
-                inner.on_driver(host, event);
-            }
-        });
         let s = self.st.sessions.get_mut(session).ok_or_else(|| "the session went away".to_string())?;
         if let Some(scratch) = &self.st.launch.confine {
             scratch.check("the working folder", &s.cwd)?;
@@ -181,15 +179,44 @@ impl Step<'_> {
             Vec::new()
         });
         spec.env.extend(s.env.iter().cloned());
-        let told = spec.returned.clone();
+        if let Some(config) = self.st.launch.shims.clone() {
+            self.inner.factory.prepare(provider, &mut spec).map_err(|e| e.to_string())?;
+            return self.start_remote(host, config, provider, spec, minted);
+        }
         let held = self.st.launch.locks.as_ref().map(|dir| dir.acquire(session.as_str())).transpose().map_err(|e| e.to_string())?;
+        self.start_local(host, provider, spec, held)
+    }
+
+    pub(super) fn start_local(
+        &mut self,
+        host: u64,
+        provider: Provider,
+        spec: crate::driver::DriverSpec,
+        held: Option<crate::session_lock::SessionLock>,
+    ) -> Result<(), String> {
+        let weak = Arc::downgrade(self.inner);
+        let sink: Sink = Arc::new(move |event| {
+            if let Some(inner) = weak.upgrade() {
+                inner.on_driver(host, event);
+            }
+        });
+        let session = spec.session.clone();
+        let told = spec.returned.clone();
         let driver = self.inner.factory.start(provider, spec, sink).map_err(|e| e.to_string())?;
-        if let Some(s) = self.st.sessions.get_mut(session) {
+        if let Some(s) = self.st.sessions.get_mut(&session) {
             s.driver = Some(Arc::from(driver));
             s.told = told;
             s.held = held;
         }
         Ok(())
+    }
+
+    fn submit(&mut self, session: &SessionId, prompt: PromptId, text: String, images: Vec<ImageAttachment>, mode: SendMode) {
+        if let Some(client) = self.st.sessions.get(session).and_then(Session::client) {
+            client.command(ChatCommand::Send { prompt, text, images, mode }, None);
+        } else {
+            self.queue(session, QueueInput::Submit { prompt, text, images, mode });
+        }
     }
 
     fn queue(&mut self, session: &SessionId, input: QueueInput) {

@@ -24,7 +24,7 @@ use ccm_core::real::{EnvRoots, HostEngine, LoginEnv, RealConfig, os_offset_at};
 use crate::clock::Clock;
 use crate::config::OrchConfig;
 use crate::journal::Journal;
-use crate::machine::{Input, Machine};
+use crate::machine::Machine;
 
 pub use conn::Msg;
 
@@ -58,8 +58,6 @@ pub fn start(
     let socket = cfg.socket();
     // The lock is ours, so a socket file left here is a dead daemon's.
     std::fs::remove_file(&socket).ok();
-    let listener = UnixListener::bind(&socket)
-        .map_err(|e| format!("could not listen on {}: {e}", socket.display()))?;
 
     let (tx, rx) = channel::<Msg>();
     let wake = tx.clone();
@@ -70,6 +68,14 @@ pub fn start(
     );
     real.local_offset = os_offset_at();
     if factory.is_none() {
+        real.shims = Some(ccm_core::shim::ShimConfig {
+            exe: match &cfg.shim_exe {
+                Some(path) => path.clone(),
+                None => std::env::current_exe().map_err(|e| format!("locating ccm: {e}"))?,
+            },
+            dir: cfg.runtime_dir.join("shims"),
+            idle_ttl: std::time::Duration::from_millis(cfg.timers.idle_ttl_ms),
+        });
         real.cache_dir = Some(cfg.state_dir.join("cache"));
         real.poll_interval = Some(ccm_core::timing::DISCOVERY_POLL);
         real.opener = Arc::new(ccm_core::persist::ZedOpener::new(
@@ -89,13 +95,22 @@ pub fn start(
     clock.on_advance(Box::new(move || drop(ticks.send(Msg::Wake))));
     let journal = Journal::new(&cfg.state_dir);
     let now = clock.now();
-    let mut machine = Machine::new(cfg.timers, cfg.build_id.clone(), now);
-    let recovered = machine.step(now, Input::Recovered(journal.startup(&cfg, clock.epoch_ms())));
-
+    let machine = Machine::new(cfg.timers, cfg.build_id.clone(), now);
     let stop = Arc::new(AtomicBool::new(false));
-    let accepting = accept_thread(listener, tx, Arc::clone(&stop), hello, clock.clone())?;
-    let mut daemon = run::Daemon::new(cfg, clock, machine, host, journal, held, stop, accepting);
-    daemon.execute(recovered);
+    let mut daemon = run::Daemon::new(
+        cfg,
+        clock.clone(),
+        machine,
+        host,
+        journal,
+        held,
+        stop.clone(),
+    );
+    daemon.startup()?;
+    let listener = UnixListener::bind(&socket)
+        .map_err(|e| format!("could not listen on {}: {e}", socket.display()))?;
+
+    daemon.accepting = Some(accept_thread(listener, tx, stop, hello, clock)?);
     let thread = std::thread::Builder::new()
         .name("ccm-orch-daemon".into())
         .spawn(move || daemon.run(&rx))

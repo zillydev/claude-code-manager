@@ -23,7 +23,7 @@ use ccm_domain::usage::UsageSnapshot;
 pub type Sink = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 
 /// How to start a CLI for a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DriverSpec {
     pub session: SessionId,
     pub cwd: PathBuf,
@@ -51,7 +51,7 @@ pub struct DriverSpec {
 }
 
 /// Whether tool calls run without asking, and whether shell commands run in the CLI's sandbox.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Permissions {
     pub auto_approve: bool,
     pub sandbox: bool,
@@ -81,7 +81,7 @@ impl DriverSpec {
 }
 
 /// An untitled session's ask for a title.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TitleHint {
     /// The session's first typed prompt, from its file; `None` asks with the first prompt this host sends.
     pub first_prompt: Option<String>,
@@ -91,7 +91,7 @@ pub struct TitleHint {
 
 /// Claude, asked for a title on another CLI's behalf, and where a name stands over any title it gives: the meta
 /// file's alias, and the name Codex keeps for the thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TitleAsker {
     /// A hostless Claude's spec (`claude::regenerate_title`), its program resolved as a Claude host's is.
     pub claude: DriverSpec,
@@ -261,6 +261,11 @@ pub enum NativeDone {
 
 /// Starts drivers; the real one spawns CLIs, a test's scripted in-memory ones.
 pub trait DriverFactory: Send + Sync {
+    /// Resolve program paths and login variables before passing a spec to a separate process.
+    fn prepare(&self, _provider: Provider, _spec: &mut DriverSpec) -> Result<(), DriverError> {
+        Ok(())
+    }
+
     fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError>;
 
     /// Asks `provider`'s CLI what it offers (its models; Claude's commands and version too) without a model turn or a

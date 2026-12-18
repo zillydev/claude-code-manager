@@ -21,3 +21,18 @@ fn help_names_the_binary_ccm() {
     assert!(help.contains("Usage: ccm "), "{help}");
     assert!(!help.contains("claude-code-manager"), "{help}");
 }
+
+#[test]
+fn shim_is_hidden_and_reports_bad_stdin_on_the_launch_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!ccm("--help").contains("_shim"));
+    let out = Command::new(env!("CARGO_BIN_EXE_ccm"))
+        .arg("_shim")
+        .current_dir(dir.path())
+        .env_clear()
+        .env("HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.starts_with(b"ccm-shim: error: "), "{out:?}");
+}

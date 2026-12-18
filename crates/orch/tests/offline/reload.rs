@@ -1,0 +1,198 @@
+use crate::NEVER;
+use ccm_core::{
+    Backend,
+    transport::{DaemonBackend, LocalSocketTransport},
+};
+use ccm_domain::{Command, Event, Provider, SessionId, SessionState, backend::wire::Attach};
+use claude_code_manager_orch::{
+    OrchConfig, client,
+    clock::VirtualClock,
+    daemon,
+    protocol::{Envelope, Request, Response},
+};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+use std::sync::{Arc, mpsc};
+
+#[test]
+fn shim_process() {
+    if std::env::var_os("CCM_SHIM_HARNESS").is_some() {
+        println!();
+        ccm_core::shim::serve(std::io::stdin().lock()).unwrap();
+    }
+}
+
+#[test]
+fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut cfg = OrchConfig::in_dir(root);
+    for sub in ["home", "claude", "bin", "work"] {
+        fs::create_dir(root.join(sub)).unwrap();
+    }
+    fs::create_dir_all(&cfg.config_dir).unwrap();
+    fs::write(
+        cfg.config_dir.join("config.json"),
+        r#"{"integrations":{"publishStatus":true}}"#,
+    )
+    .unwrap();
+    let shim = root.join("bin/ccm");
+    let claude = root.join("bin/claude");
+    fs::write(&shim,format!("#!/bin/sh\ntest \"$1\" = _shim || exit 1\nexec /usr/bin/env -i HOME='{}' CCM_SHIM_HARNESS=1 '{}' --exact reload::shim_process --nocapture\n",root.join("home").display(),std::env::current_exe().unwrap().display())).unwrap();
+    fs::write(
+        &claude,
+        format!(
+            "#!/usr/bin/python3 -I\n{}",
+            include_str!("../../../cli/tests/live/stand_in_claude.py")
+        ),
+    )
+    .unwrap();
+    for exe in [&shim, &claude] {
+        fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    cfg.shim_exe = Some(shim);
+    cfg.path = Some(root.join("bin").display().to_string());
+    let clock = VirtualClock::new();
+    let start = || daemon::start(cfg.clone(), Arc::new(clock.clone()), None).unwrap();
+    let call = |request| {
+        client::request(&cfg, &request, None)
+            .unwrap()
+            .deadline(NEVER)
+            .next()
+            .unwrap()
+            .unwrap()
+    };
+    let first = start();
+    let response = call(Request::Spawn {
+        provider: Provider::Claude,
+        cwd: root.join("work").display().to_string(),
+        prompt: "hang".into(),
+        parent: None,
+        model: None,
+        effort: None,
+    });
+    let Response::Spawned { session, .. } = response else {
+        panic!("{response:?}")
+    };
+    let ui = DaemonBackend::connect(
+        &LocalSocketTransport(cfg.socket()),
+        "desktop".into(),
+        Attach::default(),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    ui.add_waker(Arc::new(move || {
+        tx.send(()).ok();
+    }));
+    let epoch = ui.welcome().daemon_epoch;
+    let key = "main#9";
+    ui.send(Command::WindowOpened {
+        key: key.into(),
+        window_number: Some(73),
+    });
+    ui.send(Command::ClaimHosts {
+        key: key.into(),
+        sessions: vec![SessionId::new(session.clone()).unwrap()],
+    });
+    let status_window = || {
+        let bytes = fs::read(cfg.config_dir.join("session-status.json")).ok()?;
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        doc["sessions"][&session]["window"].as_i64()
+    };
+    let wait = |reconnected: bool| {
+        let mut attached = !reconnected;
+        let mut running = false;
+        while !attached || !running {
+            for event in ui.drain() {
+                match event {
+                    Event::Reattached { epoch_changed } => {
+                        assert!(epoch_changed);
+                        attached = true;
+                    }
+                    Event::Activity(rows) => {
+                        running |= rows.iter().any(|row| {
+                            row.session.as_str() == session
+                                && row.state == SessionState::Running
+                                && row.window.as_deref() == Some(key)
+                        })
+                    }
+                    _ => {}
+                }
+            }
+            if !attached || !running {
+                rx.recv_timeout(NEVER).unwrap();
+            }
+        }
+        ui.ping().unwrap();
+    };
+    wait(false);
+    assert!(ccm_core::timing::poll_until(NEVER, || status_window() == Some(73)));
+    assert_eq!(call(Request::Reload), Response::Reloading);
+    first.join();
+    let second = start();
+    wait(true);
+    assert!(
+        ccm_core::timing::poll_until(NEVER, || status_window() == Some(73)),
+        "replaying a window must restore its hosted sessions in the status file"
+    );
+    assert_ne!(ui.welcome().daemon_epoch, epoch);
+    assert!(matches!(
+        call(Request::Close {
+            sessions: vec![],
+            all: true
+        }),
+        Response::Closed { .. }
+    ));
+    ui.detach();
+    assert!(matches!(call(Request::Hello), Response::Hello { .. }));
+    clock.advance(60_000);
+    assert!(ccm_core::timing::poll_until(NEVER, || second.finished()));
+    second.join();
+}
+
+#[test]
+fn rejecting_or_ignoring_reload_keeps_the_original_verb_on_the_compatible_daemon() {
+    for reject in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = OrchConfig::in_dir(dir.path());
+        cfg.build_id = "1.0-1-42".into();
+        cfg.prepare_runtime().unwrap();
+        let listener = UnixListener::bind(cfg.socket()).unwrap();
+        let server = std::thread::spawn(move || {
+            for expected in [
+                Request::Hello,
+                Request::Reload,
+                Request::Stop {
+                    session: "a".into(),
+                },
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request = serde_json::from_str::<Envelope>(&line).unwrap().request;
+                assert_eq!(request, expected);
+                let reply = match request {
+                    Request::Hello => {
+                        r#"{"type":"hello","build":"1.0-1-41","protocol":2,"retiring":false,"checks_roots":true,"duplex":true}"#
+                    }
+                    Request::Reload if reject => {
+                        r#"{"type":"error","message":"unknown verb","code":1}"#
+                    }
+                    Request::Reload => continue,
+                    _ => r#"{"type":"stopped","session":"a","escalate_after_ms":1}"#,
+                };
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let stop = Request::Stop {
+            session: "a".into(),
+        };
+        let mut replies =
+            client::request(&cfg, &stop, Some(&|| panic!("cannot replace this daemon")))
+                .unwrap()
+                .deadline(NEVER);
+        assert!(matches!(replies.next(), Some(Ok(Response::Stopped { .. }))));
+        server.join().unwrap();
+    }
+}

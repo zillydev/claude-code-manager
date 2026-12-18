@@ -13,6 +13,7 @@ pub mod protocol;
 pub mod service;
 
 pub use config::OrchConfig;
+pub use ccm_core::shim::serve as serve_shim;
 
 /// The provider type the CLI parses `--provider` into, so the CLI needs no edge of its own into client/.
 pub use ccm_domain::session::Provider;

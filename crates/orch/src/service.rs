@@ -85,12 +85,58 @@ pub fn socket_pid(cfg: &OrchConfig) -> Result<Option<u32>, String> {
     Ok((pid != 0).then_some(pid))
 }
 
+fn property(cfg: &OrchConfig, name: &str) -> Result<String, String> {
+    systemctl(
+        cfg,
+        &["show", SERVICE, &format!("--property={name}"), "--value"],
+    )
+}
+
+pub(crate) fn check_reload(cfg: &OrchConfig, daemon: Option<u32>) -> Result<(), String> {
+    if !cfg!(target_os = "linux") || (!cfg.timers.persist && !installed(cfg)?) {
+        return Ok(());
+    }
+    let pid = match daemon {
+        Some(pid) => pid,
+        None => socket_pid(cfg)?.ok_or("no daemon owns the socket")?,
+    };
+    check_owner_mode(pid, |key| property(cfg, key))
+}
+
+fn check_owner_mode(
+    pid: u32,
+    mut read: impl FnMut(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    let main = read("MainPID").and_then(|value| {
+        value
+            .trim()
+            .parse::<u32>()
+            .map_err(|e| format!("invalid MainPID: {e}"))
+    });
+    if matches!(main,Ok(main) if main!=pid) {
+        return Ok(());
+    }
+    // An installed unit can predate the running binary. Only the manager knows the effective policy.
+    let mode = main.and_then(|_| read("KillMode"));
+    if matches!(&mode, Ok(value) if value.trim()=="process") {
+        return Ok(());
+    }
+    let detail = match mode {
+        Ok(value) if !value.trim().is_empty() => format!("KillMode={value}"),
+        Ok(_) => "missing KillMode".into(),
+        Err(error) => error,
+    };
+    Err(format!(
+        "Cannot safely reload {SERVICE} with live sessions ({detail}). Run `ccm daemon install` to set KillMode=process first."
+    ))
+}
+
 pub fn verify_owner(cfg: &OrchConfig) -> Result<Owner, String> {
     wait_for_owner(Duration::from_secs(2), || {
         let Some(pid) = socket_pid(cfg)? else {
             return Ok(None);
         };
-        let main = systemctl(cfg, &["show", SERVICE, "--property=MainPID", "--value"])?
+        let main = property(cfg, "MainPID")?
             .parse::<u32>()
             .map_err(|e| format!("invalid service MainPID: {e}"))?;
         Ok(Some((pid, main)))
@@ -155,6 +201,7 @@ Description=Claude Code Manager daemon
 Type=simple
 ExecStart="{path}" _daemon --persist
 Slice=ccm.slice
+KillMode=process
 Restart=on-failure
 RestartSec=5s
 
@@ -173,6 +220,40 @@ WantedBy=default.target
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_owning_services_effective_process_mode_allows_live_reload() {
+        for mode in [
+            Ok("process"),
+            Ok("control-group"),
+            Ok("mixed"),
+            Ok(""),
+            Err("unavailable"),
+        ] {
+            let result = check_owner_mode(45, |key| match key {
+                "MainPID" => Ok("45".into()),
+                "KillMode" => mode.map(str::to_owned).map_err(str::to_owned),
+                _ => panic!("unexpected property"),
+            });
+            if mode == Ok("process") {
+                assert!(result.is_ok());
+            } else {
+                assert!(
+                    result.is_err_and(|why| why.contains("ccm daemon install")),
+                    "an unsafe or unknown KillMode must preserve the shim"
+                );
+            }
+        }
+        assert!(
+            check_owner_mode(46, |key| {
+                assert_eq!(key, "MainPID");
+                Ok("45".into())
+            })
+            .is_ok(),
+            "an on-demand daemon is outside the unit"
+        );
+        assert!(check_owner_mode(45, |_| Err("no user manager".into())).is_err());
+    }
+
     #[test]
     fn a_unit_is_ready_only_when_it_owns_the_socket() -> Result<(), String> {
         let mut samples = [None, Some((71, 0)), Some((71, 72)), Some((72, 72))].into_iter();
@@ -195,7 +276,7 @@ mod tests {
         )?;
         assert_eq!(
             units.service,
-            "[Unit]\nDescription=Claude Code Manager daemon\n\n[Service]\nType=simple\nExecStart=\"/home/ccm tester/100%%/ccm\" _daemon --persist\nSlice=ccm.slice\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=Claude Code Manager daemon\n\n[Service]\nType=simple\nExecStart=\"/home/ccm tester/100%%/ccm\" _daemon --persist\nSlice=ccm.slice\nKillMode=process\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n"
         );
         assert_eq!(
             units.slice,

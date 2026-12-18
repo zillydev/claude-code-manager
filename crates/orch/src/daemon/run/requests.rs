@@ -10,7 +10,9 @@ impl Daemon {
     /// A request, with every session it names that the machine does not know found on disk first.
     pub(super) fn request(&mut self, conn: ConnId, envelope: Envelope) {
         let Envelope {
-            build: _,
+            build,
+            watch_id,
+            expected_build,
             protocol_min,
             protocol_max,
             roots,
@@ -32,6 +34,31 @@ impl Daemon {
                 ), true);
             }
             _ => {}
+        }
+        if matches!(request, Request::Reload) {
+            if expected_build.is_some_and(|expected| {
+                expected != self.cfg.build_id || !crate::config::is_newer_build(&build, &expected)
+            }) {
+                return self.reply(conn, Response::error("daemon build changed"), true);
+            }
+            if self
+                .machine
+                .sessions()
+                .any(|s| s.warm() && s.shim_pid.is_none())
+            {
+                return self.reply(
+                    conn,
+                    Response::error("this daemon has in-process sessions"),
+                    true,
+                );
+            }
+            if !self.host.engine.hosts().activity().is_empty()
+                && let Err(why) = crate::service::check_reload(&self.cfg, Some(std::process::id()))
+            {
+                return self.reply(conn, Response::error(why), true);
+            }
+            self.reload = Some(conn);
+            return;
         }
         if let Request::Ls(spec) = request {
             let listing = self.listing(spec);
@@ -60,12 +87,24 @@ impl Daemon {
         if let Some(refusal) = self.refusal(&request) {
             return self.reply(conn, refusal, true);
         }
+        let watch = match &request {
+            Request::Watch {
+                sessions,
+                tools_only,
+            } => watch_id.map(|id| (id, sessions.clone(), *tools_only)),
+            _ => None,
+        };
         let minted = matches!(request, Request::Spawn { .. }).then(uuid);
         self.step(Input::Request {
             conn,
             request,
             minted,
         });
+        if let Some((token, sessions, tools_only)) = watch
+            && self.replies.contains_key(&conn)
+        {
+            self.subscribe(conn, token, &sessions, tools_only);
+        }
     }
 
     /// What must be refused before the machine sees it: a spawn in a folder that is not there, and a send that would
@@ -125,6 +164,20 @@ impl Daemon {
 
     /// Rewrites the live-hosting index when the warm sessions changed.
     pub(super) fn sync_index(&mut self) {
+        let unbound: Vec<_> = self
+            .machine
+            .sessions()
+            .filter(|s| s.warm() && s.shim_pid.is_none())
+            .filter_map(|s| {
+                let id = ccm_domain::SessionId::new(&s.id).ok()?;
+                let (pid, started) = self.host.engine.hosts().shim_identity(&id)?;
+                Some((s.id.clone(), pid, started))
+            })
+            .collect();
+        for (id, pid, started) in unbound {
+            self.machine
+                .bind_shim(&id, pid, self.host.pgid(&id), started);
+        }
         let sessions = self
             .machine
             .sessions()
@@ -133,7 +186,7 @@ impl Daemon {
                 session: s.id.clone(),
                 provider: s.provider,
                 state: s.state,
-                pgid: self.host.pgid(&s.id),
+                pgid: s.pgid.or_else(|| self.host.pgid(&s.id)),
             })
             .collect();
         let index = Index {
@@ -159,7 +212,7 @@ fn named(request: &mut Request) -> Vec<&mut String> {
         Request::Close { sessions, .. } | Request::Watch { sessions, .. } => {
             sessions.iter_mut().collect()
         }
-        Request::Hello | Request::Spawn { .. } | Request::Ls(_) => Vec::new(),
+        Request::Reload | Request::Hello | Request::Spawn { .. } | Request::Ls(_) => Vec::new(),
     }
 }
 

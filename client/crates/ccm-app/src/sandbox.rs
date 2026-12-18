@@ -60,6 +60,7 @@ pub fn sandboxed() -> Result<Arc<RealBackend>, String> {
         local_offset: os_offset_at(),
         clock: wall_clock(),
         poll_interval: Some(ccm_core::timing::DISCOVERY_POLL),
+        shims: None,
         live: Some(scratch),
     };
     Ok(Arc::new(RealBackend::new(config)?))

@@ -49,6 +49,7 @@ impl Live {
             .tempdir_in("/tmp")
             .unwrap();
         let mut cfg = OrchConfig::in_dir(&sandbox.root.join("orch"));
+        cfg.shim_exe = Some(std::env::var_os("CCM_SHIM_TEST_EXE").expect("run through scripts/orch-live.sh").into());
         cfg.runtime_dir = run.path().join("run");
         cfg.claude_root.clone_from(&sandbox.claude);
         cfg.claude_config_dir = Some(sandbox.claude.clone());

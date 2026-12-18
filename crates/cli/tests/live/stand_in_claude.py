@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import socket
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,17 +84,27 @@ for line in sys.stdin:
             end(running)
             running = None
     elif kind == "control_response" and asked:
+        out(m)
         allowed = m["response"].get("response", {}).get("behavior") == "allow"
         uid, asked = asked, None
         reply(uid, "allowed" if allowed else "denied")
     elif kind == "user":
         uid, text = m["uuid"], text_of(m["message"]).strip()
+        Path("worker").write_text(f"{os.getpid()} {os.getpgrp()} {os.getppid()}")
         append_message(uid, "user", content=text)
         if text == "crash":
             sys.exit(7)
         out({"type": "system", "subtype": "session_state_changed", "state": "running"})
         out({"type": "command_lifecycle", "command_uuid": uid, "state": "started"})
-        if text == "hang":
+        if text == "during reload":
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind("release.sock")
+                listener.listen()
+                conn, _ = listener.accept()
+                with conn:
+                    reply(uid, "finished during reload")
+                    conn.sendall(b"ok")
+        elif text == "hang":
             running = uid
         elif text == "ask":
             asked = uid

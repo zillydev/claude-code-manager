@@ -42,7 +42,7 @@ impl ConnectionSupervisor {
             let epoch_changed = old.daemon_epoch != welcome.daemon_epoch;
             s.events.push((None, Event::Reattached { epoch_changed }));
         }
-        let replay = if reconnect { s.replay.commands() } else { Vec::new() };
+        let replay = if reconnect { s.replay.commands(&welcome.capabilities) } else { Vec::new() };
         let (tx, rx) = mpsc::sync_channel(256);
         s.documents = Default::default();
         s.generation += 1;

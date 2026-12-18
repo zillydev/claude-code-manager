@@ -32,7 +32,7 @@ pub(super) struct Status {
     /// When the probe first saw each session an outside agy holds at its prompt, while it stays so, epoch ms.
     parked_since: BTreeMap<SessionId, i64>,
     /// The quit removed the file: nothing publishes again.
-    done: bool,
+    pub(super) done: bool,
 }
 
 impl Status {
@@ -166,12 +166,18 @@ impl Shared {
     }
 
     /// Writes the status file when publishing is on and what it says changed; removes this process's file when off.
-    fn publish(&self, rows: &[SessionRow]) {
+    pub(super) fn publish(&self, rows: &[SessionRow]) {
         let publish = self.config().integrations.publish_status;
         let (activity, numbers): (Vec<_>, Vec<_>) = self.hosts.activity_numbered().into_iter().unzip();
         // Asked ahead of the status lock: a hosted session no list holds yet runs on the provider `SetProvider` named.
-        let providers: BTreeMap<SessionId, Provider> =
-            activity.iter().filter_map(|a| Some((a.session.clone(), self.hosts.provider(&a.session)?))).collect();
+        let hosted_info: BTreeMap<_, _> = activity
+            .iter()
+            .filter_map(|a| {
+                let (provider, cwd, _) = self.hosts.admission(&a.session)?;
+                let start = self.hosts.shim_identity(&a.session).map(|(_, started)| started);
+                Some((a.session.clone(), (provider, cwd, start)))
+            })
+            .collect();
         let mut read: Vec<_> = lock(&self.windows).read().cloned().into_iter().collect();
         read.extend(self.attached().iter().filter_map(|client| lock(&client.windows).read().cloned()));
         let now = self.now_ms();
@@ -181,7 +187,8 @@ impl Shared {
         }
         status.started.retain(|s, _| activity.iter().any(|a| &a.session == s));
         for a in &activity {
-            status.started.entry(a.session.clone()).or_insert(now);
+            let start = hosted_info.get(&a.session).and_then(|(_, _, start)| *start).unwrap_or(now);
+            status.started.entry(a.session.clone()).or_insert(start);
         }
         // The session a focused window shows never turns unread under the user's eyes; one in a window nobody is
         // looking at (behind another app, on another Space) does.
@@ -200,8 +207,14 @@ impl Shared {
                 let row = rows.iter().find(|r| r.id == a.session);
                 HostedSession {
                     session: a.session.clone(),
-                    provider: row.map(|r| r.provider).or_else(|| providers.get(&a.session).copied()).unwrap_or(Provider::Claude),
-                    cwd: row.and_then(|r| r.cwd.clone()).or_else(|| self.watch.created(&a.session)),
+                    provider: row
+                        .map(|r| r.provider)
+                        .or_else(|| hosted_info.get(&a.session).map(|info| info.0))
+                        .unwrap_or(Provider::Claude),
+                    cwd: row
+                        .and_then(|r| r.cwd.clone())
+                        .or_else(|| self.watch.created(&a.session))
+                        .or_else(|| hosted_info.get(&a.session).map(|info| info.1.clone())),
                     state: a.state,
                     window_number,
                     started_ms: status.started.get(&a.session).copied().unwrap_or(now),

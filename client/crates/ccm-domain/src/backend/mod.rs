@@ -11,6 +11,7 @@ pub mod meta;
 pub mod preview;
 pub mod request;
 pub mod settings;
+pub mod shim;
 pub mod status;
 pub mod title;
 pub mod transcript;

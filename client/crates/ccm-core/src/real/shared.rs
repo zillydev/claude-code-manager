@@ -256,6 +256,7 @@ fn launch(cfg: &RealConfig, owner: &str) -> Launch {
         agy.env.push((crate::agy::FORCE_FILE_TOKEN_STORAGE_ENV.into(), "1".into()));
     }
     Launch {
+        shims: cfg.shims.clone(),
         claude: cli(Provider::Claude),
         agy,
         codex: cli(Provider::Codex),
@@ -301,6 +302,7 @@ mod tests {
             local_offset: Arc::new(|_| 0),
             clock: wall_clock(),
             poll_interval: None,
+            shims: None,
             live: None,
         }
     }

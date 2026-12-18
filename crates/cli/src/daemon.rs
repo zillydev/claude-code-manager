@@ -26,6 +26,11 @@ pub enum Op {
     },
     /// Stop and disable the Linux user service and remove its units.
     Uninstall,
+    /// Replace the running daemon while its hosted CLIs keep working.
+    Reload {
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect the socket and live hosts without starting a daemon.
     Status {
         #[arg(long)]
@@ -167,6 +172,22 @@ pub fn run(op: &Op) -> Result<ExitCode> {
     let cfg = crate::live::config()?;
     match op {
         Op::Status { json } => status(&cfg, *json)?,
+        Op::Reload { json } => {
+            let result = client::reload(&cfg, &crate::live::starter(&cfg)?);
+            if *json {
+                match result {
+                    Ok(reloaded) => println!("{}", serde_json::json!({"reloaded":reloaded})),
+                    Err(message) => {
+                        println!("{}", serde_json::to_string(&Response::error(message))?);
+                        return Ok(ExitCode::FAILURE);
+                    }
+                }
+            } else if result.map_err(|e| anyhow!(e))? {
+                println!("Daemon reloaded.");
+            } else {
+                println!("No CCM daemon is running.");
+            }
+        }
         _ if !cfg!(target_os = "linux") => {
             println!("macOS starts the CCM daemon automatically on demand. Service installation and removal are Linux-only.");
         }

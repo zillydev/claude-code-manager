@@ -10,6 +10,7 @@ use claude_code_manager_orch::protocol::{
 
 pub fn human(response: &Response) -> String {
     match response {
+        Response::Reloading => "Daemon reloading\n".into(),
         Response::Hello { build, .. } => format!("daemon build {build}\n"),
         Response::Spawned { session, .. } => format!("{session}\n"),
         Response::Sent { session, action } => format!("{session}: {}\n", action_text(*action)),

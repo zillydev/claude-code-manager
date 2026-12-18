@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Where a process takes its session locks, and how a refusal elsewhere names it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LockDir {
     pub dir: PathBuf,
     /// `Claude Code Manager`, `the ccm session daemon`: what another process's refusal calls this one.

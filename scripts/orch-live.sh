@@ -42,5 +42,7 @@ live_versions "$RUN"
 export CCM_LIVE_RUN="$RUN"
 cd "$ROOT"
 # Built first, so a compile error spends no model turn.
+cargo build -q -p claude-code-manager-cli --locked
+export CCM_SHIM_TEST_EXE="${CARGO_TARGET_DIR:-$ROOT/target}/debug/ccm"
 cargo test -q -p claude-code-manager-orch --locked --test live --no-run
 cargo test -p claude-code-manager-orch --locked --test live -- --ignored --nocapture ${1+"$@"}

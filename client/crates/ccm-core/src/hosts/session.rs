@@ -11,7 +11,7 @@ use ccm_domain::backend::chat::{
 };
 use ccm_domain::machines::host::{LiveTurn, TurnClock};
 use ccm_domain::machines::queue::{Capabilities, Pending, Queue};
-use ccm_domain::machines::request::RequestLock;
+use ccm_domain::machines::request::{LockInput, RequestLock};
 use ccm_domain::session::{Provider, SessionState};
 
 use super::launch::Wants;
@@ -19,6 +19,7 @@ use crate::driver::ChatDriver;
 use crate::session_lock::SessionLock;
 
 pub(super) struct Session {
+    pub(super) remote: Option<super::remote::Remote>,
     pub(super) provider: Provider,
     pub(super) cwd: PathBuf,
     pub(super) queue: Queue,
@@ -64,6 +65,7 @@ pub(super) struct Session {
 impl Session {
     pub(super) fn new(provider: Provider, cwd: PathBuf) -> Session {
         Session {
+            remote: None,
             provider,
             cwd,
             queue: Queue::new(Capabilities::for_provider(provider, None)),
@@ -90,6 +92,57 @@ impl Session {
         }
     }
 
+    pub(super) fn fold(&mut self, event: &ChatEvent) -> Option<LockInput> {
+        self.live.apply(event);
+        match event {
+            ChatEvent::Info { info } => {
+                self.info = Some(info.clone());
+                None
+            }
+            ChatEvent::Settings(applied) => {
+                // The CLI's word on ultracode (a typed `/effort ultracode off`) is what the next start restores.
+                if let Some(on) = applied.ultracode {
+                    self.wants.ultracode = Some(on);
+                }
+                self.settings = applied.clone();
+                None
+            }
+            ChatEvent::Run { run } => {
+                if *run == RunState::Running && self.run == RunState::Idle {
+                    (self.failure, self.exit, self.returned) = (None, None, 0);
+                }
+                self.run = *run;
+                None
+            }
+            ChatEvent::Activity { activity } => {
+                self.activity = activity.clone();
+                None
+            }
+            ChatEvent::Failure { failure } => {
+                self.failure = Some(failure.clone());
+                None
+            }
+            ChatEvent::TurnEnded { .. } | ChatEvent::Detached { active: false } => {
+                self.end_turn();
+                None
+            }
+            ChatEvent::PromptSettled { prompt, uuid } => {
+                self.named.push((prompt.clone(), uuid.clone()));
+                None
+            }
+            ChatEvent::Request { card } => Some(LockInput::Arrived(card.clone())),
+            ChatEvent::RequestCancelled { request } => Some(LockInput::Cancelled { request: request.clone() }),
+            ChatEvent::RequestSettled { request, ok, error } => {
+                Some(LockInput::Settled { request: request.clone(), ok: *ok, error: error.clone() })
+            }
+            ChatEvent::Exit { exit } => {
+                self.exit = Some(exit.clone());
+                Some(LockInput::HostExited)
+            }
+            _ => None,
+        }
+    }
+
     /// Generation `host` is gone: what only that host knew goes with it.
     pub(super) fn host_ended(&mut self, host: u64) {
         self.closing = self.closing.take().filter(|(generation, _)| *generation != host);
@@ -98,6 +151,7 @@ impl Session {
         self.activity = Activity::default();
         self.step = Activity::default();
         self.clock = TurnClock::new();
+        self.remote = None;
         self.driver = None;
         self.held = None;
     }
@@ -112,6 +166,9 @@ impl Session {
     /// from the moment a turn's first prompt is written (the CLI says `Running` only once it starts it) and while work
     /// that outlived its turn runs on (Claude's background tasks, Agy's detached work), since it dies with the CLI.
     pub(super) fn state(&self) -> SessionState {
+        if let Some(remote) = &self.remote {
+            return remote.state;
+        }
         match self.run {
             _ if !self.lock.may_close_idle() => SessionState::AwaitingInput,
             RunState::RequiresAction => SessionState::AwaitingInput,

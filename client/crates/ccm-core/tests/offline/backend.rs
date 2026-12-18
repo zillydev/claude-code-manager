@@ -123,6 +123,7 @@ impl Rig {
             local_offset: Arc::new(|_| 0),
             clock: ccm_core::real::wall_clock(),
             poll_interval: Some(ccm_core::timing::DISCOVERY_POLL),
+            shims: None,
             live: None,
         };
         prepare(&dirs, &mut config);

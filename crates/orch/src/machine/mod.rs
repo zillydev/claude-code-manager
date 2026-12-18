@@ -11,6 +11,7 @@ mod answer;
 mod facts;
 mod lifecycle;
 mod record;
+mod recovery;
 mod report;
 pub mod session;
 mod verbs;

@@ -10,6 +10,10 @@ use ccm_domain::backend::chat::{ImageAttachment, PromptId, ReturnedPrompt, retur
 use super::{names_in, read, temp, write};
 use crate::sid;
 
+fn data_files(dir: &std::path::Path) -> Vec<String> {
+    names_in(dir).into_iter().filter(|name| name != "returned.json.lock").collect()
+}
+
 fn texts(t: &[&str]) -> Vec<String> {
     t.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -74,7 +78,7 @@ fn a_file_of_texts_alone_reads_as_texts_with_no_images() {
     assert_eq!(returned_texts(&back), ["plain", "named"], "the named prompt is kept once");
     assert!(back.iter().all(|r| r.images.is_empty()), "{back:?}");
     assert_eq!(take(&store, "s2"), ["other"]);
-    assert!(names_in(dir.path()).is_empty(), "nothing was set aside: {:?}", names_in(dir.path()));
+    assert!(data_files(dir.path()).is_empty(), "nothing was set aside: {:?}", data_files(dir.path()));
 }
 
 #[test]
@@ -89,7 +93,7 @@ fn sessions_are_kept_apart_and_the_file_goes_with_the_last_one() {
     assert!(store.path().exists());
     assert_eq!(take(&store, "s1"), texts(&["a"]));
     assert!(!store.path().exists(), "the file goes once nothing is kept");
-    assert!(names_in(dir.path()).is_empty(), "{:?}", names_in(dir.path()));
+    assert!(data_files(dir.path()).is_empty(), "{:?}", data_files(dir.path()));
 }
 
 #[test]
@@ -109,7 +113,7 @@ fn a_malformed_file_returns_nothing_and_is_set_aside_before_a_keep() {
     assert!(take(&store, "s1").is_empty());
     assert_eq!(read(store.path()), "not json", "a take leaves a malformed file alone");
     keep(&store, "s1", &["kept"]);
-    let aside: Vec<String> = names_in(dir.path()).into_iter().filter(|n| n.ends_with(".broken")).collect();
+    let aside: Vec<String> = data_files(dir.path()).into_iter().filter(|n| n.ends_with(".broken")).collect();
     assert_eq!(aside.len(), 1, "{aside:?}");
     assert_eq!(read(&dir.path().join(&aside[0])), "not json");
     assert_eq!(take(&store, "s1"), texts(&["kept"]));
@@ -152,7 +156,7 @@ fn handed_back_ids_are_noted_once_each_kept_until_forgotten_and_kept_out_of_the_
     give("s1", &["p2", "p3"]);
     give("s2", &["q1"]);
     assert!(!store.path().exists(), "returned.json keeps texts only");
-    assert_eq!(names_in(dir.path()), ["returned-prompts.json"]);
+    assert_eq!(data_files(dir.path()), ["returned-prompts.json"]);
     let noted = |s: &str| store.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
     let forget = |s: &str, t: &[&str]| store.forget_given_back(&sid(s), &ids(t)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(noted("s1"), ids(&["p1", "p2", "p3"]));
@@ -163,7 +167,7 @@ fn handed_back_ids_are_noted_once_each_kept_until_forgotten_and_kept_out_of_the_
     assert!(noted("s1").is_empty());
     assert_eq!(noted("s2"), ids(&["q1"]));
     forget("s2", &["q1"]);
-    assert!(names_in(dir.path()).is_empty(), "the file goes once nothing is noted");
+    assert!(data_files(dir.path()).is_empty(), "the file goes once nothing is noted");
 }
 
 #[test]
@@ -174,7 +178,7 @@ fn a_session_notes_every_handed_back_id_until_a_host_forgets_them() {
     store.give_back([(sid("s"), many.clone())]).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(noted(&store, "s"), many, "none is dropped while its row may still be queued");
     store.forget_given_back(&sid("s"), &many).unwrap_or_else(|e| panic!("{e}"));
-    assert!(names_in(dir.path()).is_empty(), "the file goes once a host made sure of them all");
+    assert!(data_files(dir.path()).is_empty(), "the file goes once a host made sure of them all");
 }
 
 #[test]
@@ -214,10 +218,10 @@ fn the_rune_named_ids_are_read_until_the_first_write_moves_them_for_good() {
     let (path, rune) = (dir.path().join("returned-prompts.json"), dir.path().join("returned-prompts.rune.json"));
     write(&rune, r#"{"s1": ["p1"], "s2": ["q1"]}"#);
     assert_eq!(noted(&store, "s1"), ids(&["p1"]), "the Rune-named file carries over");
-    assert_eq!(names_in(dir.path()), ["returned-prompts.rune.json"], "a read writes nothing");
+    assert_eq!(data_files(dir.path()), ["returned-prompts.rune.json"], "a read writes nothing");
 
     store.give_back([(sid("s1"), ids(&["p2"]))]).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(names_in(dir.path()), ["returned-prompts.json"], "the write lands in returned-prompts.json and the old file goes");
+    assert_eq!(data_files(dir.path()), ["returned-prompts.json"], "the write lands in returned-prompts.json and the old file goes");
     assert_eq!((noted(&store, "s1"), noted(&store, "s2")), (ids(&["p1", "p2"]), ids(&["q1"])));
 
     for broken in ["nope", "{}"] {
@@ -232,7 +236,7 @@ fn forgetting_the_last_rune_named_id_leaves_no_file_to_bring_it_back() {
     let store = ReturnedStore::new(dir.path().join("returned.json"));
     write(&dir.path().join("returned-prompts.rune.json"), r#"{"s1": ["p1"]}"#);
     store.forget_given_back(&sid("s1"), &ids(&["p1"])).unwrap_or_else(|e| panic!("{e}"));
-    assert!(names_in(dir.path()).is_empty(), "{:?}", names_in(dir.path()));
+    assert!(data_files(dir.path()).is_empty(), "{:?}", data_files(dir.path()));
     assert!(noted(&store, "s1").is_empty());
 }
 
@@ -243,8 +247,58 @@ fn a_malformed_rune_named_file_is_set_aside_before_a_write_replaces_it() {
     write(&dir.path().join("returned-prompts.rune.json"), "not json");
     assert!(noted(&store, "s1").is_empty());
     store.give_back([(sid("s1"), ids(&["p1"]))]).unwrap_or_else(|e| panic!("{e}"));
-    let names = names_in(dir.path());
+    let names = data_files(dir.path());
     assert!(names.iter().any(|n| n.starts_with("returned-prompts.rune.json.") && n.ends_with(".broken")), "{names:?}");
     assert!(!names.contains(&"returned-prompts.rune.json".to_owned()), "{names:?}");
     assert_eq!(noted(&store, "s1"), ids(&["p1"]));
+}
+
+#[test]
+fn concurrent_shims_preserve_deliveries_and_given_back_ids() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    const WORKER: &str = "CCM_TEST_RETURNED_WRITER";
+    const COUNT: usize = 16;
+    if let Ok(worker) = std::env::var(WORKER) {
+        let store = ReturnedStore::new(std::env::current_dir()?.join("returned.json"));
+        let session = sid(&worker);
+        std::io::stdin().read_exact(&mut [0])?;
+        for n in 0..COUNT {
+            let id = PromptId(format!("{worker}-{n}"));
+            store.keep_all([(session.clone(), vec![(Some(id.clone()), ReturnedPrompt::from(id.0.clone()))])])?;
+            store.give_back([(session.clone(), vec![id.clone()])])?;
+            if n % 2 == 0 {
+                store.acknowledge(&session, std::slice::from_ref(&id))?;
+                store.forget_given_back(&session, &[id])?;
+            }
+        }
+        return Ok(());
+    }
+
+    let dir = temp();
+    let mut writers = vec![];
+    for worker in ["a", "b", "c", "d"] {
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", std::thread::current().name().ok_or("missing test name")?])
+            .current_dir(dir.path())
+            .env(WORKER, worker)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        writers.push((worker, child));
+    }
+    for (_, child) in &mut writers {
+        child.stdin.take().ok_or("missing start pipe")?.write_all(&[1])?;
+    }
+    for (_, child) in &mut writers {
+        assert!(child.wait()?.success());
+    }
+    let store = ReturnedStore::new(dir.path().join("returned.json"));
+    for (worker, _) in writers {
+        let expected: Vec<_> = (1..COUNT).step_by(2).map(|n| PromptId(format!("{worker}-{n}"))).collect();
+        let offered: Vec<_> = store.delivery(&sid(worker))?.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(offered, expected, "lock returned.json across processes from read through replacement");
+        assert_eq!(store.given_back(&sid(worker))?, expected, "the prompts sidecar needs the same cross-process lock");
+    }
+    Ok(())
 }

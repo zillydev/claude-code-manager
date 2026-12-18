@@ -1,0 +1,329 @@
+use super::{stderr, stdout, Env};
+use claude_code_manager_orch::{
+    client,
+    journal::{Index, Journal},
+    lock,
+    protocol::{Request, Response, State, WaitSpec, Wake, WatchKind},
+    OrchConfig,
+};
+use std::fs;
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+fn config(env: &Env, build: &str) -> OrchConfig {
+    let mut cfg = OrchConfig::in_dir(env.dir.path());
+    cfg.agy_home = Ok(env.path("agyhome"));
+    cfg.agy_root = env.path("agyhome/.gemini/antigravity-cli");
+    cfg.build_id = build.into();
+    cfg.path = Some(format!("{}:/usr/bin:/bin", env.path("bin").display()));
+    cfg
+}
+
+fn starter(env: &Env, cfg: &OrchConfig) -> Command {
+    env.ccm(&["_daemon", "--config", &serde_json::to_string(cfg).unwrap()])
+}
+
+fn index(env: &Env) -> Index {
+    Journal::new(&env.path("state")).read_index()
+}
+
+fn card_index(env: &Env) -> Index {
+    // The waiter can read the card before the daemon finishes publishing the same transition to live.json.
+    wait_for(|| matches!(index(env).sessions.as_slice(), [row] if row.state == State::AwaitingInput));
+    index(env)
+}
+
+fn spawn(env: &Env, text: &str) -> String {
+    let out = env.run(&["session", "spawn", "--provider", "claude", text]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    stdout(&out).trim().to_string()
+}
+
+fn waited(id: &str, timeout: u64) -> Request {
+    Request::Wait(WaitSpec {
+        sessions: vec![id.to_owned()],
+        timeout_ms: Some(timeout),
+        ..Default::default()
+    })
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) {
+    let until = Instant::now() + LIMIT;
+    while !condition() {
+        assert!(
+            Instant::now() < until,
+            "timed out waiting for the private daemon"
+        );
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn upgrade_replays_a_completion_between_daemons_to_wait_and_watch() {
+    let env = Env::sandboxed();
+    let id = spawn(&env, "during reload");
+    wait_for(|| env.path("work/release.sock").exists());
+    let cfg = config(&env, "1.0-1-ffffffffffffffff");
+    let old = index(&env);
+    let pgid = old.sessions[0].pgid.unwrap();
+    let locks = lock::sessions(&cfg);
+    let holder = locks.holder(&id).unwrap();
+    let worker = fs::read_to_string(env.path("work/worker")).unwrap();
+    let ids: Vec<i32> = worker
+        .split_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert_eq!((ids[1], ids[2]), (pgid, holder.pid));
+    let mut wait = client::request(&cfg, &waited(&id, 8000), None)
+        .unwrap()
+        .deadline(LIMIT);
+    let waiter = env
+        .ccm(&["session", "wait", &id, "--timeout", "8s", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut watcher = env
+        .ccm(&["session", "watch", &id, "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = watcher.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if tx
+                .send(serde_json::from_str::<Response>(&line).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    assert!(matches!(
+        rx.recv_timeout(LIMIT).unwrap(),
+        Response::Watching { .. }
+    ));
+    let start = || {
+        assert!(!env.path("run/daemon.sock").exists());
+        assert_eq!(locks.holder(&id).unwrap(), holder);
+        let mut release = UnixStream::connect(env.path("work/release.sock")).unwrap();
+        release.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut ack = [0; 2];
+        release.read_exact(&mut ack).unwrap();
+        assert_eq!(&ack, b"ok");
+        starter(&env, &cfg)
+    };
+    let hello = client::request(&cfg, &Request::Hello, Some(&start))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(hello, Response::Hello { build, .. } if build == cfg.build_id));
+    let new = index(&env);
+    assert_ne!(new.pid, old.pid);
+    assert_eq!(new.sessions[0].pgid, Some(pgid));
+    assert_eq!(locks.holder(&id).unwrap(), holder);
+    // SAFETY: getpgid only queries the sandbox worker.
+    assert_eq!(unsafe { libc::getpgid(ids[0]) }, pgid);
+    assert!(matches!(wait.next(), Some(Ok(Response::Waited(report))) if report.code == 0));
+    let out = waiter.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert_eq!(stdout(&out).lines().count(), 1);
+    let mut replies = vec![];
+    loop {
+        let response = rx.recv_timeout(LIMIT).unwrap();
+        let Response::Watch(line) = response else {
+            panic!("must resume without another watching banner: {response:?}")
+        };
+        if line.kind == WatchKind::Reply {
+            replies.push(line.text.clone());
+        }
+        if line.kind == WatchKind::State && line.text == "idle" {
+            break;
+        }
+    }
+    assert_eq!(replies, ["finished during reload"]);
+    watcher.kill().ok();
+    watcher.wait().unwrap();
+    assert!(env.run(&["_attach"]).status.success());
+    assert_eq!(
+        index(&env).pid,
+        new.pid,
+        "an older helper cannot replace a newer daemon"
+    );
+    assert!(
+        matches!(env.json(&["session", "ls", "--live"]).1, Response::Listing(l) if l.sessions[0].state == State::Idle)
+    );
+    let records = fs::read_to_string(env.path(&format!("state/journal/{id}.jsonl"))).unwrap();
+    assert!(!records.contains("interrupted"), "{records}");
+}
+
+#[test]
+fn probe_leaves_a_running_daemon_alone_and_plain_attach_upgrades_it() {
+    let env = Env::sandboxed();
+    let out = env.run(&["daemon", "reload", "--json"]);
+    assert!(out.status.success() && stdout(&out).contains("\"reloaded\":false"));
+    assert!(!env.path("run/daemon.sock").exists());
+    let cfg = config(&env, "0.0.1-ff-1");
+    client::spawn_daemon(&cfg, starter(&env, &cfg)).unwrap();
+    let a = index(&env).pid;
+    let out = env.run(&["_attach", "--probe"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out).trim(), cfg.socket().to_str().unwrap());
+    assert_eq!(index(&env).pid, a);
+    let other = env
+        .ccm(&["_attach", "--probe"])
+        .env("CODEX_HOME", env.path("other"))
+        .output()
+        .unwrap();
+    assert!(!other.status.success());
+    assert_eq!(index(&env).pid, a);
+    let out = env.run(&["_attach"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let b = index(&env).pid;
+    assert_ne!(a, b);
+    assert!(env.run(&["_attach"]).status.success());
+    assert_eq!(index(&env).pid, b);
+}
+
+#[test]
+fn forced_reload_preserves_cards_status_and_commands() {
+    let env = Env::sandboxed();
+    fs::create_dir_all(env.path("config")).unwrap();
+    fs::write(
+        env.path("config/config.json"),
+        r#"{"integrations":{"publishStatus":true}}"#,
+    )
+    .unwrap();
+    let id = spawn(&env, "ask");
+    let card = || {
+        let (code, Response::Waited(report)) =
+            env.json(&["session", "wait", &id, "--timeout", "4s"])
+        else {
+            panic!()
+        };
+        assert_eq!(code, 2, "{report:?}");
+        report.sessions[0].card.clone().unwrap().request
+    };
+    let request = card();
+    let a = card_index(&env);
+    let out = env.run(&["daemon", "reload", "--json"]);
+    assert!(
+        out.status.success() && stdout(&out).contains("\"reloaded\":true"),
+        "{out:?}"
+    );
+    let b = index(&env);
+    assert_ne!(a.pid, b.pid);
+    assert_eq!(a.sessions, b.sessions);
+    assert_eq!(card(), request);
+    let status: serde_json::Value =
+        serde_json::from_slice(&fs::read(env.path("config/session-status.json")).unwrap()).unwrap();
+    assert_eq!(status["sessions"][&id]["hosted"], true, "{status}");
+    assert_eq!(
+        env.json(&["session", "answer", &id, &request, "--allow"]).0,
+        0
+    );
+    assert_eq!(env.json(&["session", "wait", &id, "--timeout", "4s"]).0, 0);
+    assert_eq!(env.json(&["session", "send", &id, "hang"]).0, 0);
+    assert!(env.run(&["daemon", "reload"]).status.success());
+    let listed = env.json(&["session", "ls", "--live"]).1;
+    assert!(
+        matches!(&listed, Response::Listing(l) if l.sessions[0].state == State::Running),
+        "{listed:?}"
+    );
+    assert_eq!(env.json(&["session", "stop", &id]).0, 0);
+    assert_eq!(env.json(&["session", "wait", &id, "--timeout", "4s"]).0, 0);
+    assert_eq!(env.json(&["session", "close", &id]).0, 0);
+    assert!(index(&env).sessions.is_empty());
+}
+
+#[test]
+fn reload_preserves_the_timeout_and_silence_budgets() {
+    let env = Env::sandboxed();
+    let id = spawn(&env, "hang");
+    let cfg = config(&env, "test");
+    let mut timeout = client::request(&cfg, &waited(&id, 700), None)
+        .unwrap()
+        .deadline(LIMIT);
+    let quiet = Request::Wait(WaitSpec {
+        sessions: vec![id],
+        quiet_ms: Some(700),
+        timeout_ms: Some(5000),
+        ..Default::default()
+    });
+    let mut silent = client::request(&cfg, &quiet, None).unwrap().deadline(LIMIT);
+    let before = Instant::now();
+    std::thread::park_timeout(Duration::from_millis(430));
+    assert!(env.run(&["daemon", "reload"]).status.success());
+    for (stream, wake) in [(&mut timeout, Wake::Timeout), (&mut silent, Wake::Quiet)] {
+        let Response::Waited(report) = stream.next().unwrap().unwrap() else {
+            panic!()
+        };
+        assert_eq!(report.sessions[0].wake, wake);
+    }
+    assert!(
+        before.elapsed() < Duration::from_millis(1050),
+        "resubscription must not restart either timer"
+    );
+}
+
+#[test]
+fn a_crashed_daemon_leaves_a_live_card_answerable_without_a_handoff_file() {
+    let env = Env::sandboxed();
+    let id = spawn(&env, "ask");
+    let cfg = config(&env, "test");
+    let (2, Response::Waited(report)) = env.json(&["session", "wait", &id, "--timeout", "4s"])
+    else {
+        panic!()
+    };
+    let request = &report.sessions[0].card.as_ref().unwrap().request;
+    let first = card_index(&env);
+    let pid = i32::try_from(first.pid).unwrap();
+    assert!(pid > 0);
+    // SAFETY: the PID is the daemon in this test's private live index.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    assert!(lock::await_exit(&cfg, LIMIT));
+    assert!(!env.path("run/handoff.json").exists());
+    let (2, Response::Waited(report)) = env.json(&["session", "wait", &id, "--timeout", "4s"])
+    else {
+        panic!()
+    };
+    assert_eq!(&report.sessions[0].card.as_ref().unwrap().request, request);
+    assert_eq!(first.sessions, index(&env).sessions);
+    assert_eq!(
+        env.json(&["session", "answer", &id, request, "--allow"]).0,
+        0
+    );
+    assert_eq!(env.json(&["session", "wait", &id, "--timeout", "4s"]).0, 0);
+}
+
+#[test]
+fn a_killed_shim_can_resume_in_the_same_daemon() {
+    let env = Env::sandboxed();
+    let id = spawn(&env, "hang");
+    wait_for(|| env.path("work/worker").exists());
+    let daemon = index(&env).pid;
+    let locks = lock::sessions(&config(&env, "test"));
+    let shim = locks.holder(&id).unwrap().pid;
+    assert!(shim > 0 && shim as u32 != daemon);
+    let socket = env.path(&format!("run/shims/{id}.sock"));
+    // SAFETY: the sandbox lock names the shim for this test's session.
+    assert_eq!(unsafe { libc::kill(shim, libc::SIGKILL) }, 0);
+    wait_for(|| index(&env).sessions.is_empty() && locks.holder(&id).is_none());
+    assert!(socket.exists(), "SIGKILL must exercise an abandoned socket");
+    let (code, result) = env.json(&["session", "send", &id, "resume"]);
+    assert_eq!(code, 0, "{result:?}");
+    let (code, report) = env.json(&["session", "wait", &id, "--timeout", "4s"]);
+    assert_eq!(
+        code, 0,
+        "rebind the dead shim's socket under the session lock: {report:?}"
+    );
+    assert_eq!(index(&env).pid, daemon);
+    assert_ne!(locks.holder(&id).unwrap().pid, shim);
+    assert!(socket.exists());
+}

@@ -18,6 +18,7 @@ mod notes;
 mod probe;
 mod queue;
 mod script;
+mod shim;
 mod unborn;
 mod usage;
 mod windows;

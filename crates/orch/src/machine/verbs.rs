@@ -21,6 +21,11 @@ impl Machine {
         out: &mut Vec<Effect>,
     ) {
         match request {
+            Request::Reload => reply(
+                out,
+                conn,
+                Response::error("reload is handled by the daemon"),
+            ),
             Request::Hello => self.hello(conn, out),
             Request::Spawn {
                 provider,

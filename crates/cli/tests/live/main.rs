@@ -10,6 +10,7 @@ mod contract;
 mod listing;
 mod management;
 mod parent;
+mod reload;
 mod walk;
 
 use std::io::Write;
@@ -119,8 +120,12 @@ impl Env {
 }
 
 impl Drop for Env {
-    /// Ends the daemon this env's `ccm` started, and with it its CLIs' groups.
     fn drop(&mut self) {
+        if std::fs::read_dir(self.path("run/shims")).is_ok_and(|entries| {
+            entries.flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "sock"))
+        }) {
+            self.run(&["session", "close", "--all"]);
+        }
         let index =
             claude_code_manager_orch::journal::Journal::new(&self.path("state")).read_index();
         match i32::try_from(index.pid) {

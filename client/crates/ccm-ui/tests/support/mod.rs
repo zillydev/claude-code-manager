@@ -402,6 +402,7 @@ impl Seed {
                 Arc::new(move || clock.load(Ordering::Relaxed))
             },
             poll_interval: None,
+            shims: None,
             live: None,
         });
         let backend = Arc::new(backend.unwrap_or_else(|e| panic!("backend: {e}")));

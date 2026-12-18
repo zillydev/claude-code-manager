@@ -144,7 +144,7 @@ impl Host {
 
 /// Reduces hosts events to machine inputs, keeping what no single event says: each session's last streamed text block,
 /// the reply a Claude turn's `TurnEnded` leaves out (it carries text only for a local command).
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Reduce {
     /// The text blocks streaming now, by session, message and index.
     text_blocks: BTreeSet<(String, String, u32)>,
@@ -152,6 +152,14 @@ pub struct Reduce {
 }
 
 impl Reduce {
+    pub(super) fn restore_text(&mut self, session: &str, stream: &[ChatEvent]) {
+        self.text_blocks.retain(|(s, ..)| s != session);
+        self.last_text.remove(session);
+        for event in stream {
+            self.text(session, event.clone());
+        }
+    }
+
     pub fn inputs(&mut self, event: Event) -> Vec<Input> {
         match event {
             Event::Chat(envelope) => {

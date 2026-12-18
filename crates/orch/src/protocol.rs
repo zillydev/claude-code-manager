@@ -40,6 +40,10 @@ pub struct Envelope {
     pub protocol_max: u32,
     #[serde(default)]
     pub roots: Option<Box<SessionRoots>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<String>,
     pub request: Request,
 }
 
@@ -47,6 +51,7 @@ pub struct Envelope {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Hello,
+    Reload,
     Spawn {
         provider: Provider,
         cwd: String,
@@ -147,6 +152,7 @@ pub enum AnswerSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    Reloading,
     Hello {
         build: String,
         /// Older daemons ignore the roots in the envelope.

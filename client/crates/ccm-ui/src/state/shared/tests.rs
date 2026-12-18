@@ -35,6 +35,7 @@ fn real(dir: &Path) -> Arc<RealBackend> {
         local_offset: Arc::new(|_| 0),
         clock: Arc::new(|| 0),
         poll_interval: None,
+        shims: None,
         live: None,
     };
     Arc::new(RealBackend::new(config).unwrap_or_else(|e| panic!("backend: {e}")))

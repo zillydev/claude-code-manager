@@ -68,9 +68,8 @@ impl Probe {
 }
 
 fn compatible(helper: &Path) -> Result<(), String> {
-    // Use the target's desktop handshake, including its own protocol range and idle-daemon replacement policy.
     let mut child = Command::new(helper)
-        .arg("_attach")
+        .args(["_attach", "--probe"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -248,7 +247,7 @@ mod tests {
         assert!(matches!(host.force_poll(), UpdateState::Ready { blocked_reason: Some(_), .. }));
         until(|| matches!(host.poll(), UpdateState::Ready { blocked_reason: Some(reason), .. } if reason == "busy daemon"));
         assert!(host.begin_restart(&[]).is_err());
-        executable(&helper, "#!/bin/sh\necho /ready\n")?;
+        executable(&helper, "#!/bin/sh\n[ \"$*\" = '_attach --probe' ] || exit 1\necho /ready\n")?;
         {
             let mut cache = host.cache.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(Probe::Blocked(_, at)) = &mut cache.probe else { panic!("expected blocked probe") };

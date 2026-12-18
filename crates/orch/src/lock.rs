@@ -34,6 +34,17 @@ fn runtime(cfg: &OrchConfig) -> LockDir {
     }
 }
 
+/// Keep competing launchers from filling the empty socket with an older executable during a swap.
+pub(crate) fn replacing(cfg: &OrchConfig) -> Result<SessionLock, String> {
+    runtime(cfg)
+        .acquire("reload")
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn replacing_now(cfg: &OrchConfig) -> bool {
+    runtime(cfg).holder("reload").is_some()
+}
+
 fn identity(dir: &Path) -> Result<(u64, u64), String> {
     let meta = dir
         .metadata()

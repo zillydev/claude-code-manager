@@ -19,6 +19,7 @@ use super::zone::{OffsetAt, os_offset_at};
 
 /// The roots, the Manager's own folders, the CLIs and the Zed opener of one backend.
 pub struct RealConfig {
+    pub shims: Option<crate::shim::ShimConfig>,
     /// The folder holding Claude's `projects/`: discovery reads it and a host resumes a session found in it.
     pub claude_root: PathBuf,
     /// `CLAUDE_CONFIG_DIR` for the CLI; `None` lets claude find its default (which is `claude_root`).
@@ -131,6 +132,7 @@ impl RealConfig {
             local_offset: os_offset_at(),
             clock: wall_clock(),
             poll_interval: Some(timing::DISCOVERY_POLL),
+            shims: None,
             live: None,
         })
     }
@@ -157,6 +159,7 @@ impl RealConfig {
             local_offset: Arc::new(|_| 0),
             clock,
             poll_interval: None,
+            shims: None,
             live: None,
         }
     }

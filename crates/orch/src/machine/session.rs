@@ -56,7 +56,7 @@ pub enum Fact {
 }
 
 /// What the last turn or host came to, which `wait` reports once the session is quiet.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     #[default]
     None,
@@ -66,7 +66,7 @@ pub enum Outcome {
     HostDied(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Note {
     pub text: String,
     pub questions: Vec<AsyncQuestion>,
@@ -74,14 +74,17 @@ pub struct Note {
     pub delivered: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Session {
     pub id: String,
+    pub shim_pid: Option<u32>,
+    pub pgid: Option<i32>,
     pub provider: Provider,
     pub cwd: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// The models (and their efforts) the CLI last listed, which a `send --model`/`--effort` is held to.
+    #[serde(skip)]
     pub models: Vec<ModelChoice>,
     pub parent: Option<String>,
     pub state: State,
@@ -95,6 +98,7 @@ pub struct Session {
     pub outcome: Outcome,
     pub failure: Option<String>,
     /// Every card the CLI is parked on, oldest first: a subagent's ask can open beside the main one.
+    #[serde(skip)]
     pub cards: Vec<RequestCard>,
     /// This turn's async notes, repeated in its final report.
     pub notes: Vec<Note>,
@@ -120,6 +124,8 @@ impl Session {
     pub fn new(id: String, provider: Provider, cwd: String, now: Millis) -> Session {
         Session {
             id,
+            shim_pid: None,
+            pgid: None,
             provider,
             cwd,
             model: None,
@@ -297,7 +303,7 @@ impl Session {
     }
 
     // A detached card takes priority over both a running turn and its settled outcome.
-    fn turn_state(&self) -> State {
+    pub(super) fn turn_state(&self) -> State {
         if !self.cards.is_empty() {
             return State::AwaitingInput;
         }
@@ -330,6 +336,8 @@ impl Session {
         now: Millis,
         said: &mut Vec<Said>,
     ) {
+        self.shim_pid = None;
+        self.pgid = None;
         let was = self.state;
         self.cards.clear();
         (self.background, self.step, self.open_tool, self.closing) = (0, None, None, false);
@@ -368,8 +376,11 @@ impl Session {
 
     /// When an idle host is reaped: `Idle` and `Failed` hosts after the TTL; background work, a turn or a card never.
     pub fn reap_at(&self, ttl: Millis) -> Option<Millis> {
-        (matches!(self.state, State::Idle | State::Failed) && !self.closing && self.warm())
-            .then(|| self.since.saturating_add(ttl))
+        (self.shim_pid.is_none()
+            && matches!(self.state, State::Idle | State::Failed)
+            && !self.closing
+            && self.warm())
+        .then(|| self.since.saturating_add(ttl))
     }
 
     /// Whether a CLI runs for it: a `Failed` session whose CLI crashed is cold all the same.

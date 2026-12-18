@@ -121,7 +121,10 @@ impl ConnectionSupervisor {
                         s.replay.answered(&event.0);
                         s.dispatch_reads();
                     }
-                    Event::Activity(list) => s.activity.clone_from(list),
+                    Event::Activity(list) => {
+                        s.replay.activity(list);
+                        s.activity.clone_from(list);
+                    }
                     Event::SessionRekeyed { from, to } => {
                         s.replay.rekey(from, to);
                         for pending in s.sends.values_mut().filter(|p| p.session == *from) {

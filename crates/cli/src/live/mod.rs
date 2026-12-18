@@ -235,7 +235,7 @@ fn json(op: &LiveOp) -> bool {
     }
 }
 
-fn starter(cfg: &OrchConfig) -> Result<impl Fn() -> Command + use<>> {
+pub(crate) fn starter(cfg: &OrchConfig) -> Result<impl Fn() -> Command + use<>> {
     let exe = std::env::current_exe().context("finding this ccm to start its daemon")?;
     let config = serde_json::to_string(&cfg)?;
     Ok(move || {
@@ -246,17 +246,17 @@ fn starter(cfg: &OrchConfig) -> Result<impl Fn() -> Command + use<>> {
 }
 
 /// Resolve the desktop socket only after the daemon verifies the helper's roots and protocol.
-pub fn attach() -> Result<ExitCode> {
+pub fn attach(probe: bool) -> Result<ExitCode> {
     let mut cfg = config()?;
     cfg.desktop = true;
-    verify_duplex(&cfg)?;
+    verify_duplex(&cfg, probe)?;
     println!("{}", cfg.socket().display());
     Ok(ExitCode::SUCCESS)
 }
 
 pub fn bridge() -> Result<ExitCode> {
     let cfg = config()?;
-    verify_duplex(&cfg)?;
+    verify_duplex(&cfg, false)?;
     let socket = client::duplex(&cfg)?;
     if std::env::var_os("CCM_BRIDGE_READY").is_some() {
         std::io::stdout().write_all(client::BRIDGE_READY)?;
@@ -266,10 +266,17 @@ pub fn bridge() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn verify_duplex(cfg: &OrchConfig) -> Result<()> {
+fn verify_duplex(cfg: &OrchConfig, probe: bool) -> Result<()> {
+    if probe && !client::running(cfg).map_err(|e| anyhow!(e))? {
+        return Ok(());
+    }
     let start = starter(cfg)?;
-    let mut responses =
-        client::request(cfg, &Request::Hello, Some(&start)).map_err(|e| anyhow!(e))?;
+    let mut responses = client::request(
+        cfg,
+        &Request::Hello,
+        (!probe).then_some(&start as client::Starter<'_>),
+    )
+    .map_err(|e| anyhow!(e))?;
     match responses.next().transpose().map_err(|e| anyhow!(e))? {
         Some(Response::Hello {
             checks_roots: true,

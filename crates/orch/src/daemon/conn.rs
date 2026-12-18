@@ -17,6 +17,7 @@ use crate::protocol::{Envelope, Response, line};
 pub struct Reply {
     pub line: String,
     pub last: bool,
+    pub flushed: Option<Sender<()>>,
 }
 
 /// What reaches the daemon's loop.
@@ -143,13 +144,21 @@ fn write_replies(
     conn: ConnId,
     loop_tx: &Sender<Msg>,
 ) {
-    for Reply { line, last } in replies {
+    for Reply {
+        line,
+        last,
+        flushed,
+    } in replies
+    {
         if writeln!(writer, "{line}")
             .and_then(|()| writer.flush())
             .is_err()
         {
             loop_tx.send(Msg::Gone { conn }).ok();
             return;
+        }
+        if let Some(tx) = flushed {
+            tx.send(()).ok();
         }
         if last {
             return;

@@ -27,6 +27,10 @@ pub type BranchOf = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 /// Keeps prompts a torn-down host never read when no window is left to take them (`returned.json`), and the ids of
 /// every prompt handed back to a box until a host of the session has made sure its CLI never runs them.
 pub trait ReturnedPrompts: Send + Sync {
+    fn path(&self) -> Option<&Path> {
+        None
+    }
+
     /// Appends each session's prompts after any already kept, each under its id where it is known (kept once).
     fn keep(&self, unread: Vec<Unread>) -> io::Result<()>;
     /// Offers pending deliveries with stable ids until acknowledged.
@@ -41,6 +45,10 @@ pub trait ReturnedPrompts: Send + Sync {
 
 /// Prompts sent and not yet taken by their CLI, written ahead so a crash of the app loses none of them.
 pub trait PendingPrompts: Send + Sync {
+    fn path(&self) -> Option<&Path> {
+        None
+    }
+
     /// `session`'s pending prompts are now `added` more and `removed` fewer. `folder` is the session's while its CLI
     /// has written no file for it, so a crash hands `added` to that folder's start screen.
     fn update(&self, session: &SessionId, added: &[(PromptId, String)], folder: Option<&str>, removed: &[PromptId]) -> io::Result<()>;
@@ -106,6 +114,10 @@ impl InfoCache for MemoryInfos {
 }
 
 impl ReturnedPrompts for ReturnedStore {
+    fn path(&self) -> Option<&Path> {
+        Some(self.path())
+    }
+
     fn keep(&self, unread: Vec<Unread>) -> io::Result<()> {
         self.keep_all(unread)
     }
@@ -128,6 +140,10 @@ impl ReturnedPrompts for ReturnedStore {
 }
 
 impl PendingPrompts for PendingStore {
+    fn path(&self) -> Option<&Path> {
+        Some(self.path())
+    }
+
     fn update(&self, session: &SessionId, added: &[(PromptId, String)], folder: Option<&str>, removed: &[PromptId]) -> io::Result<()> {
         PendingStore::update(self, session, added, folder, removed)
     }

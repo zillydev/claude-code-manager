@@ -65,54 +65,29 @@ pub const NO_ANSWER: &str =
     "the daemon closed the connection without answering; run the command again";
 
 /// How long a client waits for an outdated, idle daemon to exit before it starts the new one.
-const RETIRE: Duration = Duration::from_secs(10);
+pub(crate) const RETIRE: Duration = Duration::from_secs(10);
 
 /// How long a client that lost a start race waits for the winner's socket.
 const RACE: Duration = Duration::from_secs(5);
 
-/// The response lines of one request.
-pub struct Responses {
-    reader: BufReader<UnixStream>,
-}
-
-impl Responses {
-    /// Fails a read that waits longer than `limit` for the next line: a caller's own bound, never a pause.
-    pub fn deadline(self, limit: Duration) -> Responses {
-        self.reader.get_ref().set_read_timeout(Some(limit)).ok();
-        self
-    }
-}
-
-impl Iterator for Responses {
-    type Item = Result<Response, String>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let mut text = String::new();
-        match self.reader.read_line(&mut text) {
-            Ok(0) => None,
-            Ok(_) => Some(serde_json::from_str(text.trim()).map_err(|e| {
-                format!(
-                    "the daemon sent a line this ccm cannot read ({e}): {}",
-                    text.trim()
-                )
-            })),
-            Err(err) => Some(Err(format!("reading the daemon's answer: {err}"))),
-        }
-    }
-}
+mod responses;
+pub use responses::Responses;
 
 /// How a client starts a daemon: the command that runs one (`ccm _daemon --config …`, or a test's stand-in).
 pub type Starter<'a> = &'a dyn Fn() -> Command;
 
 /// Sends `request`, starting a daemon with `start` when none runs (`None` for a verb that never starts one), and
-/// replacing an idle one of another build first.
+/// upgrading a compatible daemon only for a newer executable.
 pub fn request(
     cfg: &OrchConfig,
     request: &Request,
     start: Option<Starter<'_>>,
 ) -> Result<Responses, String> {
+    if start.is_some() {
+        await_replacement(cfg)?;
+    }
     let stream = connect(cfg, start)?;
-    let Some(start) = start else {
+    let Some(start) = start.filter(|_| !matches!(request, Request::Reload)) else {
         return send(stream, cfg, request);
     };
     let hello = send(stream, cfg, &Request::Hello)?
@@ -132,6 +107,14 @@ pub fn request(
                     cfg.build_id
                 ));
             }
+        }
+        Response::Hello {
+            checks_roots: true,
+            protocol: PROTOCOL,
+            build,
+            ..
+        } if crate::config::is_newer_build(&cfg.build_id, &build) => {
+            replace(cfg, start, Some(build))?;
         }
         Response::Hello {
             checks_roots: true,
@@ -178,18 +161,95 @@ pub fn listing(
     Ok(response)
 }
 
-fn send(mut stream: UnixStream, cfg: &OrchConfig, request: &Request) -> Result<Responses, String> {
+fn send(stream: UnixStream, cfg: &OrchConfig, request: &Request) -> Result<Responses, String> {
+    send_checked(stream, cfg, request, None)
+}
+
+fn send_checked(
+    stream: UnixStream,
+    cfg: &OrchConfig,
+    request: &Request,
+    expected_build: Option<String>,
+) -> Result<Responses, String> {
     let envelope = Envelope {
         build: cfg.build_id.clone(),
         protocol_min: LINE_MIN,
         protocol_max: LINE_MAX,
         roots: Some(Box::new(cfg.session_roots())),
+        watch_id: matches!(request, Request::Watch { .. })
+            .then(|| ccm_core::hosts::new_prompt_id().0),
+        expected_build,
         request: request.clone(),
     };
-    writeln!(stream, "{}", line(&envelope)).map_err(|e| format!("writing to the daemon: {e}"))?;
-    Ok(Responses {
-        reader: BufReader::new(stream),
-    })
+    write_request(&stream, &envelope)?;
+    Ok(Responses::new(stream, cfg, envelope))
+}
+
+fn write_request(mut stream: &UnixStream, envelope: &Envelope) -> Result<(), String> {
+    writeln!(stream, "{}", line(envelope)).map_err(|e| format!("writing to the daemon: {e}"))
+}
+
+/// Explicit reload never creates a daemon where none was listening.
+pub fn reload(cfg: &OrchConfig, start: Starter<'_>) -> Result<bool, String> {
+    if !running(cfg)? {
+        return Ok(false);
+    }
+    replace(cfg, start, None)?;
+    Ok(true)
+}
+
+fn await_replacement(cfg: &OrchConfig) -> Result<(), String> {
+    if !ccm_core::timing::poll_until(RETIRE, || !crate::lock::replacing_now(cfg)) {
+        return Err("another ccm is still replacing the daemon".into());
+    }
+    Ok(())
+}
+
+fn replace(cfg: &OrchConfig, start: Starter<'_>, expected: Option<String>) -> Result<(), String> {
+    let automatic = expected.is_some();
+    let _transition = match crate::lock::replacing(cfg) {
+        Ok(guard) => guard,
+        Err(_) if automatic => return await_replacement(cfg),
+        Err(err) => return Err(err),
+    };
+    // A daemon built before the server-side check can already understand Reload.
+    if let Err(why) = crate::service::check_reload(cfg, None) {
+        let spec = LsSpec {
+            live: true,
+            limit: Some(1),
+        };
+        if !matches!(listing(cfg,spec,Some(RACE)),Ok(Response::Listing(list)) if list.sessions.is_empty())
+        {
+            return if automatic { Ok(()) } else { Err(why) };
+        }
+    }
+    let reply = connect(cfg, None)
+        .and_then(|stream| send_checked(stream, cfg, &Request::Reload, expected))
+        .and_then(|mut replies| replies.next().transpose()?.ok_or_else(|| NO_ANSWER.into()));
+    match reply {
+        Ok(Response::Reloading) => {}
+        // An older daemon can reject an unknown verb or simply close this connection.
+        _ if automatic => return Ok(()),
+        Ok(Response::Error { message, .. }) | Err(message) => return Err(message),
+        _ => return Err("the daemon did not acknowledge reload".into()),
+    }
+    if !crate::lock::await_exit(cfg, RETIRE) {
+        return Err("the daemon did not exit after acknowledging reload".into());
+    }
+    let stream = connect(cfg, Some(start))?;
+    match send(stream, cfg, &Request::Hello)?
+        .next()
+        .transpose()?
+        .ok_or(NO_ANSWER)?
+    {
+        Response::Hello {
+            checks_roots: true,
+            protocol: LINE_MIN..=LINE_MAX,
+            ..
+        } => Ok(()),
+        Response::Error { message, .. } => Err(message),
+        _ => Err("the replacement daemon is incompatible".into()),
+    }
 }
 
 /// Whether a daemon listens now; an error when this process may not even ask (a sandbox).

@@ -19,6 +19,8 @@ pub(crate) use delete::Reservation;
 mod headless;
 mod launch;
 mod probe;
+mod remote;
+mod runner;
 mod session;
 mod step;
 mod stores;
@@ -172,10 +174,14 @@ impl Hosts {
                 if matches!(command, ChatCommand::Close { .. }) {
                     self.before_disk_delta(&session);
                 }
-                self.step(|s| {
+                let remote = self.step(|s| {
                     let session = s.current(&session);
-                    s.chat(&session, &window, command, owner)
-                })
+                    s.chat(&session, &window, command, owner);
+                    s.st.sessions.get(&s.current(&session)).and_then(Session::client)
+                });
+                if let Some(client) = remote {
+                    client.flush();
+                }
             }
             Command::WindowOpened { key, window_number } => self.step(|s| s.window_opened(&key, window_number)),
             Command::WindowListening { key } => self.step(|s| s.window_listening(&key)),
@@ -252,7 +258,10 @@ impl Hosts {
     /// Whether `session`'s host is in a turn or Agy's detached work now, which its windows' live folds draw as it streams.
     pub fn streams(&self, session: &SessionId) -> bool {
         let state = self.inner.lock();
-        state.sessions.get(session).is_some_and(|s| s.driver.is_some() && (s.run != RunState::Idle || s.live.is_streaming()))
+        state
+            .sessions
+            .get(session)
+            .is_some_and(|s| (s.driver.is_some() || s.remote.is_some()) && (s.run != RunState::Idle || s.live.is_streaming()))
     }
 
     /// Runs `call` on `session`'s files through one short run of `provider`'s CLI, off the lock; it blocks until the CLI
@@ -270,18 +279,27 @@ impl Hosts {
 
     /// The process group of `session`'s CLI while it runs.
     pub fn pgid(&self, session: &SessionId) -> Option<i32> {
-        self.inner.lock().sessions.get(session).and_then(|s| s.driver.as_ref()).and_then(|d| d.pgid())
+        let state = self.inner.lock();
+        if let Some(driver) = state.sessions.get(session).and_then(|s| s.driver.as_ref()) {
+            return driver.pgid();
+        }
+        let current = state.forwards.get(session).unwrap_or(session);
+        state.sessions.get(current)?.remote.as_ref()?.client.pgid
     }
 
     /// A view's tail read `session`'s file and is about to send the delta: its driver, a closing one included, settles
     /// what the file now shows (`ChatDriver::sync_before_disk_delta`) first. The driver runs off the lock, since its
     /// sink takes it.
     pub fn before_disk_delta(&self, session: &SessionId) {
-        let driver = {
+        let (driver, client) = {
             let state = self.inner.lock();
             let session = state.forwards.get(session).unwrap_or(session);
-            state.sessions.get(session).and_then(|s| s.driver.clone().or_else(|| s.closing.clone().map(|c| c.1)))
+            let Some(s) = state.sessions.get(session) else { return };
+            (s.driver.clone().or_else(|| s.closing.clone().map(|c| c.1)), s.client())
         };
+        if let Some(client) = client {
+            client.sync();
+        }
         if let Some(driver) = driver {
             driver.sync_before_disk_delta();
         }
@@ -292,7 +310,16 @@ impl Hosts {
     /// Close is still ending included. A second call finds nothing to do.
     pub fn shutdown(&self) {
         // Quitting hands back what each CLI never took: what its file already holds is settled first, off the lock.
-        let running: Vec<Arc<dyn ChatDriver>> = self.inner.lock().sessions.values().filter_map(|s| s.driver.clone()).collect();
+        let (running, remotes) = {
+            let st = self.inner.lock();
+            (
+                st.sessions.values().filter_map(|s| s.driver.clone()).collect::<Vec<_>>(),
+                st.sessions.values().filter_map(Session::client).collect::<Vec<_>>(),
+            )
+        };
+        for client in &remotes {
+            client.sync();
+        }
         for driver in running {
             driver.sync_before_disk_delta();
         }
@@ -302,6 +329,9 @@ impl Hosts {
             self.inner.closes.spawn(driver);
         }
         self.inner.closes.wait_all(deadline);
+        for client in remotes {
+            client.wait_end();
+        }
     }
 
     /// Runs `f` under the lock, sends what it queued, then, off the lock, ends the drivers it let go of and asks the

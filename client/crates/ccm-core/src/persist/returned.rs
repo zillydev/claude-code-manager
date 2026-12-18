@@ -89,6 +89,11 @@ impl ReturnedStore {
         ReturnedStore { path, given, rune_given, lock }
     }
 
+    // The delivery file and its prompt IDs have the same writers in the daemon and each shim.
+    fn hold(&self) -> (std::sync::MutexGuard<'_, u64>, file::AcrossProcesses) {
+        (file::hold(&self.lock), file::hold_across(&self.path))
+    }
+
     /// The file this store reads and writes.
     pub fn path(&self) -> &Path {
         &self.path
@@ -103,7 +108,7 @@ impl ReturnedStore {
     /// `keep` for every torn-down host at once, in one write, each text under its prompt's id where it is known; a
     /// prompt already kept for its session is kept once.
     pub fn keep_all(&self, unread: impl IntoIterator<Item = Unread>) -> io::Result<()> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut kept, malformed) = self.read()?;
         let mut changed = false;
         for (session, texts) in unread {
@@ -127,7 +132,7 @@ impl ReturnedStore {
 
     /// Assign durable delivery ids even to legacy text-only entries before offering them to a client.
     pub fn delivery(&self, session: &SessionId) -> io::Result<Vec<(PromptId, ReturnedPrompt)>> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut kept, _) = self.read()?;
         let Some(texts) = kept.get_mut(session.as_str()) else { return Ok(Vec::new()) };
         let mut changed = false;
@@ -153,7 +158,7 @@ impl ReturnedStore {
 
     /// Only the offered ids are consumed, so a late or repeated acknowledgement cannot lose a newer prompt.
     pub fn acknowledge(&self, session: &SessionId, prompts: &[PromptId]) -> io::Result<()> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut kept, _) = self.read()?;
         let Some(texts) = kept.get_mut(session.as_str()) else { return Ok(()) };
         let before = texts.len();
@@ -169,7 +174,7 @@ impl ReturnedStore {
 
     /// Removes and returns the prompts kept for `session`, oldest first; the file goes once nothing is kept in it.
     pub fn take(&self, session: &SessionId) -> io::Result<Vec<ReturnedPrompt>> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut kept, _) = self.read()?;
         let Some(texts) = kept.remove(session.as_str()) else { return Ok(Vec::new()) };
         if kept.is_empty() {
@@ -183,7 +188,7 @@ impl ReturnedStore {
     /// Notes the ids of prompts handed back to a box, after any already noted for each session. However many there are,
     /// each stays until `forget_given_back`: a Codex row whose id was dropped would run after its text went back.
     pub fn give_back(&self, given: impl IntoIterator<Item = (SessionId, Vec<PromptId>)>) -> io::Result<()> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut noted, broken) = self.noted()?;
         let mut changed = false;
         for (session, prompts) in given {
@@ -206,7 +211,7 @@ impl ReturnedStore {
 
     /// The ids noted for `session`, oldest first.
     pub fn given_back(&self, session: &SessionId) -> io::Result<Vec<PromptId>> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut noted, _) = self.noted()?;
         Ok(noted.remove(session.as_str()).unwrap_or_default())
     }
@@ -214,7 +219,7 @@ impl ReturnedStore {
     /// Forgets `prompts` of those noted for `session`: a host made sure its CLI never runs them. The file goes once
     /// nothing is noted in it.
     pub fn forget_given_back(&self, session: &SessionId, prompts: &[PromptId]) -> io::Result<()> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut noted, _) = self.noted()?;
         let Some(ids) = noted.get_mut(session.as_str()) else { return Ok(()) };
         let before = ids.len();
@@ -230,7 +235,7 @@ impl ReturnedStore {
 
     /// Forgets every id noted for `sessions`, which were deleted: no host of theirs will settle them.
     pub fn forget_sessions(&self, sessions: &[SessionId]) -> io::Result<()> {
-        let _held = file::hold(&self.lock);
+        let _held = self.hold();
         let (mut noted, _) = self.noted()?;
         let before = noted.len();
         noted.retain(|id, _| !sessions.iter().any(|s| s.as_str() == id));

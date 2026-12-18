@@ -28,6 +28,7 @@ pub struct Cli {
 /// Everything the host manager needs to start any provider's CLI for a session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
+    pub shims: Option<crate::shim::ShimConfig>,
     pub claude: Cli,
     pub agy: Cli,
     pub codex: Cli,

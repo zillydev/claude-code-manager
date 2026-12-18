@@ -292,6 +292,7 @@ fn machine(remote: &Remote, root: &Path, now_ms: i64, clock: Arc<dyn Fn() -> i64
         local_offset: Arc::new(|_| 0),
         clock,
         poll_interval: None,
+        shims: None,
         live: None,
     })
     .unwrap_or_else(|e| panic!("remote backend: {e}"));

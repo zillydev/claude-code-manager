@@ -20,6 +20,7 @@ use crate::lock::DaemonLocks;
 use crate::machine::{ConnId, Effect, Input, Machine, UiChat};
 use crate::protocol::{Response, WatchLine, line};
 
+mod reload;
 mod requests;
 use ccm_domain::{
     Command, Event,
@@ -38,9 +39,20 @@ pub struct Daemon {
     rev: u64,
     index: Option<Index>,
     reduce: Reduce,
+    reload: Option<ConnId>,
+    watches: BTreeMap<ConnId, String>,
+    gap: reload::Gap,
+    restoring: BTreeMap<String, ccm_domain::backend::shim::ShimHello>,
     _held: DaemonLocks,
     stop: Arc<AtomicBool>,
-    accepting: Option<JoinHandle<()>>,
+    pub(super) accepting: Option<JoinHandle<()>>,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        // A failed startup must leave any shims already attached available for the next daemon.
+        self.host.engine.detach_for_reload();
+    }
 }
 
 impl Daemon {
@@ -53,7 +65,6 @@ impl Daemon {
         journal: Journal,
         held: DaemonLocks,
         stop: Arc<AtomicBool>,
-        accepting: JoinHandle<()>,
     ) -> Daemon {
         let roots = disk::roots(&cfg);
         Daemon {
@@ -68,9 +79,13 @@ impl Daemon {
             rev: 0,
             index: None,
             reduce: Reduce::default(),
+            reload: None,
+            watches: BTreeMap::new(),
+            gap: reload::Gap::default(),
+            restoring: BTreeMap::new(),
             _held: held,
             stop,
-            accepting: Some(accepting),
+            accepting: None,
         }
     }
 
@@ -114,6 +129,7 @@ impl Daemon {
                 Some(Msg::Gone { conn }) => {
                     self.peers.remove(&conn);
                     self.replies.remove(&conn);
+                    self.watches.remove(&conn);
                     self.step(Input::Gone { conn });
                 }
                 Some(Msg::Request {
@@ -123,6 +139,9 @@ impl Daemon {
                 }) => {
                     self.replies.insert(conn, reply);
                     self.request(conn, envelope);
+                    if self.reload.is_some() {
+                        break;
+                    }
                 }
             }
             self.step(Input::Presence {
@@ -148,6 +167,16 @@ impl Daemon {
                 break;
             }
             for mut event in events {
+                if let Event::Chat(env) = &event
+                    && matches!(env.event, ChatEvent::Snapshot { .. })
+                    && let Some(hello) = self.restoring.remove(env.session.as_str())
+                {
+                    self.reduce
+                        .restore_text(env.session.as_str(), &hello.snapshot.stream);
+                    let effects = self.machine.reconcile(&hello, self.clock.now());
+                    self.execute(effects);
+                    continue;
+                }
                 // The CLI routing key never owns a desktop link.
                 if let Event::OpenSession { window, .. } = &mut event
                     && window.as_deref() == Some(super::host::WINDOW)
@@ -389,6 +418,7 @@ impl Daemon {
                 }
                 Effect::Host(cmd) => self.host.execute(cmd),
                 Effect::Journal { session, entry } => {
+                    self.gap.record(&session, now, &entry);
                     if let Err(err) = self.journal.append(&session, now, entry) {
                         eprintln!("ccm-orch: journaling {session}: {err}");
                     }
@@ -412,12 +442,16 @@ impl Daemon {
                 }
             }
         }
+        if matches!(response, Response::Closed { .. } | Response::Spawned { .. }) {
+            self.sync_index();
+        }
         let Some(tx) = self.replies.get(&conn) else {
             return;
         };
         if tx
             .send(Reply {
                 line: line(&response),
+                flushed: None,
                 last,
             })
             .is_err()
@@ -427,8 +461,17 @@ impl Daemon {
         }
     }
 
-    /// Ends every host, empties the index, stops accepting and removes the socket.
     fn finish(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        ccm_core::transport::local::connect_socket(&self.cfg.socket()).ok();
+        if let Some(accepting) = self.accepting.take() {
+            accepting.join().ok();
+        }
+        std::fs::remove_file(self.cfg.socket()).ok();
+        if let Some(conn) = self.reload {
+            self.handoff(conn);
+            return;
+        }
         self.host.shutdown();
         self.journal
             .write_index(&Index {
@@ -436,12 +479,6 @@ impl Daemon {
                 sessions: Vec::new(),
             })
             .ok();
-        self.stop.store(true, Ordering::SeqCst);
-        ccm_core::transport::local::connect_socket(&self.cfg.socket()).ok();
-        if let Some(accepting) = self.accepting.take() {
-            accepting.join().ok();
-        }
-        std::fs::remove_file(self.cfg.socket()).ok();
         // Replies still owed (a watch) end with the daemon.
         self.replies.clear();
     }

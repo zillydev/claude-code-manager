@@ -9,6 +9,7 @@ mod handshake;
 mod locks;
 mod multi;
 mod rekey;
+mod reload;
 mod script;
 mod stand_in;
 mod verbs;

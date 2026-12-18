@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ccm_domain::Event;
 use ccm_domain::backend::SessionActivity;
-use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, PromptId, PromptStage, ReturnedPrompt, RunState};
+use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, PromptId, PromptStage, ReturnedPrompt};
 use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::machines::focus::{RouterEffect, RouterInput};
 use ccm_domain::machines::queue::{QueueEffect, QueueInput};
@@ -79,6 +79,9 @@ impl<'a> Step<'a> {
         self.sync_pending();
         self.st.owners.retain(|session, owners| {
             let Some(s) = self.st.sessions.get(session) else { return false };
+            if s.remote.is_some() {
+                return !owners.is_empty();
+            }
             owners.retain(|prompt, _| s.pended.contains(prompt));
             !owners.is_empty()
         });
@@ -154,54 +157,7 @@ impl<'a> Step<'a> {
             self.cache_info(info, listed);
         }
         let Some(s) = self.st.sessions.get_mut(session) else { return };
-        s.live.apply(event);
-        let lock = match event {
-            ChatEvent::Info { info } => {
-                s.info = Some(info.clone());
-                None
-            }
-            ChatEvent::Settings(applied) => {
-                // The CLI's word on ultracode (a typed `/effort ultracode off`) is what the next start restores.
-                if let Some(on) = applied.ultracode {
-                    s.wants.ultracode = Some(on);
-                }
-                s.settings = applied.clone();
-                None
-            }
-            ChatEvent::Run { run } => {
-                if *run == RunState::Running && s.run == RunState::Idle {
-                    (s.failure, s.exit, s.returned) = (None, None, 0);
-                }
-                s.run = *run;
-                None
-            }
-            ChatEvent::Activity { activity } => {
-                s.activity = activity.clone();
-                None
-            }
-            ChatEvent::Failure { failure } => {
-                s.failure = Some(failure.clone());
-                None
-            }
-            ChatEvent::TurnEnded { .. } | ChatEvent::Detached { active: false } => {
-                s.end_turn();
-                None
-            }
-            ChatEvent::PromptSettled { prompt, uuid } => {
-                s.named.push((prompt.clone(), uuid.clone()));
-                None
-            }
-            ChatEvent::Request { card } => Some(LockInput::Arrived(card.clone())),
-            ChatEvent::RequestCancelled { request } => Some(LockInput::Cancelled { request: request.clone() }),
-            ChatEvent::RequestSettled { request, ok, error } => {
-                Some(LockInput::Settled { request: request.clone(), ok: *ok, error: error.clone() })
-            }
-            ChatEvent::Exit { exit } => {
-                s.exit = Some(exit.clone());
-                Some(LockInput::HostExited)
-            }
-            _ => None,
-        };
+        let lock = s.fold(event);
         let lock = lock.map(|input| s.lock.step(input).effects).unwrap_or_default();
         let queue = s.queue.apply(QueueInput::Event(event.clone()), now_ms());
         if matches!(event, ChatEvent::Exit { .. }) {
@@ -292,16 +248,20 @@ impl<'a> Step<'a> {
         let ids = if prompts.len() == returned.len() { prompts } else { returned.iter().map(|_| super::new_prompt_id()).collect() };
         self.keep.push((session.clone(), ids.iter().cloned().map(Some).zip(returned.iter().cloned()).collect()));
         if open && !self.st.quitting {
-            let mut recipients = std::collections::BTreeMap::new();
-            for (id, draft) in ids.into_iter().zip(returned) {
-                let owner = self.st.owners.get(session).and_then(|m| m.get(&id)).copied();
-                let (prompts, returned) = recipients.entry(owner).or_insert_with(|| (Vec::new(), Vec::new()));
-                prompts.push(id);
-                returned.push(draft);
-            }
-            for (owner, (prompts, returned)) in recipients {
-                self.note(session, ChatEvent::Returned { owner, returned, prompts });
-            }
+            self.deliver(session, ids, returned);
+        }
+    }
+
+    pub(super) fn deliver(&mut self, session: &SessionId, ids: Vec<PromptId>, returned: Vec<ReturnedPrompt>) {
+        let mut recipients = std::collections::BTreeMap::new();
+        for (id, draft) in ids.into_iter().zip(returned) {
+            let owner = self.st.owners.get(session).and_then(|m| m.get(&id)).copied();
+            let (prompts, returned) = recipients.entry(owner).or_insert_with(|| (Vec::new(), Vec::new()));
+            prompts.push(id);
+            returned.push(draft);
+        }
+        for (owner, (prompts, returned)) in recipients {
+            self.note(session, ChatEvent::Returned { owner, returned, prompts });
         }
     }
 
@@ -312,7 +272,7 @@ impl<'a> Step<'a> {
 
     /// The CLI named the session `to` when it opened (agy's `session/new` mints its own id): every per-session state
     /// moves there, and the windows hear it.
-    fn rekey(&mut self, from: &SessionId, to: &SessionId, host: u64) {
+    pub(super) fn rekey(&mut self, from: &SessionId, to: &SessionId, host: u64) {
         if self.st.sessions.contains_key(to) || !self.st.registry.rekey(from, to) {
             return;
         }
@@ -328,7 +288,9 @@ impl<'a> Step<'a> {
             }
             self.st.sessions.insert(to.clone(), s);
         }
-        if let Err(err) = self.inner.stores.pending.rekey(from, to) {
+        if !self.st.sessions.get(to).is_some_and(|s| s.remote.is_some())
+            && let Err(err) = self.inner.stores.pending.rekey(from, to)
+        {
             self.emit(Event::Failed { what: "keep pending prompts".into(), error: err.to_string() });
         }
         if let Some(entry) = self.st.catalog.remove(from) {
@@ -351,7 +313,7 @@ impl<'a> Step<'a> {
     }
 
     /// The host of generation `host` exited and every window heard it: the session is free for the next.
-    fn exited(&mut self, session: &SessionId, host: u64) {
+    pub(super) fn exited(&mut self, session: &SessionId, host: u64) {
         self.st.forwards.retain(|_, current| current != session);
         self.settle_told(session, host);
         self.st.registry.release(session, host);
@@ -394,6 +356,10 @@ impl<'a> Step<'a> {
 
     /// Ends `session`'s host: every prompt it never took goes back (`Close` or `Quit`), and its driver is handed back.
     pub(super) fn end_host(&mut self, session: &SessionId, why: QueueInput) -> Option<Arc<dyn ChatDriver>> {
+        if let Some(client) = self.st.sessions.get(session).and_then(super::Session::client) {
+            client.command(ccm_domain::backend::ChatCommand::Close { force: true }, None);
+            return None;
+        }
         let host = self.st.registry.slot(session).map(|slot| slot.host);
         if let Some(closing) = self.st.registry.close(session) {
             self.emit(Event::Chat(closing.envelope));

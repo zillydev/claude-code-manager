@@ -67,6 +67,21 @@ impl HostRegistry {
         }
     }
 
+    /// A shim authors its own phases. Number its events in this daemon's generation without synthesizing a second Live.
+    pub fn relay(&mut self, session: &SessionId, event: ChatEvent) -> ChatEnvelope {
+        if let Some(slot) = self.slots.get_mut(session) {
+            match &event {
+                ChatEvent::Phase { phase } => {
+                    slot.phase = *phase;
+                    slot.heard |= *phase == HostPhase::Live;
+                }
+                ChatEvent::Exit { .. } => slot.phase = HostPhase::Exited,
+                _ => {}
+            }
+        }
+        self.note(session, event)
+    }
+
     /// The driver for `host` never started (no `Exit` will come): free the session at once.
     pub fn spawn_failed(&mut self, session: &SessionId, host: u64) -> bool {
         let current = self.slots.get(session).is_some_and(|slot| slot.host == host);
