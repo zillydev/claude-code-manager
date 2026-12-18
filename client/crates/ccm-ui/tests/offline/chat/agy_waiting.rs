@@ -8,7 +8,7 @@ use rune::{Key, Mods, Runtime};
 use serde_json::{Value, json};
 
 use super::{box_text, enter, text_of};
-use crate::support::{CMD, Replay, SHIFT, Seed, TestApp, click, elements, escape, focused, new_session, press, type_text};
+use crate::support::{CMD, Replay, SHIFT, Seed, TestApp, click, elements, escape, new_session, press, type_text};
 
 const SESSION: &str = "3ee1c1fb-3d5e-4153-97a1-812e39f37596";
 
@@ -70,12 +70,6 @@ fn send_during_wait(mods: Option<Mods>) {
         AgyBackground::Task { tool: "schedule", command: "*/5 * * * *", title: "Every 5m · check CI", daemon: true },
     ];
     agy_background(&store, SESSION, &app.root, &items, app.now_ms() - 60_000).unwrap_or_else(|e| panic!("{e}"));
-    if mods.is_none() {
-        app.pump_until("the first turn", |rt| rt.state.turn() == TurnActivity::Running);
-        type_text(&mut app.rt, "later");
-        enter(&mut app.rt);
-        app.pump_until("an interruptible foreground turn", |rt| elements(rt).has("queued-send-now"));
-    }
     app.release("chunk");
     app.hold("tool");
     waiting(&mut app, "the row waiting once the last tool call completed", "Starting the tests.");
@@ -84,14 +78,6 @@ fn send_during_wait(mods: Option<Mods>) {
     waiting(&mut app, "the row waiting once the call ended with its text block open", "Waiting for them.");
     assert_eq!(app.rt.state.turn(), TurnActivity::Idle);
     assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
-    if mods.is_none() {
-        assert!(!elements(&app.rt).has("queued-send-now"), "the queue must not offer to interrupt background tasks");
-        press(&mut app.rt, Key::Tab, SHIFT);
-        assert!(focused(&app.rt).is_some_and(|key| key.starts_with("queue-row-")));
-        press(&mut app.rt, Key::Enter, Mods { ctrl: true, ..Mods::default() });
-        press(&mut app.rt, Key::Backspace, Mods::default());
-        app.pump_until("the queued prompt withdrawn", |rt| rt.state.chat_queued().is_empty());
-    }
     escape(&mut app.rt);
     click(&mut app.rt, "composer");
     press(&mut app.rt, Key::Command('.'), CMD);
@@ -128,4 +114,51 @@ fn a_click_and_the_send_keys_reach_agy_before_the_waiting_rpc_ends() {
     for mods in [None, Some(Mods::default()), Some(CMD), Some(Mods { ctrl: true, ..Mods::default() })] {
         send_during_wait(mods);
     }
+}
+
+#[test]
+fn a_queued_prompt_goes_out_once_only_background_tasks_remain() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let play = Replay::new(&waiting_trace(dir.path()))
+        .hold("chunk", "Starting the tests.")
+        .hold("tool", "Waiting for them.")
+        .hold("end", "Follow-up received.");
+    let mut app = Seed::new().settings(|c| c.ui.default_new_provider = Provider::Agy).replay_agy(play).start();
+    new_session(&mut app.rt);
+    app.pump_until("the new session's pane", |rt| rt.state.active_id().is_some());
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "Run the workspace tests and research the codebase.");
+    enter(&mut app.rt);
+    app.hold("chunk");
+    app.pump_until("the foreground turn", |rt| rt.state.turn() == TurnActivity::Running);
+    type_text(&mut app.rt, "Summarize failures");
+    enter(&mut app.rt);
+    app.pump_until("the prompt queued while foreground work runs", |rt| elements(rt).has("queued-send-now"));
+    let store = ccm_core::real::agy_store(&app.config.path().join("agy-home"));
+    let items = [
+        AgyBackground::Task { tool: "run_command", command: "cargo test --workspace", title: "Workspace unit tests", daemon: false },
+        AgyBackground::Subagent { type_name: "self", role: "Codebase Researcher" },
+    ];
+    app.release("chunk");
+    app.hold("tool");
+    let before = std::fs::read_to_string(app.config.path().join("cli/stdin-agy.log")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(before.matches("session/prompt").count(), 1, "queued prompt waits while foreground work runs: {before}");
+    app.release("tool");
+    app.pump_until("foreground reply streamed", |rt| {
+        rt.state.chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.contains("Waiting for them.")))
+    });
+    // The parent goes idle with background tasks still running once its foreground turn finishes.
+    agy_background(&store, SESSION, &app.root, &items, app.now_ms() - 60_000).unwrap_or_else(|e| panic!("{e}"));
+    app.hold("end");
+    let input = std::fs::read_to_string(app.config.path().join("cli/stdin-agy.log")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(input.matches("session/prompt").count(), 2, "{input}");
+    assert!(input.contains("Summarize failures") && !input.contains("session/cancel"), "{input}");
+    app.pump_until("the drained prompt owns the turn", |rt| {
+        let queued = rt.state.chat_queued();
+        rt.state.turn() == TurnActivity::Running && queued.len() == 1 && queued[0].steering
+    });
+    assert!(!elements(&app.rt).has("queued-send-now"), "a drained prompt is steering, not queued");
+    app.release("end");
+    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
+    assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
 }

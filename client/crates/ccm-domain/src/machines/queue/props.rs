@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 
 use super::*;
-use crate::backend::chat::{ChatInfo, HostExit, ImageAttachment, PromptStage, RunState, SendMode};
+use crate::backend::chat::{Activity, ChatInfo, HostExit, ImageAttachment, PromptStage, RunState, SendMode};
 
 mod checks;
 mod cli;
@@ -65,6 +65,8 @@ enum Op {
     CliDetachedCard,
     /// Agy's background work starts or ends with no prompt RPC open.
     CliDetached,
+    /// Agy's prompt RPC stays open only for background tasks (`WAITING_TASKS`).
+    CliWaitingTasks,
     /// Codex says it has no `thread/queue/*` (its `Info` with `mid_turn: Some(false)`).
     CliNoQueue,
     /// Codex took the n-th waiting prompt as the running turn's pending input (an accepted steer), and the turn ended
@@ -112,6 +114,8 @@ struct Harness {
     card: bool,
     /// Agy: detached work runs.
     detached: bool,
+    /// Agy: the open prompt RPC is waiting only on background tasks.
+    waiting_tasks: bool,
     /// An interrupt was written that the client waits out: Agy's while a prompt RPC is open, an Interrupt's while a turn
     /// runs or a prompt is on its way.
     cancel_sent: bool,
@@ -146,6 +150,7 @@ impl Harness {
             open: !agy,
             card: false,
             detached: false,
+            waiting_tasks: false,
             cancel_sent: false,
             later: Vec::new(),
             submitted: Vec::new(),
@@ -229,6 +234,7 @@ impl Harness {
         self.open = !self.agy;
         self.card = false;
         self.detached = false;
+        self.waiting_tasks = false;
         self.cancel_sent = false;
     }
 
@@ -284,7 +290,14 @@ impl Harness {
                 assert_eq!(effects, Vec::new(), "the closed host's exit after Close/Quit");
             }
             Op::CliOpen if closed => self.open(),
-            Op::CliStart(_) | Op::CliTakeAll | Op::CliEnd { .. } | Op::CliIdle | Op::CliDetachedCard | Op::CliDetached if closed => {}
+            Op::CliStart(_)
+            | Op::CliTakeAll
+            | Op::CliEnd { .. }
+            | Op::CliIdle
+            | Op::CliDetachedCard
+            | Op::CliDetached
+            | Op::CliWaitingTasks
+                if closed => {}
             Op::CliDetachedCard if self.agy && !self.running && !self.card && self.written.is_empty() => {
                 // A request can be the first sign of detached work, before any background stream.
                 self.set_detached(true);
@@ -293,6 +306,11 @@ impl Harness {
             }
             Op::CliDetached if self.agy && !self.running && self.written.is_empty() => {
                 self.set_detached(!self.detached);
+            }
+            Op::CliWaitingTasks if self.agy && self.running && !self.card => {
+                self.waiting_tasks = true;
+                let activity = Activity { label: Some(WAITING_TASKS.into()), background: 1, ..Activity::default() };
+                self.feed(ChatEvent::Activity { activity });
             }
             Op::CliNoQueue if self.codex && self.steers => self.no_queue(),
             Op::CliSteerLost(n) if self.codex && self.running => {
@@ -419,6 +437,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::CliOpen),
         1 => Just(Op::CliDetachedCard),
         1 => Just(Op::CliDetached),
+        2 => Just(Op::CliWaitingTasks),
         1 => Just(Op::CliNoQueue),
         1 => n.prop_map(Op::CliSteerLost),
     ]

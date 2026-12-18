@@ -229,20 +229,45 @@ fn a_parent_can_wait_and_resume_without_its_task_list_changing() {
     host.say(activity("responding"));
     host.say(activity("requesting"));
     assert_eq!(turn(&mut h), ComposerTurn::Foreground, "a task alone cannot identify a background wait");
-    let later = h.send(&s, MAIN, "later");
+    let first = h.send(&s, MAIN, "first");
+    let second = h.send(&s, MAIN, "second");
+    assert_eq!(host.prompts(), [("go".into(), false)], "queued prompts wait while the foreground turn runs");
     parent("CASCADE_RUN_STATUS_IDLE");
-    assert_eq!(turn(&mut h), ComposerTurn::WaitingOnTasks, "the parent went idle with its RPC open");
+    h.hosts.before_disk_delta(&s);
+    assert_eq!(
+        host.prompts(),
+        [("go".into(), false), ("first".into(), true)],
+        "the oldest queued prompt drains as soon as only background tasks remain"
+    );
+    assert_eq!(snapshot(&mut h, &s).withdrawable, std::slice::from_ref(&second), "further queued prompts stay withdrawable");
     assert!(h.hosts.activity().iter().any(|a| a.session == s && a.state == SessionState::Running));
+    host.say(ChatEvent::Prompt { prompt: first.clone(), stage: PromptStage::Steering });
+    assert_eq!(turn(&mut h), ComposerTurn::Foreground, "the drained prompt owns the turn right away");
+    host.say(ChatEvent::Prompt { prompt: first, stage: PromptStage::Steered });
     for name in ["thinking", "responding", "tool:run_command"] {
         host.say(activity(name));
         assert_eq!(turn(&mut h), ComposerTurn::Foreground, "wire activity outranks a lagging summary");
     }
     host.say(activity("requesting"));
+    assert_eq!(
+        host.prompts(),
+        [("go".into(), false), ("first".into(), true), ("second".into(), true)],
+        "the next queued prompt drains once the first reply enters another background wait"
+    );
+    host.say(ChatEvent::Prompt { prompt: second.clone(), stage: PromptStage::Steering });
+    assert_eq!(snapshot(&mut h, &s).withdrawable, [], "nothing left queued");
+    host.say(ChatEvent::Prompt { prompt: second, stage: PromptStage::Steered });
+    host.say(activity("responding"));
+    host.say(activity("requesting"));
     let wait = turn(&mut h);
+    assert_eq!(wait, ComposerTurn::WaitingOnTasks, "an empty queue enters the waiting-on-tasks send state");
     let next = h.send_as(&s, MAIN, "next", wait.send_mode(SendMode::Queue));
-    assert_eq!(host.prompts(), [("go".into(), false), ("next".into(), true)], "write before the first RPC replies");
+    assert_eq!(
+        host.prompts(),
+        [("go".into(), false), ("first".into(), true), ("second".into(), true), ("next".into(), true)],
+        "a fresh send also writes before the first RPC replies"
+    );
     host.say(ChatEvent::Prompt { prompt: next, stage: PromptStage::Steering });
-    assert_eq!(snapshot(&mut h, &s).withdrawable, [later], "an immediate send leaves the queued prompt withdrawable");
     assert_eq!(turn(&mut h), ComposerTurn::Foreground, "the next prompt owns the turn right away");
     parent("CASCADE_RUN_STATUS_RUNNING");
     host.say(activity("responding"));
@@ -252,8 +277,8 @@ fn a_parent_can_wait_and_resume_without_its_task_list_changing() {
     host.say(ChatEvent::Run { run: RunState::Idle });
     assert_eq!(
         host.prompts(),
-        [("go".into(), false), ("next".into(), true), ("later".into(), false)],
-        "drain the queue once after release"
+        [("go".into(), false), ("first".into(), true), ("second".into(), true), ("next".into(), true)],
+        "no drained prompt is written twice after release"
     );
     assert_eq!(turn(&mut h), ComposerTurn::Idle);
     assert_eq!(snapshot(&mut h, &s).activity.background, 0);

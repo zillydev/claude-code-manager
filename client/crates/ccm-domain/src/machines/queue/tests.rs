@@ -626,19 +626,54 @@ fn a_send_during_turn_release_passes_queued_prompts_without_stopping_the_task() 
     for label in ["responding", "thinking", "tool:run_command", "requesting", "retrying"] {
         assert_eq!(turn(&work(label)), ComposerTurn::Foreground, "{label} with background work still has a foreground turn");
     }
-    assert_eq!(submit(&mut q, "later"), [announced("later", PromptStage::Queued)]);
     let wait = work(WAITING_TASKS);
     assert_eq!(turn(&wait), ComposerTurn::WaitingOnTasks);
     for mode in [SendMode::Queue, SendMode::Steer, SendMode::Interrupt] {
         let mut branch = q.clone();
+        assert_eq!(event(&mut branch, ChatEvent::Activity { activity: wait.clone() }), []);
         assert_eq!(send(&mut branch, "next", turn(&wait).send_mode(mode)), [write("next", Placement::Steer)]);
-        assert_eq!(branch.withdrawable(), [id("later")]);
         stage(&mut branch, "next", PromptStage::Steered);
-        assert_eq!(event(&mut branch, turn_ended()), [write("later", Placement::Turn)]);
+        assert_eq!(event(&mut branch, turn_ended()), []);
     }
     assert_eq!(ComposerTurn::of(RunState::RequiresAction, true, Some(&wait), Some(&info)), ComposerTurn::Foreground);
     let old = ChatInfo { version: Some("1.4.9".into()), ..info };
     assert_eq!(ComposerTurn::of(RunState::Running, true, Some(&wait), Some(&old)), ComposerTurn::Foreground);
+    // Even without an explicit Activity rewrite, Queue itself drains on WAITING_TASKS, one prompt at a time.
+    assert_eq!(submit(&mut q, "first"), [announced("first", PromptStage::Queued)]);
+    assert_eq!(submit(&mut q, "second"), [announced("second", PromptStage::Queued)]);
+    assert_eq!(event(&mut q, ChatEvent::Activity { activity: wait.clone() }), [write("first", Placement::Steer)]);
+    assert_eq!(q.withdrawable(), [id("second")], "only the oldest queued prompt drains; the rest stay withdrawable");
+    assert_eq!(q.shown(&q.prompts()[1]), Some(PromptStage::Steering));
+    assert_eq!(submit(&mut q, "third"), [announced("third", PromptStage::Queued)]);
+    assert_eq!(event(&mut q, ChatEvent::Activity { activity: wait.clone() }), [], "a second wait tick never double-drains while in flight");
+    stage(&mut q, "first", PromptStage::Steering);
+    stage(&mut q, "first", PromptStage::Steered);
+    assert_eq!(event(&mut q, ChatEvent::Activity { activity: work("responding") }), []);
+    assert_eq!(event(&mut q, ChatEvent::Activity { activity: wait.clone() }), [write("second", Placement::Steer)]);
+    assert_eq!(q.withdrawable(), [id("third")]);
+    stage(&mut q, "second", PromptStage::Steered);
+    assert_eq!(event(&mut q, turn_ended()), [write("third", Placement::Turn)]);
+}
+
+#[test]
+fn waiting_tasks_never_drains_queued_prompts_during_a_card_cancel_or_old_agy() {
+    let wait = ChatEvent::Activity { activity: Activity { label: Some(WAITING_TASKS.into()), background: 1, ..Activity::default() } };
+    // A pending permission/question card holds queued prompts back.
+    let mut card = running(Capabilities::agy(Some("1.5.31")));
+    assert_eq!(submit(&mut card, "q1"), [announced("q1", PromptStage::Queued)]);
+    event(&mut card, ChatEvent::Run { run: RunState::RequiresAction });
+    assert_eq!(event(&mut card, wait.clone()), []);
+    assert_eq!(card.withdrawable(), [id("q1")]);
+    // A Stop in flight holds queued prompts until the cancelled RPC replies.
+    let mut stopping = running(Capabilities::agy(Some("1.5.31")));
+    assert_eq!(submit(&mut stopping, "q1"), [announced("q1", PromptStage::Queued)]);
+    let _ = stopping.apply(QueueInput::Stop, 0);
+    assert_eq!(event(&mut stopping, wait.clone()), []);
+    // Agy < 1.5 cannot steer concurrently, so queued prompts wait for TurnEnded.
+    let mut old = running(Capabilities::agy(Some("1.4.9")));
+    assert_eq!(submit(&mut old, "q1"), [announced("q1", PromptStage::Queued)]);
+    assert_eq!(event(&mut old, wait), []);
+    assert_eq!(old.withdrawable(), [id("q1")]);
 }
 
 #[test]

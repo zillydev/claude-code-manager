@@ -32,7 +32,11 @@ impl Harness {
                     Placement::Turn => assert!(!self.cli_busy(), "{prompt:?} ({mode:?}) started a turn while the CLI was busy"),
                     Placement::Steer => {
                         assert!(self.cli_busy() && self.steers, "{prompt:?} steered with no turn to take it");
-                        assert_eq!(mode, SendMode::Steer, "{prompt:?} steered though sent {mode:?}");
+                        assert!(
+                            mode == SendMode::Steer || (mode == SendMode::Queue && self.agy && self.waiting_tasks),
+                            "{prompt:?} steered though sent {mode:?}"
+                        );
+                        self.waiting_tasks = false;
                     }
                     Placement::Queue => {
                         assert!(self.cli_busy() && self.queues, "{prompt:?} queued on a CLI with no queue or nothing running");

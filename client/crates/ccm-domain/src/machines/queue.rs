@@ -107,7 +107,7 @@ impl ComposerTurn {
         }
     }
 
-    /// A concurrent prompt takes over the waiting RPC without cancelling its tasks or draining the existing queue.
+    /// A concurrent prompt takes over the waiting RPC without cancelling its background tasks.
     pub fn send_mode(self, mode: SendMode) -> SendMode {
         if self == Self::WaitingOnTasks { SendMode::Steer } else { mode }
     }
@@ -189,7 +189,7 @@ pub enum QueueInput {
     Close,
     /// The app is quitting (`on_quit`): every waiting prompt returns before it exits.
     Quit,
-    /// What the session's driver reported. Only `Info`, `Run`, `Prompt`, `StreamStart`, `TurnEnded`, `Detached` and `Exit` matter.
+    /// What the session's driver reported. Only `Info`, `Run`, `Activity`, `Prompt`, `StreamStart`, `TurnEnded`, `Detached` and `Exit` matter.
     Event(ChatEvent),
 }
 

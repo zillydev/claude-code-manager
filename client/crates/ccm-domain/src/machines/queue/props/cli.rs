@@ -24,6 +24,7 @@ impl Harness {
     pub(super) fn start(&mut self, i: usize) {
         let (id, place) = (self.written[i].id.clone(), self.written[i].place);
         self.written[i].wire = Wire::Started;
+        self.waiting_tasks = false;
         self.consumed.insert(id.clone());
         let steer = (self.agy || self.codex) && place == Placement::Steer && self.running;
         if !steer {
@@ -109,6 +110,7 @@ impl Harness {
             self.consumed.insert(w.id);
         }
         self.running = false;
+        self.waiting_tasks = false;
         self.turn_open = false;
         self.cancel_sent = false;
         let fates = std::mem::take(&mut self.later);

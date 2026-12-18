@@ -1,7 +1,7 @@
 //! The queue's one transition function.
 
 use super::compose::{Direction, Recall, recall_step, return_to_box};
-use super::{Capabilities, Pending, Placement, QueueEffect, QueueInput, STOP_NAMES, Stage};
+use super::{Capabilities, Pending, Placement, QueueEffect, QueueInput, STOP_NAMES, Stage, WAITING_TASKS};
 use crate::backend::chat::{ChatEvent, ImageAttachment, PromptId, PromptStage, ReturnedPrompt, RunState, SendMode, returned_texts};
 use crate::session::Provider;
 
@@ -25,6 +25,10 @@ pub struct Queue {
     turn_ended: bool,
     /// Agy: a turn ended and its prompts' fates (`Cancelled` for what it never took) are still arriving, until `Idle`.
     fates: bool,
+    /// A card blocks the active turn (`RunState::RequiresAction`), so queued prompts wait for the user's answer.
+    requires_action: bool,
+    /// Agy's prompt RPC is open only for background tasks (`WAITING_TASKS`), ready to drain one queued prompt.
+    waiting_tasks: bool,
 }
 
 impl Queue {
@@ -41,6 +45,8 @@ impl Queue {
             turn: Vec::new(),
             turn_ended: false,
             fates: false,
+            requires_action: false,
+            waiting_tasks: false,
         }
     }
 
@@ -164,6 +170,8 @@ impl Queue {
             ChatEvent::Info { info } => self.caps = Capabilities::of(&info),
             ChatEvent::Run { run: RunState::Idle } => {
                 self.running = false;
+                self.requires_action = false;
+                self.waiting_tasks = false;
                 self.turn.clear();
                 self.turn_ended = false;
                 self.fates = false;
@@ -175,7 +183,16 @@ impl Queue {
             }
             // Detached work asking a question runs with no prompt RPC, so a queued send still starts a new turn.
             ChatEvent::Run { run: RunState::RequiresAction } if self.detached && !self.running => {}
-            ChatEvent::Run { .. } => self.running = true,
+            ChatEvent::Run { run } => {
+                self.running = true;
+                self.requires_action = run == RunState::RequiresAction;
+                if self.requires_action {
+                    self.waiting_tasks = false;
+                }
+            }
+            ChatEvent::Activity { activity } => {
+                self.waiting_tasks = activity.label.as_deref() == Some(WAITING_TASKS);
+            }
             ChatEvent::Prompt { prompt, stage } => self.stage(&prompt, stage, now_ms, out),
             // Names only: a stream with no prompt RPC behind it (Agy's detached work) must not hold prompts back.
             ChatEvent::StreamStart { prompts, .. } => {
@@ -188,6 +205,8 @@ impl Queue {
             }
             ChatEvent::TurnEnded { .. } => {
                 self.running = false;
+                self.requires_action = false;
+                self.waiting_tasks = false;
                 self.turn_ended = true;
                 self.fates = self.caps.provider == Provider::Agy;
                 self.cancelling = false;
@@ -220,6 +239,9 @@ impl Queue {
                     self.turn.retain(|t| t != id);
                 }
                 p.stage = Stage::Queued;
+                if stage == PromptStage::Steering {
+                    self.waiting_tasks = false;
+                }
                 // Codex refused the steer for its turn (a review, a compaction) and queued it instead.
                 if stage == PromptStage::Queued && p.behind && p.mode == SendMode::Steer {
                     p.mode = SendMode::Queue;
@@ -232,6 +254,7 @@ impl Queue {
                 p.withdrawing = false;
                 p.taken_ms.get_or_insert(now_ms);
                 self.running = true;
+                self.waiting_tasks = false;
                 self.join_turn(std::slice::from_ref(id));
             }
             PromptStage::Completed => {
@@ -343,17 +366,31 @@ impl Queue {
             // An Interrupt's prompt waits only for the stopped turn and for steers the CLI still holds, which would run
             // ahead of it; never for the CLI's own queue, which stays paused.
             let clear = !self.running && !self.prompts.iter().any(|p| starts_turn(p) || (self.unread_steer(p) && !dropped(p)));
+            let drain_wait = self.waiting_tasks
+                && self.running
+                && !self.requires_action
+                && self.caps.provider == Provider::Agy
+                && self.caps.steers
+                && !self.prompts.iter().any(|p| matches!(p.stage, Stage::Sending | Stage::Queued));
             let place = match self.mode(&self.prompts[at]) {
                 _ if !busy => Placement::Turn,
                 // A steer needs a turn to join; with none running or on its way it waits in the client for one to start.
                 SendMode::Steer if self.turn_active() => Placement::Steer,
+                // Agy holds its prompt RPC open while waiting on background tasks: drain the oldest queued prompt into it.
+                SendMode::Queue if drain_wait => Placement::Steer,
                 SendMode::Queue if self.caps.queues => Placement::Queue,
                 SendMode::Interrupt if clear => Placement::Turn,
                 SendMode::Queue | SendMode::Steer | SendMode::Interrupt => continue,
             };
             let more = (0..self.prompts.len()).any(|o| o != at && self.prompts[o].stage == Stage::Held && urgent(&self.prompts[o]));
             let place = if place == Placement::Turn && urgent(&self.prompts[at]) && more { Placement::Ahead } else { place };
+            if place == Placement::Steer {
+                self.waiting_tasks = false;
+            }
             let p = &mut self.prompts[at];
+            if place == Placement::Steer && p.mode == SendMode::Queue {
+                p.mode = SendMode::Steer;
+            }
             p.stage = Stage::Sending;
             p.behind = !place.starts_turn();
             if place.starts_turn() {
@@ -392,6 +429,8 @@ impl Queue {
         self.turn.clear();
         self.turn_ended = false;
         self.fates = false;
+        self.requires_action = false;
+        self.waiting_tasks = false;
     }
 
     fn give_back(&mut self, prompts: Vec<Pending>, out: &mut Vec<QueueEffect>) {
