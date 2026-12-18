@@ -7,7 +7,8 @@ Paths become placeholders (home /home/user, each cwd /work, the config dir /conf
 /tmp/claude-<uid> /tmp/claude), in place and in their dashed project-dir form; `pid`, `credential_expires_at`, socket
 pids, `mcpsrv_` connector ids and a local API stand-in's port become constants; `email` and `organization` keys are
 removed, and their values become user@example.com and "the organization" wherever else they appear; account and
-organization uuids become a fixed uuid. IANA time zone names (Europe/Kyiv, and links such as Europe/Kiev) become UTC:
+organization uuids become a fixed uuid, and rate-limit scope ids (`usageScopes.others` keys) 000000000001,
+000000000002, … in sorted order. IANA time zone names (Europe/Kyiv, and links such as Europe/Kiev) become UTC:
 they name a place. A streamed block's deltas are rewritten as one text, since a value can be split across them. The
 meta line keeps only the arguments and variables META_ARGS and META_ENV name. Usage, cost, ids, timestamps and tool
 names are kept, and lines nothing matched stay byte for byte. For size, the session file's api-request-shape and
@@ -75,6 +76,10 @@ def strip_keys(v, found):
         for k in ACCOUNT_IDS:
             if isinstance(v.get(k), str) and v[k]:
                 found.setdefault("id", set()).add(v[k])
+        scopes = v.get("usageScopes")
+        others = scopes.get("others") if isinstance(scopes, dict) else None
+        if isinstance(others, dict):
+            found.setdefault("scope", set()).update(others)
         for x in v.values():
             strip_keys(x, found)
     elif isinstance(v, list):
@@ -320,6 +325,7 @@ def main(argv):
     account_values = [(e, "user@example.com") for e in found.get("email", ())]
     account_values += [(o, "the organization") for o in found.get("organization", ()) if len(o) >= 3]
     account_values += [(i, ZERO_UUID) for i in found.get("id", ())]
+    account_values += [(k, f"{n:012x}") for n, k in enumerate(sorted(k for k in found.get("scope", ()) if len(k) >= 3), 1)]
     account_pattern = account_values and re.compile(
         "|".join(re.escape(v) for v, _ in sorted(account_values, key=lambda x: -len(x[0]))), re.I)
     account_by = {v.lower(): r for v, r in account_values}

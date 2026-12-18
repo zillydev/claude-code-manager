@@ -194,6 +194,9 @@ tool_result = json.dumps({"type": "user", "message": {"content": [{"type": "tool
 context_line = json.dumps({"type": "attachment", "attachment": {"context": {"userEmail": f"The user's email address is {EMAIL}."}},
                            "text": f"Works for {ORG.upper()}"}, separators=(",", ":"))
 file_line = json.dumps({"cwd": CWD, "sessionId": "s-1", "uuid": "u-2", "timestamp": "2026-11-25T10:00:01.000Z"}, separators=(",", ":"))
+SCOPES = ("9f1a2b3c4d5e", "264d05e766ec")
+rate_limit = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "usageScopes": {"others": {
+    s: {"utilization": 0.27, "resets_at": 1798030800, "at_limit": False} for s in SCOPES}}}}, separators=(",", ":"))
 clean_in = os.path.join(tmp, "clean.jsonl")
 capture(clean_in, [
     {"t": 1, "stdin": '{"type":"control_request","request_id":"r1","request":{"subtype":"initialize"}}'},
@@ -206,6 +209,7 @@ capture(clean_in, [
     {"t": 240, "file": context_line, "path": f"{dashed}/s-1.jsonl"},
     {"t": 250, "file": '{"type":"session-owner","accountUuid":"1b8c39a2-7d4e-4f10-9c3a-5e6f7a8b9c0d","organizationUuid":"2c9d4ab3-8e5f-4021-ad4b-6f7a8b9c0d1e"}', "path": "s-1.jsonl"},
     {"t": 260, "file": '{"type":"attachment","attachment":{"type":"credential_org","organizationUuid":"2c9d4ab3-8e5f-4021-ad4b-6f7a8b9c0d1e"}}', "path": "s-1.jsonl"},
+    {"t": 270, "stdout": rate_limit},
 ])
 clean_out = os.path.join(tmp, "clean.out.jsonl")
 r = run(sanitize, clean_in, clean_out, env=ENV)
@@ -215,7 +219,7 @@ for kind, value in PLANTED.items():
     check(value.lower() not in text.lower(), f"the planted {kind} is gone")
 check(dashed not in text, "the dashed project dir is gone")
 lines = [json.loads(l) for l in text.splitlines()]
-if len(lines) == 11:
+if len(lines) == 12:
     zero = "00000000-0000-4000-8000-000000000000"
     check(json.loads(lines[9]["file"]) == {"type": "session-owner", "accountUuid": zero, "organizationUuid": zero}
           and json.loads(lines[10]["file"])["attachment"]["organizationUuid"] == zero, f"account ids: {lines[9:]}")
@@ -235,8 +239,11 @@ if len(lines) == 11:
     check(lines[6]["stderr"] == "warning: /config/settings.json is new", f"the config dir: {lines[6]}")
     check(lines[7]["stdout"] == untouched, "a line nothing matched is byte for byte")
     check(lines[0]["meta"]["env"]["CLAUDE_CONFIG_DIR"] == "/config", f"the meta line: {lines[0]}")
+    others = json.loads(lines[11]["stdout"])["rate_limit_info"]["usageScopes"]["others"]
+    check(sorted(others) == ["000000000001", "000000000002"] and not any(s in text for s in SCOPES),
+          f"rate-limit scope ids become distinct aliases: {others}")
 else:
-    check(False, f"11 lines out: {len(lines)}")
+    check(False, f"12 lines out: {len(lines)}")
 
 leak_in = os.path.join(tmp, "leak.jsonl")
 capture(leak_in, [
