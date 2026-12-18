@@ -201,7 +201,7 @@ impl SessionChat {
                 self.say(reason);
             }
             ChatEvent::Snapshot { snapshot } => self.restore(&snapshot),
-            other => self.live.apply(&other),
+            other => self.live.apply_at(&other, Some(now_ms)),
         }
     }
 

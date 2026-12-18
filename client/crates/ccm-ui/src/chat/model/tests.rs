@@ -427,6 +427,7 @@ fn reply(model: Option<&str>, effort: Option<&str>) -> Turn {
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         context_tokens: None,
+        block_times: Vec::new(),
         blocks: Vec::new(),
     };
     Turn {

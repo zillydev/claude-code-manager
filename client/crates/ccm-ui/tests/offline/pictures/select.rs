@@ -13,8 +13,8 @@ fn select(app: &mut TestApp, _: (f32, f32)) {
     open(app, ACROSS);
     app.rt.update(|s, _| s.set_mode("everything"));
     settle(&mut app.rt);
-    // The narrow window opens on the third prompt; the drag starts at the second.
-    super::transcript::to_text(app, &ends().0);
+    // Place the second prompt near the top so the third prompt stays inside the narrow viewport too.
+    super::transcript::to_text_at(app, &ends().0, 0.08);
     let rt = &mut app.rt;
     drag_across(rt);
     let selected: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting && e.selected.is_some()).filter_map(|e| e.key).collect();

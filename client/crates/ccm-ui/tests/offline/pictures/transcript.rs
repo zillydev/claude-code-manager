@@ -13,6 +13,7 @@
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, click, press_labelled, rect, rect_in, right_click, settle};
 use crate::test_app::commands::{self, with_commands};
+use crate::test_app::reply_timestamps::{self, with_reply_timestamps};
 use crate::test_app::screenshots::{
     IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINKS, LINKS_REPLY, NAME, PROMPT, RELATIVE, RELATIVE_REPLY, uuid, with_image_links, with_image_only,
     with_relative_images, with_screenshots,
@@ -20,7 +21,7 @@ use crate::test_app::screenshots::{
 use crate::test_app::tool_tokens::{self, with_tool_tokens};
 use crate::test_app::turn_context::{self, with_turn_context};
 
-pub const CASES: [Case; 32] = [
+pub const CASES: [Case; 33] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -150,6 +151,13 @@ pub const CASES: [Case; 32] = [
         seed: || with_tool_tokens(Seed::new()),
         setup: |app, _| at_top(app, tool_tokens::NAME),
         shows: &["tool-tokens", "tool-tokens-sep"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-reply-timestamps",
+        seed: || with_reply_timestamps(Seed::new()),
+        setup: |app, _| at_top(app, reply_timestamps::NAME),
+        shows: &["block-time"],
         sidebar: false,
     },
 ];
@@ -303,13 +311,18 @@ pub(super) fn at_top(app: &mut TestApp, name: &str) {
 /// Wheels the transcript up a page at a time from where it is until a text containing `needle` is drawn, and brings
 /// that text a quarter of the way down the viewport (the row above it in view too), as a reader scrolls back to a turn.
 pub(super) fn to_text(app: &mut TestApp, needle: &str) {
+    to_text_at(app, needle, LAND);
+}
+
+/// Like `to_text`, landing `needle` at `land` of the viewport's height from its top.
+pub(super) fn to_text_at(app: &mut TestApp, needle: &str, land: f32) {
     let [_, top, _, h] = rect(&app.rt, "transcript-scroll");
     for _ in 0..TRIES {
         let found = app.rt.elements().into_iter().find(|e| {
             !e.exiting && e.visible[3] > 0.0 && e.path.contains("/transcript") && e.text.as_deref().is_some_and(|t| t.contains(needle))
         });
         if let Some(e) = found {
-            up(app, top + h * LAND - e.rect[1]);
+            up(app, top + h * land - e.rect[1]);
             return;
         }
         up(app, h * PAGE);

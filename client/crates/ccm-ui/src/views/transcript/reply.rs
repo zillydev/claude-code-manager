@@ -44,13 +44,20 @@ pub fn body(row_: &Row, tr: &TurnRow, blocks: &[Block], base: usize, cx: &RowCtx
     let mut prose_above = None;
     for &at in &tr.blocks {
         let Some(block) = at.checked_sub(base).and_then(|k| blocks.get(k)) else { continue };
-        let gap = match prose_above {
-            None => size::ZERO,
-            Some(true) => cx.c.block,
-            Some(false) => cx.c.tool,
+        let stamp = tr
+            .block_time(at)
+            .map(|t| row().key("block-time-row").pb(cx.c.head).child(label(t, "block-time", cx.t.font.t.tabular).color(cx.t.p.dim)));
+        let gap = if stamp.is_some() {
+            cx.c.bubble_x
+        } else {
+            match prose_above {
+                None => size::ZERO,
+                Some(true) => cx.c.block,
+                Some(false) => cx.c.tool,
+            }
         };
         prose_above = Some(!matches!(block, Block::ToolCall { .. }));
-        body = body.child(col().key(format!("b{at}")).w_full().pt(gap).child(block_el(row_, tr, at, block, cx, embed)));
+        body = body.child(col().key(format!("b{at}")).w_full().pt(gap).children(stamp).child(block_el(row_, tr, at, block, cx, embed)));
     }
     body
 }

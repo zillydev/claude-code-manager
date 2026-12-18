@@ -26,6 +26,8 @@ pub struct LiveBlock {
     pub uuid: Option<String>,
     /// Its message's `StreamStart` said the file holds each block by its own uuid, in any order.
     pub settles_each: bool,
+    /// Epoch ms when `BlockStart` arrived locally (`None` in snapshot/offline replays).
+    pub at_ms: Option<i64>,
     pub(super) order: u64,
 }
 
@@ -137,6 +139,11 @@ impl LiveTurn {
 
     /// Folds one host event; events about other concerns (requests, activity, settings) leave it unchanged.
     pub fn apply(&mut self, event: &ChatEvent) {
+        self.apply_at(event, None);
+    }
+
+    /// Like [`Self::apply`], stamping `at_ms` onto a newly opened [`LiveBlock`] on `BlockStart`.
+    pub fn apply_at(&mut self, event: &ChatEvent, at_ms: Option<i64>) {
         match event {
             ChatEvent::Prompt { prompt, stage } => self.prompt_stage(prompt, *stage),
             ChatEvent::StreamStart { model, effort, settles_each, .. } => {
@@ -161,6 +168,7 @@ impl LiveTurn {
                     done: false,
                     uuid: None,
                     settles_each,
+                    at_ms,
                     order,
                 });
             }

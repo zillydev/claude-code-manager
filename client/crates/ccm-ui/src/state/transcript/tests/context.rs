@@ -7,7 +7,13 @@ use super::{opened, rebuild, rebuild_opening, rebuild_running, text, turn, user}
 use crate::state::transcript::{RowKind, TranscriptView};
 
 fn reply(uuid: &str, context_tokens: Option<u64>) -> Turn {
-    let kind = TurnKind::Assistant { model: Some("claude-opus-5-5".into()), effort: None, context_tokens, blocks: vec![text("ok")] };
+    let kind = TurnKind::Assistant {
+        model: Some("claude-opus-5-5".into()),
+        effort: None,
+        context_tokens,
+        block_times: Vec::new(),
+        blocks: vec![text("ok")],
+    };
     turn(uuid, kind)
 }
 

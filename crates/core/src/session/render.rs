@@ -156,6 +156,8 @@ pub enum RenderedTurn {
         context_tokens: Option<u64>,
         #[serde(skip)]
         step_meta: StepMeta,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        block_times: Vec<Option<DateTime<Utc>>>,
         editable: bool,
     },
     #[serde(rename = "system")]
@@ -573,6 +575,7 @@ fn render_turns_with_results(
                 let blocks = render_assistant_blocks(a);
                 let ctx = a.context_tokens();
                 let step_meta = StepMeta::single(blocks.len(), ctx);
+                let block_times = vec![ev.timestamp(); blocks.len()];
                 push_turn(
                     &mut turns,
                     RenderedTurn::Assistant {
@@ -589,6 +592,7 @@ fn render_turns_with_results(
                         message_ids: a.message.id.clone().into_iter().collect(),
                         context_tokens: ctx,
                         step_meta,
+                        block_times,
                         editable,
                     },
                 );
@@ -877,15 +881,7 @@ impl SessionStats {
 /// The plain text of an assistant event's blocks, joined — used for the API
 /// error line, whose content is a single text block.
 fn assistant_text(a: &super::event::AssistantEvent) -> String {
-    a.message
-        .content
-        .iter()
-        .filter_map(|b| match b {
-            Block::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    a.message.content.iter().filter_map(|b| if let Block::Text { text } = b { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -2031,6 +2027,7 @@ mod render_tests {
     #[test]
     fn push_turn_merges_a_reply_by_one_rule() {
         let turn = |uuid: &str, blocks: Vec<RenderedBlock>, model: Option<&str>, effort: Option<&str>, idx: usize| {
+            let block_times = vec![Some(chrono::DateTime::from_timestamp(idx as i64, 0).unwrap()); blocks.len()];
             RenderedTurn::Assistant {
                 timestamp: Some(chrono::DateTime::from_timestamp(idx as i64, 0).unwrap()),
                 model: model.map(str::to_string),
@@ -2046,6 +2043,7 @@ mod render_tests {
                 // The last line reported no usage: the reply keeps the one before.
                 context_tokens: (idx < 3).then_some(idx as u64 * 100),
                 step_meta: StepMeta::default(),
+                block_times,
                 editable: idx == 1,
             }
         };

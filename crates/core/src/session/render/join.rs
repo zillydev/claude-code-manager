@@ -30,7 +30,7 @@ pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
     let last = turns.last_mut();
     let (
         Some(RenderedTurn::Assistant {
-            model, effort, blocks, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, context_tokens, step_meta, ..
+            model, effort, blocks, edit_index, fork_index, edit_uuid, fork_uuid, uuids, message_ids, context_tokens, step_meta, block_times, ..
         }),
         RenderedTurn::Assistant {
             model: m2,
@@ -44,6 +44,7 @@ pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
             message_ids: ids2,
             context_tokens: c2,
             step_meta: sm2,
+            block_times: bt2,
             ..
         },
     ) = (last, t)
@@ -57,6 +58,12 @@ pub(crate) fn push_turn(turns: &mut Vec<RenderedTurn>, t: RenderedTurn) {
     }
     let last_len = blocks.len();
     let same_message = message_ids.last().is_some() && message_ids.last() == ids2.first();
+    if !block_times.is_empty() || !bt2.is_empty() {
+        block_times.resize(blocks.len(), None);
+        let next_len = b2.len();
+        block_times.extend(bt2);
+        block_times.resize(blocks.len() + next_len, None);
+    }
     blocks.extend(b2);
     if let Some((range, delta)) = step_meta.merge(last_len, same_message, sm2) {
         attribute_blocks(&mut blocks[range], delta);

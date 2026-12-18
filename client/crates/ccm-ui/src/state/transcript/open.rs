@@ -130,7 +130,19 @@ impl State {
         let fold = self.live_session().and_then(|id| self.data.chat.get(id)).cloned();
         let ended = |c: &SessionChat| c.activity.as_ref().and_then(|a| a.ended).map(|e| e.outcome);
         let stopped = fold.as_ref().is_some_and(|c| !c.busy() && ended(c) == Some(TurnOutcome::Stopped));
-        self.transcript.live(fold.as_ref().map(|c| &c.live), stopped, self.mode);
+        let shared = &self.shared;
+        let clocks = RefCell::new(std::mem::take(&mut self.transcript.clocks));
+        let fmt_clock = |at: Option<i64>| {
+            let Some(ms) = at else { return "--:--".to_owned() };
+            let mut clocks = clocks.borrow_mut();
+            let said = clocks.entry(ms).or_insert_with(|| {
+                let local = LocalDateTime::from_epoch_secs(ms.div_euclid(1000), shared.backend().utc_offset_min(ms));
+                local.map_or_else(|| "--:--".to_owned(), clock)
+            });
+            said.clone()
+        };
+        self.transcript.live_with_clock(fold.as_ref().map(|c| &c.live), stopped, self.mode, &fmt_clock);
+        self.transcript.clocks = clocks.into_inner();
     }
 
     /// A turn runs in the live session, by its host's fold, or by the list for a session another process runs.

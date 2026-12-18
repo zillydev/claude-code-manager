@@ -107,23 +107,34 @@ fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
         let uuid = t.uuids.first().or(info.items.first()).cloned().unwrap_or_else(|| format!("{}#{}", info.codex_turn, t.n));
         let uuids: Vec<String> = std::iter::once(uuid.clone()).chain(info.items.iter().filter(|id| **id != uuid).cloned()).collect();
         match t.kind {
-            Kind::Assistant => out.push(RenderedTurn::Assistant {
-                timestamp: t.ts,
-                model: info.model.clone(),
-                effort: info.effort.clone(),
-                blocks: t.parts.iter().filter_map(|p| block(p, r, previews.as_mut())).collect(),
-                edit_uuid: uuid.clone(),
-                // `thread/fork`'s `lastTurnId`, on the reply ending a Codex turn that ended; empty offers no fork.
-                fork_uuid: if info.forks_here { info.codex_turn.clone() } else { String::new() },
-                uuid,
-                edit_index: i,
-                fork_index: i,
-                uuids,
-                message_ids: Vec::new(),
-                context_tokens: info.context,
-                step_meta: StepMeta::default(),
-                editable: false,
-            }),
+            Kind::Assistant => {
+                let mut blocks = Vec::new();
+                let mut block_times = Vec::new();
+                for (k, p) in t.parts.iter().enumerate() {
+                    if let Some(b) = block(p, r, previews.as_mut()) {
+                        blocks.push(b);
+                        block_times.push(info.part_times.get(k).copied().flatten().or(t.ts));
+                    }
+                }
+                out.push(RenderedTurn::Assistant {
+                    timestamp: t.ts,
+                    model: info.model.clone(),
+                    effort: info.effort.clone(),
+                    blocks,
+                    edit_uuid: uuid.clone(),
+                    // `thread/fork`'s `lastTurnId`, on the reply ending a Codex turn that ended; empty offers no fork.
+                    fork_uuid: if info.forks_here { info.codex_turn.clone() } else { String::new() },
+                    uuid,
+                    edit_index: i,
+                    fork_index: i,
+                    uuids,
+                    message_ids: Vec::new(),
+                    context_tokens: info.context,
+                    step_meta: StepMeta::default(),
+                    block_times,
+                    editable: false,
+                });
+            }
             _ => out.push(RenderedTurn::User {
                 timestamp: t.ts,
                 text: texts(&t.parts),

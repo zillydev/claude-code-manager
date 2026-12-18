@@ -73,6 +73,8 @@ pub struct TurnInfo {
     pub codex_turn: String,
     /// The rollout item ids it shows, in the order they completed: what a live item is matched against.
     pub items: Vec<String>,
+    /// Each `Doc` part's timestamp, parallel to `turn.parts`.
+    pub part_times: Vec<Option<DateTime<Utc>>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -340,6 +342,7 @@ impl Builder {
     fn add(&mut self, turn: &str, at: Option<DateTime<Utc>>, part: Part) -> (usize, usize) {
         let i = self.assistant(turn, at);
         self.turns[i].parts.push(part);
+        self.info[i].part_times.push(at);
         (i, self.turns[i].parts.len() - 1)
     }
 
@@ -532,6 +535,7 @@ impl Builder {
             let k = self.turns[i].call_count() + 1;
             self.calls.insert(id.clone(), CallInfo { started: c.at, ..CallInfo::default() });
             self.turns[i].parts.push(Part::Call(Call { k, id, name: c.name, input: c.input, result: None }));
+            self.info[i].part_times.push(c.at);
         }
         for (i, t) in self.turn_of.iter().enumerate() {
             let Some(ct) = self.codex.get(t) else { continue };

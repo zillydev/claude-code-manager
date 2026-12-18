@@ -105,6 +105,9 @@ pub enum TurnKind {
         /// The context window its last request that reported usage filled.
         #[serde(default)]
         context_tokens: Option<u64>,
+        /// Each block's timestamp (epoch ms), parallel to `blocks`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        block_times: Vec<Option<i64>>,
     },
     /// A slash command and what it printed.
     Command {

@@ -140,14 +140,20 @@ fn fold_summary(turns: &mut [Turn], text: &str, uuid: Option<&str>, at_ms: Optio
 pub(super) fn continue_reply(last: &mut Turn, last_step: &mut Option<StepMeta>, next: Turn, next_step: Option<StepMeta>) {
     let Turn { uuids, message_ids, fork_uuid, kind, .. } = next;
     let (
-        TurnKind::Assistant { model, effort, blocks, context_tokens },
-        TurnKind::Assistant { model: m2, effort: e2, blocks: b2, context_tokens: c2 },
+        TurnKind::Assistant { model, effort, blocks, context_tokens, block_times },
+        TurnKind::Assistant { model: m2, effort: e2, blocks: b2, context_tokens: c2, block_times: bt2 },
     ) = (&mut last.kind, kind)
     else {
         return;
     };
     let last_len = blocks.len();
     let same_message = last.message_ids.last().is_some() && last.message_ids.last() == message_ids.first();
+    if !block_times.is_empty() || !bt2.is_empty() {
+        block_times.resize(blocks.len(), None);
+        let next_len = b2.len();
+        block_times.extend(bt2);
+        block_times.resize(blocks.len() + next_len, None);
+    }
     blocks.extend(b2);
     if let (Some(step), Some(sm2)) = (last_step.as_mut(), next_step)
         && let Some((range, delta)) = step.merge(last_len, same_message, sm2)
@@ -228,7 +234,7 @@ fn turn(t: &RenderedTurn) -> Turn {
             at_ms,
             kind: TurnKind::User { text: text.clone(), images: self::images(images) },
         },
-        RenderedTurn::Assistant { model, effort, blocks, uuid, fork_uuid, uuids, message_ids, context_tokens, .. } => Turn {
+        RenderedTurn::Assistant { model, effort, blocks, uuid, fork_uuid, uuids, message_ids, context_tokens, block_times, .. } => Turn {
             uuid: uuid.clone(),
             uuids: uuids.clone(),
             sent_as: None,
@@ -241,6 +247,7 @@ fn turn(t: &RenderedTurn) -> Turn {
                 effort: effort.clone(),
                 blocks: blocks.iter().map(block).collect(),
                 context_tokens: *context_tokens,
+                block_times: block_times.iter().map(|t| t.map(|dt| dt.timestamp_millis())).collect(),
             },
         },
         RenderedTurn::Command { command, uuids, output, .. } => {

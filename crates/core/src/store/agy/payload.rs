@@ -215,7 +215,7 @@ mod tests {
     fn rendered(files: &SessionFiles) -> Json {
         let r = render(&load(&files.db).unwrap(), String::new(), true);
         let all = json!({ "title": r.title, "prompt": r.latest_prompt, "turns": r.turns, "tokens": r.stats.tokens, "events": r.event_count });
-        without(all, &["timestamp", "model", "effort"])
+        without(all, &["timestamp", "block_times", "model", "effort"])
     }
 
     #[test]

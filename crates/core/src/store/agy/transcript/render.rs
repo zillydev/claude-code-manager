@@ -124,6 +124,7 @@ impl Builder {
                         message_ids: Vec::new(),
                         context_tokens: None,
                         step_meta: StepMeta::default(),
+                        block_times: Vec::new(),
                         editable: true,
                     }
                 );
@@ -133,7 +134,7 @@ impl Builder {
             }
         };
         let RenderedTurn::Assistant {
-            model: m, effort: e, blocks: all, edit_index, fork_index, edit_uuid, fork_uuid, uuids, context_tokens, ..
+            model: m, effort: e, blocks: all, edit_index, fork_index, edit_uuid, fork_uuid, uuids, context_tokens, block_times, ..
         } = &mut self.turns[turn]
         else {
             unreachable!("the open turn is an assistant turn");
@@ -144,6 +145,7 @@ impl Builder {
                 self.calls.insert(id.clone(), (turn, start + i));
             }
         }
+        block_times.extend(std::iter::repeat_n(step.timestamp(), blocks.len()));
         all.extend(blocks);
         let end = all.len();
         if m.is_none() {
@@ -1003,6 +1005,24 @@ mod tests {
         assert!(!t1.exact && !t2.exact);
         assert_eq!(t1.tokens + t2.tokens, 8_000);
         assert!(t2.tokens > t1.tokens * 2, "{t1:?} vs {t2:?}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn merged_planner_steps_preserve_per_block_timestamps() {
+        let root = temp_root("block-times");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("go")
+            .planner("first", &[("read_file", json!({ "Path": "/a" }))])
+            .line(|l| l["created_at"] = json!("2026-12-18T10:00:05Z"))
+            .result("a")
+            .planner("second", &[])
+            .line(|l| l["created_at"] = json!("2026-12-18T10:04:20Z"));
+        let r = rendered(&mut s);
+        let RenderedTurn::Assistant { blocks, block_times, .. } = &r.turns[1] else { panic!() };
+        assert_eq!(blocks.len(), 3);
+        let iso: Vec<String> = block_times.iter().map(|t| t.unwrap().to_rfc3339()).collect();
+        assert_eq!(iso, ["2026-12-18T10:00:05+00:00", "2026-12-18T10:00:05+00:00", "2026-12-18T10:04:20+00:00"]);
         std::fs::remove_dir_all(&root).ok();
     }
 

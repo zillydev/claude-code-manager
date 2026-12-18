@@ -104,6 +104,7 @@ fn sample() -> Vec<Turn> {
             model: None,
             effort: None,
             context_tokens: None,
+            block_times: Vec::new(),
             blocks: vec![
                 Block::thinking(s("a bug?")),
                 tool("bug-tool", "bug summary", r#"{"q":"bug"}"#, Some("bug bug")),
@@ -158,7 +159,13 @@ fn tool_bodies_need_the_tools_toggle_and_hidden_tool_calls_drop_out() {
 fn every_drawn_text_field_is_searched() {
     let s = || String::from("hit");
     let turns = vec![
-        turn(TurnKind::Assistant { model: None, effort: None, context_tokens: None, blocks: vec![Block::Narration { text: s() }] }),
+        turn(TurnKind::Assistant {
+            model: None,
+            effort: None,
+            context_tokens: None,
+            block_times: Vec::new(),
+            blocks: vec![Block::Narration { text: s() }],
+        }),
         turn(TurnKind::Bash { command: s(), output: Some(s()), stderr: Some(s()) }),
         turn(TurnKind::System { text: s() }),
         turn(TurnKind::TaskNotification { text: s(), status: Some(s()), summary: Some(s()) }),

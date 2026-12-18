@@ -10,6 +10,7 @@ pub mod commands;
 pub mod fixtures;
 pub mod fleet;
 pub mod replay;
+pub mod reply_timestamps;
 pub mod screenshots;
 #[path = "../../../ccm-core/tests/shared/append.rs"]
 mod shared_append;

@@ -69,6 +69,7 @@ fn any_turn() -> impl Strategy<Value = crate::backend::transcript::Turn> {
             model: None,
             effort: None,
             context_tokens: None,
+            block_times: Vec::new(),
             blocks
         })),
         (haystack(), prop::option::of(haystack()), prop::option::of(haystack()))

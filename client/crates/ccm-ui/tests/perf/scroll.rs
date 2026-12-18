@@ -26,7 +26,7 @@ const MAX_BUILDS_PER_ROW: f64 = 1.1;
 /// The sessions the gate flicks (the generated 2,000-turn ones) and the distinct rows each flick must present: about
 /// 96,000 pt over each session's average row. The torture session's markdown reply runs over a thousand points, so its
 /// pass far fewer.
-const SESSIONS: [(&str, usize); 2] = [(LONG, 820), (TORTURE, 80)];
+const SESSIONS: [(&str, usize); 2] = [(LONG, 720), (TORTURE, 80)];
 
 struct Flick {
     moved: f32,

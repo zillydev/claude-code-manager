@@ -8,6 +8,7 @@ use rune::{Key, KeyEvent, Mods, clipboard};
 
 use super::{FRAME, opened};
 use crate::support::{Seed, TestApp, settle};
+use crate::test_app::reply_timestamps::{self, with_reply_timestamps};
 use crate::test_app::tool_tokens::{self, with_tool_tokens};
 use crate::test_app::turn_context::{NAME, REPLIES, uuid, with_turn_context};
 
@@ -101,4 +102,44 @@ fn settled_tool_calls_show_context_tokens_by_tier_and_changes_separator() {
     assert!(tokens[7].starts_with('~'), "unfollowed settled call falls back to ~ estimate: {:?}", tokens[7]);
     let seps = app.rt.elements().into_iter().filter(|e| !e.exiting && e.path.ends_with("tool-tokens-sep")).count();
     assert_eq!(seps, 1, "the one card with file changes draws the · separator beside its tokens");
+}
+
+#[test]
+fn multi_message_reply_shows_in_turn_timestamps_by_rule_1_and_skips_them_on_copy() {
+    let mut app = opened(with_reply_timestamps(Seed::new()), reply_timestamps::NAME);
+    let stamps = |rt: &rune::Runtime<ccm_ui::State>| -> Vec<String> {
+        rt.elements().into_iter().filter(|e| !e.exiting && e.path.ends_with("block-time")).filter_map(|e| e.text).collect()
+    };
+    assert_eq!(
+        stamps(&app.rt),
+        ["10:00 AM", "10:02 AM", "10:05 AM"],
+        "Step 1 uses head; Step 2 (text, same min), Step 4 (tool, new min) and Step 5 (text, new min) show timestamps; Step 3 (tool, same min) does not"
+    );
+
+    // Copying across the reply excludes the unselectable in-turn timestamps.
+    let rt = &mut app.rt;
+    let board = clipboard::memory();
+    rt.use_clipboard(&board);
+    let [x0, y0, _, h0] = text_rect(rt, "Step 1: Let me check");
+    let [x1, y1, w1, h1] = text_rect(rt, "Step 5: All tests pass");
+    let (from, to) = ((x0 + 1.0, y0 + h0 / 2.0), (x1 + w1 - 1.0, y1 + h1 / 2.0));
+    rt.pointer_move(from.0, from.1);
+    rt.pointer_down(from.0, from.1);
+    rt.frame(FRAME);
+    rt.pointer_move(to.0, to.1);
+    rt.frame(FRAME);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(FRAME);
+    rt.key(KeyEvent { key: Key::Command('c'), mods: Mods { cmd: true, ..Mods::default() } });
+    rt.frame(FRAME);
+    let copied = board.text().map(|t| t.to_string()).unwrap_or_default();
+    assert!(copied.contains("Step 1:") && copied.contains("Step 5:"), "copied reply span: {copied:?}");
+    for stamp in ["10:00 AM", "10:02 AM", "10:05 AM"] {
+        assert!(!copied.contains(stamp), "{stamp:?} is a label, not copied: {copied:?}");
+    }
+
+    // In Conversation mode (tool calls hidden), subsequent text messages still receive their timestamps.
+    rt.update(|s, _| s.set_mode("conversation"));
+    settle(rt);
+    assert_eq!(stamps(rt), ["10:00 AM", "10:05 AM"]);
 }

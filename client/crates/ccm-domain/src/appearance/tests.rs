@@ -205,6 +205,7 @@ fn any_turn() -> impl Strategy<Value = Turn> {
             model: None,
             effort: None,
             context_tokens: None,
+            block_times: Vec::new(),
             blocks
         }),
         Just(TurnKind::System { text: "s".into() }),

@@ -402,3 +402,29 @@ fn codex_tool_calls_attribute_usage_deltas_between_responses() {
     let crate::session::render::RenderedBlock::ToolCall { context_tokens, .. } = &blocks[0] else { panic!() };
     assert_eq!(*context_tokens, Some(crate::session::render::ToolTokens { tokens: 9_723, exact: true }));
 }
+
+#[test]
+fn codex_assistant_turn_preserves_per_block_timestamps() {
+    let line = |ts: &str, ord: u64, kind: &str, payload: &str| {
+        format!(r#"{{"timestamp":"{ts}","ordinal":{ord},"type":"{kind}","payload":{payload}}}"#)
+    };
+    let turn = r#""turn_id":"turn_ts""#;
+    let lines = [
+        line("2026-12-10T10:00:00Z", 0, "session_meta", r#"{"id":"01a25f75-32be-7711-876b-9482da13a831","cwd":"/w","cli_version":"0.175.0","originator":"t"}"#),
+        line("2026-12-10T10:00:00Z", 1, "event_msg", &format!(r#"{{"type":"task_started",{turn}}}"#)),
+        line("2026-12-10T10:00:00Z", 2, "event_msg", &format!(r#"{{"type":"item_completed",{turn},"item":{{"type":"UserMessage","id":"u1","content":[{{"type":"text","text":"go"}}]}}}}"#)),
+        line("2026-12-10T10:00:05Z", 3, "event_msg", &format!(r#"{{"type":"item_completed",{turn},"item":{{"type":"AgentMessage","id":"m1","content":[{{"type":"Text","text":"starting"}}]}}}}"#)),
+        line("2026-12-10T10:02:10Z", 4, "event_msg", &format!(r#"{{"type":"item_completed",{turn},"item":{{"type":"CommandExecution","id":"cmd_1","command":["/bin/zsh","-lc","ls"],"cwd":"/w","status":"completed","aggregated_output":"ok","exit_code":0}}}}"#)),
+        line("2026-12-10T10:05:30Z", 5, "event_msg", &format!(r#"{{"type":"item_completed",{turn},"item":{{"type":"AgentMessage","id":"m2","content":[{{"type":"Text","text":"finished"}}]}}}}"#)),
+        line("2026-12-10T10:05:31Z", 6, "event_msg", &format!(r#"{{"type":"task_complete",{turn}}}"#)),
+    ];
+    let tmp = Root::of(&[]);
+    let day = tmp.dir.join("sessions/2026/12/10");
+    std::fs::create_dir_all(&day).unwrap();
+    let path = day.join("rollout-2026-12-10T10-00-00-01a25f75-32be-7711-876b-9482da13a831.jsonl");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let rendered = super::transcript::open(&path, "w".into(), false).unwrap();
+    let crate::session::render::RenderedTurn::Assistant { block_times, .. } = &rendered.turns[1] else { panic!() };
+    let iso: Vec<String> = block_times.iter().map(|t| t.unwrap().to_rfc3339()).collect();
+    assert_eq!(iso, ["2026-12-10T10:00:05+00:00", "2026-12-10T10:02:10+00:00", "2026-12-10T10:05:30+00:00"]);
+}

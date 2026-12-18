@@ -215,7 +215,7 @@ fn a_settled_turn_names_its_steps_and_reports_the_error_agy_hid() {
     };
     let file = [
         turn(&user, TurnKind::User { text: "go".into(), images: Vec::new() }),
-        turn(&answer, TurnKind::Assistant { model: None, effort: None, context_tokens: None, blocks: Vec::new() }),
+        turn(&answer, TurnKind::Assistant { model: None, effort: None, context_tokens: None, block_times: Vec::new(), blocks: Vec::new() }),
     ];
     assert_eq!(live.view(&[]).len(), 2, "until the file shows it, the prompt and its reply draw live");
     assert!(live.view(&file).iter().all(|item| matches!(item, ViewItem::Turn(_))), "once it does, nothing draws twice");

@@ -38,7 +38,7 @@ fn file(s: &SessionId, user: u64, answers: &[u64]) -> Vec<Turn> {
         at_ms: None,
         kind,
     };
-    let reply = TurnKind::Assistant { model: None, effort: None, context_tokens: None, blocks: Vec::new() };
+    let reply = TurnKind::Assistant { model: None, effort: None, context_tokens: None, block_times: Vec::new(), blocks: Vec::new() };
     vec![
         turn(vec![uuid(s, user)], TurnKind::User { text: "go".into(), images: Vec::new() }),
         turn(answers.iter().map(|idx| uuid(s, *idx)).collect(), reply),

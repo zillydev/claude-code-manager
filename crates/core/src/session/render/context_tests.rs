@@ -210,3 +210,25 @@ fn tool_calls_attribute_exact_and_parallel_step_deltas_across_splits() {
     }
     assert_eq!(call_tokens(&shown), got, "split mid-parallel-message matches whole render");
 }
+
+#[test]
+fn merged_assistant_messages_preserve_per_block_timestamps() {
+    let at = |n: u8, p: u8, ts: &str, content: &str| {
+        line(&format!(
+            r#"{{"type":"assistant","uuid":"{}","parentUuid":{},"timestamp":"{ts}","message":{{"id":"msg_{n}","role":"assistant","model":"claude-opus-5","content":[{content}]}}}}"#,
+            id(n),
+            parent(Some(p))
+        ))
+    };
+    let events = vec![
+        user(1, None, "go"),
+        at(2, 1, "2026-09-18T10:00:05Z", &call("c1")),
+        result(3, 2, "c1"),
+        at(4, 3, "2026-09-18T10:04:12Z", &text("done")),
+    ];
+    let r = render_session(&sess(events));
+    let RenderedTurn::Assistant { blocks, block_times, .. } = &r.turns[1] else { panic!() };
+    assert_eq!(blocks.len(), 2);
+    let iso: Vec<String> = block_times.iter().map(|t| t.unwrap().to_rfc3339()).collect();
+    assert_eq!(iso, ["2026-09-18T10:00:05+00:00", "2026-09-18T10:04:12+00:00"]);
+}

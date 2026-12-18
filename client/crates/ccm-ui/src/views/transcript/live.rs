@@ -23,8 +23,8 @@ pub fn row(row_: &Row, live: &LiveRow, cx: &RowCtx, embed: &dyn Embed) -> El {
             let tr = TurnRow { thumbs: thumbs.iter().map(|t| (None, t.clone())).collect(), ..turn_row(Vec::new()) };
             user::prompt(row_, &tr, text, cx, embed)
         }
-        LiveRow::Reply { blocks: pieces, base, open, lifted, cards } => {
-            let (blocks, tr) = settled(pieces, *base, open, lifted, cards, cx);
+        LiveRow::Reply { blocks: pieces, base, open, lifted, cards, block_times } => {
+            let (blocks, tr) = settled(pieces, *base, open, lifted, cards, block_times, cx);
             let model = pieces.iter().find_map(|b| b.model.as_deref());
             let effort = pieces.iter().find_map(|b| b.effort.as_deref());
             let body = reply::body(row_, &tr, &blocks, *base, cx, embed);
@@ -45,15 +45,19 @@ pub fn row(row_: &Row, live: &LiveRow, cx: &RowCtx, embed: &dyn Embed) -> El {
 /// Blocks continuing settled row `row_`'s reply (`turn`), drawn under its head as the rest of its body, at the gap
 /// `reply::body` leaves under its last drawn block, so the file taking them over moves nothing.
 pub fn continued(row_: &Row, turn: &Turn, ext: &Extension, cx: &RowCtx, embed: &dyn Embed) -> El {
-    let (blocks, tr) = settled(&ext.blocks, ext.base, &ext.open, &ext.lifted, &ext.cards, cx);
+    let (blocks, tr) = settled(&ext.blocks, ext.base, &ext.open, &ext.lifted, &ext.cards, &ext.block_times, cx);
     let drawn = match (&row_.kind, &turn.kind) {
         (RowKind::Turn(settled), TurnKind::Assistant { blocks, .. }) => settled.blocks.iter().rev().find_map(|&at| blocks.get(at)),
         _ => None,
     };
-    let gap = match drawn {
-        None => size::ZERO,
-        Some(Block::ToolCall { .. }) => cx.c.tool,
-        Some(_) => cx.c.block,
+    let gap = if tr.blocks.first().is_some_and(|&at| tr.block_time(at).is_some()) {
+        size::ZERO
+    } else {
+        match drawn {
+            None => size::ZERO,
+            Some(Block::ToolCall { .. }) => cx.c.tool,
+            Some(_) => cx.c.block,
+        }
     };
     reply::body(row_, &tr, &blocks, ext.base, cx, embed).pt(gap)
 }
@@ -66,14 +70,23 @@ fn settled(
     open: &[Slot],
     lifted: &[Slot],
     cards: &[(usize, CardRef)],
+    block_times: &[(usize, String)],
     cx: &RowCtx,
 ) -> (Vec<Block>, TurnRow) {
     let (blocks, at) = drawn(cx.mode, pieces);
     let at = at.into_iter().map(|at| base + at).collect();
     let streaming = pieces.iter().enumerate().filter(|(_, p)| !p.done).map(|(n, _)| base + n).collect();
     let thumbs = pieces.iter().enumerate().flat_map(|(at, piece)| piece.thumbs.iter().map(move |t| (Some(base + at), t.clone()))).collect();
-    let tr =
-        TurnRow { thumbs, cards: cards.to_vec(), open: open.to_vec(), lifted: lifted.to_vec(), pending: true, streaming, ..turn_row(at) };
+    let tr = TurnRow {
+        thumbs,
+        cards: cards.to_vec(),
+        block_times: block_times.to_vec(),
+        open: open.to_vec(),
+        lifted: lifted.to_vec(),
+        pending: true,
+        streaming,
+        ..turn_row(at)
+    };
     (blocks, tr)
 }
 
@@ -83,6 +96,7 @@ fn turn_row(blocks: Vec<usize>) -> TurnRow {
         time: String::new(),
         bookmarked: false,
         blocks,
+        block_times: Vec::new(),
         open: Vec::new(),
         lifted: Vec::new(),
         cards: Vec::new(),

@@ -22,7 +22,9 @@ use ccm_domain::machines::host::{LiveBlock, LiveTurn, PromptItem, ViewItem};
 
 use super::folds::CallFold;
 use super::parts::CardRef;
-use super::rows::{Row, RowKind, Shape, Slot, above_last, block_slots, chosen, continue_row, drawn_blocks, gap};
+use super::rows::{
+    Row, RowKind, Shape, Slot, above_last, block_slots, chosen, continuation_times, continue_row, drawn_blocks, gap, in_turn_times,
+};
 use super::{Images, Part, Thumb, TranscriptView};
 use crate::transcript::cards::{Names, card};
 
@@ -32,8 +34,15 @@ pub enum LiveRow {
     /// Prompts the CLI took together, as the file will write them in one line, and their images.
     Prompt { text: String, thumbs: Vec<Thumb> },
     /// A reply's blocks so far, the index in its turn the first of them will settle at, and (by that index on) the
-    /// parts of them that draw open or lifted and each drawn call's card.
-    Reply { blocks: Vec<LivePiece>, base: usize, open: Vec<Slot>, lifted: Vec<Slot>, cards: Vec<(usize, CardRef)> },
+    /// parts of them that draw open or lifted, each drawn call's card, and in-turn timestamps.
+    Reply {
+        blocks: Vec<LivePiece>,
+        base: usize,
+        open: Vec<Slot>,
+        lifted: Vec<Slot>,
+        cards: Vec<(usize, CardRef)>,
+        block_times: Vec<(usize, String)>,
+    },
     /// A local slash command's printed output with no prompt of its own in the tail, and whether the reader lifted it.
     Output { text: String, lifted: Vec<Slot> },
     /// A local slash command and what it printed, as the file's command row draws them (one row, `› /cmd` over `⎿`),
@@ -68,6 +77,8 @@ pub struct LivePiece {
     pub effort: Option<String>,
     /// Its `BlockStop` arrived.
     pub done: bool,
+    /// Local arrival timestamp for `BlockStart`, when known.
+    pub at_ms: Option<i64>,
 }
 
 impl LivePiece {
@@ -83,6 +94,7 @@ impl LivePiece {
             thumbs: Vec::new(),
             settles_each: b.settles_each,
             done: b.done,
+            at_ms: b.at_ms,
         }
     }
 
@@ -199,6 +211,7 @@ pub struct Extension {
     pub open: Vec<Slot>,
     pub lifted: Vec<Slot>,
     pub cards: Vec<(usize, CardRef)>,
+    pub block_times: Vec<(usize, String)>,
     pub rev: u64,
 }
 
@@ -253,7 +266,18 @@ impl TranscriptView {
 
     /// The tail again from `live` over the transcript's turns as `mode` draws them, `stopped` when a Stop cut the last
     /// turn; true when what it draws changed.
+    #[cfg(test)]
     pub(in crate::state) fn live(&mut self, live: Option<&LiveTurn>, stopped: bool, mode: &Mode) -> bool {
+        self.live_with_clock(live, stopped, mode, &|_| String::new())
+    }
+
+    pub(in crate::state) fn live_with_clock(
+        &mut self,
+        live: Option<&LiveTurn>,
+        stopped: bool,
+        mode: &Mode,
+        clock: &dyn Fn(Option<i64>) -> String,
+    ) -> bool {
         let (was, shown_was) = (std::mem::take(&mut self.tail.cards), std::mem::take(&mut self.tail.shown));
         let (names, images) = (self.parts.names(), &mut self.images);
         let mut cache = Cards { names, images, was, now: HashMap::new(), shown_was, shown: HashMap::new() };
@@ -278,13 +302,28 @@ impl TranscriptView {
                     if let Some(r) = last_row.filter(|_| held.is_some()) {
                         continued = true;
                         extends = slots(mode, base, &mut pieces, blocks, &mut cache).map(|(slots, cards)| {
+                            let (live_blocks, live_drawn) = drawn(mode, &pieces);
+                            let live_times: Vec<Option<i64>> = pieces.iter().map(|p| p.at_ms).collect();
+                            let block_times = match (&r.kind, held.and_then(|t| turns.get(t)).map(|t| &t.kind)) {
+                                (RowKind::Turn(tr), Some(TurnKind::Assistant { blocks: settled, .. })) => {
+                                    continuation_times(tr, settled, &live_blocks, &live_times, &live_drawn, base, clock)
+                                }
+                                _ => Vec::new(),
+                            };
                             let (key, id) = (r.key.clone(), r.id.clone());
-                            (Extension { key, id, base, blocks: pieces, cards, ..Extension::default() }, slots)
+                            (Extension { key, id, base, blocks: pieces, cards, block_times, ..Extension::default() }, slots)
                         });
                         continue;
                     }
                     ends_in_reply = true;
                     let Some((slots, cards)) = slots(mode, base, &mut pieces, blocks, &mut cache) else { continue };
+                    let (live_blocks, live_drawn) = drawn(mode, &pieces);
+                    let live_times: Vec<Option<i64>> = pieces.iter().map(|p| p.at_ms).collect();
+                    let head_time = live_drawn.first().and_then(|&i| live_times.get(i).copied().flatten()).map(|ms| clock(Some(ms)));
+                    let block_times = in_turn_times(head_time.as_deref().unwrap_or(""), &live_blocks, &live_times, &live_drawn, clock)
+                        .into_iter()
+                        .map(|(i, t)| (base + i, t))
+                        .collect();
                     let message = blocks.first().map(|b| b.message_id.clone());
                     // Continuing a turn that draws no row, it is already the row that turn will draw, so nothing remounts.
                     let id = held.and_then(|t| self.keys.get(t).cloned()).or_else(|| blocks.first().and_then(|b| b.uuid.clone()));
@@ -292,7 +331,7 @@ impl TranscriptView {
                         Some(id) => format!("turn:{id}"),
                         None => format!("live:{}", message.as_deref().unwrap_or_default()),
                     };
-                    let row = LiveRow::Reply { blocks: pieces, base, open: Vec::new(), lifted: Vec::new(), cards };
+                    let row = LiveRow::Reply { blocks: pieces, base, open: Vec::new(), lifted: Vec::new(), cards, block_times };
                     built.push(Built { slots, ..Built::new(key, message, row) });
                 }
                 ViewItem::Prompt(item) => {

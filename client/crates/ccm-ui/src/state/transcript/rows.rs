@@ -45,6 +45,8 @@ pub struct TurnRow {
     pub bookmarked: bool,
     /// A reply's blocks the mode draws, in order.
     pub blocks: Vec<usize>,
+    /// In-turn timestamps drawn above specific blocks (`(block_idx, clock)`), by Rule 1.
+    pub block_times: Vec<(usize, String)>,
     pub open: Vec<Slot>,
     pub lifted: Vec<Slot>,
     /// Each drawn tool call's card, by block.
@@ -70,6 +72,10 @@ pub struct TurnRow {
 impl TurnRow {
     pub fn card(&self, block: usize) -> Option<&CardRef> {
         self.cards.iter().find(|(b, _)| *b == block).map(|(_, c)| c)
+    }
+
+    pub fn block_time(&self, block: usize) -> Option<&str> {
+        self.block_times.iter().find(|(b, _)| *b == block).map(|(_, t)| t.as_str())
     }
 
     /// The images under `block` (`None`: the prompt's).
@@ -405,11 +411,16 @@ fn turn_row(at: usize, turn: &Turn, id: &str, bookmarked: bool, folds: &Folds, i
     let (open, lifted) = chosen(id, &turn_slots(mode, turn, parts, &blocks), folds);
     let thumbs = parts.map(|p| p.images.iter().map(|(b, id)| (*b, input.images.thumb(*id))).collect()).unwrap_or_default();
     let (time, found, sender) = ((input.clock)(turn.at_ms), (input.found)(at), parts.and_then(|p| p.sender.clone()));
+    let block_times = match &turn.kind {
+        TurnKind::Assistant { blocks: all, block_times: raw, .. } => in_turn_times(&time, all, raw, &blocks, input.clock),
+        _ => Vec::new(),
+    };
     let shots = input.shots.get(&at).cloned().unwrap_or_default();
     TurnRow {
         time,
         bookmarked,
         blocks,
+        block_times,
         open,
         lifted,
         cards,
@@ -479,4 +490,116 @@ pub(super) fn chosen(id: &str, slots: &BTreeMap<Slot, bool>, folds: &Folds) -> (
     let open = slots.iter().filter(|(slot, default)| folds.is_open(&key(**slot), **default)).map(|(slot, _)| *slot).collect();
     let lifted = slots.keys().filter(|slot| folds.is_lifted(&key(**slot))).copied().collect();
     (open, lifted)
+}
+
+/// Rule 1 in-turn timestamps: the first drawn block uses the turn header; every subsequent assistant `Text`
+/// block starting a new step (after any tool call or prior text) and any subsequent non-text step whose
+/// formatted minute differs from the last shown timestamp receives its own timestamp.
+pub(super) fn in_turn_times(
+    turn_time: &str,
+    all: &[Block],
+    raw_times: &[Option<i64>],
+    drawn: &[usize],
+    clock: &dyn Fn(Option<i64>) -> String,
+) -> Vec<(usize, String)> {
+    in_turn_times_from(
+        (!turn_time.is_empty() && turn_time != "--:--").then(|| turn_time.to_owned()),
+        true,
+        None,
+        all,
+        raw_times,
+        drawn,
+        0,
+        clock,
+    )
+}
+
+/// Continues Rule 1 into live blocks starting at `base` after a settled reply (`settled_row`, `settled_blocks`).
+pub(super) fn continuation_times(
+    settled_row: &TurnRow,
+    settled_blocks: &[Block],
+    live_blocks: &[Block],
+    live_times: &[Option<i64>],
+    live_drawn: &[usize],
+    base: usize,
+    clock: &dyn Fn(Option<i64>) -> String,
+) -> Vec<(usize, String)> {
+    let last_shown = settled_row
+        .block_times
+        .last()
+        .map(|(_, t)| t.clone())
+        .or_else(|| (!settled_row.time.is_empty() && settled_row.time != "--:--").then(|| settled_row.time.clone()));
+    let prev_idx = settled_row.blocks.last().copied();
+    let step_stamped = match prev_idx {
+        None => true,
+        Some(prev) => !settled_blocks[prev..].iter().any(|b| matches!(b, Block::ToolCall { .. })),
+    };
+    let prev_is_text = prev_idx.and_then(|p| settled_blocks.get(p)).is_some_and(|b| matches!(b, Block::Text { .. }));
+    let mut combined: Vec<Block> = Vec::with_capacity(live_blocks.len() + 1);
+    let mut raw: Vec<Option<i64>> = Vec::with_capacity(live_times.len() + 1);
+    let mut drawn_shifted: Vec<usize> = Vec::with_capacity(live_drawn.len());
+    let (prev_sentinel, offset) = if prev_idx.is_some() {
+        // Carry one sentinel block representing whether the settled reply ended on text or a tool step.
+        combined.push(if !step_stamped {
+            Block::ToolCall {
+                id: String::new(),
+                name: String::new(),
+                input_json: String::new(),
+                summary: String::new(),
+                result: None,
+                context_tokens: None,
+            }
+        } else if prev_is_text {
+            Block::Text { text: String::new() }
+        } else {
+            Block::Thinking { text: String::new(), summarized: true }
+        });
+        raw.push(None);
+        (Some(0), 1)
+    } else {
+        (None, 0)
+    };
+    combined.extend_from_slice(live_blocks);
+    raw.extend_from_slice(live_times);
+    drawn_shifted.extend(live_drawn.iter().map(|&i| i + offset));
+    in_turn_times_from(last_shown, step_stamped, prev_sentinel, &combined, &raw, &drawn_shifted, base, clock)
+        .into_iter()
+        .map(|(i, t)| (i - offset, t))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn in_turn_times_from(
+    mut last_shown: Option<String>,
+    mut step_stamped: bool,
+    mut prev_idx: Option<usize>,
+    all: &[Block],
+    raw_times: &[Option<i64>],
+    drawn: &[usize],
+    base: usize,
+    clock: &dyn Fn(Option<i64>) -> String,
+) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for &at in drawn {
+        let Some(block) = all.get(at) else { continue };
+        if let Some(prev) = prev_idx {
+            let saw_tool = all[prev..at].iter().any(|b| matches!(b, Block::ToolCall { .. }));
+            let prev_is_text = matches!(all.get(prev), Some(Block::Text { .. }));
+            let cur_is_text = matches!(block, Block::Text { .. });
+            if saw_tool || (prev_is_text && cur_is_text) {
+                step_stamped = false;
+            }
+            if let Some(ms) = raw_times.get(at).copied().flatten() {
+                let formatted = clock(Some(ms));
+                let minute_changed = last_shown.as_deref() != Some(formatted.as_str());
+                if (cur_is_text && !step_stamped) || minute_changed {
+                    out.push((base + at, formatted.clone()));
+                    last_shown = Some(formatted);
+                    step_stamped = true;
+                }
+            }
+        }
+        prev_idx = Some(at);
+    }
+    out
 }
