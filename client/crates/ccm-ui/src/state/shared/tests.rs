@@ -14,9 +14,7 @@ use super::{Shared, Versions, WindowEvent};
 
 const NEVER: Duration = Duration::from_secs(20);
 
-/// A `RealBackend` reading the fixture root's `claude/projects` (one session says "flaky"), its config in `dir`, with no
-/// timers and no CLI.
-fn real(dir: &Path) -> Arc<RealBackend> {
+fn real_with_clock(dir: &Path, clock: ccm_core::hosts::Clock) -> Arc<RealBackend> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ccm-core/tests/fixtures");
     let config = RealConfig {
         claude_root: fixtures.join("claude"),
@@ -33,12 +31,18 @@ fn real(dir: &Path) -> Arc<RealBackend> {
         opener: Arc::new(RecordingOpener::new()),
         dev_build: false,
         local_offset: Arc::new(|_| 0),
-        clock: Arc::new(|| 0),
+        clock,
         poll_interval: None,
         shims: None,
         live: None,
     };
     Arc::new(RealBackend::new(config).unwrap_or_else(|e| panic!("backend: {e}")))
+}
+
+/// A `RealBackend` reading the fixture root's `claude/projects` (one session says "flaky"), its config in `dir`, with no
+/// timers and no CLI.
+fn real(dir: &Path) -> Arc<RealBackend> {
+    real_with_clock(dir, Arc::new(|| 0))
 }
 
 fn shared_on(dir: &Path) -> Arc<Shared> {
@@ -238,4 +242,46 @@ fn quit_runs_once_after_every_mounted_window_flushes() {
     shared.close_window(&a);
     shared.close_window(&b);
     assert!(!shared.last_flush(&b));
+}
+
+#[test]
+fn restored_sibling_focus_is_suppressed_until_placement_and_refocus_settle() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let clock = Arc::new(AtomicI64::new(10_000));
+    let ticks = Arc::clone(&clock);
+    let dir = temp();
+    let shared = Shared::new(real_with_clock(dir.path(), Arc::new(move || ticks.load(Ordering::Relaxed))), no_draw);
+    let main = shared.open_window("main", None);
+    let sib1 = shared.open_window("window", None);
+    let sib2 = shared.open_window("window", None);
+    let sib3 = shared.open_window("window", None);
+    shared.begin_restoring_focus(&sib1);
+    shared.begin_restoring_focus(&sib2);
+    shared.begin_restoring_focus(&sib3);
+
+    // While placing, synthetic focus/blur on siblings is ignored, and main focusing does not release placing siblings.
+    assert!(!shared.accept_focus(&sib1, true));
+    assert!(!shared.accept_focus(&sib1, false));
+    assert!(shared.accept_focus(&main, true));
+    assert!(!shared.accept_focus(&sib1, true), "main focusing while placing never clears Placing");
+
+    // Placement ends: queued focus within settle window is still suppressed until blur, main focus, or timeout.
+    shared.finish_relaunch_placement(&main);
+    assert_eq!(shared.focus_asked(), Some(main.clone()));
+    assert!(!shared.accept_focus(&sib1, true), "queued focus right after placement is suppressed");
+    assert!(!shared.accept_focus(&sib2, true), "sib2 is also still settling");
+    assert!(!shared.accept_focus(&sib1, false), "blur clears Settling on sib1");
+    assert!(!shared.accept_focus(&sib2, true), "sib1 blurring does not release sib2 yet");
+
+    // main regaining focus after placement clears Settling on remaining siblings immediately.
+    assert!(shared.accept_focus(&main, true));
+    assert!(shared.accept_focus(&sib1, true), "user focus after blur is accepted");
+    assert!(shared.accept_focus(&sib2, true), "sib2 cleared once main regained focus");
+
+    // A sibling that never stole focus (no blur, no main refocus) accepts real focus once the settle window passes.
+    shared.begin_restoring_focus(&sib3);
+    shared.finish_relaunch_placement(&main);
+    assert!(!shared.accept_focus(&sib3, true));
+    clock.fetch_add(super::RELAUNCH_FOCUS_SETTLE_MS, Ordering::Relaxed);
+    assert!(shared.accept_focus(&sib3, true), "user focus after settle window is accepted");
 }

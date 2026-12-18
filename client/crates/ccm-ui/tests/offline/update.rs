@@ -526,3 +526,57 @@ fn closing_a_window_migrates_its_cold_unread_home_to_a_surviving_window_for_rest
         "surviving window inherits the closed window's cold unread home"
     );
 }
+
+#[test]
+fn a_restored_sibling_windows_launch_focus_does_not_mark_its_open_unread_session_read() {
+    use ccm_core::Backend;
+    let mut app = Seed::new().size(ROOMY).copied().start();
+    let unread_id = app.sid("inbox/notes");
+    let main_key = app.rt.state.key().clone();
+    // Advance the clock and land an unread reply on inbox/notes while main shows another session.
+    app.advance_clock(60_000);
+    app.land_turn("inbox/notes");
+    settle(&mut app.rt);
+    assert!(app.rt.state.data().unread(app.rt.state.data().row(&unread_id).unwrap_or_else(|| panic!("row"))));
+
+    // Open a restored sibling showing the unread session with RestoringFocus active (as open_window_restored does).
+    let viewed_before = app.backend.viewed().get(&unread_id).copied();
+    let (sib_key, mut sibling) = app.second_window(Some(unread_id.clone()));
+    app.rt.state.shared().begin_restoring_focus(&sib_key);
+    settle(&mut sibling);
+
+    // Synthetic macOS launch focus during placement and settling must not mark inbox/notes read in UI or backend.
+    sibling.update(|s, tx| ccm_ui::state::on_focus(s, true, tx));
+    settle(&mut sibling);
+    settle(&mut app.rt);
+    app.backend.poll_now();
+    assert!(
+        app.rt.state.data().unread(app.rt.state.data().row(&unread_id).unwrap_or_else(|| panic!("row"))),
+        "launch focus during Space placement must leave the sibling's open session unread"
+    );
+    assert_eq!(app.backend.viewed().get(&unread_id).copied(), viewed_before, "daemon viewed.json must not advance on launch focus");
+
+    // Placement completes and refocuses main; a queued focus before blur is still suppressed.
+    app.rt.state.shared().finish_relaunch_placement(&main_key);
+    sibling.update(|s, tx| ccm_ui::state::on_focus(s, true, tx));
+    settle(&mut sibling);
+    app.backend.poll_now();
+    assert!(
+        app.rt.state.data().unread(app.rt.state.data().row(&unread_id).unwrap_or_else(|| panic!("row"))),
+        "queued launch focus before blur must still leave the sibling's open session unread"
+    );
+    assert_eq!(app.backend.viewed().get(&unread_id).copied(), viewed_before, "daemon viewed.json must not advance while settling");
+
+    // Sibling blurs as main takes focus; later, when the user actually focuses the sibling's Space, it reads it.
+    sibling.update(|s, tx| ccm_ui::state::on_focus(s, false, tx));
+    app.rt.update(|s, tx| ccm_ui::state::on_focus(s, true, tx));
+    sibling.update(|s, tx| ccm_ui::state::on_focus(s, true, tx));
+    settle(&mut sibling);
+    settle(&mut app.rt);
+    app.backend.poll_now();
+    assert!(
+        !app.rt.state.data().unread(app.rt.state.data().row(&unread_id).unwrap_or_else(|| panic!("row"))),
+        "real user focus on the sibling window marks its open session read"
+    );
+    assert!(app.backend.viewed().get(&unread_id).copied() > viewed_before, "real user focus advances daemon viewed.json");
+}

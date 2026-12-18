@@ -35,6 +35,22 @@ pub struct Shared {
     updates: Updates,
 }
 
+/// How long a restored sibling suppresses queued launch focus after Space placement finishes if no blur or
+/// restarting-window focus arrives first.
+const RELAUNCH_FOCUS_SETTLE_MS: i64 = 500;
+
+/// Suppresses synthetic OS focus on a restored sibling window while macOS opens it on the active Space before moving
+/// it to its saved Space and returning focus to the restarting window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RestoringFocus {
+    #[default]
+    Ready,
+    Placing,
+    Settling {
+        until_ms: i64,
+    },
+}
+
 /// One open window's slot.
 #[derive(Default)]
 struct Slot {
@@ -53,6 +69,7 @@ struct Slot {
     sidebar: Option<RelaunchSidebar>,
     /// The window's own list filters and sort, preserved across an update restart.
     filters: Option<RelaunchFilters>,
+    restoring_focus: RestoringFocus,
     flushed: bool,
 }
 
@@ -358,6 +375,60 @@ impl Shared {
         }
     }
 
+    /// Marks a restored sibling window as placing so synthetic focus from macOS window creation never marks its
+    /// session read before Space placement completes and returns focus to the restarting window.
+    #[doc(hidden)]
+    pub fn begin_restoring_focus(&self, key: &WindowKey) {
+        if let Some(slot) = lock(&self.registry).windows.get_mut(key) {
+            slot.restoring_focus = RestoringFocus::Placing;
+        }
+    }
+
+    /// Transitions placing siblings to `Settling` and returns focus to the restarting window.
+    pub fn finish_relaunch_placement(&self, focus_key: &WindowKey) {
+        let until_ms = self.now_ms() + RELAUNCH_FOCUS_SETTLE_MS;
+        {
+            let mut registry = lock(&self.registry);
+            for slot in registry.windows.values_mut() {
+                if slot.restoring_focus == RestoringFocus::Placing {
+                    slot.restoring_focus = RestoringFocus::Settling { until_ms };
+                }
+            }
+        }
+        self.focus(focus_key);
+    }
+
+    /// Returns `false` when `focused` is synthetic OS focus on a restored sibling window during update restart.
+    pub(super) fn accept_focus(&self, key: &WindowKey, focused: bool) -> bool {
+        let now = self.now_ms();
+        let mut registry = lock(&self.registry);
+        let Some(slot) = registry.windows.get_mut(key) else { return false };
+        match slot.restoring_focus {
+            RestoringFocus::Ready => {
+                if focused {
+                    for other in registry.windows.values_mut() {
+                        if matches!(other.restoring_focus, RestoringFocus::Settling { .. }) {
+                            other.restoring_focus = RestoringFocus::Ready;
+                        }
+                    }
+                }
+                true
+            }
+            RestoringFocus::Placing => false,
+            RestoringFocus::Settling { until_ms } => {
+                if !focused {
+                    slot.restoring_focus = RestoringFocus::Ready;
+                    false
+                } else if now >= until_ms {
+                    slot.restoring_focus = RestoringFocus::Ready;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
     /// Moves a restored window to its saved macOS Space before storing its handle (and publishing its window number),
     /// returning focus to the restarting window once every sibling finishes moving.
     pub(crate) fn finish_window_ready(
@@ -375,7 +446,7 @@ impl Shared {
             if let Some((remaining, focus_key)) = refocus
                 && remaining.fetch_sub(1, Ordering::AcqRel) == 1
             {
-                registry.focus(&focus_key);
+                registry.finish_relaunch_placement(&focus_key);
             }
         };
         if let (Some(wid), Some(space)) = (wid, target_space) {

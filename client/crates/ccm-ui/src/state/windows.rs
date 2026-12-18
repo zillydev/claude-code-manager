@@ -111,6 +111,7 @@ impl State {
         let session = restored.session.map(|s| s.id);
         let target_space = restored.space;
         let (key, app) = crate::another_window_restored(&self.shared, session, restored.sidebar, restored.filters, restored.hosted);
+        self.shared.begin_restoring_focus(&key);
         let shared = Arc::clone(&self.shared);
         let ready_key = key.clone();
         let focus_key = self.key.clone();

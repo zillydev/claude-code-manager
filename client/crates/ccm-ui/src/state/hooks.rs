@@ -30,6 +30,10 @@ pub fn on_close(s: &mut State, _tx: &mut Tx) {
 /// Only a focused window reads what it shows, so taking focus marks its session read. A window losing focus closes its
 /// menus, as native menus do.
 pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
+    if !s.shared.accept_focus(&s.key, focused) {
+        tx.live_only();
+        return;
+    }
     s.window_focused = focused;
     if focused {
         s.shared.focused(&s.key);
