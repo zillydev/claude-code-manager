@@ -9,16 +9,17 @@
 //! A reply naming those files relative to its session's folder draws them the same, and the example paths beside them
 //! that no file is at stay plain text with no broken-image box. A prompt of images with no text, or only blank text,
 //! draws no bubble: its first image sits under its head where a bubble would. A prompt's thumbnails, of any width and
-//! one that could not be read, line up on its bubble's right edge; a tool result's line up on its box's left.
+//! one that could not be read, line up on its bubble's right edge; a tool result's line up on its box's left. A prompt's
+//! thumbnail focused from the keyboard, flush with the row's right edge and its bottom, draws its whole focus ring.
 
 use ccm_ui::State;
 use ccm_ui::state::catalog::Picture;
 use ccm_ui::tokens::transcript::{IMAGE_MIN, INLINE_THUMB_MAX_H, THUMB_MAX_H};
-use rune::{ElementInfo, Runtime};
+use rune::{ElementInfo, Key, Mods, Runtime};
 
 use super::find::{find, marks};
 use super::{open, texts_under};
-use crate::support::{NARROW, Seed, TestApp, click, press_labelled, rect, reveal_turn, settle};
+use crate::support::{NARROW, SCALE, Seed, TestApp, click, press, press_labelled, rect, reveal_turn, settle};
 use crate::test_app::screenshots::{
     BARE_SHOT, IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC,
     NAME, PROMPT_SHOTS, RELATIVE, RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOTS, WORDED, uuid, with_image_links,
@@ -359,4 +360,56 @@ fn a_prompts_thumbnails_line_up_on_its_right_edge_and_a_results_on_its_left() {
     let tile = under(rt, &worded, "image-1").unwrap_or_else(|| panic!("the worded prompt draws its second image"));
     assert_eq!(tile.label.as_deref(), Some("An image that could not be read"), "the worded prompt's second image cannot be decoded");
     assert!((right(tile.rect) - right(bubble)).abs() < 0.5, "the missing-image tile {:?} ends where the bubble {bubble:?} does", tile.rect);
+}
+
+/// The painted outer ring round the frame at `frame` (points), with the clip it draws under, both in device pixels.
+fn focus_ring(rt: &Runtime<State>, frame: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
+    let [x, y, w, h] = frame.map(|v| v * SCALE);
+    let rings = rt.instances().iter().filter(|i| i.fill == [0.0; 4] && i.border[3] > 0.0 && i.params[0] > 0.0);
+    let round = rings.filter(|i| {
+        let [rx, ry, rw, rh] = i.rect;
+        rx < x && ry < y && rx + rw > x + w && ry + rh > y + h && (x - rx - i.params[0]).abs() < 1.0
+    });
+    round.map(|i| (i.rect, i.clip)).next()
+}
+
+#[test]
+fn a_keyboard_focused_prompt_thumbnail_draws_its_whole_focus_ring() {
+    let [alone, blank, worded] = IMAGE_ONLY_PROMPTS;
+    // Two of different widths, one alone and the widest, one under a bubble: each flush with the row's right edge.
+    let thumbs = [(alone, 0), (alone, 1), (blank, 0), (worded, 0)];
+    for size in [ccm_ui::tokens::WINDOW, NARROW] {
+        let mut app = with_image_only(Seed::new().size(size)).start();
+        open(&mut app, IMAGE_ONLY);
+        app.rt.state.transcript_view().images.wait();
+        settle(&mut app.rt);
+        let rt = &mut app.rt;
+        for (n, i) in thumbs {
+            let turn = format!("turn:{}", uuid(n));
+            reveal_turn(rt, &turn);
+            let first = turn.clone();
+            rt.update(move |_, tx| tx.focus(first, true));
+            settle(rt);
+            for _ in 0..i {
+                press(rt, Key::Tab, Mods::default());
+                settle(rt);
+            }
+            let what = format!("at {size:?} prompt {n}'s image-{i}");
+            let focused = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.focused && !e.exiting);
+            let frame = focused(rt).filter(|e| e.path.contains(&turn) && e.path.ends_with(&format!("/images/image-{i}")));
+            let Some(frame) = frame else { panic!("{what} takes the keyboard's focus") };
+            // Clear of the scroll's own edges, which rightly cut what lies past them.
+            scroll_to(rt, &frame.path);
+            let Some(frame) = focused(rt).filter(|e| e.path == frame.path) else { panic!("{what} keeps focus as it scrolls") };
+            let row = rect_under(rt, &turn, "head").unwrap_or_else(|| panic!("{what}: no head"));
+            assert!((right(frame.rect) - right(row)).abs() < 0.5, "{what} {:?} is flush with its row's right edge {row:?}", frame.rect);
+            let Some(([rx, ry, rw, rh], [x0, y0, x1, y1])) = focus_ring(rt, frame.rect) else { panic!("{what} draws no focus ring") };
+            assert!(
+                rx >= x0 - 0.5 && ry >= y0 - 0.5 && rx + rw <= x1 + 0.5 && ry + rh <= y1 + 0.5,
+                "{what}'s focus ring {:?} is cut by its clip {:?}",
+                [rx, ry, rw, rh],
+                [x0, y0, x1, y1]
+            );
+        }
+    }
 }

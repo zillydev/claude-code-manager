@@ -86,6 +86,8 @@ pub const CAPTURE_SETTLE_FRAMES: usize = 120;
 pub const RULE_W: f32 = 2.0;
 pub const QUOTE_RULE: f32 = 3.5;
 pub const FLASH_RING: f32 = 2.0;
+/// How far a row's sideways clip reaches past its content: the default keyboard focus ring's width (AppKit's 3 points).
+pub const FOCUS_RING_ROOM: f32 = 3.0;
 /// Border sides (`[top, right, bottom, left]`): a body's left rule, a rule over a box, rules over and under one, and
 /// one under it.
 pub const LEFT_RULE: [f32; 4] = [0.0, 0.0, 0.0, RULE_W];

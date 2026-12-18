@@ -41,7 +41,7 @@ use crate::state::row_menu::MenuAnchor;
 use crate::state::transcript::{Row, RowKind, SCROLL};
 use crate::tokens::motion::STILL_GROWTH;
 use crate::tokens::opacity;
-use crate::tokens::transcript::{BOTTOM_FADE_BLUR, BOTTOM_FADE_FULL_AT, BOTTOM_FADE_H, FLASH_RING, estimate};
+use crate::tokens::transcript::{BOTTOM_FADE_BLUR, BOTTOM_FADE_FULL_AT, BOTTOM_FADE_H, FLASH_RING, FOCUS_RING_ROOM, estimate};
 use crate::tokens::{Theme, radii, size};
 use crate::transcript::tables::BREAK;
 use crate::views::parts::transcript_scrolling;
@@ -124,15 +124,14 @@ fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
         return live_at(s, row, cx);
     }
     let Some((row, turn)) = tv.row(at).and_then(|r| Some((r, tv.turns().get(r.turn)?))) else { return col() };
-    // The memo keys the root it wraps, so the builder's own root keeps its key one level down; the column clips what
-    // runs past it sideways (a list nested deeper than the column is wide).
+    // The memo keys the root it wraps, so the builder's own root keeps its key one level down.
     // The head's actions read the window's menus and copies beyond the row, so they join the memo's version.
     let extension = tv.extension(&row.key);
     let version = (cx.version(row), actions::chrome(s, &row.key), extension.map(|e| e.rev));
     let body = memo(format!("body:{}", row.key), version, || {
         s.view_stats.row_built();
         let live = extension.map(|e| live::continued(row, turn, e, cx, s));
-        col().w_full().clip_rounded(size::ZERO).child(row::build(row, turn, cx, s)).children(live)
+        clipped().child(row::build(row, turn, cx, s)).children(live)
     });
     let ring = col().key("ring").w_full().radius(radii::CONTROL).child(body);
     let ring = if tv.flashing() == Some(row.key.as_str()) { ring.outline(FLASH_RING, size::ZERO, cx.t.p.accent) } else { ring };
@@ -160,7 +159,7 @@ fn live_at(s: &State, row: &Row, cx: &RowCtx) -> El {
     let RowKind::Live(live) = &row.kind else { return col() };
     let body = memo(format!("body:{}", row.key), cx.version(row), || {
         s.view_stats.row_built();
-        col().w_full().clip_rounded(size::ZERO).child(live::row(row, live, cx, s))
+        clipped().child(live::row(row, live, cx, s))
     });
     let key = row.key.clone();
     col()
@@ -168,4 +167,10 @@ fn live_at(s: &State, row: &Row, cx: &RowCtx) -> El {
         .pt(row::gap(row.gap, &cx.c))
         .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.row_measured(&key, rect, tx))
         .child(body)
+}
+
+/// A row's body, clipping what runs past the column sideways (a list nested deeper than the column is wide) but bled
+/// into the column's padding and open above and below, so a focus ring round a control at its edge draws whole.
+fn clipped() -> El {
+    col().self_stretch().mx(-FOCUS_RING_ROOM).px(FOCUS_RING_ROOM).clip_x()
 }

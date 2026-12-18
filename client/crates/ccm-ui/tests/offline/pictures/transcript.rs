@@ -19,7 +19,7 @@ use crate::test_app::screenshots::{
 };
 use crate::test_app::turn_context::{self, with_turn_context};
 
-pub const CASES: [Case; 30] = [
+pub const CASES: [Case; 31] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
@@ -82,6 +82,13 @@ pub const CASES: [Case; 30] = [
         name: "transcript-image-only",
         seed: || with_image_only(Seed::new()),
         setup: |app, _| image_only(app, IMAGE_ONLY_PROMPTS[0]),
+        shows: &["images"],
+        sidebar: false,
+    },
+    Case {
+        name: "transcript-image-focused",
+        seed: || with_image_only(Seed::new()),
+        setup: |app, _| image_focused(app, IMAGE_ONLY_PROMPTS[1]),
         shows: &["images"],
         sidebar: false,
     },
@@ -218,6 +225,14 @@ fn image_only(app: &mut TestApp, n: u32) {
     app.rt.state.transcript_view().images.wait();
     settle(&mut app.rt);
     crate::support::reveal_turn(&mut app.rt, &format!("turn:{}", uuid(n)));
+}
+
+/// `image_only`'s prompt on line `n` with its first thumbnail focused as the keyboard focuses it, its ring showing.
+fn image_focused(app: &mut TestApp, n: u32) {
+    image_only(app, n);
+    let turn = format!("turn:{}", uuid(n));
+    app.rt.update(move |_, tx| tx.focus(turn, true));
+    settle(&mut app.rt);
 }
 
 pub(super) fn commands_seed() -> Seed {

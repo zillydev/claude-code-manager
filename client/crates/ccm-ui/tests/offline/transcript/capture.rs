@@ -88,12 +88,19 @@ fn png(board: &MemoryClipboard, name: &str) -> Pic {
     Pic { width: decoded.width(), height: decoded.height(), rgba: decoded.into_raw() }
 }
 
+/// The rect of turn `key` as the window draws it: its own root, inside the focus ring's room its body leaves either side.
+fn drawn(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    let root = format!("body:{key}/#0");
+    let found = rt.elements().into_iter().find(|e| !e.exiting && e.path.ends_with(&root));
+    found.map(|e| e.rect).unwrap_or_else(|| panic!("no {root:?}"))
+}
+
 #[test]
 fn copy_as_image_puts_the_turn_on_the_clipboard_at_twice_its_size() {
     let (mut app, board, key) = diff_reply();
     let rt = &mut app.rt;
     copy(rt, &key);
-    let body = rect(rt, &format!("body:{key}"));
+    let body = drawn(rt, &key);
     let pic = png(&board, "diff-reply");
     let want = |pt: f32| ((pt + CAPTURE_PAD + CAPTURE_PAD) * CAPTURE_SCALE).ceil();
     assert_eq!(pic.width as f32, want(body[2]), "the turn's width and its padding, at twice the scale");
@@ -112,7 +119,7 @@ fn the_copy_leaves_out_the_hover_actions_and_the_flag() {
     let [x, y, w, _] = rect_in(rt, &key, "head");
     rt.pointer_move(x + w / 2.0, y + 2.0);
     rt.frame(0.0);
-    let body = rect(rt, &format!("body:{key}"));
+    let body = drawn(rt, &key);
     let at = |r: [f32; 4]| [r[0] - body[0] + CAPTURE_PAD, r[1] - body[1] + CAPTURE_PAD, r[2], r[3]];
     let (actions, flag, time) = (at(rect_in(rt, &key, "actions")), at(rect_in(rt, &key, "bookmark-flag")), at(rect_in(rt, &key, "time")));
     let shown = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("actions") && e.path.contains(key.as_str()));

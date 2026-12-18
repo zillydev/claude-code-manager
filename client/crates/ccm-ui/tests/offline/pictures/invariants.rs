@@ -333,8 +333,8 @@ fn collapse(tree: &Tree, out: &mut Vec<String>) {
 /// Keys of the rows whose content must stay inside them: session rows, the header, and the transcript's turn, fork
 /// chip and origin rows.
 const ROWS: [&str; 4] = ["session:", "turn:", "forks:", "origin:"];
-/// The column each transcript row's body sits in, which clips sideways; its clip is the
-/// last resort, not a licence, so the check looks through it.
+/// The column each transcript row's body sits in, which clips sideways a focus ring's width past the row; its clip is
+/// the last resort, not a licence, so the check looks through it.
 const BODY: &str = "body:";
 /// Blocks (`b{n}`, rune-kit's Markdown keys) nested deeper than this, lists and quotes inside each other, may run past
 /// the row: each level's marker or rule keeps its width, so Markdown nested deeper than the column is wide overflows
@@ -360,7 +360,9 @@ fn overflow(tree: &Tree, out: &mut Vec<String>) {
         // Inside its padding: content pushed into it has already spilled past the row's own layout.
         let (left, end) = (row.rect[0] + row.inset[0], right(row.rect) - row.inset[2]);
         let body = tree.below(r).find(|&d| tree.nodes[d].key.as_deref().is_some_and(|k| k.starts_with(BODY)));
-        for d in tree.below(r).filter(|&d| tree.nodes[d].live && !deeply_nested(&tree.nodes[d].path)) {
+        // The body itself draws nothing: its box reaching past the row is the focus ring's room inside its clip.
+        let checked = |&d: &usize| tree.nodes[d].live && Some(d) != body && !deeply_nested(&tree.nodes[d].path);
+        for d in tree.below(r).filter(checked) {
             let drawn = tree.drawn(d, Some(body.unwrap_or(r)));
             if !empty(drawn) && (drawn[0] < left - TOL || right(drawn) > end + TOL) {
                 out.push(format!("overflow: {} {drawn:?} past {} [{left}, {end}]", tree.nodes[d].name(), row.name()));
