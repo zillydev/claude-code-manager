@@ -97,7 +97,7 @@ fn hovering_the_button_opens_the_popover_on_every_providers_limits() {
     let agy: Vec<String> = labels(rt, Provider::Agy).into_iter().map(|(l, _)| l).collect();
     assert_eq!(agy, ["Gemini · Weekly"]);
     assert_eq!(labels(rt, Provider::Codex), [("Weekly".to_owned(), 23)]);
-    assert_eq!(texts(rt, "usage-state"), ["Max", "Google AI Ultra", "Pro Lite"], "each plan beside its provider");
+    assert_eq!(texts(rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Pro Lite"], "each plan beside its provider");
     assert!(texts(rt, "usage-reset").contains(&"Resets Sat, Dec 19, 21:52".to_owned()));
     assert!(texts(rt, "usage-reset").contains(&"Resets Wed, Dec 23, 13:00".to_owned()));
     assert_eq!(texts(rt, "usage-updated"), ["Updated just now"]);
@@ -111,7 +111,7 @@ fn a_cli_that_is_not_there_is_left_out_and_a_failing_one_says_why() {
     peek(&mut app);
     assert_eq!(shown(&app.rt), [Provider::Claude, Provider::Codex]);
     assert!(app.rt.find("usage-agy").is_none());
-    assert_eq!(texts(&app.rt, "usage-state"), ["Max", "Unavailable"]);
+    assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Unavailable"]);
     assert!(app.rt.find("usage-codex/usage-retry").is_some());
 }
 

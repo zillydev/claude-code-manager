@@ -21,28 +21,51 @@ const NO_LIMITS: &str = "This sign-in reports no plan limits";
 /// What `get_usage` says of the account the CLI `spec` names is signed in to; `within` bounds the whole run.
 pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, UsageFailure> {
     let lines = [wire::initialize(ASK), wire::get_usage(USAGE)];
-    let (mut signed_in, mut said) = (None::<bool>, None::<Result<Value, String>>);
+    let (mut account, mut said) = (None::<Account>, None::<Result<Value, String>>);
     let asked = hostless::ask(spec, &lines, within, |heard| {
         match heard {
             Heard::Line(line) => match hostless::answer(line)? {
-                a if a.request_id == ASK => signed_in = Some(a.said.as_ref().is_ok_and(signed_in_by)),
+                a if a.request_id == ASK => account = Some(account_from(a.said.as_ref().ok())),
                 a if a.request_id == USAGE => {
                     said = Some(a.said.map_err(|why| if why.is_empty() { "Claude refused get_usage".into() } else { why }))
                 }
                 _ => return None,
             },
-            Heard::End { .. } => signed_in = signed_in.or(Some(true)),
+            Heard::End { .. } => {
+                account.get_or_insert(Account { signed_in: true, plan: None });
+            }
         }
-        // A signed-out CLI and a token sign-in answer `get_usage` alike: `initialize` tells them apart.
-        let (signed_in, said) = (signed_in?, said.take()?);
-        Some(said.and_then(|r| parse(&r, signed_in)))
+        // A signed-out CLI and a token sign-in answer `get_usage` alike: `initialize` tells them apart and names the plan.
+        let (account, said) = (account.as_ref()?, said.take()?);
+        Some(said.and_then(|r| {
+            let mut snapshot = parse(&r, account.signed_in)?;
+            if let Some(label) = &account.plan {
+                snapshot.plan = Some(label.clone());
+            }
+            Ok(snapshot)
+        }))
     });
     asked.map_err(failure)
 }
 
-/// Whether `initialize`'s `account` names a sign-in: a signed-out CLI says `tokenSource: "none"`.
-fn signed_in_by(initialized: &Value) -> bool {
-    initialized.pointer("/account/tokenSource").and_then(Value::as_str) != Some("none")
+struct Account {
+    signed_in: bool,
+    plan: Option<String>,
+}
+
+/// Whether `initialize`'s `account` names a sign-in (`tokenSource: "none"` when signed out) and its display plan name.
+fn account_from(initialized: Option<&Value>) -> Account {
+    let Some(initialized) = initialized else {
+        return Account { signed_in: false, plan: None };
+    };
+    let signed_in = initialized.pointer("/account/tokenSource").and_then(Value::as_str) != Some("none");
+    let label = initialized
+        .pointer("/account/subscriptionType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| if s.chars().any(|c| c.is_ascii_uppercase() || c == ' ') { s.to_owned() } else { plan(s) });
+    Account { signed_in, plan: label }
 }
 
 /// A `get_usage` answer's limits: `rate_limits.limits` in the CLI's order, or its older `five_hour` and `seven_day`

@@ -62,11 +62,18 @@ fn claude_names_its_plan_and_each_limit_from_get_usage() {
     let dir = dir();
     let claude = script(&dir.path().join("claude"), &format!("exec '{REPLAY}' '{}' \"$@\"", claude_trace("get-usage")));
     let got = ccm_core::claude::usage(&spec(dir.path(), claude), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(got.plan.as_deref(), Some("Max"));
+    assert_eq!(got.plan.as_deref(), Some("Claude Ultra"));
     assert_eq!(rows(&got), [("weekly_all", "Weekly · All models", 12), ("weekly_scoped:fable", "Weekly · Fable", 12)]);
     assert_eq!(spans(&got), [WEEK, WEEK]);
     assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-23T13:00:00+00:00"));
     assert_eq!(got.meter, Meter { warning: 75, critical: 90 });
+
+    // Without `account.subscriptionType` in `initialize`, the plan falls back to `get_usage`'s `subscription_type`.
+    let no_init_plan =
+        edited(&claude_trace("get-usage"), &[(r#"\"subscriptionType\":\"Claude Ultra\","#, "")], &dir.path().join("fallback.jsonl"));
+    let fallback = script(&dir.path().join("fallback"), &format!("exec '{REPLAY}' '{no_init_plan}' \"$@\""));
+    let got = ccm_core::claude::usage(&spec(dir.path(), fallback), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(got.plan.as_deref(), Some("Max"));
 
     let signed_out = script(&dir.path().join("out"), &format!("exec '{REPLAY}' '{}' \"$@\"", claude_trace("get-usage-signed-out")));
     assert_eq!(ccm_core::claude::usage(&spec(dir.path(), signed_out), NEVER), failed("Not signed in — run claude, then /login"));
