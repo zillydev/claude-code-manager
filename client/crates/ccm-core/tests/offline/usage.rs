@@ -109,23 +109,14 @@ fn claude_reads_the_older_windows_and_a_five_hour_limit() {
 }
 
 #[test]
-fn agy_lists_each_groups_five_hour_window_before_its_weekly_one() {
+fn agy_keeps_only_the_gemini_weekly_limit() {
     let dir = dir();
     let agy = script(&dir.path().join("agy"), &format!("[ \"$1 $2\" = 'usage --json' ] || exit 9\n{}", agy_usage()));
     let got = ccm_core::agy::usage(&spec(dir.path(), agy), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(got.plan, None);
-    assert_eq!(
-        rows(&got),
-        [
-            ("gemini-5h", "Gemini · 5h", 1),
-            ("gemini-weekly", "Gemini · Weekly", 24),
-            ("3p-5h", "Claude & GPT · 5h", 0),
-            ("3p-weekly", "Claude & GPT · Weekly", 13),
-        ]
-    );
-    assert_eq!(got.buckets[2].resets_at_ms, None, "a full bucket has no timer");
-    assert_eq!(spans(&got), [FIVE_HOURS, WEEK, FIVE_HOURS, WEEK]);
-    assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-17T20:12:58Z"));
+    assert_eq!(rows(&got), [("gemini-weekly", "Gemini · Weekly", 24)]);
+    assert_eq!(spans(&got), [WEEK]);
+    assert_eq!(got.buckets[0].resets_at_ms, rfc3339_ms("2026-12-19T21:52:07Z"));
 }
 
 #[test]
@@ -140,12 +131,21 @@ fn agy_signed_out_garbage_and_an_unknown_group_read_as_the_user_needs() {
     assert_eq!(ccm_core::agy::usage(&spec(dir.path(), garbage), NEVER), failed("agy printed no usage"));
     let failed_status = r#"{"status":"ERROR","response":"Quota service unavailable"}"#;
     assert_eq!(ccm_core::agy::parse_usage(failed_status), Err("Quota service unavailable".into()));
-    let future = json!({"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Imagen Models", "buckets": [
-        {"id": "img-daily", "name": "Daily Limit Remaining", "window": "daily", "remaining_fraction": 1.2},
-        {"id": "img-5h", "window": "5h", "remaining_fraction": -0.5, "reset_time": "2026-12-17T20:00:00Z"}]}]}}});
+    let future = json!({"status": "SUCCESS", "command": {"data": {"groups": [
+        {"name": "Imagen Models", "buckets": [
+            {"id": "img-daily", "name": "Daily Limit Remaining", "window": "daily", "remaining_fraction": 0.5},
+            {"id": "img-5h", "window": "5h", "remaining_fraction": -0.5, "reset_time": "2026-12-17T20:00:00Z"},
+            {"id": "img-weekly", "window": "weekly", "remaining_fraction": -0.5, "reset_time": "2026-12-20T20:00:00Z"},
+            {"id": "img-full", "window": "weekly", "remaining_fraction": 1.2}
+        ]},
+        {"name": "Partner Models", "buckets": [
+            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.4}
+        ]}
+    ]}}});
     let got = ccm_core::agy::parse_usage(&future.to_string()).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(rows(&got), [("img-5h", "Imagen Models · 5h", 100), ("img-daily", "Imagen Models · Daily Limit Remaining", 0)]);
-    assert_eq!(spans(&got), [FIVE_HOURS, None], "a window agy names no length for has none");
+    assert_eq!(rows(&got), [("img-weekly", "Imagen Models · Weekly", 100), ("img-full", "Imagen Models · Weekly", 0)]);
+    assert_eq!(got.buckets[1].resets_at_ms, None, "a full bucket has no timer");
+    assert_eq!(spans(&got), [WEEK, WEEK]);
 }
 
 #[test]

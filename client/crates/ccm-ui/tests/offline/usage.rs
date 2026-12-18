@@ -94,10 +94,10 @@ fn hovering_the_button_opens_the_popover_on_every_providers_limits() {
     }
     assert_eq!(labels(rt, Provider::Claude), [("Weekly · All models".to_owned(), 12), ("Weekly · Fable".to_owned(), 12)]);
     let agy: Vec<String> = labels(rt, Provider::Agy).into_iter().map(|(l, _)| l).collect();
-    assert_eq!(agy, ["Gemini · 5h", "Gemini · Weekly", "Claude & GPT · 5h", "Claude & GPT · Weekly"]);
+    assert_eq!(agy, ["Gemini · Weekly"]);
     assert_eq!(labels(rt, Provider::Codex), [("Weekly".to_owned(), 23)]);
     assert_eq!(texts(rt, "usage-state"), ["Max", "", "Pro Lite"], "each plan beside its provider");
-    assert!(texts(rt, "usage-reset").contains(&"Full · no active timer".to_owned()));
+    assert!(texts(rt, "usage-reset").contains(&"Resets Dec 19, 21:52".to_owned()));
     assert!(texts(rt, "usage-reset").contains(&"Resets Dec 23, 13:00".to_owned()));
     assert_eq!(texts(rt, "usage-updated"), ["Updated just now"]);
     assert!(rt.find("usage-dot").is_none(), "no limit near its end");
@@ -237,30 +237,39 @@ fn a_weekly_limit_marks_where_its_window_stands_now() {
     let mut app = with_usage(Seed::new().clock(pace_clock())).start();
     peek(&mut app);
     let rt = &app.rt;
-    let days = ["Now: day 2 of 7", "Now: day 2 of 7", "Now: day 5 of 7", "Now: day 4 of 7", "Now: day 3 of 7"];
-    assert_eq!(texts(rt, "usage-pace"), days, "Claude's two weeks, agy's Gemini and Claude & GPT, Codex's");
+    let days = ["Now: day 2 of 7", "Now: day 2 of 7", "Now: day 5 of 7", "Now: day 3 of 7"];
+    assert_eq!(texts(rt, "usage-pace"), days, "Claude's two weeks, agy's Gemini weekly, Codex's");
     assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref() == Some("usage-pace-tick")).count(), days.len());
-    for (bucket, why) in [("usage-bucket-gemini-5h", "a 5-hour limit"), ("usage-bucket-3p-5h", "a limit with no timer")] {
-        assert!(!holds(rt, bucket, "usage-pace-tick") && !holds(rt, bucket, "usage-pace"), "{why} has no pace");
-    }
     ticks_at_its_pace(rt, &app, Provider::Claude, "weekly_all");
+
+    // An active 5-hour limit gets no pace tick or day label.
+    let active_5h = claude_at(78, Some(92)).edit("2026-12-07T23:00:00+00:00", "2026-12-17T20:00:00+00:00");
+    let mut five_h = with_usage(Seed::new().clock(pace_clock())).replay_hostless(active_5h).start();
+    peek(&mut five_h);
+    assert!(
+        !holds(&five_h.rt, "usage-bucket-five_hour", "usage-pace-tick") && !holds(&five_h.rt, "usage-bucket-five_hour", "usage-pace"),
+        "a 5-hour limit has no pace"
+    );
 }
 
 #[test]
 fn a_weekly_limit_whose_reset_has_passed_marks_nothing() {
-    // Gemini's week reset at 21:52 on the 19th; the popover never asks again while it stays open.
-    let at = rfc3339_ms("2026-12-20T12:00:00Z").unwrap_or_else(|| panic!("a bad instant"));
+    // Gemini's week reset at 21:52 on the 19th; Codex's resets 21:20 on the 21st (day 7 of 7 at ~0.932).
+    let at = rfc3339_ms("2026-12-21T10:00:00Z").unwrap_or_else(|| panic!("a bad instant"));
     let mut app = with_usage(Seed::new().clock(at)).start();
     hover(&mut app.rt, "usage-button");
-    app.pump_until("every provider's answer", |rt| !rt.state.data().usage.refreshing() && rt.state.data().usage.shown().count() == 3);
+    app.pump_until("every provider's answer", |rt| {
+        let board = &rt.state.data().usage;
+        !board.refreshing() && board.shown().filter(|(_, u)| matches!(u.status(), UsageStatus::Ready(_))).count() == 3
+    });
     app.rt.frame(0.0);
     let rt = &app.rt;
     let scope = "usage-bucket-gemini-weekly";
     assert!(!holds(rt, scope, "usage-pace-tick") && !holds(rt, scope, "usage-pace"), "an expired week has no pace");
     assert!(texts(rt, "usage-reset").contains(&"Reset passed".to_owned()));
-    assert_eq!(texts(rt, "usage-pace"), ["Now: day 4 of 7", "Now: day 4 of 7", "Now: day 7 of 7", "Now: day 6 of 7"]);
+    assert_eq!(texts(rt, "usage-pace"), ["Now: day 5 of 7", "Now: day 5 of 7", "Now: day 7 of 7"]);
     // Near the week's end, where the tick's width keeps it inside the bar's right edge.
-    ticks_at_its_pace(rt, &app, Provider::Agy, "3p-weekly");
+    ticks_at_its_pace(rt, &app, Provider::Codex, "codex/primary");
 }
 
 #[test]
@@ -290,9 +299,10 @@ fn picked_rows_put_the_bulk_bar_in_the_footers_place() {
 
 #[test]
 fn in_a_window_too_short_for_every_limit_the_providers_scroll_under_the_header() {
-    let mut app = with_usage(Seed::new().size(ccm_ui::tokens::MIN_WINDOW)).start();
+    let short = (ccm_ui::tokens::MIN_WINDOW.0, 260.0);
+    let mut app = with_usage(Seed::new().size(short)).start();
     peek(&mut app);
-    let (_, window_h) = ccm_ui::tokens::MIN_WINDOW;
+    let (_, window_h) = short;
     let ([_, py, _, ph], [_, hy, _, _], [_, fy, _, _]) =
         (rect(&app.rt, "usage-popover"), rect(&app.rt, "usage-header"), rect(&app.rt, "list-footer"));
     assert!(py >= 0.0 && py + ph <= fy && py + ph <= window_h, "the card stays in the window above the footer: {py} + {ph}");

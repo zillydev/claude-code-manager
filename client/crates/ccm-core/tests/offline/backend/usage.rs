@@ -47,7 +47,7 @@ fn each_provider_is_fetched_once_however_often_it_is_asked_and_agy_holds_up_neit
     else {
         panic!("agy answered no limits")
     };
-    assert_eq!(agy.buckets.len(), 4);
+    assert_eq!(agy.buckets.len(), 1);
     for provider in Provider::ALL {
         assert_eq!(count(&rig, provider, |u| matches!(u, UsageUpdate::Refreshing)), 1, "{provider:?} said refreshing once");
         assert_eq!(count(&rig, provider, |u| matches!(u, UsageUpdate::Fetched { .. })), 1, "{provider:?} answered once");
