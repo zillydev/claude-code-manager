@@ -483,7 +483,7 @@ fn edits_broadcast_the_origin_and_attachments_keep_the_daemon_but_not_idle_hosts
         }
     }
     assert_eq!(revisions, [1, 2]);
-    rig.advance(600_000);
+    rig.advance(1_800_000);
     host.await_closed();
     rig.advance(61_000);
     b.backend.ping().unwrap();

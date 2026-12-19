@@ -341,7 +341,7 @@ fn background_work_wakes_wait_when_the_turn_ends_and_wait_idle_when_it_finishes(
         ),
         (code::DONE, State::BackgroundWork, 1)
     );
-    rig.advance(30 * MIN);
+    rig.advance(60 * MIN);
     rig.sync();
     assert!(
         !host.closed(),
@@ -557,7 +557,7 @@ fn quiet_ttl_and_the_daemons_own_exit_run_on_virtual_time() {
         (code::QUIET, Wake::Quiet)
     );
     host.turn_ended("done");
-    rig.advance(10 * MIN);
+    rig.advance(30 * MIN);
     host.await_closed();
     rig.sync();
     let Response::Listing(listing) = rig.one(Request::Ls(Default::default())) else {
@@ -583,7 +583,7 @@ fn a_reaped_session_resumes_under_its_id_on_the_next_send() {
     let rig = Rig::start();
     let (s, host) = rig.spawn(Provider::Claude, None);
     host.turn_ended("first");
-    rig.advance(10 * MIN);
+    rig.advance(30 * MIN);
     host.await_closed();
     rig.sync();
     assert_eq!(

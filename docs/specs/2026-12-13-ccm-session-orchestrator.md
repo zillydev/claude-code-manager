@@ -23,7 +23,7 @@ Running multi-provider workflows across Claude Code, Antigravity (`agy`), and Co
 ## Daemon Ownership, Safety Lock & Version Skew
 
 - **Auto-started Unix-socket daemon (`ccm _daemon`):** Hidden mode of the `ccm` binary (`tmux`-style). Idle state uses zero background processes; the first mutating command spawns the daemon on a per-user Unix socket (overridable via env for isolated tests). It exits automatically after 60s with zero live hosts.
-- **Turn-scoped hosting:** Native provider session files (`~/.claude`, `~/.gemini/antigravity-cli`, `~/.codex`) are the source of truth. A host remains alive only while its session is `Running`, `AwaitingInput`, or holds active `BackgroundWork`; idle hosts are reaped after a 10m TTL and transparently resumed by session ID on the next `send`.
+- **Turn-scoped hosting:** Native provider session files (`~/.claude`, `~/.gemini/antigravity-cli`, `~/.codex`) are the source of truth. A host remains alive only while its session is `Running`, `AwaitingInput`, or holds active `BackgroundWork`; idle hosts are reaped after a 30m TTL and transparently resumed by session ID on the next `send`.
 - **Clean environment & sandbox behavior:** The daemon detaches from its caller and builds a clean child environment via `real/programs.rs` (`LoginEnv` and `scrubbed`) so a caller's CLI markers (e.g., Claude Code session env vars) never leak into workers. If an OS sandbox denies connecting to the socket, the client fails fast with a one-line explanation instead of spawning a crippled daemon.
 - **Per-session safety lock:** A lightweight per-session lockfile checked by both the daemon and `ccm-app`'s `Hosts::start` prevents two live CLI processes from attaching to the same session ID simultaneously. Closing a warm host (`ccm session close` or closing the host in `ccm-app`) releases the lock for clean two-way handoff; in v2, `ccm-app` connects to the daemon socket as a second client.
 - **Disk journal & build-id skew:** The daemon maintains an append-only per-session journal and a live-hosting index on disk so read-only queries (`ls`, post-mortems) work when the daemon is stopped. At startup it prunes inactive journals older than the configured retention period (seven days by default). Hosted sessions, turns and questions awaiting interruption, retained ancestors and rekey aliases survive. Background work without a host expires on the same schedule as a finished turn. Expired forwarding stubs can be removed only after their target is gone. Client and daemon exchange build IDs over additive line-JSON: an idle outdated daemon replaces itself immediately; a busy daemon finishes active turns first.
@@ -71,7 +71,7 @@ stateDiagram-v2
     BackgroundWork --> Cold: close
     Idle --> BackgroundWork: background work reported
     Idle --> Running: send
-    Idle --> Cold: close / idle TTL (10m)
+    Idle --> Cold: close / idle TTL (30m)
     Failed --> BackgroundWork: warm host reports background work
     Failed --> Running: send (warm)
     Failed --> Starting: send (after crash)

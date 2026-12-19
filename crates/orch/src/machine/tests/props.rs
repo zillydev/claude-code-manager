@@ -40,7 +40,7 @@ fn op() -> impl Strategy<Value = Op> {
         host_fact().prop_map(|(s, f)| Op::Fact(s, f)),
         (0u8..4).prop_map(Op::Stop),
         (0u8..4).prop_map(Op::Close),
-        prop_oneof![Just(0u64), 0u64..120_000, 0u64..900_000].prop_map(Op::Advance),
+        prop_oneof![Just(0u64), 0u64..120_000, 0u64..2_400_000].prop_map(Op::Advance),
         (0u8..40).prop_map(Op::Gone),
     ]
 }
@@ -199,7 +199,7 @@ fn journaled() -> impl Strategy<Value = Journaled> {
         host_fact().prop_map(|(s, f)| Journaled::Fact(s, f)),
         (0u8..4).prop_map(Journaled::Stop),
         (0u8..4).prop_map(Journaled::Close),
-        prop_oneof![Just(0u64), 0u64..900_000].prop_map(Journaled::Advance),
+        prop_oneof![Just(0u64), 0u64..2_400_000].prop_map(Journaled::Advance),
     ]
 }
 

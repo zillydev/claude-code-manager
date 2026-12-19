@@ -25,7 +25,7 @@ ccm session wait "$ID" --json
 #   note      -> read Codex async note once; steer via `send --now` if needed, then `wait` again
 #   failed / host_died -> check `failure` and `session-read` before sending a recovery prompt
 #   quiet / timeout    -> check `open_tool`/`silent_ms` or `ls`; re-`wait` or `stop`
-# Follow up in the same session (reuses warm host, or resumes cold after the 10m idle TTL):
+# Follow up in the same session (reuses warm host, or resumes cold after the 30m idle TTL):
 ccm session send "$ID" - <<'EOF'
 <follow-up>
 EOF

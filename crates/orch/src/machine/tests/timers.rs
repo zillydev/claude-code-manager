@@ -102,7 +102,7 @@ fn background_work_wakes_a_plain_wait_holds_an_idle_one_and_is_never_reaped() {
         (r.state(&s), r.wakes(idle)),
         (State::Idle, Some((code::DONE, vec![Wake::Done])))
     );
-    r.advance(10 * MIN);
+    r.advance(30 * MIN);
     assert_eq!(
         r.closes(&s),
         1,
@@ -147,8 +147,8 @@ fn check_failed_background(already_running: bool) {
         "a queued prompt must not hide failure"
     );
     r.fact(&s, Fact::Waiting(0));
-    assert_eq!(r.m.session(&s).unwrap().reap_at(10 * MIN), None);
-    r.advance(30 * MIN);
+    assert_eq!(r.m.session(&s).unwrap().reap_at(30 * MIN), None);
+    r.advance(60 * MIN);
     assert_eq!(r.closes(&s), 0);
     assert_eq!(r.report(idle), None);
 
@@ -163,7 +163,7 @@ fn check_failed_background(already_running: bool) {
         r.recovered().pop().unwrap().failure.as_deref(),
         Some("rate limited")
     );
-    r.advance(10 * MIN);
+    r.advance(30 * MIN);
     assert_eq!(r.closes(&s), 1);
 }
 
@@ -295,7 +295,7 @@ fn sending_on_an_open_detached_agy_card_waits_for_the_new_turn() {
             State::Running,
             "the card belongs to detached work, the new turn is still open"
         );
-        assert_eq!(r.m.session(&s).unwrap().reap_at(10 * MIN), None);
+        assert_eq!(r.m.session(&s).unwrap().reap_at(30 * MIN), None);
 
         let plain = r.wait(&[&s], |_| {});
         let idle = r.wait(&[&s], |w| w.idle = true);
@@ -352,8 +352,8 @@ fn stopping_on_an_open_detached_agy_card_settles_when_the_card_is_cancelled() {
         let idle = r.wait(&[&s], |w| w.idle = true);
         assert_eq!(r.wakes(idle), Some((wake.code(), vec![wake])));
         assert_eq!(r.report(idle).unwrap().sessions[0].background, 0);
-        assert_eq!(r.m.next_deadline(), Some(10 * MIN));
-        r.advance(10 * MIN);
+        assert_eq!(r.m.next_deadline(), Some(30 * MIN));
+        r.advance(30 * MIN);
         assert_eq!(r.closes(&s), 1, "the idle TTL can reap the host");
     }
 }
@@ -466,13 +466,13 @@ fn background_work_that_starts_a_turn_runs_it() {
 }
 
 #[test]
-fn an_idle_host_is_reaped_after_ten_minutes_and_resumes_cold_on_the_next_send() {
+fn an_idle_host_is_reaped_after_thirty_minutes_and_resumes_cold_on_the_next_send() {
     let mut r = Rig::new();
     let s = r.spawned(Provider::Codex, None);
     r.advance(3 * MIN);
     r.ended(&s, "ok");
-    assert_eq!(r.m.next_deadline(), Some(13 * MIN));
-    r.advance(10 * MIN - 1);
+    assert_eq!(r.m.next_deadline(), Some(33 * MIN));
+    r.advance(30 * MIN - 1);
     assert_eq!(r.closes(&s), 0);
     r.advance(1);
     assert_eq!(r.closes(&s), 1);
@@ -497,7 +497,7 @@ fn the_daemon_exits_a_minute_after_its_last_host_and_never_while_one_is_warm() {
     r.advance(30 * MIN);
     assert_eq!(r.exits(), 0, "a running host keeps the daemon");
     r.ended(&s, "ok");
-    r.advance(10 * MIN);
+    r.advance(30 * MIN);
     r.fact(&s, exit(true));
     r.advance(MIN - 1);
     assert_eq!(r.exits(), 0);
@@ -578,7 +578,7 @@ fn attached_or_pending_prevents_exit_but_never_suppresses_the_idle_reap() {
         attached: true,
         pending: false,
     });
-    r.advance(10 * MIN);
+    r.advance(30 * MIN);
     assert_eq!(r.closes(&s), 1);
     r.fact(&s, exit(true));
     r.advance(2 * MIN);
@@ -606,7 +606,7 @@ fn background_work_reported_after_the_turn_ended_holds_the_host_and_wait_idle() 
     r.fact(&s, Fact::Background(1));
     assert_eq!(r.state(&s), State::BackgroundWork);
     assert_eq!(
-        r.m.session(&s).unwrap().reap_at(10 * MIN),
+        r.m.session(&s).unwrap().reap_at(30 * MIN),
         None,
         "never reaped while it runs"
     );
@@ -633,7 +633,7 @@ fn persist_disables_only_the_empty_daemon_deadline() {
     assert_eq!(r.m.next_deadline(), None);
     let s = r.spawned(Provider::Claude, None);
     r.ended(&s, "done");
-    r.advance(10 * MIN);
+    r.advance(30 * MIN);
     assert_eq!(r.closes(&s), 1);
     r.fact(&s, exit(true));
     r.advance(5 * MIN);

@@ -74,7 +74,7 @@ impl Default for Timers {
     fn default() -> Timers {
         Timers {
             quiet_ms: ms(Duration::from_secs(5 * 60)),
-            idle_ttl_ms: ms(Duration::from_secs(10 * 60)),
+            idle_ttl_ms: ms(Duration::from_secs(30 * 60)),
             journal_ttl_ms: journal_ttl_ms(),
             daemon_idle_ms: ms(Duration::from_secs(60)),
             persist: false,
