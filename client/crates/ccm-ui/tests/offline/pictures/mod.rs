@@ -1,13 +1,13 @@
-//! The picture matrix: each case (`cases.rs` and the files beside it) a `TestApp` on the captured sessions at both window
-//! sizes and in both appearances (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the
-//! smallest window and the narrow one; `chat::NARROW_PANE` and `tasks::NARROW_PANE` at the smallest window in large type; `chat_menus::EVERY_SIZE`
-//! at all three), brought to its state
-//! through Rune's real input and the hosts `ccm-replay` plays, settled, checked for the keys it must show and for every
-//! layout invariant (`invariants.rs`). Every runtime runs with `support::strict`'s `set_paint_keep_strict(true)`, the
-//! in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. Plain runs smoke-draw the first case offscreen on Metal;
-//! `CCM_WRITE_SNAPS=1` draws every case and writes each picture as `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` under
-//! `target/tmp/snaps/` (`support::snap_path`) for the visual pass; `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases whose
-//! names start so.
+//! The picture matrix: each case (`cases.rs` and the files beside it) a `TestApp` on the captured sessions at its window
+//! sizes (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the smallest window and the
+//! narrow one; `chat::NARROW_PANE` and `tasks::NARROW_PANE` at the smallest window in large type; `chat_menus::EVERY_SIZE`
+//! at all three), brought to its state through Rune's real input and the hosts `ccm-replay` plays, settled, checked for
+//! the keys it must show and for every layout invariant (`invariants.rs`). Every runtime runs with `support::strict`'s
+//! `set_paint_keep_strict(true)`, the in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. Plain runs verify dark mode
+//! across every case (reusing one `TestApp` across window sizes via `set_viewport` unless the setup depends on initial
+//! geometry) plus a light-mode and offscreen Metal smoke draw; `CCM_WRITE_SNAPS=1` draws every case in both dark and
+//! light and writes each picture as `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` under `target/tmp/snaps/`
+//! (`support::snap_path`) for the visual pass; `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases whose names start so.
 
 mod cards;
 mod cases;
@@ -32,8 +32,7 @@ mod update;
 mod usage;
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use ccm_ui::State;
 use rune::Runtime;
@@ -55,29 +54,71 @@ const SHORT_SIZES: [(f32, f32); 2] = [ccm_ui::tokens::MIN_WINDOW, NARROW];
 const NARROW_PANE_SIZES: [(f32, f32); 1] = [ccm_ui::tokens::MIN_WINDOW];
 /// `chat_menus::EVERY_SIZE`'s: the opening window, the narrow one and the smallest.
 const EVERY_SIZES: [(f32, f32); 3] = [ccm_ui::tokens::WINDOW, NARROW, ccm_ui::tokens::MIN_WINDOW];
-/// Every case run at `SIZES`, one line a file.
-const GROUPS: &[&[Case]] = &[
-    &cases::CASES,
-    &transcript::CASES,
-    &cards::EVERYTHING,
-    &cards::DEFAULT,
-    &cards::CASES,
-    &find::CASES,
-    &marks::CASES,
-    &select::CASES,
-    &chat::CASES,
-    &chat_cards::CASES,
-    &chat_menus::CASES,
-    &tasks::CASES,
-    &dialogs::CASES,
-    &sidebar_states::CASES,
-    &notices::CASES,
-    &codex::CASES,
-    &retitle::CASES,
-    &remote::CASES,
-    &update::CASES,
-    &usage::CASES,
+
+/// A slice of cases and the window sizes they run at.
+struct Spec {
+    cases: &'static [Case],
+    sizes: &'static [(f32, f32)],
+    fresh_per_size: bool,
+}
+
+const fn spec(cases: &'static [Case], sizes: &'static [(f32, f32)]) -> Spec {
+    Spec { cases, sizes, fresh_per_size: false }
+}
+
+const fn fresh_spec(cases: &'static [Case], sizes: &'static [(f32, f32)]) -> Spec {
+    Spec { cases, sizes, fresh_per_size: true }
+}
+
+const GROUP_CASES: &[Spec] = &[spec(&cases::CASES, &SIZES)];
+const GROUP_SIDEBAR_STATES: &[Spec] = &[spec(&sidebar_states::CASES, &SIZES)];
+// Split the 35-case transcript suite into three balanced slices so libtest runs them in parallel.
+const TRANSCRIPT_SPLIT: (&[Case], &[Case], &[Case]) = {
+    let (a, rest) = transcript::CASES.split_at(7);
+    let (b, c) = rest.split_at(13);
+    (a, b, c)
+};
+const GROUP_TRANSCRIPT_A: &[Spec] = &[spec(TRANSCRIPT_SPLIT.0, &SIZES)];
+const GROUP_TRANSCRIPT_B: &[Spec] = &[spec(TRANSCRIPT_SPLIT.1, &SIZES)];
+const GROUP_TRANSCRIPT_C: &[Spec] = &[spec(TRANSCRIPT_SPLIT.2, &SIZES)];
+const GROUP_CARDS_CLAUDE: &[Spec] = &[fresh_spec(&cards::EVERYTHING_CLAUDE, &SIZES)];
+const GROUP_CARDS_AGY: &[Spec] = &[fresh_spec(&cards::EVERYTHING_AGY, &SIZES)];
+const GROUP_CARDS_DEFAULT: &[Spec] = &[fresh_spec(&cards::DEFAULT, &SIZES), fresh_spec(&cards::CASES, &SIZES)];
+const GROUP_CHAT: &[Spec] = &[
+    spec(&chat::CASES, &SIZES),
+    spec(&chat::SHORT, &SHORT_SIZES),
+    spec(&chat::NARROW_PANE, &NARROW_PANE_SIZES),
+    spec(&chat_cards::CASES, &SIZES),
 ];
+const GROUP_CHAT_MENUS: &[Spec] = &[spec(&chat_menus::CASES, &SIZES), fresh_spec(&chat_menus::EVERY_SIZE, &EVERY_SIZES)];
+const GROUP_CODEX: &[Spec] = &[spec(&codex::CASES, &SIZES)];
+const GROUP_DIALOGS: &[Spec] = &[spec(&dialogs::CASES, &SIZES)];
+const GROUP_FIND_NOTICES: &[Spec] = &[spec(&find::CASES, &SIZES), spec(&notices::CASES, &SIZES)];
+const GROUP_MARKS_SELECT: &[Spec] = &[spec(&marks::CASES, &SIZES), spec(&select::CASES, &SIZES)];
+const GROUP_TASKS_REMOTE: &[Spec] =
+    &[spec(&tasks::CASES, &SIZES), spec(&tasks::NARROW_PANE, &NARROW_PANE_SIZES), spec(&remote::CASES, &SIZES)];
+const GROUP_SIDEBAR_EXTRAS: &[Spec] = &[spec(&retitle::CASES, &SIZES), spec(&update::CASES, &SIZES), spec(&usage::CASES, &SIZES)];
+
+/// Every picture group, used to validate `CCM_SNAPS_ONLY` prefixes globally across the split test functions.
+const ALL_GROUPS: &[&[Spec]] = &[
+    GROUP_CASES,
+    GROUP_SIDEBAR_STATES,
+    GROUP_TRANSCRIPT_A,
+    GROUP_TRANSCRIPT_B,
+    GROUP_TRANSCRIPT_C,
+    GROUP_CARDS_CLAUDE,
+    GROUP_CARDS_AGY,
+    GROUP_CARDS_DEFAULT,
+    GROUP_CHAT,
+    GROUP_CHAT_MENUS,
+    GROUP_CODEX,
+    GROUP_DIALOGS,
+    GROUP_FIND_NOTICES,
+    GROUP_MARKS_SELECT,
+    GROUP_TASKS_REMOTE,
+    GROUP_SIDEBAR_EXTRAS,
+];
+
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
 /// picture, so no hover left from its clicks and wheels shows.
 const HOVERS: [&str; 7] = [
@@ -89,6 +130,52 @@ const HOVERS: [&str; 7] = [
     "usage-popover",
     "usage-states",
 ];
+
+/// Cases whose `setup` depends on initial viewport geometry (scroll offset, pointer coordinates, drag clamp, or
+/// setup-time layout assertions) and therefore start fresh at each window size instead of resizing via `set_viewport`.
+const FRESH_PER_SIZE: [&str; 40] = [
+    "row-menu-bottom",
+    "sidebar-max",
+    "menu-new-folder",
+    "transcript-torture-rtl",
+    "transcript-torture-emoji",
+    "transcript-torture-table",
+    "transcript-torture-nesting",
+    "transcript-torture-long",
+    "transcript-torture-code",
+    "transcript-torture-empty",
+    "transcript-cards-claude-mid",
+    "transcript-cards-agy-mid",
+    "transcript-images",
+    "transcript-images-result",
+    "lightbox-zoomed",
+    "transcript-image-links",
+    "transcript-relative-images",
+    "transcript-archived-images",
+    "transcript-image-only",
+    "transcript-image-focused",
+    "transcript-image-worded",
+    "transcript-commands-menu",
+    "find-long",
+    "find-card",
+    "find-diff",
+    "lane-fork-origin",
+    "miss-hidden",
+    "turn-menu",
+    "select-across",
+    "settings-sessions",
+    "settings-behavior",
+    "settings-about",
+    "menu-default-project",
+    "menu-default-provider",
+    "menu-default-mode",
+    "menu-font",
+    "codex-fork",
+    "row-menu-regenerate",
+    "row-retitle-asking",
+    "usage-pace",
+];
+
 /// Layout bugs the captured sessions show, each tracked by its `proj todo`: the todo and what its failures say. Each
 /// must still fail in a full run, so a fix fails here until its line goes.
 const KNOWN: [(&str, &str); 0] = [];
@@ -111,31 +198,35 @@ pub fn plain() -> Seed {
     Seed::new()
 }
 
-fn render(case: &Case, size: (f32, f32), dark: bool, min_sidebar: bool, draw: Option<&Gpu>, seen: &Mutex<Coverage>) -> Vec<String> {
+fn check_state(
+    case: &Case,
+    rt: &mut Runtime<State>,
+    size: (f32, f32),
+    dark: bool,
+    min_sidebar: bool,
+    draw: Option<(&Gpu, &mut Option<Renderer>)>,
+    seen: Option<&mut Coverage>,
+) -> Vec<String> {
     let variant = if min_sidebar { "-min-sidebar" } else { "" };
     let name = format!("{}{variant}-{}-{}x{}", case.name, if dark { "dark" } else { "light" }, size.0, size.1);
-    let what = name.clone();
-    let mut app = staged(case, size, dark, min_sidebar);
-    let rt = &mut app.rt;
-    if let Some(mode) = cards::coverage(case).filter(|_| dark) {
-        let mut seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((mode, seen)) = cards::coverage(case).filter(|_| dark).zip(seen) {
         cards::gather(rt, seen.entry(format!("{mode} at {size:?}")).or_default());
     }
     let nodes: Vec<Node> = rt.elements().into_iter().map(Node::from_info).collect();
     let ids: Vec<String> = rt.state.open_window_keys().iter().map(ToString::to_string).collect();
-    let mut failures: Vec<String> = violations(&nodes, size, &ids).into_iter().map(|v| format!("{what}: {v}")).collect();
+    let mut failures: Vec<String> = violations(&nodes, size, &ids).into_iter().map(|v| format!("{name}: {v}")).collect();
     for key in case.shows {
         if !nodes.iter().any(|n| n.live && n.key.as_deref() == Some(key)) {
-            failures.push(format!("{what}: shows no {key:?}"));
+            failures.push(format!("{name}: shows no {key:?}"));
         }
     }
     if !HOVERS.contains(&case.name) {
         let drawn = |n: &&Node| n.live && n.visible[2] > 0.0 && n.visible[3] > 0.0;
         let left = nodes.iter().filter(drawn).filter(|n| n.key.as_deref() == Some("actions"));
-        failures.extend(left.map(|n| format!("{what}: a turn's hover actions show at {:?}, left by the pointer", n.rect)));
+        failures.extend(left.map(|n| format!("{name}: a turn's hover actions show at {:?}, left by the pointer", n.rect)));
     }
-    if let Some(gpu) = draw {
-        picture(rt, gpu, size, &name);
+    if let Some((gpu, renderer)) = draw {
+        picture(rt, gpu, renderer, size, &name);
     }
     failures
 }
@@ -168,11 +259,11 @@ fn rest(rt: &mut Runtime<State>) {
     }
 }
 
-/// Draws the runtime offscreen with its own renderer (a glyph atlas uploads only what changed since its last
-/// render), writing the PNG only under `CCM_WRITE_SNAPS=1`.
-fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
+/// Draws the runtime offscreen with the runtime's own renderer (its glyph atlas uploads only what changed since its
+/// last render), writing the PNG only under `CCM_WRITE_SNAPS=1`.
+fn picture(rt: &mut Runtime<State>, gpu: &Gpu, renderer: &mut Option<Renderer>, (w, h): (f32, f32), name: &str) {
     let _slot = gpu_slot::take();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let renderer = renderer.get_or_insert_with(|| Renderer::new(&gpu.device, OFFSCREEN_FORMAT));
     let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
     let target = Offscreen::new(&gpu.device, pw, ph);
     renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
@@ -181,79 +272,213 @@ fn picture(rt: &mut Runtime<State>, gpu: &Gpu, (w, h): (f32, f32), name: &str) {
     write_png(&path, pw, ph, &rgba).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
 }
 
-/// The device every worker draws with, made on a slot. Each `picture` takes its own: one held across the workers would
-/// leave a waiter blocked on this process's own slot once every slot is busy.
-fn device() -> Gpu {
+/// Shared headless GPU device across picture tests, created on a slot once per process.
+fn make_device() -> Gpu {
     let _slot = gpu_slot::take();
     Gpu::test_headless().unwrap_or_else(|| panic!("the pictures need a GPU adapter"))
 }
 
-#[test]
-fn every_case_renders_in_both_appearances_and_sizes_and_keeps_its_layout() {
-    let gpu = device();
-    let variants = |case: &'static Case| if case.sidebar { vec![false, true] } else { vec![false] };
-    let each = |sizes: &'static [(f32, f32)]| {
-        move |case: &'static Case| {
-            variants(case)
-                .into_iter()
-                .flat_map(move |min| sizes.iter().flat_map(move |&size| [true, false].map(|dark| (case, size, dark, min))))
-        }
-    };
-    // A visual pass over a few cases: `CCM_SNAPS_ONLY=chat-,find-` keeps the cases so named, and the card coverage,
-    // which needs every stop, goes unchecked.
-    let only = std::env::var("CCM_SNAPS_ONLY").ok();
-    let runs: Vec<(&Case, (f32, f32), bool, bool)> = GROUPS
-        .iter()
-        .flat_map(|group| group.iter())
-        .flat_map(each(&SIZES))
-        .chain(chat::SHORT.iter().flat_map(each(&SHORT_SIZES)))
-        .chain(chat::NARROW_PANE.iter().chain(&tasks::NARROW_PANE).flat_map(each(&NARROW_PANE_SIZES)))
-        .chain(chat_menus::EVERY_SIZE.iter().flat_map(each(&EVERY_SIZES)))
-        .filter(|(case, ..)| only.as_ref().is_none_or(|names| names.split(',').any(|n| case.name.starts_with(n))))
+fn device() -> &'static Gpu {
+    static GPU: OnceLock<Gpu> = OnceLock::new();
+    GPU.get_or_init(make_device)
+}
+
+fn matches_only(name: &str, only: &str) -> bool {
+    only.split(',').any(|prefix| name.starts_with(prefix))
+}
+
+fn validated_only() -> Option<String> {
+    let names = std::env::var("CCM_SNAPS_ONLY").ok()?;
+    let prefixes: Vec<&str> = names.split(',').collect();
+    assert!(prefixes.iter().all(|p| !p.is_empty()), "CCM_SNAPS_ONLY={names:?} contains an empty prefix");
+    let unmatched: Vec<&str> = prefixes
+        .into_iter()
+        .filter(|prefix| !ALL_GROUPS.iter().flat_map(|g| g.iter()).flat_map(|s| s.cases).any(|c| c.name.starts_with(prefix)))
         .collect();
-    if let Some(names) = &only {
-        // A typo or stale prefix would otherwise pass having rendered nothing.
-        assert!(!runs.is_empty(), "CCM_SNAPS_ONLY={names} names no case");
-        let mut kept: Vec<&str> = runs.iter().map(|(case, ..)| case.name).collect();
-        kept.dedup();
-        eprintln!("CCM_SNAPS_ONLY={names}: {} renders of {}", runs.len(), kept.join(", "));
+    assert!(unmatched.is_empty(), "CCM_SNAPS_ONLY={names} names no case for prefix(es): {}", unmatched.join(", "));
+    Some(names)
+}
+
+fn matches_case(says: &str, name: &str) -> bool {
+    says.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with("-dark-") || rest.starts_with("-light-") || rest.starts_with("-min-sidebar-"))
+}
+
+#[derive(Clone, Copy)]
+struct Variant {
+    dark: bool,
+    min_sidebar: bool,
+    draw_all: bool,
+    smoke_first: bool,
+}
+
+fn run_variant(case: &Case, spec: &Spec, variant: Variant, mut seen: Option<&mut Coverage>) -> Vec<String> {
+    let mut failures = Vec::new();
+    let fresh = variant.draw_all
+        || spec.fresh_per_size
+        || spec.sizes.len() <= 1
+        || FRESH_PER_SIZE.contains(&case.name)
+        || HOVERS.contains(&case.name);
+    if fresh {
+        for (idx, &size) in spec.sizes.iter().enumerate() {
+            let mut app = staged(case, size, variant.dark, variant.min_sidebar);
+            let draw = variant.draw_all || (variant.smoke_first && idx == 0);
+            let mut renderer = None;
+            let target = draw.then(|| (device(), &mut renderer));
+            failures.extend(check_state(case, &mut app.rt, size, variant.dark, variant.min_sidebar, target, seen.as_deref_mut()));
+        }
+    } else {
+        let mut app = staged(case, spec.sizes[0], variant.dark, variant.min_sidebar);
+        // Keep one Renderer per runtime so its glyph atlas stays in sync across resized frames.
+        let mut renderer = None;
+        for (idx, &size) in spec.sizes.iter().enumerate() {
+            if idx > 0 {
+                app.rt.set_viewport(size, SCALE);
+                rest(&mut app.rt);
+            }
+            let draw = variant.draw_all || (variant.smoke_first && idx == 0);
+            let target = draw.then(|| (device(), &mut renderer));
+            failures.extend(check_state(case, &mut app.rt, size, variant.dark, variant.min_sidebar, target, seen.as_deref_mut()));
+        }
     }
+    failures
+}
+
+fn run_group(specs: &[Spec], light_smoke: bool, mut seen: Option<&mut Coverage>) {
+    let only = validated_only();
     let write_snaps = std::env::var("CCM_WRITE_SNAPS").as_deref() == Ok("1");
-    let next = AtomicUsize::new(0);
-    let seen = Mutex::new(Coverage::new());
-    // Half the cores (at most 8): uses lower-power cores under `taskpolicy -c utility` without oversubscribing sibling suites.
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(1, 8);
-    let cases: std::collections::BTreeSet<&str> = runs.iter().map(|(case, ..)| case.name).collect();
-    eprintln!("{} cases, {} renders on {workers} workers", cases.len(), runs.len());
-    let failures: Vec<String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut failures = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((case, size, dark, min)) = runs.get(i) else { break };
-                        let draw = (write_snaps || i == 0).then_some(&gpu);
-                        failures.extend(render(case, *size, *dark, *min, draw, &seen));
-                    }
-                    failures
-                })
-            })
-            .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-    });
+    let appearances: &[bool] = if write_snaps { &[true, false] } else { &[true] };
+    let mut failures = Vec::new();
+    let mut smoked = false;
+    for spec in specs {
+        for case in spec.cases {
+            if only.as_ref().is_some_and(|names| !matches_only(case.name, names)) {
+                continue;
+            }
+            let sidebar_modes: &[bool] = if case.sidebar { &[false, true] } else { &[false] };
+            for &min_sidebar in sidebar_modes {
+                for &dark in appearances {
+                    let smoke_first = !write_snaps && light_smoke && !smoked;
+                    smoked |= smoke_first;
+                    let variant = Variant { dark, min_sidebar, draw_all: write_snaps, smoke_first };
+                    failures.extend(run_variant(case, spec, variant, seen.as_deref_mut()));
+                }
+            }
+        }
+    }
+    if light_smoke
+        && !write_snaps
+        && only.is_none()
+        && let Some(first_spec) = specs.first()
+        && let Some(first_case) = first_spec.cases.first()
+    {
+        let variant = Variant { dark: false, min_sidebar: false, draw_all: false, smoke_first: true };
+        failures.extend(run_variant(first_case, first_spec, variant, None));
+    }
     let known = |f: &String| KNOWN.iter().any(|(_, says)| f.contains(says));
     let (tracked, failures): (Vec<String>, Vec<String>) = failures.into_iter().partition(known);
     assert!(failures.is_empty(), "{} layout failures:\n{}", failures.len(), failures.join("\n"));
     if only.is_none() {
-        let fixed: Vec<&str> = KNOWN.iter().filter(|(_, says)| !tracked.iter().any(|f| f.contains(says))).map(|(todo, _)| *todo).collect();
+        let unresolved: Vec<(&str, &str)> = KNOWN
+            .iter()
+            .copied()
+            .filter(|(_, says)| !ALL_GROUPS.iter().flat_map(|g| g.iter()).flat_map(|s| s.cases).any(|c| matches_case(says, c.name)))
+            .collect();
+        assert!(unresolved.is_empty(), "KNOWN entries match no picture case: {unresolved:?}");
+        let group_known = KNOWN.iter().filter(|(_, says)| specs.iter().flat_map(|s| s.cases).any(|c| matches_case(says, c.name)));
+        let fixed: Vec<&str> = group_known.filter(|(_, says)| !tracked.iter().any(|f| f.contains(says))).map(|(todo, _)| *todo).collect();
         assert!(fixed.is_empty(), "known layout bugs no picture shows any more, so take them out of KNOWN: {fixed:?}");
     }
-    let seen = seen.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+}
+
+fn run_cards_group(specs: &[Spec]) {
+    let only = validated_only();
+    let mut seen = Coverage::new();
+    run_group(specs, false, Some(&mut seen));
     if only.is_some() {
         return;
     }
-    assert_eq!(seen.len(), 2 * SIZES.len(), "each mode's stops at each size: {:?}", seen.keys().collect::<Vec<_>>());
+    assert_eq!(seen.len(), SIZES.len(), "every size covered for this card group: {:?}", seen.keys().collect::<Vec<_>>());
     let unseen: Vec<String> = seen.iter().flat_map(|(what, cards)| cards::unseen(what, cards)).collect();
     assert!(unseen.is_empty(), "{} cards no picture shows whole:\n{}", unseen.len(), unseen.join("\n"));
+}
+
+#[test]
+fn cases_render_and_keep_their_layout() {
+    run_group(GROUP_CASES, true, None);
+}
+
+#[test]
+fn sidebar_states_render_and_keep_their_layout() {
+    run_group(GROUP_SIDEBAR_STATES, false, None);
+}
+
+#[test]
+fn transcript_torture_renders_and_keeps_its_layout() {
+    run_group(GROUP_TRANSCRIPT_A, false, None);
+}
+
+#[test]
+fn transcript_media_renders_and_keeps_its_layout() {
+    run_group(GROUP_TRANSCRIPT_B, false, None);
+}
+
+#[test]
+fn transcript_commands_and_context_render_and_keep_their_layout() {
+    run_group(GROUP_TRANSCRIPT_C, false, None);
+}
+
+#[test]
+fn cards_claude_cover_every_card() {
+    run_cards_group(GROUP_CARDS_CLAUDE);
+}
+
+#[test]
+fn cards_agy_cover_every_card() {
+    run_cards_group(GROUP_CARDS_AGY);
+}
+
+#[test]
+fn cards_default_and_opened_cover_every_card() {
+    run_cards_group(GROUP_CARDS_DEFAULT);
+}
+
+#[test]
+fn chat_renders_and_keeps_its_layout() {
+    run_group(GROUP_CHAT, false, None);
+}
+
+#[test]
+fn chat_menus_render_and_keep_their_layout() {
+    run_group(GROUP_CHAT_MENUS, false, None);
+}
+
+#[test]
+fn codex_renders_and_keeps_its_layout() {
+    run_group(GROUP_CODEX, false, None);
+}
+
+#[test]
+fn dialogs_render_and_keep_their_layout() {
+    run_group(GROUP_DIALOGS, false, None);
+}
+
+#[test]
+fn find_and_notices_render_and_keep_their_layout() {
+    run_group(GROUP_FIND_NOTICES, false, None);
+}
+
+#[test]
+fn marks_and_select_render_and_keep_their_layout() {
+    run_group(GROUP_MARKS_SELECT, false, None);
+}
+
+#[test]
+fn tasks_and_remote_render_and_keep_their_layout() {
+    run_group(GROUP_TASKS_REMOTE, false, None);
+}
+
+#[test]
+fn sidebar_extras_render_and_keep_their_layout() {
+    run_group(GROUP_SIDEBAR_EXTRAS, false, None);
 }

@@ -90,13 +90,14 @@ fn hidden(app: &mut TestApp, _: (f32, f32)) {
 fn last_shown(rt: &Runtime<State>, is: fn(&TurnKind) -> bool) -> String {
     let tv = rt.state.transcript_view();
     let viewport = crate::support::rect(rt, "transcript-scroll");
-    let shown = |key: &str| {
-        rt.elements()
-            .into_iter()
-            .any(|e| e.key.as_deref() == Some(key) && e.rect[1] >= viewport[1] && e.rect[1] + e.rect[3] <= viewport[1] + viewport[3])
-    };
-    let turns = tv.rows().iter().filter(|r| r.key.starts_with("turn:") && is(&tv.turns()[r.turn].kind));
-    let Some(row) = turns.map(|r| r.key.clone()).filter(|k| shown(k)).last() else { panic!("no such turn in view") };
+    let shown: std::collections::HashSet<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.rect[1] >= viewport[1] && e.rect[1] + e.rect[3] <= viewport[1] + viewport[3])
+        .filter_map(|e| e.key)
+        .collect();
+    let turns = tv.rows().iter().rev().filter(|r| r.key.starts_with("turn:") && is(&tv.turns()[r.turn].kind));
+    let Some(row) = turns.map(|r| r.key.clone()).find(|k| shown.contains(k)) else { panic!("no such turn in view") };
     row
 }
 

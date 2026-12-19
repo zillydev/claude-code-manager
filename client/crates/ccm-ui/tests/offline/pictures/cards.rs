@@ -40,7 +40,7 @@ macro_rules! stop {
 const EDITS: &str = "claude-edit-diff";
 const AGENTS: &str = "claude-subagent-badges";
 
-pub static EVERYTHING: [Case; 24] = [
+pub static EVERYTHING_CLAUDE: [Case; 14] = [
     stop!("cards-claude-tools", CLAUDE, "Do these in order", 0.0),
     stop!("cards-claude-tools-2", CLAUDE, "Do these in order", 0.7),
     stop!("cards-claude-tools-3", CLAUDE, "Do these in order", 1.4),
@@ -55,6 +55,9 @@ pub static EVERYTHING: [Case; 24] = [
     stop!("cards-claude-edits-3", EDITS, "Read calc.py", 1.4),
     stop!("cards-claude-agents", AGENTS, "Use the Agent tool", 0.0),
     stop!("cards-claude-agents-2", AGENTS, "Use the Agent tool", 0.7),
+];
+
+pub static EVERYTHING_AGY: [Case; 10] = [
     stop!("cards-agy-tools", AGY, "Use your tools", 0.0),
     stop!("cards-agy-tools-2", AGY, "Use your tools", 0.7),
     stop!("cards-agy-tools-3", AGY, "Use your tools", 1.4),
@@ -115,7 +118,7 @@ pub type Seen = HashMap<String, (f32, String, Vec<(f32, f32)>)>;
 /// The mode whose coverage `case` counts towards: one of the stops above.
 pub fn coverage(case: &Case) -> Option<&'static str> {
     let of = |list: &[Case]| list.iter().any(|c| std::ptr::eq(c, case));
-    if of(&EVERYTHING) {
+    if of(&EVERYTHING_CLAUDE) || of(&EVERYTHING_AGY) {
         Some("Everything")
     } else if of(&DEFAULT) {
         Some("Default")

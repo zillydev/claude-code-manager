@@ -24,6 +24,43 @@ help:
 	  build-client-app 'make app' \
 	  install-client-app 'make install'
 
+# Run labeled jobs in parallel (each leading its own process group so signals tear down child trees cleanly), capturing
+# each log to a temp dir, printing outputs in order, and failing if any job failed.
+define PAR_INIT
+tmp=$$(mktemp -d); \
+pids=""; names=""; fail=0; \
+stop() { for p in $$pids; do kill -TERM -- -"$$p" "$$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }; \
+trap 'rc=$$?; rm -rf "$$tmp"; exit $$rc' EXIT; \
+trap 'stop; exit 130' INT; \
+trap 'stop; exit 143' TERM; \
+run() { n="$$1"; shift; perl -e 'setpgrp(0, 0) or die $$!; exec @ARGV' sh -c "$$1" >"$$tmp/$$n.log" 2>&1 </dev/null & pids="$$pids $$!"; names="$$names $$n"; }
+endef
+
+define PAR_WAIT
+i=1; \
+for p in $$pids; do \
+	n=$$(printf '%s\n' $$names | sed -n "$${i}p"); \
+	if wait "$$p"; then \
+		printf '=== %s ===\n' "$$n"; \
+		cat "$$tmp/$$n.log"; \
+	else \
+		printf '=== FAILED: %s ===\n' "$$n" >&2; \
+		cat "$$tmp/$$n.log" >&2; \
+		fail=1; \
+	fi; \
+	i=$$((i + 1)); \
+done; \
+exit "$$fail"
+endef
+
+# Shared body for `cli-rune-free` (no single quotes so `test` can pass it to `run` without invoking `$(MAKE)`).
+define CLI_RUNE_FREE
+tree=$$(cargo tree -p claude-code-manager-cli -e normal,build --target all --prefix none --format={p} --locked) || exit 1; \
+rune=$$(printf "%s\n" "$$tree" | sed -n "s/^\(rune[^ ]*\).*/\1/p" | sort -u); \
+if [ -n "$$rune" ]; then echo "claude-code-manager-cli resolves Rune ($$(echo $$rune)): keep the reach into client/ to crates/orch over ccm-core and ccm-domain" >&2; exit 1; fi; \
+echo "cli-rune-free: claude-code-manager-cli resolves no rune package"
+endef
+
 # checks.toml rules against the ratchet baseline (scripts/check), then clippy, which also refuses a
 # lock held through a whole match or if-let: the guard of a scrutinee lives until the block ends.
 lint:
@@ -33,27 +70,26 @@ lint:
 # Every offline gate: the shared crates (crates/) and the scripts' own tests, then the app's.
 test: lint
 	cargo test
-	@$(MAKE) --no-print-directory cli-rune-free
-	bash scripts/tests/fidelity_test.sh
-	bash scripts/tests/real_claude_test.sh
-	bash scripts/tests/real_agy_test.sh
-	bash scripts/tests/spec_hygiene_test.sh
-	bash scripts/tests/file_size_test.sh
-	bash scripts/tests/test_lock_test.sh </dev/null
-	bash scripts/tests/land_test.sh
-	bash scripts/tests/make_help_test.sh </dev/null
-	python3 -B scripts/tests/check_test.py
-	scripts/sdk-wire.sh --structure
+	@$(PAR_INIT); \
+	run cli-rune-free '$(CLI_RUNE_FREE)'; \
+	run fidelity 'bash scripts/tests/fidelity_test.sh'; \
+	run real-claude 'bash scripts/tests/real_claude_test.sh'; \
+	run real-agy 'bash scripts/tests/real_agy_test.sh'; \
+	run spec-hygiene 'bash scripts/tests/spec_hygiene_test.sh'; \
+	run file-size 'bash scripts/tests/file_size_test.sh'; \
+	run test-lock 'bash scripts/tests/test_lock_test.sh'; \
+	run land 'bash scripts/tests/land_test.sh'; \
+	run make-help 'bash scripts/tests/make_help_test.sh'; \
+	run check-test 'python3 -B scripts/tests/check_test.py'; \
+	run sdk-wire 'scripts/sdk-wire.sh --structure'; \
+	$(PAR_WAIT)
 	@scripts/sdk-wire.sh --check || echo "warning: make claude-version fails; the current recordings are not from the installed claude"
-	@+$(MAKE) --no-print-directory test-client
+	@+$(MAKE) --no-print-directory test-client SKIP_CHECK=1
 
 # Installing claude-code-manager-cli (`cargo install`, by git or path) must build `ccm` with no Rune: its one way into
 # client/ is crates/orch, to the Rune-free ccm-core and ccm-domain (client/scripts/check-structure.sh holds that edge).
 cli-rune-free:
-	@tree="$$(cargo tree -p claude-code-manager-cli -e normal,build --target all --prefix none --format '{p}' --locked)" || exit 1; \
-	rune="$$(printf '%s\n' "$$tree" | awk '$$1 ~ /^rune/ { print $$1 }' | sort -u)"; \
-	if [ -n "$$rune" ]; then echo "claude-code-manager-cli resolves Rune ($$(echo $$rune)): keep the CLI's reach into client/ to crates/orch over ccm-core and ccm-domain" >&2; exit 1; fi; \
-	echo "cli-rune-free: claude-code-manager-cli resolves no rune package"
+	@$(CLI_RUNE_FREE)
 
 # The upgrade gate: fails when sdk-wire.txt or a current recording (claude-wire/corpus.txt) is for another claude than
 # the installed one, or a current recording or its recipe is missing; historical recordings stay as recorded.
@@ -68,21 +104,29 @@ HEAVY = scripts/test-lock.sh --label "make $@" $(MAKE) --no-print-directory _$@
 COOL := $(shell command -v taskpolicy >/dev/null 2>&1 && echo 'taskpolicy -c utility')
 
 # The app (client/), outside the heavy-test lock since nothing here is timed, so sibling worktrees test at once:
-# ccm-domain and ccm-ui build without ccm-core's `testkit` dev-dependency so app-tests.sh reuses them without a second
-# compile; ccm-core tests on its own with `testkit`; perf/* and live/* targets are compiled as part of their crates'
-# test runs, not executed.
+# static checks run in parallel, each client package set (and the ccm helper) precompiles under its exact feature set
+# so nothing recompiles under .cargo-lock during the parallel wave, then the crate suites, headless app walks and script
+# tests run concurrently with bounded thread budgets.
 test-client:
-	python3 -B scripts/check
-	cd client && cargo fmt --check
-	cd client && $(COOL) cargo clippy --workspace --all-targets --locked -- -D warnings
-	cd client && $(COOL) cargo test -p ccm-domain -p ccm-ui --locked -- --test-threads=6
-	cd client && $(COOL) cargo test -p ccm-core --locked -- --test-threads=6
-	client/scripts/app-tests.sh -- --test-threads=4
-	bash client/scripts/tests/check_structure_test.sh </dev/null
-	bash client/scripts/tests/app_tests_test.sh </dev/null
-	bash client/scripts/tests/live_tests_test.sh </dev/null
-	bash client/scripts/tests/bundle_app_test.sh </dev/null
-	bash client/scripts/tests/install_app_test.sh </dev/null
+	@$(PAR_INIT); \
+	if [ -z "$(SKIP_CHECK)" ]; then run check 'python3 -B scripts/check'; fi; \
+	run fmt 'cd client && cargo fmt --check'; \
+	run clippy 'cd client && $(COOL) cargo clippy --workspace --all-targets --locked -- -D warnings'; \
+	$(PAR_WAIT)
+	cd client && $(COOL) cargo test -p ccm-domain -p ccm-ui --locked --no-run
+	cd client && $(COOL) cargo test -p ccm-core --locked --no-run
+	cd client && $(COOL) cargo test -p ccm-app --locked --no-run
+	$(COOL) cargo build -p claude-code-manager-cli --bin ccm --locked
+	@$(PAR_INIT); \
+	run ccm-ui 'cd client && $(COOL) cargo test -p ccm-domain -p ccm-ui --locked -- --test-threads=6'; \
+	run ccm-core 'cd client && $(COOL) cargo test -p ccm-core --locked -- --test-threads=4'; \
+	run app-tests 'client/scripts/app-tests.sh -- --test-threads=4'; \
+	run check-structure 'bash client/scripts/tests/check_structure_test.sh'; \
+	run app-tests-script 'bash client/scripts/tests/app_tests_test.sh'; \
+	run live-tests-script 'bash client/scripts/tests/live_tests_test.sh'; \
+	run bundle-app-script 'bash client/scripts/tests/bundle_app_test.sh'; \
+	run install-app-script 'bash client/scripts/tests/install_app_test.sh'; \
+	$(PAR_WAIT)
 
 # The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's live walks on the installed
 # claude, agy and codex at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the largest cargo
