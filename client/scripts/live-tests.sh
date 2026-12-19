@@ -33,6 +33,16 @@ BUDGET="$2"
 shift 2
 # Wall-clock seconds the trees may run before they are ended, whole.
 DEADLINE="$(awk -v b="$BUDGET" 'BEGIN { d = 2 * b; print (d == int(d)) ? d : int(d) + 1 }')"
+# Read and validate before live_signins clears CCM_LIVE_* so child trees never inherit test timing overrides and
+# invalid values never fail inside finish() before RUN is removed.
+LEAK_WAIT_TRIES="${CCM_LIVE_LEAK_WAIT_TRIES:-25}"
+[[ "$LEAK_WAIT_TRIES" =~ ^[0-9]+$ ]] || LEAK_WAIT_TRIES=25
+TERM_TRIES="${CCM_LIVE_TERM_TRIES:-20}"
+[[ "$TERM_TRIES" =~ ^[0-9]+$ ]] || TERM_TRIES=20
+POLL_S="${CCM_LIVE_POLL_S:-0.2}"
+[[ "$POLL_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] || POLL_S=0.2
+STOP_POLL_S="${CCM_LIVE_STOP_POLL_S:-0.1}"
+[[ "$STOP_POLL_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] || STOP_POLL_S=0.1
 
 live_signins
 
@@ -67,15 +77,15 @@ groups_running() {
 # signalled before its setpgrp leads no group yet, so it is signalled by pid as well, and again every 0.1 s while it or
 # its group lives, which catches one whose setpgrp ran in between: TERM for about 2 s, then KILL, which none resists.
 stop_workers() {
-  local pid tries signal=TERM
-  for tries in $(seq 40); do
-    if [[ $tries -gt 20 ]]; then signal=KILL; fi
+  local pid tries signal=TERM max_tries=$((TERM_TRIES + 20))
+  for tries in $(seq "$max_tries"); do
+    if [[ $tries -gt $TERM_TRIES ]]; then signal=KILL; fi
     for pid in ${WORKERS[@]+"${WORKERS[@]}"}; do
       kill "-$signal" -- "-$pid" 2>/dev/null || true
       kill "-$signal" "$pid" 2>/dev/null || true
     done
     groups_running || break
-    sleep 0.1
+    sleep "$STOP_POLL_S"
   done
   for pid in ${WORKERS[@]+"${WORKERS[@]}"}; do
     wait "$pid" 2>/dev/null || true
@@ -88,8 +98,8 @@ finish() {
   stop_workers
   # A stopped tree's CLIs end with their watchdogs, a moment after it: give them about 5 s.
   left="$(leaks)"
-  while [[ -n "$left" && $tries -lt 25 ]]; do
-    sleep 0.2
+  while [[ -n "$left" && $tries -lt $LEAK_WAIT_TRIES ]]; do
+    sleep "$POLL_S"
     tries=$((tries + 1))
     left="$(leaks)"
   done
@@ -136,7 +146,7 @@ while workers_running; do
     stop_workers
     break
   fi
-  sleep 0.2
+  sleep "$POLL_S"
 done
 wait "$core"
 core_status=$?

@@ -20,12 +20,32 @@ trap 'echo "check_structure_test: line $LINENO exited $?" >&2' ERR
 [[ -f "$CLIENT/Cargo.lock" ]] || fail "client/Cargo.lock is missing: run cargo once in client/ so the cargo tree checks resolve"
 # cargo tree and cargo metadata build nothing; offline keeps every case off the network.
 export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$TMP/target"
+REAL_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 # A relock reads every locked package, including ones no build on this target downloads, and the cases that reach past
 # ccm-core (crates/query) relock with the root workspace's crates too.
-(cd "$CLIENT" && cargo fetch --locked >/dev/null 2>&1) ||
+(cd "$CLIENT" && cargo fetch --locked >/dev/null 2>&1) &
+fetch_client=$!
+(cd "$REPO" && cargo fetch --locked >/dev/null 2>&1) &
+fetch_repo=$!
+wait "$fetch_client" ||
   fail "client/Cargo.lock names crates missing from cargo's cache: run \`cargo fetch --locked\` in client/ once online"
-(cd "$REPO" && cargo fetch --locked >/dev/null 2>&1) ||
+wait "$fetch_repo" ||
   fail "Cargo.lock names crates missing from cargo's cache: run \`cargo fetch --locked\` in the repo root once online"
+# Pre-unpack root workspace crates under REAL_CARGO_HOME's real lock before isolated workers read registry/src.
+(cd "$REPO" && cargo metadata --color never --format-version 1 --locked --offline >/dev/null) ||
+  fail "root cargo metadata --locked --offline failed"
+
+# Per-case CARGO_HOME symlinking the already-fetched read-only caches so parallel cases never serialize on .package-cache.
+isolated_cargo_home() {
+  local ch="$1" item
+  mkdir -p "$ch"
+  for item in registry git config config.toml; do
+    if [[ -e "$REAL_CARGO_HOME/$item" ]]; then ln -s "$REAL_CARGO_HOME/$item" "$ch/$item"; fi
+  done
+}
+clone_tree() {
+  cp -cR "$1" "$2" 2>/dev/null || cp -R "$1" "$2"
+}
 
 LINT_ATTR='#![deny(clippy::unwrap_used, clippy::expect_used)]'
 SHARED_CORE_DEP="claude-code-manager-core = { path = \"$REPO/crates/core\" }"
@@ -48,36 +68,83 @@ check() { "$1/client/scripts/check-structure.sh" 2>&1; }
 # The scratch client sits elsewhere, so ../crates/core becomes the repo's own copy by absolute path; path
 # dependencies carry no source in Cargo.lock, so the lock still matches. The scratch's own ../crates links to the
 # repo's, so the checkout's crates/core is that same folder by canonical path.
+# Copy only manifests, Cargo.lock, scripts, .cargo configs and Cargo's target entry files (src/lib.rs, src/main.rs,
+# test/bin roots): check-structure.sh and cargo metadata/tree never read other sources or fixtures.
+stage_workspace() {
+  local src_ws="$1" dst_ws="$2"
+  python3 -I - "$src_ws" "$dst_ws" <<'PY'
+import json, os, shutil, subprocess, sys
+src, dst = os.path.realpath(sys.argv[1]), sys.argv[2]
+os.makedirs(dst, exist_ok=True)
+for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
+    p = os.path.join(src, name)
+    if os.path.isfile(p):
+        shutil.copy2(p, os.path.join(dst, name))
+for top, dirs, files in os.walk(src):
+    dirs[:] = [d for d in dirs if d not in ("target", "build", ".git", "worktrees")]
+    if os.path.basename(top) == ".cargo":
+        rel = os.path.relpath(top, src)
+        os.makedirs(os.path.join(dst, rel), exist_ok=True)
+        for f in files:
+            shutil.copy2(os.path.join(top, f), os.path.join(dst, rel, f))
+meta = json.loads(subprocess.check_output(
+    ["cargo", "metadata", "--color", "never", "--format-version", "1", "--no-deps", "--locked"],
+    cwd=src, text=True,
+))
+members = set(meta["workspace_members"])
+for pkg in meta["packages"]:
+    if pkg["id"] not in members:
+        continue
+    paths = [pkg["manifest_path"]] + [t["src_path"] for t in pkg["targets"]]
+    for p in paths:
+        rp = os.path.realpath(p)
+        if not rp.startswith(src + os.sep):
+            continue
+        rel = os.path.relpath(rp, src)
+        out = os.path.join(dst, rel)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        shutil.copy2(rp, out)
+PY
+}
+
 base="$TMP/base"
-mkdir -p "$base/client"
+mkdir -p "$base/client/scripts"
 ln -s "$REPO/crates" "$base/crates"
 # The root workspace's manifest and lock, so its reach into client/ is read from this copy (crates/orch's ../../client).
 cp "$REPO/Cargo.toml" "$REPO/Cargo.lock" "$base/"
-rsync -a --exclude /target --exclude /build "$CLIENT/" "$base/client/"
+stage_workspace "$CLIENT" "$base/client"
+cp "$CLIENT/scripts/check-structure.sh" "$CLIENT/scripts/cargo_facts.py" "$CLIENT/scripts/profiles.sha256" "$base/client/scripts/"
 for manifest in "$base/client/Cargo.toml" "$base"/client/crates/*/Cargo.toml; do
   sed -E "s#path *= *\"(\.\./)+crates/core\"#path = \"$REPO/crates/core\"#" "$manifest" >"$manifest.new"
   mv "$manifest.new" "$manifest"
 done
 # The pin is re-taken from the copy, so the cases measure their own mutation whatever client/'s pin says now. It is
 # taken uncolored, so the forced-color run below can't re-pin its own colored output.
-if ! out="$(CARGO_TERM_COLOR=never check "$base")"; then
-  pin="$(sed -n 's/^ *now: \([0-9a-f]\{64\}\)$/\1/p' <<<"$out")"
-  [[ -n "$pin" ]] || fail "the unmutated copy fails before any mutation; fix client/ first:"$'\n'"$out"
-  echo "$pin  pinned by check_structure_test.sh" >"$base/client/scripts/profiles.sha256"
-  out="$(CARGO_TERM_COLOR=never check "$base")" ||
-    fail "the unmutated copy fails for more than its profile pin; fix client/ first:"$'\n'"$out"
-fi
 # GitHub Actions sets CARGO_TERM_COLOR=always, and cargo tree colors its output under it.
-out="$(CARGO_TERM_COLOR=always check "$base")" ||
-  fail "the unmutated copy fails under CARGO_TERM_COLOR=always, as on CI; pass --color never to every cargo tree and cargo metadata in check-structure.sh:"$'\n'"$out"
+if ! out="$(CARGO_TERM_COLOR=always check "$base")"; then
+  if ! out="$(CARGO_TERM_COLOR=never check "$base")"; then
+    pin="$(sed -n 's/^ *now: \([0-9a-f]\{64\}\)$/\1/p' <<<"$out")"
+    [[ -n "$pin" ]] || fail "the unmutated copy fails before any mutation; fix client/ first:"$'\n'"$out"
+    echo "$pin  pinned by check_structure_test.sh" >"$base/client/scripts/profiles.sha256"
+    out="$(CARGO_TERM_COLOR=never check "$base")" ||
+      fail "the unmutated copy fails for more than its profile pin; fix client/ first:"$'\n'"$out"
+  fi
+  out="$(CARGO_TERM_COLOR=always check "$base")" ||
+    fail "the unmutated copy fails under CARGO_TERM_COLOR=always, as on CI; pass --color never to every cargo tree and cargo metadata in check-structure.sh:"$'\n'"$out"
+fi
 echo "check_structure_test: the unmutated copy passes under CARGO_TERM_COLOR=always"
 
 # NAME COUNT MUTATION WANT...: a fresh copy, mutated in its client/ by MUTATION, fails exactly COUNT checks, with
 # every WANT in the output and no !WANT. Each case's own directory also proves the pin hashes no absolute path.
 run_case() {
-  local name="$1" count="$2" mutation="$3" dir="$TMP/$1" start=$SECONDS out got want
+  local name="$1" count="$2" mutation="$3" dir="$TMP/$1" ch="$TMP/$1.cargo" start=$SECONDS out got want
   shift 3
-  cp -R "$base" "$dir"
+  clone_tree "$base" "$dir"
+  # query_in_ui runs an unlocked relock that can unpack cached crates outside both lockfiles, so keep REAL_CARGO_HOME.
+  if [[ "$mutation" != "query_in_ui" ]]; then
+    isolated_cargo_home "$ch"
+    export CARGO_HOME="$ch"
+  fi
   (cd "$dir/client" && "$mutation")
   if out="$(check "$dir")"; then fail "$name: check-structure.sh passed the mutation"; fi
   for want in "$@"; do
@@ -126,7 +193,9 @@ optional_domain_dep() {
 }
 # The same package, a copy of it outside this checkout.
 stray_shared_core() {
-  rsync -a --exclude /target "$REPO/crates/core/" ../fork-core/
+  stage_workspace "$REPO" "$TMP/stray-root"
+  mv "$TMP/stray-root/crates/core" ../fork-core
+  rm -rf "$TMP/stray-root"
   sed -E "s#^claude-code-manager-core = \{ path = \"[^\"]*\" \}#claude-code-manager-core = { path = \"$PWD/../fork-core\" }#" Cargo.toml >Cargo.toml.new
   mv Cargo.toml.new Cargo.toml
   grep -Fq fork-core Cargo.toml || fail "stray-shared-core: the workspace's claude-code-manager-core line moved; update the sed"
@@ -174,7 +243,9 @@ crate_config() {
 # The case's own copy of crates/, so a root-crate mutation never edits the repo's (the base links to it).
 own_crates() {
   rm ../crates
-  rsync -a --exclude target "$REPO/crates/" ../crates/
+  stage_workspace "$REPO" "$PWD/../own-root"
+  mv ../own-root/crates ../crates
+  rm -rf ../own-root
   local manifest
   for manifest in Cargo.toml crates/*/Cargo.toml; do
     sed "s#$REPO/crates/core#$(cd .. && pwd -P)/crates/core#" "$manifest" >"$manifest.new"

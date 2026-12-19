@@ -7,19 +7,43 @@ set -euo pipefail
 if [[ -z "${REAL_CLAUDE_TEST_INNER:-}" ]]; then
   shells=("$BASH")
   if [[ -x /bin/bash && "$(/bin/bash -c 'echo "$BASH_VERSION"')" != "$BASH_VERSION" ]]; then shells+=(/bin/bash); fi
+  outer_tmp="$(mktemp -d)"
+  runs=()
+  cleanup_outer() {
+    local r
+    for r in "${runs[@]+"${runs[@]}"}"; do kill -- "-$r" 2>/dev/null || true; done
+    rm -rf "$outer_tmp"
+  }
+  trap 'cleanup_outer; exit 1' INT TERM HUP
+  trap cleanup_outer EXIT
+  i=0
   for sh in "${shells[@]}"; do
-    REAL_CLAUDE_TEST_INNER=1 perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' "$sh" "$0" &
-    run=$!
-    trap 'kill -- "-$run" 2>/dev/null; exit 1' INT TERM HUP
+    REAL_CLAUDE_TEST_INNER=1 perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' "$sh" "$0" >"$outer_tmp/$i.log" 2>&1 &
+    runs+=("$!")
+    i=$((i + 1))
+  done
+  failed=0
+  i=0
+  while [[ $i -lt ${#shells[@]} ]]; do
+    sh="${shells[$i]}"
+    run="${runs[$i]}"
     rc=0
     wait "$run" || rc=$?
     left=""
     for _ in $(seq 40); do left="$(pgrep -g "$run" || true)"; [[ -n "$left" ]] || break; sleep 0.05; done
+    cat "$outer_tmp/$i.log"
     [[ -z "$left" ]] || ps -o pid=,ppid=,command= -p "$(echo "$left" | paste -sd, -)" >&2 || true
     kill -- "-$run" 2>/dev/null || true
-    [[ $rc == 0 ]] || { echo "real_claude_test: failed under $sh (above)" >&2; exit 1; }
-    [[ -z "$left" ]] || { echo "real_claude_test: under $sh the tests left the processes above running" >&2; exit 1; }
+    if [[ $rc != 0 ]]; then
+      echo "real_claude_test: failed under $sh (above)" >&2
+      failed=1
+    elif [[ -n "$left" ]]; then
+      echo "real_claude_test: under $sh the tests left the processes above running" >&2
+      failed=1
+    fi
+    i=$((i + 1))
   done
+  [[ $failed == 0 ]] || exit 1
   exit 0
 fi
 
@@ -283,11 +307,40 @@ claim_needs_the_sandbox() {
   echo "ok claim_needs_the_sandbox"
 }
 
-for t in path_follows_xdg_then_home claim_names_the_worktree_and_sets_haiku claim_refuses_a_live_holder \
-  claim_takes_a_stale_holder a_reused_pid_is_no_claimer one_of_many_claimers_wins \
-  a_dead_holders_lock_is_broken_at_once a_live_holders_lock_waits release_idle_keeps_a_running_claimer release_only_by_the_holder \
-  reset_empties_projects_and_keeps_the_login status_reads_the_login_and_prints_no_account \
-  refuses_a_sandbox_linked_to_the_real_root claim_needs_the_sandbox; do
-  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
+run_tmp="$(mktemp -d)"
+trap 'rm -rf "$run_tmp"' EXIT
+tests=(
+  path_follows_xdg_then_home
+  claim_names_the_worktree_and_sets_haiku
+  claim_refuses_a_live_holder
+  claim_takes_a_stale_holder
+  a_reused_pid_is_no_claimer
+  one_of_many_claimers_wins
+  a_dead_holders_lock_is_broken_at_once
+  a_live_holders_lock_waits
+  release_idle_keeps_a_running_claimer
+  release_only_by_the_holder
+  reset_empties_projects_and_keeps_the_login
+  status_reads_the_login_and_prints_no_account
+  refuses_a_sandbox_linked_to_the_real_root
+  claim_needs_the_sandbox
+)
+pids=()
+for t in "${tests[@]}"; do
+  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t") >"$run_tmp/$t.log" 2>&1 </dev/null &
+  pids+=("$!")
 done
+failed=0
+i=0
+while [[ $i -lt ${#tests[@]} ]]; do
+  t="${tests[$i]}"
+  if ! wait "${pids[$i]}"; then
+    cat "$run_tmp/$t.log" >&2
+    failed=1
+  else
+    cat "$run_tmp/$t.log"
+  fi
+  i=$((i + 1))
+done
+[[ $failed == 0 ]] || exit 1
 echo "all ok"

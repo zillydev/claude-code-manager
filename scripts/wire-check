@@ -23,15 +23,20 @@ import signal
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 CORPUS = os.path.join(CHECKOUT, "client", "crates", "ccm-core", "tests", "fixtures", "claude-wire")
 CANARY = ["turn-reply", "turn-interrupt-text"]
 CONSUMERS = [
-    ("renderer", CHECKOUT,
-     ["cargo", "test", "-q", "-p", "claude-code-manager-core", "--lib", "a_capture_renders", "--", "--ignored"]),
-    ("translator", os.path.join(CHECKOUT, "client"),
-     ["cargo", "test", "-q", "-p", "ccm-core", "--locked", "--test", "offline", "a_capture_holds", "--", "--ignored"]),
+    ("renderer", CHECKOUT, "CCM_WIRE_RENDERER_BIN",
+     ["cargo", "test", "-q", "-p", "claude-code-manager-core", "--lib", "--no-run", "--message-format=json"],
+     lambda a: "lib" in a["target"]["kind"] and a["profile"]["test"],
+     ["a_capture_renders", "--ignored"]),
+    ("translator", os.path.join(CHECKOUT, "client"), "CCM_WIRE_TRANSLATOR_BIN",
+     ["cargo", "test", "-q", "-p", "ccm-core", "--locked", "--test", "offline", "--no-run", "--message-format=json"],
+     lambda a: a["target"]["name"] == "offline" and a["profile"]["test"],
+     ["a_capture_holds", "--ignored"]),
 ]
 
 
@@ -40,39 +45,124 @@ def say(msg):
 
 
 class Children:
-    """Runs one child at a time in its own session, so a SIGINT or SIGTERM reaches it once, passed on from here, and
-    it is waited for to clean up (record stops its program and releases the lane) before this exits."""
+    """Runs child processes in their own sessions, so a SIGINT or SIGTERM reaches every active child once, passed on
+    from here, and each is waited for to clean up (record stops its program and releases the lane) before this exits."""
 
     def __init__(self):
-        self.child = self.got = None
+        self.procs = []
+        self.got = None
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, self.stop)
 
     def stop(self, sig, _frame):
         self.got = sig
-        if self.child and self.child.poll() is None:
-            self.child.send_signal(sig)
+        for p in list(self.procs):
+            if p.poll() is None:
+                p.send_signal(sig)
 
     def run(self, argv, **kw):
+        return self.run_many([(argv, kw)])[0]
+
+    def run_many(self, specs):
         if self.got:
             sys.exit(128 + self.got)
-        self.child = subprocess.Popen(argv, start_new_session=True, text=True, **kw)
-        out, err = self.child.communicate()
-        code, self.child = self.child.returncode, None
+        started = []
+        try:
+            for argv, kw in specs:
+                if self.got:
+                    break
+                p = subprocess.Popen(argv, start_new_session=True, text=True, **kw)
+                self.procs.append(p)
+                started.append(p)
+                if self.got and p.poll() is None:
+                    p.send_signal(self.got)
+            results = []
+            if len(started) == 1:
+                out, err = started[0].communicate()
+                results.append((started[0].returncode, out or "", err or ""))
+            elif len(started) > 1:
+                with ThreadPoolExecutor(max_workers=len(started)) as ex:
+                    futs = [ex.submit(p.communicate) for p in started]
+                    for p, f in zip(started, futs):
+                        out, err = f.result()
+                        results.append((p.returncode, out or "", err or ""))
+        except BaseException:
+            for p in started:
+                if p.poll() is None:
+                    p.terminate()
+            for p in started:
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+            raise
+        finally:
+            for p in started:
+                if p in self.procs:
+                    self.procs.remove(p)
         if self.got:
             sys.exit(128 + self.got)
-        return code, out or "", err or ""
+        return results
 
 
 CHILDREN = Children()
+RESOLVED_BINS = {}
+
+
+def resolve_consumers():
+    """Resolve (or build once, in parallel) each consumer's test executable when not supplied via env var."""
+    missing = []
+    errors = {}
+    for name, cwd, env_var, build_argv, match, _ in CONSUMERS:
+        if name in RESOLVED_BINS:
+            continue
+        supplied = os.environ.get(env_var)
+        if supplied:
+            if os.path.isfile(supplied) and os.access(supplied, os.X_OK):
+                RESOLVED_BINS[name] = supplied
+            else:
+                errors[name] = f"{env_var} is not an executable file: {supplied}"
+        else:
+            missing.append((name, cwd, build_argv, match))
+    if not missing:
+        return errors
+    specs = [(build_argv, {"cwd": cwd, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE})
+             for _, cwd, build_argv, _ in missing]
+    for (name, _, _, match), (code, out, err) in zip(missing, CHILDREN.run_many(specs)):
+        if code != 0:
+            errors[name] = "\n".join((out + err).strip().splitlines()[-15:])
+            continue
+        exe = None
+        for line in out.splitlines():
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if msg.get("reason") == "compiler-artifact" and msg.get("executable") and match(msg):
+                exe = msg["executable"]
+        if not exe:
+            errors[name] = "\n".join((out + err).strip().splitlines()[-15:]) or "no test executable built"
+        else:
+            RESOLVED_BINS[name] = exe
+    return errors
 
 
 def consume(capture):
     """The consumers that refused the capture, each with the end of what it said."""
-    refused = []
-    for name, cwd, argv in CONSUMERS:
-        code, out, err = CHILDREN.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      env=os.environ | {"CM_CAPTURE": os.path.abspath(capture)})
+    build_errors = resolve_consumers()
+    refused = [(name, build_errors[name]) for name, *_ in CONSUMERS if name in build_errors]
+    run_items = [
+        (name, cwd, [RESOLVED_BINS[name], *test_args])
+        for name, cwd, _, _, _, test_args in CONSUMERS
+        if name in RESOLVED_BINS
+    ]
+    if not run_items:
+        return refused
+    env = os.environ | {"CM_CAPTURE": os.path.abspath(capture)}
+    specs = [(argv, {"cwd": cwd, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "env": env})
+             for _, cwd, argv in run_items]
+    for (name, _, _), (code, out, err) in zip(run_items, CHILDREN.run_many(specs)):
         if code != 0 or " 1 passed" not in out:
             refused.append((name, "\n".join((out + err).strip().splitlines()[-15:])))
     return refused

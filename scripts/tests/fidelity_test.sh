@@ -16,10 +16,67 @@ for v in $(compgen -e); do
 done
 
 python3 -I - "$CHECKOUT" "$TMP" "$SANITIZE" <<'PY'
-import json, os, pwd, subprocess, sys
+import atexit, json, os, pwd, subprocess, sys, threading
+from concurrent.futures import ThreadPoolExecutor
 
 checkout, tmp, sanitize = sys.argv[1:]
 failures = []
+
+# Pre-build wire-check's two consumer test binaries once in the background while the earlier Python/shell parts run,
+# redirecting output to files so large cargo JSON output never stalls on a 64 KB pipe buffer.
+_wire_builds = []
+for _env_var, _match, _cwd, _argv in (
+    ("CCM_WIRE_RENDERER_BIN",
+     lambda a: "lib" in a["target"]["kind"] and a["profile"]["test"],
+     checkout,
+     ["cargo", "test", "-q", "-p", "claude-code-manager-core", "--lib", "--no-run", "--message-format=json"]),
+    ("CCM_WIRE_TRANSLATOR_BIN",
+     lambda a: a["target"]["name"] == "offline" and a["profile"]["test"],
+     os.path.join(checkout, "client"),
+     ["cargo", "test", "-q", "-p", "ccm-core", "--locked", "--test", "offline", "--no-run", "--message-format=json"]),
+):
+    _out_path = os.path.join(tmp, f"wire-build-{_env_var}.out")
+    _err_path = os.path.join(tmp, f"wire-build-{_env_var}.err")
+    with open(_out_path, "wb") as _out_f, open(_err_path, "wb") as _err_f:
+        _proc = subprocess.Popen(_argv, cwd=_cwd, stdout=_out_f, stderr=_err_f)
+    _wire_builds.append((_env_var, _match, _proc, _out_path))
+
+
+def _cleanup_wire_builds():
+    for _, _, proc, _ in _wire_builds:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+atexit.register(_cleanup_wire_builds)
+_wire_lock = threading.Lock()
+_wire_bins = None
+
+
+def wire_env():
+    global _wire_bins
+    with _wire_lock:
+        if _wire_bins is None:
+            resolved = {}
+            for env_var, match, proc, out_path in _wire_builds:
+                proc.wait()
+                if proc.returncode != 0:
+                    continue
+                with open(out_path, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            msg = json.loads(line)
+                        except ValueError:
+                            continue
+                        if msg.get("reason") == "compiler-artifact" and msg.get("executable") and match(msg):
+                            resolved[env_var] = msg["executable"]
+            _wire_bins = resolved
+        return _wire_bins
 
 
 def check(cond, what):
@@ -386,18 +443,27 @@ account_dir = os.path.join(tmp, "account-config")
 os.makedirs(account_dir)
 json.dump({"oauthAccount": {"organizationName": "Plantedco Holdings", "emailAddress": "acct@planted.example",
                             "fullName": "Janet Plantedoe", "displayName": "Jplant"}}, open(os.path.join(account_dir, ".claude.json"), "w"))
-for what, text, extra in [
+acct_cases = [
     ("organization", "billed to Plantedco Holdings", {}),
     ("email", "mail acct@planted.example", {}),
     ("name", "signed Janet", {}),
     ("name", "PLANTEDOE wrote", {}),
     ("hostname", "on pl-host-7.local", {"SANITIZE_HOSTS": "pl-host-7.local"}),
-]:
-    acct_in = os.path.join(tmp, "account.jsonl")
+]
+
+
+def _run_acct(idx_case):
+    idx, (what, text, extra) = idx_case
+    acct_in = os.path.join(tmp, f"account-{idx}.jsonl")
     capture(acct_in, [{"t": 1, "stderr": text}])
-    r = run(sanitize, "--config", account_dir, acct_in, os.path.join(tmp, "account.out.jsonl"), env=ENV | extra)
-    check(r.returncode == 1 and f"user's {what} on line 2" in r.stderr and text.split()[-1].lower() not in r.stderr.lower(),
-          f"{what} in text is caught: {r.stderr}")
+    r = run(sanitize, "--config", account_dir, acct_in, os.path.join(tmp, f"account-{idx}.out.jsonl"), env=ENV | extra)
+    return what, text, r
+
+
+with ThreadPoolExecutor(max_workers=len(acct_cases)) as ex:
+    for what, text, r in ex.map(_run_acct, enumerate(acct_cases)):
+        check(r.returncode == 1 and f"user's {what} on line 2" in r.stderr and text.split()[-1].lower() not in r.stderr.lower(),
+              f"{what} in text is caught: {r.stderr}")
 
 # Size: session-file lines ccm never reads go, the big chained attachments keep their place in the chain with their
 # body elided, and the initialize answer's long lists keep 3 entries unless --keep-init-lists.
@@ -417,9 +483,13 @@ capture(trim_in, [
     {"t": 6, "file": json.dumps(snapshot, separators=(",", ":")), "path": "s-1.jsonl"},
     {"t": 7, "file": dated, "path": "s-1.jsonl"},
 ])
-for keep in (False, True):
-    trim_out = os.path.join(tmp, f"trim-{keep}.out.jsonl")
-    r = run(sanitize, *(["--keep-init-lists"] if keep else []), trim_in, trim_out, env=ENV)
+with ThreadPoolExecutor(max_workers=2) as ex:
+    trim_res = list(ex.map(
+        lambda keep: (keep, os.path.join(tmp, f"trim-{keep}.out.jsonl"),
+                      run(sanitize, *(["--keep-init-lists"] if keep else []), trim_in, os.path.join(tmp, f"trim-{keep}.out.jsonl"), env=ENV)),
+        (False, True),
+    ))
+for keep, trim_out, r in trim_res:
     check(r.returncode == 0, f"trimming: {r.stderr}")
     if r.returncode:
         continue
@@ -739,9 +809,16 @@ os.makedirs(used, exist_ok=True)
 open(os.path.join(used, ".claude.json"), "w").write("{}")
 cases.append(("a stand-in signed out on a used config dir",
               base_env | {"CM_TAP_BIN": STUB, "CM_TAP_SIGNED_OUT": "1", "CLAUDE_CONFIG_DIR": used}, work, "fresh, empty"))
-for what, env, cwd, said in cases:
-    r = run(TAP, "-p", "--session-id", str(uuid.uuid4()), env=env | {"CM_TAP_OUT": refused_out}, cwd=cwd, input="")
-    check(r.returncode == 2 and said in r.stderr and not os.path.exists(refused_out), f"{what} is refused: {r.returncode} {r.stderr}")
+def _run_tap_refusal(idx_case):
+    idx, (what, env, cwd, said) = idx_case
+    out_path = os.path.join(tmp, f"refused-{idx}.jsonl")
+    r = run(TAP, "-p", "--session-id", str(uuid.uuid4()), env=env | {"CM_TAP_OUT": out_path}, cwd=cwd, input="")
+    return what, said, out_path, r
+
+
+with ThreadPoolExecutor(max_workers=min(len(cases), 8)) as ex:
+    for what, said, out_path, r in ex.map(_run_tap_refusal, enumerate(cases)):
+        check(r.returncode == 2 and said in r.stderr and not os.path.exists(out_path), f"{what} is refused: {r.returncode} {r.stderr}")
 # A bare CM_TAP_BIN names what PATH runs, so `claude` is the real claude (any `claude` on PATH counts) and off the lane.
 named = os.path.join(tmp, "named-bin")
 os.makedirs(named)
@@ -766,16 +843,13 @@ part = "record"
 RECORD = os.path.join(checkout, "scripts", "record")
 signed_out = os.path.join(tmp, "signed-out-with-key.json")
 json.dump({"signed_out": True, "env": {"ANTHROPIC_API_KEY": "planted"}, "steps": []}, open(signed_out, "w"))
-r = run(RECORD, signed_out, "--out", os.path.join(tmp, "never.jsonl"))
-check(r.returncode != 0 and "ANTHROPIC_API_KEY" in r.stderr and not os.path.exists(os.path.join(tmp, "never.jsonl")),
-      f"a signed-out recipe setting a credential is refused before anything runs: {r.returncode} {r.stderr}")
 scenario = os.path.join(tmp, "ask-then-stop.json")
 json.dump({"files": {"notes.txt": "alpha\\n"}, "steps": [
     {"send": "request", "request": {"subtype": "set_model", "model": "haiku"}},
     {"send": "prompt", "text": "hello", "id": "first"},
     {"wait": {"type": "assistant", "message.content.0.type": "text"}},
     {"wait": {"type": "command_lifecycle", "command_uuid": "{uuid:first}", "state": "completed"}},
-    {"wait": {"type": "never"}, "optional": True, "timeout": 1},
+    {"wait": {"type": "never"}, "optional": True, "timeout": 0.15},
     {"send": "prompt", "text": "ask me something"},
     {"wait": {"type": "control_request", "request.subtype": "can_use_tool"}, "send": "answer", "answers": [1]},
     {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}},
@@ -789,7 +863,38 @@ rec_out = os.path.join(tmp, "ask-then-stop.jsonl")
 rec_tmp = os.path.join(tmp, "rec-tmp")
 os.makedirs(rec_tmp)
 rec_env = {k: v for k, v in base_env.items() if k != "CLAUDE_CONFIG_DIR"} | {"TMPDIR": rec_tmp}
-r = run(RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", rec_out, env=rec_env)
+
+accept_sc = os.path.join(tmp, "accept.json")
+json.dump({"steps": [
+    {"send": "prompt", "text": "ask me something"},
+    {"wait": {"type": "control_request"}},
+    {"send": "accept_all"},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}},
+    {"send": "prompt", "text": "ask me again"},
+    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}, "accept_requests": True},
+]}, open(accept_sc, "w"))
+accept_out = os.path.join(tmp, "accept.jsonl")
+wait_never_sc = os.path.join(tmp, "wait-never.json")
+json.dump({"timeout": 5, "steps": [{"send": "prompt", "text": "hello"}, {"wait": {"type": "never"}, "timeout": 0.15}]}, open(wait_never_sc, "w"))
+stage_fail_sc = os.path.join(tmp, "stage-fail.json")
+json.dump({"files": {"../escape.txt": "x"}, "steps": []}, open(stage_fail_sc, "w"))
+
+with ThreadPoolExecutor(max_workers=6) as ex:
+    f_signed_out = ex.submit(run, RECORD, signed_out, "--out", os.path.join(tmp, "never-so.jsonl"))
+    f_ask = ex.submit(run, RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", rec_out, env=rec_env)
+    f_accept = ex.submit(run, RECORD, accept_sc, "--claude", STUB, "--sandbox", rec_config, "--out", accept_out, env=rec_env)
+    f_real_cfg = ex.submit(run, RECORD, scenario, "--claude", STUB, "--sandbox",
+                           os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude"),
+                           "--out", os.path.join(tmp, "never-real.jsonl"), env=rec_env)
+    f_wait_never = ex.submit(run, RECORD, wait_never_sc, "--claude", STUB, "--sandbox", rec_config,
+                             "--out", os.path.join(tmp, "never-wait.jsonl"), env=rec_env)
+    f_stage_fail = ex.submit(run, RECORD, stage_fail_sc, "--claude", STUB, "--sandbox", rec_config,
+                             "--out", os.path.join(tmp, "never-stage.jsonl"), env=rec_env)
+
+r = f_signed_out.result()
+check(r.returncode != 0 and "ANTHROPIC_API_KEY" in r.stderr and not os.path.exists(os.path.join(tmp, "never-so.jsonl")),
+      f"a signed-out recipe setting a credential is refused before anything runs: {r.returncode} {r.stderr}")
+r = f_ask.result()
 check(r.returncode == 0, f"record exits 0: {r.stdout} {r.stderr}")
 recs, by = capture_of(rec_out) if os.path.exists(rec_out) else ([{}], lambda k: [])
 meta = recs[0].get("meta", {})
@@ -816,17 +921,7 @@ check(len(written) >= 5 and len(files) == len(written) and all(l["cwd"] == "/wor
       f"every session-file line is recorded, through the sanitizer: {len(files)} of {len(written)}")
 
 # accept_all answers every request still pending; a wait with accept_requests answers each one it reads.
-accept_sc = os.path.join(tmp, "accept.json")
-json.dump({"steps": [
-    {"send": "prompt", "text": "ask me something"},
-    {"wait": {"type": "control_request"}},
-    {"send": "accept_all"},
-    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}},
-    {"send": "prompt", "text": "ask me again"},
-    {"wait": {"type": "system", "subtype": "session_state_changed", "state": "idle"}, "accept_requests": True},
-]}, open(accept_sc, "w"))
-accept_out = os.path.join(tmp, "accept.jsonl")
-r = run(RECORD, accept_sc, "--claude", STUB, "--sandbox", rec_config, "--out", accept_out, env=rec_env)
+r = f_accept.result()
 check(r.returncode == 0, f"accept_all and accept_requests: {r.stderr}")
 if r.returncode == 0:
     recs, by = capture_of(accept_out)
@@ -861,15 +956,12 @@ for bad in ("../escape.txt", "/tmp/escape.txt", "sub/../../escape.txt"):
     except SystemExit:
         pass
 check(not os.path.exists(os.path.join(tmp, "escape.txt")), "nothing is written outside the cwd")
-r = run(RECORD, scenario, "--claude", STUB, "--sandbox", os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude"),
-        "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
-check(r.returncode == 2 and "apart from the real" in r.stderr and not os.path.exists(os.path.join(tmp, "never.jsonl")),
+r = f_real_cfg.result()
+check(r.returncode == 2 and "apart from the real" in r.stderr and not os.path.exists(os.path.join(tmp, "never-real.jsonl")),
       f"record refuses the real config dir: {r.stderr}")
-json.dump({"timeout": 1, "steps": [{"send": "prompt", "text": "hello"}, {"wait": {"type": "never"}}]}, open(scenario, "w"))
-r = run(RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
+r = f_wait_never.result()
 check(r.returncode == 1 and "no line matching" in r.stderr, f"a wait that never matches fails: {r.stderr}")
-json.dump({"files": {"../escape.txt": "x"}, "steps": []}, open(scenario, "w"))
-r = run(RECORD, scenario, "--claude", STUB, "--sandbox", rec_config, "--out", os.path.join(tmp, "never.jsonl"), env=rec_env)
+r = f_stage_fail.result()
 check(r.returncode == 2 and "inside the cwd" in r.stderr, f"a scenario that fails to stage is refused: {r.stderr}")
 check(os.listdir(rec_tmp) == [], f"record leaves no scratch behind: {os.listdir(rec_tmp)}")
 
@@ -880,9 +972,14 @@ never = os.path.join(tmp, "never.jsonl")
 refusals = [("the lane's sandbox", ["--claude", STUB, "--sandbox", lane_path], "agents' sandbox")]
 if real:
     refusals.append(("the real claude", ["--claude", real, "--sandbox", rec_config], "must not be the real claude"))
-for what, args, said in refusals:
-    r = run(RECORD, scenario, *args, "--out", never, env=rec_env)
-    check(r.returncode == 2 and said in r.stderr and not os.path.exists(never), f"record refuses {what}: {r.stderr}")
+with ThreadPoolExecutor(max_workers=len(refusals)) as ex:
+    ref_res = list(ex.map(
+        lambda idx_item: (idx_item[1][0], idx_item[1][2], os.path.join(tmp, f"never-ref-{idx_item[0]}.jsonl"),
+                          run(RECORD, scenario, *idx_item[1][1], "--out", os.path.join(tmp, f"never-ref-{idx_item[0]}.jsonl"), env=rec_env)),
+        enumerate(refusals),
+    ))
+for what, said, out_path, r in ref_res:
+    check(r.returncode == 2 and said in r.stderr and not os.path.exists(out_path), f"record refuses {what}: {r.stderr}")
 
 # In a scratch lane (XDG_CONFIG_HOME) with a made-up claude on PATH: a claim this checkout holds is left alone, and a
 # sandbox that is not logged in is refused, its claim released.
@@ -1044,11 +1141,11 @@ def replay_scenario(name, rows, where, stand_in=None, timeout=10, steps=None):
     return sc
 
 
-def replayed(name, want, out=None, stand_in=None, timeout=10, env=None, steps=None):
+def replayed(name, want, out=None, stand_in=None, timeout=10, env=None, steps=None, where=None):
     """want played through claude-tap, record and sanitize (env added to its own): the record result and the rows it
     wrote."""
     out = out or os.path.join(tmp, f"replayed-{name}.jsonl")
-    sc = replay_scenario(name, want, os.path.join(tmp, "replays"), stand_in, timeout, steps)
+    sc = replay_scenario(name, want, where or os.path.join(tmp, "replays"), stand_in, timeout, steps)
     r = run(RECORD, sc, "--claude", REPLAY, "--sandbox", rec_config, "--out", out, env=rec_env | (env or {}))
     return r, (rows_of(out) if r.returncode == 0 and os.path.exists(out) else [])
 
@@ -1100,28 +1197,44 @@ WIRE_CHECK = os.path.join(checkout, "scripts", "wire-check")
 # beside the session's): each comes back as recorded, its file and stdout rows interleaved, and both consumers read it.
 want = rows_of(os.path.join(CORPUS, "turn-interrupt-text.jsonl"))
 back = {}
-for name in ("turn-interrupt-text", "control"):
+swap = lambda steps: [dict(x, send="line", line={"type": "control_request", "request_id": "rec-2", "request": {"subtype": "not_an_interrupt"}})
+                      if x.get("send") == "interrupt" else x for x in steps]
+
+
+_pipe_wire_env = wire_env()
+
+
+def _run_pipeline(name):
     trace = rows_of(os.path.join(CORPUS, f"{name}.jsonl"))
-    r, got = back[name] = replayed(name, trace)
-    check(r.returncode == 0, f"{name} replays through record: {r.stdout} {r.stderr[-500:]}")
-    if not got:
-        continue
-    check(same_capture(got, trace) == [], f"{name}: tap, record and sanitize give the capture back: {same_capture(got, trace)}")
-    files = [x for x in got if "file" in x]
-    check(len(files) == sum("file" in x for x in trace) > 20 and interleaved(got) >= 4,
-          f"{name}: the session file's rows, interleaved with stdout: {len(files)} rows, {interleaved(got)} switches")
-    r = run(WIRE_CHECK, os.path.join(tmp, f"replayed-{name}.jsonl"))
-    check(r.returncode == 0, f"{name}: the renderer and the translator read what record wrote: {r.stdout} {r.stderr}")
+    out_path = os.path.join(tmp, f"replayed-{name}.jsonl")
+    r, got = replayed(name, trace, out=out_path, where=os.path.join(tmp, f"replays-{name}"))
+    wc = run(WIRE_CHECK, out_path, env=_pipe_wire_env) if (r.returncode == 0 and got) else None
+    return name, trace, r, got, wc
+
+
+with ThreadPoolExecutor(max_workers=3) as ex:
+    f_pipes = [ex.submit(_run_pipeline, name) for name in ("turn-interrupt-text", "control")]
+    f_swap = ex.submit(replayed, "turn-interrupt-text", want, out=os.path.join(tmp, "never-swap.jsonl"),
+                       steps=swap, where=os.path.join(tmp, "replays-swap"))
+    for fut in f_pipes:
+        name, trace, r, got, wc = fut.result()
+        back[name] = (r, got)
+        check(r.returncode == 0, f"{name} replays through record: {r.stdout} {r.stderr[-500:]}")
+        if not got:
+            continue
+        check(same_capture(got, trace) == [], f"{name}: tap, record and sanitize give the capture back: {same_capture(got, trace)}")
+        files = [x for x in got if "file" in x]
+        check(len(files) == sum("file" in x for x in trace) > 20 and interleaved(got) >= 4,
+              f"{name}: the session file's rows, interleaved with stdout: {len(files)} rows, {interleaved(got)} switches")
+        check(wc.returncode == 0, f"{name}: the renderer and the translator read what record wrote: {wc.stdout} {wc.stderr}")
+    r_swap, _ = f_swap.result()
 refused = [json.loads(x["stdout"])["response"] for x in back["control"][1] if '"subtype":"error"' in x.get("stdout", "")]
 check([x["error"] for x in refused] == ["Unsupported control request subtype: no_such_thing", "Model 'no-such-model-xyz' not found"]
       if len(refused) == 2 else False, f"the refusals come through: {refused}")
 # The replay holds the recorder to what the capture sent: a request of another subtype in place of the interrupt fails
 # the run, and a string that is not an id differing from the capture is a difference, never a substitution.
-swap = lambda steps: [dict(x, send="line", line={"type": "control_request", "request_id": "rec-2", "request": {"subtype": "not_an_interrupt"}})
-                      if x.get("send") == "interrupt" else x for x in steps]
-r, _ = replayed("turn-interrupt-text", want, out=os.path.join(tmp, "never.jsonl"), steps=swap)
-check(r.returncode == 1 and "not_an_interrupt" in r.stderr and not os.path.exists(os.path.join(tmp, "never.jsonl")),
-      f"an interrupt sent as another request fails the replay: {r.returncode} {r.stderr[-300:]}")
+check(r_swap.returncode == 1 and "not_an_interrupt" in r_swap.stderr and not os.path.exists(os.path.join(tmp, "never-swap.jsonl")),
+      f"an interrupt sent as another request fails the replay: {r_swap.returncode} {r_swap.stderr[-300:]}")
 got = back["turn-interrupt-text"][1]
 altered = [dict(x, stdin=x["stdin"].replace('"subtype":"interrupt"', '"subtype":"not_an_interrupt"')) if "stdin" in x else x for x in got]
 check(altered != got and any(d.startswith("stdin:") for d in same_capture(altered, want)), "a request's other subtype is a difference")
@@ -1132,25 +1245,17 @@ part = "record-failures"
 # stops whatever holds it.
 import time
 fixtures = os.path.join(tmp, "fixtures")
+fixtures_linger = os.path.join(tmp, "fixtures-linger")
 os.makedirs(fixtures)
+os.makedirs(fixtures_linger)
 good = os.path.join(fixtures, "turn-interrupt-text.jsonl")
+good_linger = os.path.join(fixtures_linger, "turn-interrupt-text.jsonl")
 shutil.copy(os.path.join(CORPUS, "turn-interrupt-text.jsonl"), good)
+shutil.copy(os.path.join(CORPUS, "turn-interrupt-text.jsonl"), good_linger)
 kept = open(good, "rb").read()
-r, _ = replayed("turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_EXIT": "3"})
-check(r.returncode == 1 and "exited 3, not the scenario's 0" in r.stderr and open(good, "rb").read() == kept
-      and os.listdir(fixtures) == ["turn-interrupt-text.jsonl"], f"a late failure keeps the recording: {r.returncode} {r.stderr[-300:]}")
 linger = f"600.{os.getpid()}"
-began = time.monotonic()
-r, _ = replayed("turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_LINGER": linger}, timeout=2)
-took = time.monotonic() - began
-check(r.returncode == 1 and "did not end within 2 s" in r.stderr and took < 20 and open(good, "rb").read() == kept
-      and os.listdir(fixtures) == ["turn-interrupt-text.jsonl"], f"a held stdout meets the timeout: {r.returncode} {took:.1f} s {r.stderr[-300:]}")
-check(subprocess.run(["pgrep", "-f", f"sleep {linger}"], capture_output=True).returncode == 1, "what held stdout is stopped")
-check(os.listdir(rec_tmp) == [], f"failed runs leave no scratch behind: {os.listdir(rec_tmp)}")
 
-part = "planted"
-# The account's real values, as a live run prints them: its email in the initialize answer and the session file, and
-# the home directory split across a streamed reply's deltas. The sanitizer gives back the recorded placeholders.
+
 def with_text(rows, deltas, settled):
     """rows with turn-interrupt-text's reply streamed as deltas (in place of its first two) and settled as settled."""
     recorded = ["Rivers are", " among the oldest features"]
@@ -1192,46 +1297,68 @@ placeholder = with_text(want, ["Rivers are /home/user", "/rivers among the oldes
 live = planted(with_text(want, ["Rivers are " + HOME[:9], HOME[9:] + "/rivers among the oldest features"],
                          f"Rivers are {HOME}/rivers among the oldest features on"),
                ("user@example.com", EMAIL))
+split_name = planted(with_text(want, ["Rivers are Jane Plan", "tedoe among the oldest features"],
+                               "Rivers are Jane Plantedoe among the oldest features on"))
+fixtures_split = os.path.join(tmp, "fixtures-split")
+split_tmp = os.path.join(tmp, "split-tmp")
+os.makedirs(fixtures_split)
+os.makedirs(split_tmp)
+good_split = os.path.join(fixtures_split, "turn-interrupt-text.jsonl")
+shutil.copy(os.path.join(CORPUS, "turn-interrupt-text.jsonl"), good_split)
+
+began = time.monotonic()
+with ThreadPoolExecutor(max_workers=4) as ex:
+    f_exit3 = ex.submit(replayed, "turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_EXIT": "3"},
+                        where=os.path.join(tmp, "replays-exit3"))
+    f_linger = ex.submit(replayed, "turn-interrupt-text", want, out=good_linger, stand_in={"CM_REPLAY_LINGER": linger},
+                         timeout=0.5, where=os.path.join(tmp, "replays-linger"))
+    f_live = ex.submit(replayed, "turn-interrupt-text", live, out=os.path.join(tmp, "replayed-live.jsonl"),
+                       env=ENV, where=os.path.join(tmp, "replays-live"))
+    # A sanitize failure keeps its capture scratch on purpose, so give split_name its own TMPDIR apart from rec_tmp.
+    f_split = ex.submit(replayed, "turn-interrupt-text", split_name, out=good_split, env=ENV | {"TMPDIR": split_tmp},
+                        where=os.path.join(tmp, "replays-split"))
+    r_exit3, _ = f_exit3.result()
+    r_linger, _ = f_linger.result()
+    took = time.monotonic() - began
+    r_live, got_live = f_live.result()
+    r_split, _ = f_split.result()
+
+check(r_exit3.returncode == 1 and "exited 3, not the scenario's 0" in r_exit3.stderr and open(good, "rb").read() == kept
+      and os.listdir(fixtures) == ["turn-interrupt-text.jsonl"], f"a late failure keeps the recording: {r_exit3.returncode} {r_exit3.stderr[-300:]}")
+check(r_linger.returncode == 1 and "did not end within 0.5 s" in r_linger.stderr and took < 20 and open(good_linger, "rb").read() == kept
+      and os.listdir(fixtures_linger) == ["turn-interrupt-text.jsonl"], f"a held stdout meets the timeout: {r_linger.returncode} {took:.1f} s {r_linger.stderr[-300:]}")
+check(subprocess.run(["pgrep", "-f", f"sleep {linger}"], capture_output=True).returncode == 1, "what held stdout is stopped")
+check(os.listdir(rec_tmp) == [], f"failed runs leave no scratch behind: {os.listdir(rec_tmp)}")
+
+part = "planted"
+# The account's real values, as a live run prints them: its email in the initialize answer and the session file, and
+# the home directory split across a streamed reply's deltas. The sanitizer gives back the recorded placeholders.
 streamed = [json.loads(r["stdout"])["event"]["delta"]["text"] for r in live if '"text_delta"' in r.get("stdout", "")]
 check(sum(EMAIL in json.dumps(r) for r in live) >= 2 and HOME in "".join(streamed) and not any(HOME in t for t in streamed),
       f"the planted trace holds the email, and the home split across deltas: {streamed}")
-r, got = replayed("turn-interrupt-text", live, env=ENV)
-check(r.returncode == 0, f"planted values in reach pass: {r.stderr[-500:]}")
-if got:
-    check(same_capture(got, placeholder) == [], f"the planted values become the placeholders: {same_capture(got, placeholder)}")
-    text = json.dumps(got).lower()
+check(r_live.returncode == 0, f"planted values in reach pass: {r_live.stderr[-500:]}")
+if got_live:
+    check(same_capture(got_live, placeholder) == [], f"the planted values become the placeholders: {same_capture(got_live, placeholder)}")
+    text = json.dumps(got_live).lower()
     check(not any(v.lower() in text for v in (HOME, EMAIL, dashed)), "no planted value is left")
 
 # A name split across the deltas is not in the sanitizer's reach: record writes nothing and the recording stays.
-split_name = planted(with_text(want, ["Rivers are Jane Plan", "tedoe among the oldest features"],
-                          "Rivers are Jane Plantedoe among the oldest features on"))
-r, _ = replayed("turn-interrupt-text", split_name, out=good, env=ENV)
-check(r.returncode == 1 and "name in the deltas" in r.stderr and NAME.lower() not in r.stderr.lower()
-      and open(good, "rb").read() == kept and os.listdir(fixtures) == ["turn-interrupt-text.jsonl"],
-      f"a name split across deltas fails and keeps the recording: {r.returncode} {r.stderr[-300:]}")
+check(r_split.returncode == 1 and "name in the deltas" in r_split.stderr and NAME.lower() not in r_split.stderr.lower()
+      and open(good_split, "rb").read() == kept and os.listdir(fixtures_split) == ["turn-interrupt-text.jsonl"],
+      f"a name split across deltas fails and keeps the recording: {r_split.returncode} {r_split.stderr[-300:]}")
 
 # The CLI-upgrade canary on a stand-in: record into scratch, both consumers, envelopes beside sdk-wire.txt and the
 # corpus. An envelope neither knows fails it.
 part = "canary"
 canary = os.path.join(tmp, "canary")
+_we = wire_env()
 
 
-def interrupt_canary(rows, code):
-    sc = replay_scenario("turn-interrupt-text", rows, canary, {"CM_REPLAY_EXIT": str(code)})
+def interrupt_canary(rows, code, sub="default"):
+    where = os.path.join(canary, sub)
+    sc = replay_scenario("turn-interrupt-text", rows, where, {"CM_REPLAY_EXIT": str(code)})
     return run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc,
-               env=rec_env | {"HOME": os.environ["HOME"]})
-
-
-# The 2.1.332 fixture and 2.1.345 share the interrupt result. Claude can exit 1 after acknowledging the Stop.
-r = interrupt_canary(want, 0)
-check(r.returncode == 0 and "turn-interrupt-text: recorded claude 2.1.332" in r.stdout and "renderer and translator ok" in r.stdout
-      and "no longer printed" not in r.stdout and "field" not in r.stdout, f"a capture like the corpus's passes: {r.stdout} {r.stderr[-500:]}")
-r = interrupt_canary(want, 1)
-check(r.returncode == 0 and "(exit 1)" in r.stdout and "renderer and translator ok" in r.stdout,
-      f"an acknowledged text interrupt with exit 1 must reach both consumers: {r.stdout} {r.stderr[-500:]}")
-r, _ = replayed("turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_EXIT": "1"})
-check(r.returncode == 1 and open(good, "rb").read() == kept,
-      "outside the canary the recipe's exit still protects the checked-in recording")
+               env=rec_env | _we | {"HOME": os.environ["HOME"]})
 
 
 def with_result(**fields):
@@ -1250,38 +1377,66 @@ check(rec_mod.text_interrupted([{"t": 0, "stdout": "null"}, {"t": 0, "stdout": "
 # A failed call can race the interrupt. Even a successful control_response cannot make that a Stop.
 failed = with_result(terminal_reason="api_error", api_error_status=500, errors=["API Error: 500 Internal server error"])
 failed = [row for row in failed if "[Request interrupted by user]" not in row.get("stdout", "")]
-for code in (0, 1):
-    r = interrupt_canary(failed, code)
-    check(r.returncode == 1 and "expected an interrupted text turn" in r.stderr and "renderer and translator ok" not in r.stdout,
-          f"error_during_execution without an aborted stream must fail the canary even on exit {code}: {r.stdout} {r.stderr[-500:]}")
 
 changed = [dict(x) for x in want]
 at = next(i for i, x in enumerate(changed) if '"subtype":"session_state_changed","state":"idle"' in x.get("stdout", ""))
 changed.insert(at, {"t": changed[at]["t"], "stdout": '{"type":"system","subtype":"brand_new_notice","session_id":"x"}'})
 changed = [dict(x, stdout=x["stdout"].replace('"stop_reason":null,', "")) if '"type":"result"' in x.get("stdout", "")
            else x for x in changed]
-r = interrupt_canary(changed, 0)
+
+sc_path_dir = os.path.join(canary, "path")
+sc = replay_scenario("turn-interrupt-text", want, sc_path_dir)
+
+# Run independent canary scenarios in parallel; each uses its own subdirectory under canary/.
+with ThreadPoolExecutor(max_workers=8) as ex:
+    f_ok0 = ex.submit(interrupt_canary, want, 0, "ok0")
+    f_ok1 = ex.submit(interrupt_canary, want, 1, "ok1")
+    f_fail0 = ex.submit(interrupt_canary, failed, 0, "fail0")
+    f_fail1 = ex.submit(interrupt_canary, failed, 1, "fail1")
+    f_changed = ex.submit(interrupt_canary, changed, 0, "changed")
+    f_given_json = ex.submit(run, WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc,
+                             env=rec_env | _we | {"HOME": os.environ["HOME"]})
+    f_given_stem = ex.submit(run, WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, sc.removesuffix(".json"),
+                             env=rec_env | _we | {"HOME": os.environ["HOME"]})
+    # Outside the canary the recipe's exit still protects the checked-in recording.
+    f_outside = ex.submit(replayed, "turn-interrupt-text", want, out=good, stand_in={"CM_REPLAY_EXIT": "1"})
+
+# The 2.1.332 fixture and 2.1.345 share the interrupt result. Claude can exit 1 after acknowledging the Stop.
+r = f_ok0.result()
+check(r.returncode == 0 and "turn-interrupt-text: recorded claude 2.1.332" in r.stdout and "renderer and translator ok" in r.stdout
+      and "no longer printed" not in r.stdout and "field" not in r.stdout, f"a capture like the corpus's passes: {r.stdout} {r.stderr[-500:]}")
+r = f_ok1.result()
+check(r.returncode == 0 and "(exit 1)" in r.stdout and "renderer and translator ok" in r.stdout,
+      f"an acknowledged text interrupt with exit 1 must reach both consumers: {r.stdout} {r.stderr[-500:]}")
+r, _ = f_outside.result()
+check(r.returncode == 1 and open(good, "rb").read() == kept,
+      "outside the canary the recipe's exit still protects the checked-in recording")
+for code, fut in ((0, f_fail0), (1, f_fail1)):
+    r = fut.result()
+    check(r.returncode == 1 and "expected an interrupted text turn" in r.stderr and "renderer and translator ok" not in r.stdout,
+          f"error_during_execution without an aborted stream must fail the canary even on exit {code}: {r.stdout} {r.stderr[-500:]}")
+r = f_changed.result()
 check(r.returncode == 1 and "seen: system/brand_new_notice" in r.stderr and "renderer and translator ok" in r.stdout
       and "field stop_reason gone" in r.stdout, f"a new envelope fails the canary, a gone field is named: {r.stdout} {r.stderr[-500:]}")
 check(open(os.path.join(CORPUS, "turn-interrupt-text.jsonl"), "rb").read() == kept
       and not [n for n in os.listdir(rec_tmp) if n.startswith("wire-canary-")], "the canary leaves the corpus as it was and no scratch")
 # A scenario's absolute path, with or without .json, still records into scratch, never beside the scenario.
-sc = replay_scenario("turn-interrupt-text", want, canary)
-for given in (sc, sc.removesuffix(".json")):
-    r = run(WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, given, env=rec_env | {"HOME": os.environ["HOME"]})
-    check(r.returncode == 0 and not [n for n in os.listdir(canary) if n.endswith(".jsonl") and not n.endswith(".trace.jsonl")],
-          f"{given}: the capture lands in scratch: {r.returncode} {os.listdir(canary)} {r.stderr[-300:]}")
+for given, fut in ((sc, f_given_json), (sc.removesuffix(".json"), f_given_stem)):
+    r = fut.result()
+    check(r.returncode == 0 and not [n for n in os.listdir(sc_path_dir) if n.endswith(".jsonl") and not n.endswith(".trace.jsonl")],
+          f"{given}: the capture lands in scratch: {r.returncode} {os.listdir(sc_path_dir)} {r.stderr[-300:]}")
 # A SIGTERM mid-recording reaches record once, which stops its program before the canary removes its scratch and exits.
 held = replay_scenario("turn-interrupt-text", want, canary, timeout=60,
                        steps=lambda steps: steps + [{"wait": {"type": "never"}}])
 left_before = set(os.listdir(rec_tmp))
 canary_run = subprocess.Popen([WIRE_CHECK, "--record", "--claude", REPLAY, "--sandbox", rec_config, held],
-                              env=os.environ | rec_env | {"HOME": os.environ["HOME"]}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                              env=os.environ | rec_env | _we | {"HOME": os.environ["HOME"]},
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 for _ in range(1000):
     if any(os.path.exists(os.path.join(rec_tmp, n, "capture.jsonl")) for n in set(os.listdir(rec_tmp)) - left_before):
         break
     select.select([], [], [], 0.02)
-select.select([], [], [], 0.5)
+select.select([], [], [], 0.15)
 canary_run.send_signal(signal.SIGTERM)
 try:
     _, err = canary_run.communicate(timeout=30)

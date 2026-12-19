@@ -16,7 +16,52 @@ set -Eeuo pipefail
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/live-tests-test.XXXXXX")"
 TMP="$(cd "$TMP" && pwd -P)"
-trap 'rc=$?; rm -rf "$TMP"; exit $rc' EXIT
+bg_pids=()
+bg_names=()
+hang_deadline="$((300 + $$ % 100))"
+hang_term="$((400 + $$ % 100))"
+hang_early="$((500 + $$ % 100))"
+cleanup() {
+  local rc=$? pid f tries alive
+  # Signal any still-running live-tests.sh runners with TERM first so their finish() tears down setpgrp workers.
+  for f in "$TMP"/bg-*.pid; do
+    [[ -f "$f" ]] || continue
+    pid="$(cat "$f" 2>/dev/null || true)"
+    [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
+  done
+  for pid in "${bg_pids[@]+"${bg_pids[@]}"}"; do
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for tries in $(seq 20); do
+    alive=0
+    for f in "$TMP"/bg-*.pid; do
+      [[ -f "$f" ]] || continue
+      pid="$(cat "$f" 2>/dev/null || true)"
+      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then alive=1; fi
+    done
+    for pid in "${bg_pids[@]+"${bg_pids[@]}"}"; do
+      if kill -0 "$pid" 2>/dev/null; then alive=1; fi
+    done
+    [[ $alive -eq 0 ]] && break
+    sleep 0.05
+  done
+  for f in "$TMP"/bg-*.pid; do
+    [[ -f "$f" ]] || continue
+    pid="$(cat "$f" 2>/dev/null || true)"
+    [[ -n "$pid" ]] && kill -KILL "$pid" 2>/dev/null || true
+  done
+  for pid in "${bg_pids[@]+"${bg_pids[@]}"}"; do
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  pkill -KILL -f "sleep ${hang_deadline}\.4" 2>/dev/null || true
+  pkill -KILL -f "sleep ${hang_term}\.[12]" 2>/dev/null || true
+  pkill -KILL -f "sleep ${hang_early}\.3" 2>/dev/null || true
+  rm -rf "$TMP"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 fail() { echo "live_tests_test: $*" >&2; exit 1; }
 trap 'echo "live_tests_test: line $LINENO exited $?" >&2' ERR
 
@@ -43,13 +88,14 @@ if [ -n "${STUB_TEMP:-}" ] && [ "$1" = DARWIN_USER_TEMP_DIR ]; then echo "$STUB_
 STUB
 
 # Records what reached a tree: its args, the sign-ins and any inherited variable that should have been dropped.
-seen='printf "%s\n" "$*" >"'"$TMP"'/args-$1"
-  echo "$TMPDIR" >"'"$TMP"'/tmpdir-$1"
+seen='out_dir="${STUB_OUT:-'"$TMP"'}"
+  printf "%s\n" "$*" >"$out_dir/args-$1"
+  echo "$TMPDIR" >"$out_dir/tmpdir-$1"
   { echo "token=${CLAUDE_CODE_OAUTH_TOKEN:-}"; echo "auth=${CCM_LIVE_AGY_AUTH:-}";
     echo "file_store=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}"; echo "codex_auth=${CCM_LIVE_CODEX_AUTH:+set}";
-    compgen -e | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_|CODEX_|OPENAI_)" || true; } >"'"$TMP"'/env-$1"
+    compgen -e | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_|CODEX_|OPENAI_)" || true; } >"$out_dir/env-$1"
   if [ -n "${CCM_LIVE_CODEX_AUTH:-}" ]; then
-    { cat "$CCM_LIVE_CODEX_AUTH"; echo; stat -f %Lp "$CCM_LIVE_CODEX_AUTH"; } >"'"$TMP"'/codex-$1"
+    { cat "$CCM_LIVE_CODEX_AUTH"; echo; stat -f %Lp "$CCM_LIVE_CODEX_AUTH"; } >"$out_dir/codex-$1"
   fi'
 # cargo: builds succeed; the integration run records, prints STUB_CORE_LOG, notes STUB_GROUP as a group a test ran, and
 # exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length), and with
@@ -81,8 +127,9 @@ STUB
 cat >"$TMP/bin/perl" <<STUB
 #!/usr/bin/env bash
 if [[ -n "\${STUB_NO_SETPGRP:-}" ]]; then
-  echo "\$CCM_LIVE_RUN" >"$TMP/early-run"
-  touch "$TMP/early-\$\$"
+  out_dir="\${STUB_OUT:-$TMP}"
+  echo "\$CCM_LIVE_RUN" >"\$out_dir/early-run"
+  touch "\$out_dir/early-\$\$"
   exec sleep "\$STUB_NO_SETPGRP.3"
 fi
 exec /usr/bin/perl "\$@"
@@ -135,6 +182,8 @@ canned() {
 }
 CODEX=ran
 
+export CCM_LIVE_LEAK_WAIT_TRIES=2 CCM_LIVE_TERM_TRIES=3 CCM_LIVE_POLL_S=0.05 CCM_LIVE_STOP_POLL_S=0.05
+
 # Runs live-tests.sh with the inherited variables a Claude Code session carries; its output lands in $out.
 live() {
   local rc=0
@@ -160,6 +209,139 @@ ran_no_tests() { [[ ! -f "$TMP/args-core" && ! -f "$TMP/args-app" ]] || fail "a 
 
 signed_in
 mkdir -p "$HOME_DIR/Library/tmp"
+canned 18 1 12.00
+
+# Run the wall-clock deadline and signal tests alongside the fast cases in isolated scratch copies.
+BG_HOME="$TMP/bg-home"
+cp -R "$HOME_DIR" "$BG_HOME"
+cp "$TMP/core.log" "$TMP/bg-core.log"
+cp "$TMP/app.log" "$TMP/bg-app.log"
+mkdir -p "$TMP/bg-deadline" "$TMP/bg-term" "$TMP/bg-early/usertemp"
+
+# Trees that still run at the deadline, 2× the budget, are ended, with KILL when they ignore TERM, and the run fails.
+(
+  trap - EXIT INT TERM
+  hang="$hang_deadline"
+  start=$SECONDS
+  rc=0
+  env -u XDG_CONFIG_HOME TMPDIR="$BG_HOME/Library/tmp" STUB_OUT="$TMP/bg-deadline" STUB_RESIST="$hang" \
+    HOME="$BG_HOME" STUB_CORE_LOG="$TMP/bg-core.log" STUB_APP_LOG="$TMP/bg-app.log" PATH="$TMP/bin:$PATH" \
+    bash "$TMP/client/scripts/live-tests.sh" --budget 1 >"$TMP/bg-deadline/out" 2>&1 </dev/null &
+  tester=$!
+  echo "$tester" >"$TMP/bg-deadline.pid"
+  for _ in $(seq 500); do
+    if ! kill -0 "$tester" 2>/dev/null; then break; fi
+    sleep 0.03
+  done
+  if kill -0 "$tester" 2>/dev/null; then
+    kill -TERM "$tester" 2>/dev/null || true
+    pkill -KILL -f "sleep $hang\.4" || true
+    wait "$tester" || true
+    fail "the runner still waits 15 s into a 2 s deadline: it waited on its trees, not the clock: $(cat "$TMP/bg-deadline/out")"
+  fi
+  wait "$tester" || rc=$?
+  rm -f "$TMP/bg-deadline.pid"
+  out="$(cat "$TMP/bg-deadline/out")"
+  [[ "$rc" == 1 ]] || fail "a run past its deadline exited $rc, not 1: $out"
+  says "the trees still ran 2s after they started (2× the 1s budget); ended them"
+  left="$(pgrep -lf "sleep $hang\.4" || true)"
+  if [[ -n "$left" ]]; then
+    pkill -KILL -f "sleep $hang\.4" || true
+    fail "a tree that ignores TERM outlived the deadline: $left"
+  fi
+  [[ $((SECONDS - start)) -lt 12 ]] || fail "the deadline took $((SECONDS - start)) s to end a 2 s run"
+) >"$TMP/bg-deadline.log" 2>&1 </dev/null &
+bg_pids+=("$!")
+bg_names+=("bg-deadline")
+
+# A TERM to the runner ends both trees' process groups and waits for them before it exits.
+(
+  trap - EXIT INT TERM
+  hang="$hang_term"
+  env -u XDG_CONFIG_HOME STUB_OUT="$TMP/bg-term" STUB_HANG="$hang" HOME="$BG_HOME" STUB_CORE_LOG="$TMP/bg-core.log" \
+    STUB_APP_LOG="$TMP/bg-app.log" PATH="$TMP/bin:$PATH" bash "$TMP/client/scripts/live-tests.sh" --budget 45 \
+    >"$TMP/bg-term/out" 2>&1 </dev/null &
+  runner=$!
+  echo "$runner" >"$TMP/bg-term.pid"
+  for _ in $(seq 500); do
+    if [[ -f "$TMP/bg-term/args-core" && -f "$TMP/bg-term/args-app" ]]; then break; fi
+    sleep 0.02
+  done
+  if [[ ! -f "$TMP/bg-term/args-core" || ! -f "$TMP/bg-term/args-app" ]]; then
+    kill -TERM "$runner" 2>/dev/null || true
+    wait "$runner" 2>/dev/null || true
+    fail "the trees never started: $(cat "$TMP/bg-term/out")"
+  fi
+  kill -TERM "$runner"
+  for _ in $(seq 500); do
+    if ! kill -0 "$runner" 2>/dev/null; then break; fi
+    sleep 0.02
+  done
+  if kill -0 "$runner" 2>/dev/null; then
+    kill -KILL "$runner" 2>/dev/null || true
+    pkill -f "sleep $hang\.[12]" || true
+    wait "$runner" 2>/dev/null || true
+    fail "the runner still waits 10 s after a TERM: its trees never ended"
+  fi
+  rc=0
+  wait "$runner" || rc=$?
+  rm -f "$TMP/bg-term.pid"
+  [[ "$rc" == 130 ]] || fail "a TERM exited $rc, not 130: $(cat "$TMP/bg-term/out")"
+  left="$(pgrep -lf "sleep $hang\.[12]" || true)"
+  if [[ -n "$left" ]]; then
+    pkill -f "sleep $hang\.[12]" || true
+    fail "a tree outlived the TERM: $left"
+  fi
+) >"$TMP/bg-term.log" 2>&1 </dev/null &
+bg_pids+=("$!")
+bg_names+=("bg-term")
+
+# A TERM that lands while the workers are still before their setpgrp (not yet group leaders) ends them too, and the
+# run's folder, with its copy of Codex's sign-in, goes.
+(
+  trap - EXIT INT TERM
+  hang="$hang_early"
+  env -u XDG_CONFIG_HOME STUB_OUT="$TMP/bg-early" STUB_NO_SETPGRP="$hang" STUB_TEMP="$TMP/bg-early/usertemp" \
+    HOME="$BG_HOME" STUB_CORE_LOG="$TMP/bg-core.log" STUB_APP_LOG="$TMP/bg-app.log" PATH="$TMP/bin:$PATH" \
+    bash "$TMP/client/scripts/live-tests.sh" --budget 45 >"$TMP/bg-early/out" 2>&1 </dev/null &
+  runner=$!
+  echo "$runner" >"$TMP/bg-early.pid"
+  for _ in $(seq 500); do
+    if [[ "$(ls "$TMP/bg-early" | grep -c '^early-[0-9]')" == 2 ]]; then break; fi
+    sleep 0.02
+  done
+  if [[ "$(ls "$TMP/bg-early" | grep -c '^early-[0-9]')" != 2 ]]; then
+    kill -TERM "$runner" 2>/dev/null || true
+    wait "$runner" 2>/dev/null || true
+    fail "the workers never started: $(cat "$TMP/bg-early/out")"
+  fi
+  early_run="$(cat "$TMP/bg-early/early-run")"
+  [[ -s "$early_run/codex-auth.json" ]] || fail "no Codex sign-in copy in $early_run"
+  kill -TERM "$runner"
+  for _ in $(seq 500); do
+    if ! kill -0 "$runner" 2>/dev/null; then break; fi
+    sleep 0.02
+  done
+  if kill -0 "$runner" 2>/dev/null; then
+    kill -KILL "$runner" 2>/dev/null || true
+    pkill -f "sleep $hang\.3" || true
+    wait "$runner" 2>/dev/null || true
+    fail "the runner still waits 10 s after a TERM: workers caught before their setpgrp never ended"
+  fi
+  rc=0
+  wait "$runner" || rc=$?
+  rm -f "$TMP/bg-early.pid"
+  [[ "$rc" == 130 ]] || fail "a TERM before setpgrp exited $rc, not 130: $(cat "$TMP/bg-early/out")"
+  left="$(pgrep -lf "sleep $hang\.3" || true)"
+  if [[ -n "$left" ]]; then
+    pkill -f "sleep $hang\.3" || true
+    fail "a worker caught before its setpgrp outlived the TERM: $left"
+  fi
+  [[ ! -e "$early_run" ]] || fail "the run's folder and its Codex sign-in copy stayed: $(ls -A "$early_run")"
+) >"$TMP/bg-early.log" 2>&1 </dev/null &
+bg_pids+=("$!")
+bg_names+=("bg-early")
+
 canned 18 1 44.99
 expect_exit 0
 # The inherited TMPDIR (inside ~/Library) is never used: the trees see the user's temp dir, and nothing landed there.
@@ -257,95 +439,6 @@ says "is under $HOME_DIR/Library, the user's own"
 ran_no_tests
 [[ -z "$(ls -A "$HOME_DIR/Library/tmp")" ]] || fail "the refused run wrote into ~/Library: $(ls -A "$HOME_DIR/Library/tmp")"
 
-# Trees that still run at the deadline, 2× the budget, are ended, with KILL when they ignore TERM, and the run fails.
-hang="$((300 + $$ % 100))"
-start=$SECONDS
-rc=0
-BUDGET=1 live STUB_RESIST="$hang" &
-tester=$!
-for _ in $(seq 150); do
-  if ! kill -0 "$tester" 2>/dev/null; then break; fi
-  sleep 0.1
-done
-if kill -0 "$tester" 2>/dev/null; then
-  pkill -KILL -f "sleep $hang\.4" || true
-  wait "$tester" || true
-  fail "the runner still waits 15 s into a 2 s deadline: it waited on its trees, not the clock: $(cat "$TMP/out")"
-fi
-wait "$tester" || rc=$?
-out="$(cat "$TMP/out")"
-[[ "$rc" == 1 ]] || fail "a run past its deadline exited $rc, not 1: $out"
-says "the trees still ran 2s after they started (2× the 1s budget); ended them"
-left="$(pgrep -lf "sleep $hang\.4" || true)"
-if [[ -n "$left" ]]; then
-  pkill -KILL -f "sleep $hang\.4" || true
-  fail "a tree that ignores TERM outlived the deadline: $left"
-fi
-[[ $((SECONDS - start)) -lt 12 ]] || fail "the deadline took $((SECONDS - start)) s to end a 2 s run"
-
-# A TERM to the runner ends both trees' process groups and waits for them before it exits.
-canned 18 1 12.00
-hang="$((300 + $$ % 100))"
-rm -f "$TMP"/args-*
-env -u XDG_CONFIG_HOME STUB_HANG="$hang" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" STUB_APP_LOG="$TMP/app.log" \
-  PATH="$TMP/bin:$PATH" bash "$TMP/client/scripts/live-tests.sh" --budget 45 >"$TMP/out" 2>&1 </dev/null &
-runner=$!
-for _ in $(seq 100); do
-  if [[ -f "$TMP/args-core" && -f "$TMP/args-app" ]]; then break; fi
-  sleep 0.1
-done
-[[ -f "$TMP/args-core" && -f "$TMP/args-app" ]] || fail "the trees never started: $(cat "$TMP/out")"
-kill -TERM "$runner"
-for _ in $(seq 100); do
-  if ! kill -0 "$runner" 2>/dev/null; then break; fi
-  sleep 0.1
-done
-if kill -0 "$runner" 2>/dev/null; then
-  pkill -f "sleep $hang\.[12]" || true
-  fail "the runner still waits 10 s after a TERM: its trees never ended"
-fi
-rc=0
-wait "$runner" || rc=$?
-[[ "$rc" == 130 ]] || fail "a TERM exited $rc, not 130: $(cat "$TMP/out")"
-left="$(pgrep -lf "sleep $hang\.[12]" || true)"
-if [[ -n "$left" ]]; then
-  pkill -f "sleep $hang\.[12]" || true
-  fail "a tree outlived the TERM: $left"
-fi
-
-# A TERM that lands while the workers are still before their setpgrp (not yet group leaders) ends them too, and the
-# run's folder, with its copy of Codex's sign-in, goes.
-mkdir -p "$TMP/usertemp"
-rm -f "$TMP"/early-*
-env -u XDG_CONFIG_HOME STUB_NO_SETPGRP="$hang" STUB_TEMP="$TMP/usertemp" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" \
-  STUB_APP_LOG="$TMP/app.log" PATH="$TMP/bin:$PATH" bash "$TMP/client/scripts/live-tests.sh" --budget 45 >"$TMP/out" 2>&1 </dev/null &
-runner=$!
-for _ in $(seq 100); do
-  if [[ "$(ls "$TMP" | grep -c '^early-[0-9]')" == 2 ]]; then break; fi
-  sleep 0.1
-done
-[[ "$(ls "$TMP" | grep -c '^early-[0-9]')" == 2 ]] || fail "the workers never started: $(cat "$TMP/out")"
-early_run="$(cat "$TMP/early-run")"
-[[ -s "$early_run/codex-auth.json" ]] || fail "no Codex sign-in copy in $early_run"
-kill -TERM "$runner"
-for _ in $(seq 100); do
-  if ! kill -0 "$runner" 2>/dev/null; then break; fi
-  sleep 0.1
-done
-if kill -0 "$runner" 2>/dev/null; then
-  pkill -f "sleep $hang\.3" || true
-  fail "the runner still waits 10 s after a TERM: workers caught before their setpgrp never ended"
-fi
-rc=0
-wait "$runner" || rc=$?
-[[ "$rc" == 130 ]] || fail "a TERM before setpgrp exited $rc, not 130: $(cat "$TMP/out")"
-left="$(pgrep -lf "sleep $hang\.3" || true)"
-if [[ -n "$left" ]]; then
-  pkill -f "sleep $hang\.3" || true
-  fail "a worker caught before its setpgrp outlived the TERM: $left"
-fi
-[[ ! -e "$early_run" ]] || fail "the run's folder and its Codex sign-in copy stayed: $(ls -A "$early_run")"
-
 rm "$HOME_DIR/.claude-code-oauth-token"
 expect_exit 2
 says "claude setup-token"
@@ -361,5 +454,14 @@ signed_in
 rc=0
 bash "$TMP/client/scripts/live-tests.sh" live:: >"$TMP/out" 2>&1 </dev/null || rc=$?
 [[ "$rc" == 64 ]] || fail "no --budget exited $rc: $(cat "$TMP/out")"
+
+bg_failed=0
+for i in "${!bg_pids[@]}"; do
+  if ! wait "${bg_pids[$i]}"; then
+    cat "$TMP/${bg_names[$i]}.log" >&2
+    bg_failed=1
+  fi
+done
+[[ "$bg_failed" -eq 0 ]] || fail "background deadline/signal test(s) failed (above)"
 
 echo "live_tests_test: ok"
