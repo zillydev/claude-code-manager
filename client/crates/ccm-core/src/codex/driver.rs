@@ -6,7 +6,7 @@ use ccm_domain::Provider;
 use super::native;
 use super::probe::probe;
 use super::translate::Translator;
-use super::usage::usage;
+use super::usage::usage_on;
 use super::{APP_SERVER_ARGS, ENV_REMOVE};
 use crate::driver::{
     ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, UsageDone, UsageFailure, answer_on_thread,
@@ -18,6 +18,13 @@ use crate::timing;
 /// Starts `CodexDriver`s, asks `codex app-server` what it offers and runs its native calls; refuses any other provider.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CodexDriverFactory;
+
+impl CodexDriverFactory {
+    /// Fetches Codex's account limits on a background thread, comparing `resetsAt` against `clock`.
+    pub(crate) fn usage_on(spec: DriverSpec, clock: Clock, done: UsageDone) {
+        answer_on_thread("ccm-codex-usage", move || usage_on(&spec, timing::USAGE, &clock), done, |why| Err(UsageFailure::Failed(why)));
+    }
+}
 
 impl DriverFactory for CodexDriverFactory {
     fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
@@ -38,9 +45,7 @@ impl DriverFactory for CodexDriverFactory {
 
     fn usage(&self, provider: Provider, spec: DriverSpec, done: UsageDone) {
         match provider {
-            Provider::Codex => {
-                answer_on_thread("ccm-codex-usage", move || usage(&spec, timing::USAGE), done, |why| Err(UsageFailure::Failed(why)))
-            }
+            Provider::Codex => Self::usage_on(spec, wall_clock(), done),
             Provider::Claude | Provider::Agy => done(Err(UsageFailure::Failed("CodexDriverFactory asks codex only".into()))),
         }
     }

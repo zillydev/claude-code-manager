@@ -210,7 +210,7 @@ fn codex_names_a_second_limit_and_says_when_it_is_signed_out() {
     let read = json!({ "rateLimitsByLimitId": {
         "spark": { "limitId": "spark", "limitName": "GPT-6 Spark", "primary": window(91, 300), "secondary": null, "planType": "plus" },
         "codex": { "limitId": "codex", "primary": window(10, 300), "secondary": window(80, 10080), "planType": "plus" } } });
-    let got = ccm_core::codex::usage::read(&read).unwrap_or_else(|e| panic!("{e}"));
+    let got = ccm_core::codex::usage::read(&read, 0).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(got.plan.as_deref(), Some("Plus"));
     assert_eq!(
         rows(&got),
@@ -218,14 +218,65 @@ fn codex_names_a_second_limit_and_says_when_it_is_signed_out() {
     );
     assert_eq!(spans(&got), [FIVE_HOURS, WEEK, FIVE_HOURS]);
     let unspanned = json!({ "rateLimits": { "primary": { "usedPercent": 5, "windowDurationMins": 0 } } });
-    assert_eq!(ccm_core::codex::usage::read(&unspanned).map(|s| spans(&s)), Ok(vec![None]), "no length: no window");
-    assert_eq!(ccm_core::codex::usage::read(&json!({ "rateLimits": { "primary": null } })), Err("Codex reported no limits".into()));
+    assert_eq!(ccm_core::codex::usage::read(&unspanned, 0).map(|s| spans(&s)), Ok(vec![None]), "no length: no window");
+    assert_eq!(ccm_core::codex::usage::read(&json!({ "rateLimits": { "primary": null } }), 0), Err("Codex reported no limits".into()));
 
     let dir = dir();
     let refused = r#"{"id":2,"error":{"code":-32600,"message":"codex account authentication required to read rate limits"}}"#;
     let body = format!("read -r _; echo '{{\"id\":1,\"result\":{{}}}}'; read -r _; read -r _; echo '{refused}'; cat >/dev/null");
     let codex = script(&dir.path().join("codex"), &body);
     assert_eq!(ccm_core::codex::usage(&spec(dir.path(), codex), NEVER), failed("Not signed in — run codex login"));
+}
+
+#[test]
+fn codex_treats_zero_percent_reset_at_now_plus_window_as_untimed() {
+    let now_s = 1_797_718_590i64;
+    let now_ms = now_s * 1000;
+    let week_s = 10_080 * 60;
+    let five_h_s = 300 * 60;
+    let read = json!({ "rateLimitsByLimitId": {
+        "codex": {
+            "limitId": "codex",
+            "planType": "prolite",
+            "primary": { "usedPercent": 0, "windowDurationMins": 10080, "resetsAt": now_s + week_s },
+            "secondary": { "usedPercent": 0, "windowDurationMins": 300, "resetsAt": now_s + five_h_s - 3 }
+        },
+        "skew": {
+            "limitId": "skew",
+            "primary": { "usedPercent": 0, "windowDurationMins": 300, "resetsAt": now_s + five_h_s + 3 }
+        },
+        "started": {
+            "limitId": "started",
+            "primary": { "usedPercent": 0, "windowDurationMins": 10080, "resetsAt": now_s + week_s - 120 },
+            "secondary": { "usedPercent": 0.4, "windowDurationMins": 10080, "resetsAt": now_s + week_s }
+        },
+        "used": {
+            "limitId": "used",
+            "primary": { "usedPercent": 1, "windowDurationMins": 10080, "resetsAt": now_s + week_s }
+        }
+    } });
+    let got = ccm_core::codex::usage::read(&read, now_ms).unwrap_or_else(|e| panic!("{e}"));
+    let reset = |id: &str| got.buckets.iter().find(|b| b.id == id).and_then(|b| b.resets_at_ms);
+    assert_eq!(reset("codex/primary"), None, "0% resetting at exact now + 7d is unstarted");
+    assert_eq!(reset("codex/secondary"), None, "0% within RTT slack of now + 5h is unstarted");
+    assert_eq!(reset("skew/primary"), None, "0% slightly ahead of now + 5h from clock skew is unstarted");
+    assert_eq!(reset("started/primary"), Some((now_s + week_s - 120) * 1000), "0% well inside its window keeps its timer");
+    assert_eq!(reset("started/secondary"), Some((now_s + week_s) * 1000), "non-zero fractional usage keeps its timer");
+    assert_eq!(reset("used/primary"), Some((now_s + week_s) * 1000), "non-zero usage keeps its timer");
+
+    let dir = dir();
+    let mut translator = Translator::new(spec(dir.path(), PathBuf::from("codex")));
+    let line = json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": {
+        "limitId": "codex", "planType": "prolite",
+        "primary": { "usedPercent": 0, "windowDurationMins": 10080, "resetsAt": now_s + week_s },
+        "secondary": null } } });
+    let out = translator.on_line(&line.to_string(), now_ms);
+    let resets: Vec<Option<i64>> = out
+        .events
+        .iter()
+        .filter_map(|e| if let ChatEvent::Usage { usage } = e { Some(usage.buckets[0].resets_at_ms) } else { None })
+        .collect();
+    assert_eq!(resets, [None], "a rolling notification drops the same placeholder reset");
 }
 
 #[test]

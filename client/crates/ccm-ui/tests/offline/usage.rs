@@ -314,6 +314,21 @@ fn a_weekly_limit_whose_reset_has_passed_marks_nothing() {
 }
 
 #[test]
+fn an_unstarted_codex_weekly_limit_shows_no_active_timer_and_no_pace() {
+    let at = pace_clock();
+    let idle_reset_s = at / 1000 + 10_080 * 60;
+    let codex_idle = Replay::new("codex-wire/rate-limits-0.177.4")
+        .edit(r#""usedPercent": 23"#, r#""usedPercent": 0"#)
+        .edit(r#""resetsAt": 1797888056"#, &format!(r#""resetsAt": {idle_reset_s}"#));
+    let mut app = with_usage(Seed::new().clock(at)).replay_codex(codex_idle).start();
+    peek(&mut app);
+    let rt = &app.rt;
+    let scope = "usage-bucket-codex/primary";
+    assert!(!holds(rt, scope, "usage-pace-tick") && !holds(rt, scope, "usage-pace"), "an unstarted week has no pace");
+    assert!(texts(rt, "usage-reset").contains(&"Full · no active timer".to_owned()));
+}
+
+#[test]
 fn at_the_narrowest_sidebar_the_count_and_the_button_share_the_footer() {
     let mut app = with_usage(Seed::new().settings(|c| c.ui.sidebar_width = SIDEBAR_MIN)).start();
     let ([fx, _, fw, _], [cx, _, cw, _], [bx, _, bw, _]) =

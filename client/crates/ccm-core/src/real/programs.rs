@@ -264,7 +264,7 @@ impl DriverFactory for RealFactory {
         match provider {
             Provider::Claude => claude::ClaudeDriverFactory.usage(provider, spec, done),
             Provider::Agy => agy::AgyDriverFactory.usage(provider, spec, done),
-            Provider::Codex => codex::CodexDriverFactory.usage(provider, spec, done),
+            Provider::Codex => codex::CodexDriverFactory::usage_on(spec, Arc::clone(&self.clock), done),
         }
     }
 

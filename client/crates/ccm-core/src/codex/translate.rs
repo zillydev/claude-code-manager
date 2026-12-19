@@ -332,7 +332,7 @@ impl Translator {
             return self.resolved(out, params.get("requestId").unwrap_or(&Value::Null));
         }
         if method == "account/rateLimits/updated" {
-            let usage = super::usage::limits(params.get("rateLimits").unwrap_or(&Value::Null));
+            let usage = super::usage::limits(params.get("rateLimits").unwrap_or(&Value::Null), now_ms);
             return out.events.push(ChatEvent::Usage { usage });
         }
         self.note_change(method, params);
