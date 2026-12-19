@@ -105,3 +105,7 @@ overflow-checks = false
 opt-level = 2
 debug-assertions = false
 overflow-checks = false
+
+# Incremental release builds keep app release rebuilds fast at -O3 while third-party dependencies still hit sccache.
+[profile.release]
+incremental = true

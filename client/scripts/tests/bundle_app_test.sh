@@ -28,7 +28,7 @@ git -C "$CLIENT" -c user.name=t -c user.email=t@example.invalid commit -qm fixtu
 SCRIPT="$CLIENT/scripts/bundle-app.sh"
 
 export HOME="$TMP/home" BUNDLE_DIR="$TMP/build" CARGO_TARGET_DIR="$TMP/target"
-unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET CARGO_HOME
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET CARGO_HOME CCM_SKIP_TEARDOWN
 for name in $(compgen -e | grep -E '^CARGO_PROFILE_|^CARGO_TARGET_.*_RUSTFLAGS$' || true); do unset "$name"; done
 mkdir -p "$HOME" "$TMP/bin"
 # cargo logs each call; `test` reports STUB_PASSED passed tests, `build` writes a release binary that refuses every
@@ -38,14 +38,21 @@ BIN="$TMP/artifacts/ccm-app-0123abcd"
 cat >"$TMP/bin/cargo" <<EOF
 #!/usr/bin/env bash
 echo "\$1" >>"$TMP/cargo.log"
+printf '%s|%s|%s\n' "\$1" "\$(pwd -P)" "\$*" >>"$TMP/cargo-calls.log"
 if [[ "\$1" == test ]]; then echo "test result: ok. \${STUB_PASSED:-4} passed; 0 failed"; exit 0; fi
 [[ " \$* " == *" --message-format=json-render-diagnostics "* ]] || { echo "no --message-format=json: \$*" >&2; exit 9; }
+if [[ -n "\${STUB_BUILD_BLOCK_DIR:-}" ]]; then
+  printf '%s\n' "\$\$" >>"\$STUB_BUILD_BLOCK_DIR/pids"
+  exec /bin/sleep 30
+fi
 mkdir -p "$TMP/artifacts" "$TMP/target/release"
 if [[ " \$* " == *" --bin ccm "* ]]; then
+  [[ -z "\${STUB_HELPER_BUILD_FAILS:-}" ]] || { echo "stub ccm build error" >&2; exit 1; }
   cp /usr/bin/true "$TMP/artifacts/ccm"
   [[ -n "\${STUB_NO_HELPER:-}" ]] || echo '{"reason":"compiler-artifact","target":{"name":"ccm","kind":["bin"]},"executable":"$TMP/artifacts/ccm"}'
   exit 0
 fi
+[[ -z "\${STUB_APP_BUILD_FAILS:-}" ]] || { echo "stub ccm-app build error" >&2; exit 1; }
 {
   echo '#!/usr/bin/env bash'
   echo 'echo "\$*" >>"$TMP/ran.log"'
@@ -100,7 +107,21 @@ cmp -s "$app/Contents/MacOS/ClaudeCodeManager" "$BIN" || fail "the executable is
 [[ "$(cat "$TMP/ran.log")" == $'--snap /dev/null\n--tree /dev/null\n--script /dev/null' ]] ||
   fail "the binary wasn't asked for each headless run: $(cat "$TMP/ran.log")"
 [[ "$(cat "$TMP/cargo.log")" == $'test\nbuild\nbuild' ]] || fail "the teardown tests didn't run before the build: $(cat "$TMP/cargo.log")"
+grep -Fq "build|$CLIENT|" "$TMP/cargo-calls.log" || fail "ccm-app did not build from client/: $(cat "$TMP/cargo-calls.log")"
+grep -Fq "build|$TMP|" "$TMP/cargo-calls.log" || fail "ccm did not build from the repo root: $(cat "$TMP/cargo-calls.log")"
 grep -qF "open it with: open '$app'" "$TMP/out" || fail "the bundle doesn't name its launch command: $(cat "$TMP/out")"
+
+# CCM_SKIP_TEARDOWN=1 skips the teardown tests while keeping both parallel release builds and headless refusal checks.
+rm -rf "$app" "$TMP/cargo.log" "$TMP/ran.log"
+CCM_SKIP_TEARDOWN=1 "$SCRIPT" >"$TMP/out" 2>&1 || fail "CCM_SKIP_TEARDOWN=1 failed: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/cargo.log")" == $'build\nbuild' ]] || fail "CCM_SKIP_TEARDOWN=1 ran unexpected cargo commands: $(cat "$TMP/cargo.log")"
+[[ "$(cat "$TMP/ran.log")" == $'--snap /dev/null\n--tree /dev/null\n--script /dev/null' ]] ||
+  fail "CCM_SKIP_TEARDOWN=1 skipped the headless refusal checks: $(cat "$TMP/ran.log")"
+
+# CCM_SKIP_TEARDOWN=0 still runs the teardown tests.
+rm -rf "$app" "$TMP/cargo.log"
+CCM_SKIP_TEARDOWN=0 "$SCRIPT" >"$TMP/out" 2>&1 || fail "CCM_SKIP_TEARDOWN=0 failed: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/cargo.log")" == $'test\nbuild\nbuild' ]] || fail "CCM_SKIP_TEARDOWN=0 skipped teardown tests: $(cat "$TMP/cargo.log")"
 dry="$("$SCRIPT" --dry-run)"
 [[ "$(sed -n 's/^bundle_id=//p' <<<"$dry")" == dev.zilly.claude-code-manager &&
   "$(sed -n 's/^schemes=//p' <<<"$dry")" == "claude-code-manager ccm" ]] || fail "--dry-run's identity differs: $dry"
@@ -153,6 +174,8 @@ refused "carries no headless guard" STUB_UNGUARDED=1
 refused "cargo reported no ccm executable" STUB_NO_HELPER=1
 refused "cargo reported no ccm-app executable" STUB_NO_ARTIFACT=1
 [[ ! -e "$TMP/ran.log" ]] || fail "a binary cargo did not report was run: $(cat "$TMP/ran.log")"
+refused "ccm-app release build failed" STUB_APP_BUILD_FAILS=1
+refused "ccm release build failed" STUB_HELPER_BUILD_FAILS=1
 
 # An Applications folder, named, through a link or under HOME, is refused before anything is built; the real
 # /Applications only under --dry-run, which writes nothing even where the refusal is missing.
@@ -209,4 +232,30 @@ STUB_MV_TERMS=1 "$SCRIPT" >"$TMP/out" 2>&1 || code=$?
 [[ "$code" == 0 ]] || fail "a TERM during the swap ended the run (exit $code): $(cat "$TMP/out")"
 [[ -f "$app/Contents/Info.plist" && ! -e "$app/Contents/marker" ]] || fail "a TERM during the swap left no new bundle: $(ls -A "$BUNDLE_DIR")"
 [[ -z "$(find "$BUNDLE_DIR" -mindepth 1 -maxdepth 1 -name '.*' -print)" ]] || fail "a TERM during the swap left $(ls -A "$BUNDLE_DIR")"
+# A TERM during the parallel build kills both cargo children and removes the temporary build dir.
+block_dir="$TMP/block"
+build_tmpdir="$TMP/build-tmp"
+mkdir -p "$block_dir" "$build_tmpdir"
+TMPDIR="$build_tmpdir" CCM_SKIP_TEARDOWN=1 STUB_BUILD_BLOCK_DIR="$block_dir" "$SCRIPT" >"$TMP/out" 2>&1 &
+bundler_pid=$!
+for _ in $(seq 100); do
+  [[ -f "$block_dir/pids" && "$(wc -l <"$block_dir/pids")" -ge 2 ]] && break
+  sleep 0.05
+done
+[[ -f "$block_dir/pids" && "$(wc -l <"$block_dir/pids")" -eq 2 ]] || {
+  kill -TERM "$bundler_pid" 2>/dev/null || true
+  wait "$bundler_pid" 2>/dev/null || true
+  fail "parallel cargo stubs did not both start: $(cat "$TMP/out")"
+}
+kill -TERM "$bundler_pid"
+code=0
+wait "$bundler_pid" || code=$?
+[[ "$code" == 143 ]] || fail "TERM during parallel build exited $code, not 143: $(cat "$TMP/out")"
+while IFS= read -r child_pid; do
+  if kill -0 "$child_pid" 2>/dev/null; then
+    kill -KILL "$child_pid" 2>/dev/null || true
+    fail "TERM during parallel build leaked cargo child $child_pid"
+  fi
+done <"$block_dir/pids"
+[[ -z "$(ls -A "$build_tmpdir")" ]] || fail "TERM during parallel build left temp files: $(ls -A "$build_tmpdir")"
 echo "bundle_app_test: ok"

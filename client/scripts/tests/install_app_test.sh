@@ -34,7 +34,7 @@ exec /bin/mv "$@"
 EOF
 cat >"$TMP/bin/cargo" <<EOF
 #!/usr/bin/env bash
-echo "BUNDLE_DIR=\${BUNDLE_DIR-unset}" >>"$TMP/cargo.log"
+echo "\$1 BUNDLE_DIR=\${BUNDLE_DIR-unset}" >>"$TMP/cargo.log"
 exit 99
 EOF
 cat >"$TMP/bin/xattr" <<EOF
@@ -154,15 +154,29 @@ code=0; CODESIGN_FAIL_UNDER="$INSTALL_DIR" "$SCRIPT" >/dev/null 2>&1 || code=$?
 code=0
 (
   # bundle-app.sh refuses to build under any of these; its own checks run before cargo, so cargo's stub is the build.
-  for name in SKIP_BUILD RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET \
+  for name in SKIP_BUILD CCM_SKIP_TEARDOWN RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET \
     $(compgen -e | grep -E '^CARGO_PROFILE_|^CARGO_TARGET_.*_RUSTFLAGS$' || true); do
     unset "$name"
   done
   BUNDLE_DIR="$TMP/elsewhere" exec "$SCRIPT"
 ) >/dev/null 2>&1 || code=$?
-[[ "$code" == 1 && "$(head -1 "$TMP/cargo.log")" == BUNDLE_DIR=unset ]] ||
-  fail "the build doesn't go to client/build under BUNDLE_DIR (exit $code): $(cat "$TMP/cargo.log" 2>/dev/null)"
+[[ "$code" == 1 && "$(head -1 "$TMP/cargo.log")" == "test BUNDLE_DIR=unset" ]] ||
+  fail "standalone install didn't run teardown tests in client/build (exit $code): $(cat "$TMP/cargo.log" 2>/dev/null)"
 [[ "$(installed CFBundleVersion)" == 43 ]] || fail "a failed build replaced the installed app"
+
+# CCM_SKIP_TEARDOWN=1 passes through to bundle-app.sh, skipping cargo test and going straight to cargo build.
+rm -f "$TMP/cargo.log"
+code=0
+(
+  for name in SKIP_BUILD RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET \
+    $(compgen -e | grep -E '^CARGO_PROFILE_|^CARGO_TARGET_.*_RUSTFLAGS$' || true); do
+    unset "$name"
+  done
+  CCM_SKIP_TEARDOWN=1 BUNDLE_DIR="$TMP/elsewhere" exec "$SCRIPT"
+) >/dev/null 2>&1 || code=$?
+[[ "$code" == 1 && "$(cat "$TMP/cargo.log")" == $'build BUNDLE_DIR=unset\nbuild BUNDLE_DIR=unset' ]] ||
+  fail "CCM_SKIP_TEARDOWN=1 did not pass through to skip teardown tests (exit $code): $(cat "$TMP/cargo.log" 2>/dev/null)"
+[[ "$(installed CFBundleVersion)" == 43 ]] || fail "a failed CCM_SKIP_TEARDOWN build replaced the installed app"
 
 code=0; INSTALL_DIR="$TMP/missing" "$SCRIPT" >/dev/null 2>&1 || code=$?
 [[ "$code" == 1 ]] || fail "a missing INSTALL_DIR exits $code, not 1"

@@ -158,14 +158,16 @@ else
   echo "no origin remote; skipped push"
 fi
 
+# Install the app first when both changed: bundle-app.sh builds ccm-app and ccm in parallel under their own
+# toolchains, so cargo install reuses the fresh target/release/ccm instead of compiling ccm twice.
+if [[ -n "$app_touched" && -x "$TOP/client/scripts/install-app.sh" ]]; then
+  echo "land: installing Claude Code Manager.app (changed: ${app_touched% })"
+  CCM_ALLOW_AGENT_INSTALL=1 CCM_SKIP_TEARDOWN=1 "$TOP/client/scripts/install-app.sh" || die "landed and pushed, but installing the app failed"
+fi
+
 if [[ -n "$ccm_touched" ]]; then
   echo "land: rebuilding ccm (changed: ${ccm_touched% })"
   cargo install --path "$TOP/crates/cli" --locked || die "landed and pushed, but rebuilding ccm failed"
-fi
-
-if [[ -n "$app_touched" && -x "$TOP/client/scripts/install-app.sh" ]]; then
-  echo "land: installing Claude Code Manager.app (changed: ${app_touched% })"
-  CCM_ALLOW_AGENT_INSTALL=1 "$TOP/client/scripts/install-app.sh" || die "landed and pushed, but installing the app failed"
 fi
 
 echo

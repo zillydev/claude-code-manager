@@ -3,7 +3,8 @@
 # $INSTALL_DIR/Claude Code Manager.app (default /Applications). The new bundle is copied beside the old one, verified
 # there and swapped in, so a failed copy or verification leaves the installed app as it was. Replacing a running copy
 # leaves the running process on the previous build until relaunched. SKIP_BUILD=1 installs APP_SRC (default the last
-# build) without building. Refuses unapproved agent runs unless CCM_ALLOW_AGENT_INSTALL=1 is set (as scripts/land.sh does).
+# build) without building. Refuses unapproved agent runs unless CCM_ALLOW_AGENT_INSTALL=1 is set (as scripts/land.sh
+# does, which also passes CCM_SKIP_TEARDOWN=1 through to bundle-app.sh).
 set -euo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"

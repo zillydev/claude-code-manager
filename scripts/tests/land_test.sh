@@ -63,7 +63,7 @@ EOF
   mkdir -p "$REPO/client/scripts"
   cat >"$REPO/client/scripts/install-app.sh" <<EOF
 #!/bin/sh
-printf '%s|install-app allow=%s\n' "\$(pwd -P)" "\${CCM_ALLOW_AGENT_INSTALL:-}" >>"$LOG"
+printf '%s|install-app allow=%s skip_teardown=%s\n' "\$(pwd -P)" "\${CCM_ALLOW_AGENT_INSTALL:-}" "\${CCM_SKIP_TEARDOWN:-}" >>"$LOG"
 [ -z "\${STUB_INSTALL_FAILS:-}" ] || exit 1
 EOF
   chmod +x "$REPO/client/scripts/install-app.sh"
@@ -387,25 +387,39 @@ a_land_touching_ccm_rebuilds_ccm() {
 }
 
 every_ccm_source_rebuilds_ccm() {
-  local p
+  local sub_dir p idx=0 i failed=0
+  local pids=()
+  sub_dir="$(mktemp -d)"
+  TMPS+=("$sub_dir")
   for p in crates/orch/src/lib.rs crates/core/x.rs crates/query/x.rs client/crates/ccm-core/x.rs client/crates/ccm-domain/x.rs \
     Cargo.toml Cargo.lock client/Cargo.toml skills/session-read/SKILL.md; do
-    land_touching "$p"
-    grep -Fq "$REPO|cargo install --path $REPO/crates/cli --locked" "$LOG" || fail "did not rebuild ccm for $p: $(cat "$LOG")"
-    cleanup
-    TMPS=()
+    (
+      TMPS=()
+      trap 'rc=$?; cleanup; exit $rc' EXIT
+      land_touching "$p"
+      grep -Fq "$REPO|cargo install --path $REPO/crates/cli --locked" "$LOG" || fail "did not rebuild ccm for $p: $(cat "$LOG")"
+    ) >"$sub_dir/$idx.log" 2>&1 </dev/null &
+    pids+=("$!")
+    idx=$((idx + 1))
   done
+  for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+      cat "$sub_dir/$i.log" >&2
+      failed=$((failed + 1))
+    fi
+  done
+  [[ "$failed" -eq 0 ]] || fail "$failed CCM_SOURCES case(s) failed (above)"
   echo "ok every_ccm_source_rebuilds_ccm"
 }
 
 a_land_touching_app_installs_app_with_agent_override() {
   land_touching client/crates/ccm-ui/src/lib.rs
-  [[ "$(cat "$LOG")" == "$REPO|install-app allow=1" ]] || fail "unexpected calls for client-only change: $(cat "$LOG")"
+  [[ "$(cat "$LOG")" == "$REPO|install-app allow=1 skip_teardown=1" ]] || fail "unexpected calls for client-only change: $(cat "$LOG")"
   cleanup
   TMPS=()
   land_touching crates/core/src/lib.rs
-  [[ "$(cat "$LOG")" == "$REPO|cargo install --path $REPO/crates/cli --locked"$'\n'"$REPO|install-app allow=1" ]] ||
-    fail "expected both ccm rebuild and app install for shared crate: $(cat "$LOG")"
+  [[ "$(cat "$LOG")" == "$REPO|install-app allow=1 skip_teardown=1"$'\n'"$REPO|cargo install --path $REPO/crates/cli --locked" ]] ||
+    fail "expected app install then ccm rebuild for shared crate: $(cat "$LOG")"
   echo "ok a_land_touching_app_installs_app_with_agent_override"
 }
 
@@ -435,8 +449,8 @@ no_ship_defers_and_final_land_ships_whole_batch() {
   land_in "$REPO" fix/ui "Land ui"
   [[ "$RC" == 0 ]] || fail "final ship land failed: $OUT"
   [[ "$(git -C "$ROOT/origin.git" rev-parse main)" == "$(git -C "$REPO" rev-parse HEAD)" ]] || fail "final land did not push batch"
-  [[ "$(cat "$LOG")" == "$REPO|cargo install --path $REPO/crates/cli --locked"$'\n'"$REPO|install-app allow=1" ]] ||
-    fail "final land did not rebuild both ccm (from first commit) and app (from second): $(cat "$LOG")"
+  [[ "$(cat "$LOG")" == "$REPO|install-app allow=1 skip_teardown=1"$'\n'"$REPO|cargo install --path $REPO/crates/cli --locked" ]] ||
+    fail "final land did not install app then rebuild ccm for batch: $(cat "$LOG")"
   echo "ok no_ship_defers_and_final_land_ships_whole_batch"
 }
 
@@ -474,15 +488,44 @@ ccm_sources_cover_the_cli_path_dependencies() {
   echo "ok ccm_sources_cover_the_cli_path_dependencies"
 }
 
-for t in squashes_one_commit_and_removes_the_worktree_branch_and_todos a_failed_todo_done_warns_and_keeps_the_merge \
-  many_remaining_worktrees_land_without_warning a_dirty_main_checkout_is_refused a_dirty_worktree_is_refused \
-  only_the_main_checkout_on_main_may_land a_missing_or_mismatched_worktree_is_refused a_locked_worktree_is_refused \
-  a_branch_main_already_has_is_refused a_conflicting_squash_leaves_everything_in_place a_failed_commit_hook_leaves_main_as_it_was \
-  a_branch_main_moved_past_is_refused_until_rebased two_landers_never_both_merge a_lock_a_gone_lander_left_is_reported_not_taken \
-  an_interrupt_during_the_commit_hook_leaves_main_as_it_was \
-  a_land_touching_ccm_rebuilds_ccm every_ccm_source_rebuilds_ccm a_land_touching_app_installs_app_with_agent_override \
-  a_land_touching_unrelated_files_skips_installs no_ship_defers_and_final_land_ships_whole_batch \
-  a_failed_push_keeps_landed_commit_and_skips_installs ccm_sources_cover_the_cli_path_dependencies bad_arguments_print_usage; do
-  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t")
+RUN_DIR="$(mktemp -d)"
+trap 'rm -rf "$RUN_DIR"' EXIT
+tests=(
+  squashes_one_commit_and_removes_the_worktree_branch_and_todos
+  a_failed_todo_done_warns_and_keeps_the_merge
+  many_remaining_worktrees_land_without_warning
+  a_dirty_main_checkout_is_refused
+  a_dirty_worktree_is_refused
+  only_the_main_checkout_on_main_may_land
+  a_missing_or_mismatched_worktree_is_refused
+  a_locked_worktree_is_refused
+  a_branch_main_already_has_is_refused
+  a_conflicting_squash_leaves_everything_in_place
+  a_failed_commit_hook_leaves_main_as_it_was
+  a_branch_main_moved_past_is_refused_until_rebased
+  two_landers_never_both_merge
+  a_lock_a_gone_lander_left_is_reported_not_taken
+  an_interrupt_during_the_commit_hook_leaves_main_as_it_was
+  a_land_touching_ccm_rebuilds_ccm
+  every_ccm_source_rebuilds_ccm
+  a_land_touching_app_installs_app_with_agent_override
+  a_land_touching_unrelated_files_skips_installs
+  no_ship_defers_and_final_land_ships_whole_batch
+  a_failed_push_keeps_landed_commit_and_skips_installs
+  ccm_sources_cover_the_cli_path_dependencies
+  bad_arguments_print_usage
+)
+pids=()
+for t in "${tests[@]}"; do
+  (trap 'rc=$?; cleanup; exit $rc' EXIT; "$t") >"$RUN_DIR/$t.log" 2>&1 </dev/null &
+  pids+=("$!")
 done
+failed=0
+for i in "${!pids[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    failed=$((failed + 1))
+  fi
+  cat "$RUN_DIR/${tests[$i]}.log"
+done
+[[ "$failed" -eq 0 ]] || { printf 'FAIL: %d of %d test(s) failed\n' "$failed" "${#pids[@]}" >&2; exit 1; }
 echo "all ok"

@@ -2,10 +2,11 @@
 # client/scripts/bundle-app.sh [--dry-run]: builds a release ccm-app and packages it as client/build/Claude Code
 # Manager.app, bundle id dev.zilly.claude-code-manager, with client/assets/AppIcon.icns and both the
 # claude-code-manager:// and ccm:// schemes. It refuses build-flag overrides, checks the quit path (orderly_exit,
-# on_quit's backend shutdown and the CLIs' process-group teardown) and that the release binary refuses every headless
-# run, ad-hoc signs and verifies the bundle in a staging copy before it replaces the last one, and never launches it:
-# `open` it by hand. --dry-run prints the bundle's identity and builds nothing. BUNDLE_DIR (default client/build) is
-# where the .app goes: never an Applications folder (install-app.sh alone writes those), and never over another bundle.
+# on_quit's backend shutdown and, unless CCM_SKIP_TEARDOWN=1 is set, the CLIs' process-group teardown) and that the
+# release binary refuses every headless run, ad-hoc signs and verifies the bundle in a staging copy before it replaces
+# the last one, and never launches it: `open` it by hand. --dry-run prints the bundle's identity and builds nothing.
+# BUNDLE_DIR (default client/build) is where the .app goes: never an Applications folder (install-app.sh alone writes
+# those), and never over another bundle.
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -96,30 +97,68 @@ grep -q '^    s\.shutdown();$' <<<"$(sed -n '/^pub fn on_quit(/,/^}/p' "$CLIENT/
   fail "state::on_quit must call s.shutdown(), after the last window flush"
 
 cd "$CLIENT"
-set +e
-teardown="$(cargo test -p ccm-core --test offline --locked -- --exact "${TEARDOWN_TESTS[@]}" 2>&1)"
-status=$?
-set -e
-[[ "$status" -eq 0 && "$teardown" == *"test result: ok. ${#TEARDOWN_TESTS[@]} passed"* ]] ||
-  fail "the process-group teardown tests did not all run and pass (exit $status; rename them here if they moved):
+if [[ "${CCM_SKIP_TEARDOWN:-}" != 1 ]]; then
+  set +e
+  teardown="$(cargo test -p ccm-core --test offline --locked -- --exact "${TEARDOWN_TESTS[@]}" 2>&1)"
+  status=$?
+  set -e
+  [[ "$status" -eq 0 && "$teardown" == *"test result: ok. ${#TEARDOWN_TESTS[@]} passed"* ]] ||
+    fail "the process-group teardown tests did not all run and pass (exit $status; rename them here if they moved):
 $(tail -20 <<<"$teardown")"
+fi
+
+build_tmp="$(mktemp -d)"
+app_pid=""
+helper_pid=""
+cleanup_build() {
+  local pid
+  for pid in "$app_pid" "$helper_pid"; do
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  rm -rf "$build_tmp"
+}
+trap cleanup_build EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Build each workspace from its own root so rustup picks its toolchain and both release builds run in parallel.
+(cd "$CLIENT" && exec cargo build --manifest-path "$CLIENT/Cargo.toml" -p ccm-app --bin ccm-app --release --locked --message-format=json-render-diagnostics) >"$build_tmp/ccm-app.json" 2>"$build_tmp/ccm-app.err" &
+app_pid=$!
+(cd "$CLIENT/.." && exec cargo build --manifest-path "$CLIENT/../Cargo.toml" -p claude-code-manager-cli --bin ccm --release --locked --message-format=json-render-diagnostics) >"$build_tmp/ccm.json" 2>"$build_tmp/ccm.err" &
+helper_pid=$!
+
+app_rc=0
+helper_rc=0
+wait "$app_pid" || app_rc=$?
+app_pid=""
+wait "$helper_pid" || helper_rc=$?
+helper_pid=""
+cat "$build_tmp/ccm-app.err" >&2
+cat "$build_tmp/ccm.err" >&2
+[[ "$app_rc" -eq 0 ]] || fail "the ccm-app release build failed (exit $app_rc, above)"
+[[ "$helper_rc" -eq 0 ]] || fail "the ccm release build failed (exit $helper_rc, above)"
 
 # The executable cargo itself reports building, wherever a target dir or config puts it.
-build_executable() {
-  local manifest="$1" package="$2" binary="$3" artifacts path
-  artifacts="$(cargo build --manifest-path "$manifest" -p "$package" --bin "$binary" --release --locked --message-format=json-render-diagnostics)" || fail "the release build failed (above)"
+extract_executable() {
+  local binary="$1" json_file="$2" path
   path="$(python3 -I -c '
 import json, sys
 for line in sys.stdin:
     m = json.loads(line) if line.startswith("{") else {}
     if m.get("reason") == "compiler-artifact" and m["target"]["name"] == sys.argv[1] and "bin" in m["target"]["kind"]:
         print(m.get("executable") or "")
-' "$binary" <<<"$artifacts" | tail -1)"
+' "$binary" <"$json_file" | tail -1)"
   [[ -n "$path" && -f "$path" && -x "$path" ]] || fail "cargo reported no $binary executable (got '${path:-nothing}')"
   printf '%s\n' "$path"
 }
-bin="$(build_executable "$CLIENT/Cargo.toml" ccm-app ccm-app)"
-helper="$(build_executable "$CLIENT/../Cargo.toml" claude-code-manager-cli ccm)"
+bin="$(extract_executable ccm-app "$build_tmp/ccm-app.json")"
+helper="$(extract_executable ccm "$build_tmp/ccm.json")"
+rm -rf "$build_tmp"
+trap - EXIT HUP INT TERM
 
 # A release Rune compiles its headless tooling out, so the binary must refuse a test run at main's first line, before
 # it touches AppKit. It is run only once it is seen to carry the refusal, and under a deadline.

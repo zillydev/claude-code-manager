@@ -35,7 +35,3 @@ opt-level = 3
 # The session_status property tests take 3.8 s against an unoptimized proptest, 0.6 s against an optimized one.
 [profile.dev.package.proptest]
 opt-level = 3
-
-[profile.release]
-lto = "thin"
-codegen-units = 1

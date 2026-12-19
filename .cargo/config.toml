@@ -1,0 +1,3 @@
+# Strip the checkout root from sccache cache keys so sibling worktrees share build-script crate caches.
+[env]
+SCCACHE_BASEDIRS = { value = ".", relative = true }
