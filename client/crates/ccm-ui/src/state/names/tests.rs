@@ -104,7 +104,7 @@ fn status_and_tiers_distinguish_waiting_unread_running_and_background() {
     assert_eq!(status(&mid_turn, Some(&host(SessionState::Running)), true), Status::Running);
     assert_eq!(status(&finished, Some(&host(SessionState::Background)), false), Status::Background);
     assert_eq!(status(&mid_turn, Some(&host(SessionState::Background)), true), Status::Background);
-    assert_eq!(status(&finished, Some(&host(SessionState::Background)), true), Status::Unread);
+    assert_eq!(status(&finished, Some(&host(SessionState::Background)), true), Status::Background);
     assert!(Tier::of(Status::Waiting) < Tier::of(Status::Unread));
     assert!(Tier::of(Status::Unread) < Tier::of(Status::Running));
     assert!(Tier::of(Status::Running) < Tier::of(Status::Background));

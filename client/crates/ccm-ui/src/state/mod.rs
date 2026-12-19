@@ -483,7 +483,7 @@ impl State {
         let unheld = |held: &Held| {
             Some(&held.id) != self.active.as_ref()
                 || self.turn_mark(&held.id) != held.mark
-                || self.data.row(&held.id).is_some_and(|r| matches!(self.status_tier(r), Tier::Waiting | Tier::Running))
+                || self.data.row(&held.id).is_some_and(|r| matches!(self.status_tier(r), Tier::Waiting | Tier::Running | Tier::Background))
         };
         if self.held.as_ref().is_some_and(unheld) {
             self.held = None;

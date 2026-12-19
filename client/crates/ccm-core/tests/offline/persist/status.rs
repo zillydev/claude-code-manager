@@ -101,7 +101,7 @@ fn only_running_unread_and_hosted_sessions_are_published() {
             ("hosted-asking", Indicator::Waiting, true),
             ("hosted-background", Indicator::Background, true),
             ("hosted-background-midturn", Indicator::Background, true),
-            ("hosted-background-unread", Indicator::Unread, true),
+            ("hosted-background-unread", Indicator::Background, true),
             ("hosted-idle", Indicator::Idle, true),
             ("hosted-no-turns", Indicator::Running, true),
             ("hosted-running", Indicator::Running, true),
@@ -110,7 +110,10 @@ fn only_running_unread_and_hosted_sessions_are_published() {
     );
     assert!(doc.sessions["hosted-background"].background);
     assert!(doc.sessions["hosted-background-midturn"].background);
-    assert!(doc.sessions["hosted-background-unread"].background, "an unread finished turn with background work exposes both");
+    assert!(
+        doc.sessions["hosted-background-unread"].background,
+        "background work stays background rather than unread until nothing is running"
+    );
     assert!(!doc.sessions["hosted-running"].background);
     assert!(!doc.sessions["unread"].background);
     let running = &doc.sessions["hosted-running"];

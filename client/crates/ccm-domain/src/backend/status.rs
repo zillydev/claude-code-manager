@@ -32,7 +32,7 @@ pub enum Indicator {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionStatus {
     pub state: Indicator,
-    /// True when background tasks or detached work are running in the host (also set alongside `state: "unread"`).
+    /// True when background tasks or detached work are running in the host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
     pub awaiting_input: bool,

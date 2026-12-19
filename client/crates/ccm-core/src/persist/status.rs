@@ -109,7 +109,6 @@ fn entry(fact: Fact<'_>, host: &HostedSession, last_viewed: &BTreeMap<SessionId,
     let state = match fact.state {
         SessionState::AwaitingInput => Indicator::Waiting,
         SessionState::Running => Indicator::Running,
-        SessionState::Background if unread && fact.awaiting_input => Indicator::Unread,
         SessionState::Background => Indicator::Background,
         SessionState::Idle if unread => Indicator::Unread,
         SessionState::Idle => Indicator::Idle,

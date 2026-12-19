@@ -35,12 +35,10 @@ pub fn display_name(row: &SessionRow, meta: Option<&SessionMeta>) -> (String, Op
     (name, beneath)
 }
 
-/// A row's dot: its live host's state when one runs, else the row's; an idle session (or a finished turn still running
-/// background work) is `unread` (`list::unread`).
+/// A row's dot: its live host's state when one runs, else the row's; an idle session is `unread` (`list::unread`).
 pub fn status(row: &SessionRow, host: Option<&SessionActivity>, unread: bool) -> Status {
     match host.map_or(row.state, |h| h.state) {
         SessionState::Idle if unread => Status::Unread,
-        SessionState::Background if unread && row.awaiting_input => Status::Unread,
         state => state_status(state),
     }
 }
