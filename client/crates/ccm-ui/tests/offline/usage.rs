@@ -22,18 +22,36 @@ pub fn with_usage(seed: Seed) -> Seed {
         .replay_codex(Replay::new("codex-wire/rate-limits-0.177.4"))
 }
 
-/// Claude's recorded limits with a five-hour one at 92% (resetting today on the fixtures' clock) and the weekly one at
-/// `weekly`%: the meter's critical and, from 75, its warning.
+/// Claude's recorded limits with an optional five-hour one (resetting today on the fixtures' clock) and each weekly one
+/// at `weekly`%: the meter's critical and, from 75, its warning.
 pub fn claude_at(weekly: u8, five_hour: Option<u8>) -> Replay {
-    let five = five_hour.map_or_else(String::new, |p| {
-        format!(r#"{{\"kind\":\"five_hour\",\"group\":\"five_hour\",\"percent\":{p},\"resets_at\":\"2026-12-07T23:00:00+00:00\",\"percent_precise\":{p}}},"#)
-    });
-    Replay::new("claude-wire/get-usage")
-        .edit(
-            r#"\"limits\":[{\"kind\":\"weekly_all\",\"group\":\"weekly\",\"percent\":12,"#,
-            &format!(r#"\"limits\":[{five}{{\"kind\":\"weekly_all\",\"group\":\"weekly\",\"percent\":{weekly},"#),
-        )
-        .edit(r#"\"is_active\":false,\"percent_precise\":12}"#, &format!(r#"\"is_active\":false,\"percent_precise\":{weekly}}}"#))
+    let trace = format!("{FIXTURES}/claude-wire/get-usage.jsonl");
+    let text = std::fs::read_to_string(&trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    let Some(line) = text.lines().find(|l| l.contains("rate_limits_available")) else { panic!("no usage answer in {trace}") };
+    let mut row: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    let stdout = row["stdout"].as_str().unwrap_or_else(|| panic!("no stdout in {trace}"));
+    let mut msg: serde_json::Value = serde_json::from_str(stdout).unwrap_or_else(|e| panic!("{trace}: {e}"));
+    let Some(limits) = msg.pointer_mut("/response/response/rate_limits/limits").and_then(serde_json::Value::as_array_mut) else {
+        panic!("no limits in {trace}");
+    };
+    for entry in limits.iter_mut() {
+        entry["percent"] = serde_json::json!(weekly);
+        entry["percent_precise"] = serde_json::json!(weekly);
+    }
+    if let Some(p) = five_hour {
+        limits.insert(
+            0,
+            serde_json::json!({
+                "kind": "five_hour",
+                "group": "five_hour",
+                "percent": p,
+                "resets_at": "2026-12-07T23:00:00+00:00",
+                "percent_precise": p
+            }),
+        );
+    }
+    row["stdout"] = serde_json::Value::String(msg.to_string());
+    Replay::new("claude-wire/get-usage").edit(line, &row.to_string())
 }
 
 /// When agy's recorded answer was given: every recorded weekly window is open, and no limit has reset yet.
@@ -93,7 +111,7 @@ fn hovering_the_button_opens_the_popover_on_every_providers_limits() {
     for section in ["usage-claude", "usage-agy", "usage-codex"] {
         assert!(rt.find(section).is_some(), "shows {section}");
     }
-    assert_eq!(labels(rt, Provider::Claude), [("Weekly · All models".to_owned(), 12), ("Weekly · Fable".to_owned(), 12)]);
+    assert_eq!(labels(rt, Provider::Claude), [("Weekly · All models".to_owned(), 28), ("Weekly · Fable".to_owned(), 29)]);
     let agy: Vec<String> = labels(rt, Provider::Agy).into_iter().map(|(l, _)| l).collect();
     assert_eq!(agy, ["Gemini · Weekly"]);
     assert_eq!(labels(rt, Provider::Codex), [("Weekly".to_owned(), 23)]);

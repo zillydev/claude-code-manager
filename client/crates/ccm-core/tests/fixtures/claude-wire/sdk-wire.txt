@@ -1,4 +1,4 @@
-# @anthropic-ai/claude-agent-sdk 0.3.347, claude 2.1.347
+# @anthropic-ai/claude-agent-sdk 0.3.353, claude 2.1.353
 active_goal
 assistant
 auth_status

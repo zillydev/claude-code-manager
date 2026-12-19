@@ -34,7 +34,8 @@ impl Tracker {
                 next.label = None;
                 set(next, Some("retrying".into()), now_ms);
                 next.retry = Some((n("attempt").unwrap_or(1), n("max_retries").unwrap_or(0)));
-                next.retry_cause = Some(retry_cause(v.get("error_status").and_then(Value::as_u64)).to_owned());
+                let limited = v.get("usage_limit").is_some_and(Value::is_object);
+                next.retry_cause = Some(retry_cause(v.get("error_status").and_then(Value::as_u64), limited).to_owned());
                 let delay = v.get("retry_delay_ms").and_then(Value::as_i64).unwrap_or(0);
                 next.retry_at_ms = Some(now_ms.saturating_add(delay));
             }
@@ -81,8 +82,11 @@ impl Tracker {
     }
 }
 
-/// Why an `api_retry` retries, by the status that failed.
-fn retry_cause(status: Option<u64>) -> &'static str {
+/// Why an `api_retry` retries, by the status or usage-limit metadata that failed.
+fn retry_cause(status: Option<u64>, usage_limit: bool) -> &'static str {
+    if usage_limit {
+        return "rate_limited";
+    }
     match status {
         None => "unreachable",
         Some(429) => "rate_limited",

@@ -268,10 +268,24 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
     }
 }
 
-/// Whether `a` and `b` may cross on purpose: one holds the other, only one floats, one is a highlight, or both are
-/// inline runs of one text and one wraps.
+/// Whether `a` and `b` may cross on purpose: one holds the other, only one floats, one is a highlight, the pace tick
+/// marks a usage bar's fill, or both are inline runs of one text and one wraps.
 fn may_cross(a: &Node, b: &Node) -> bool {
-    holds(a, b) || holds(b, a) || floats(a) != floats(b) || highlight(a) || highlight(b) || wrapped_in_one_text(a, b)
+    holds(a, b)
+        || holds(b, a)
+        || floats(a) != floats(b)
+        || highlight(a)
+        || highlight(b)
+        || pace_tick_on_fill(a, b)
+        || wrapped_in_one_text(a, b)
+}
+
+/// The weekly pace tick sits pinned across its usage bar's fill when usage outpaces the week.
+fn pace_tick_on_fill(a: &Node, b: &Node) -> bool {
+    matches!(
+        (a.key.as_deref(), b.key.as_deref()),
+        (Some("usage-fill"), Some("usage-pace-tick")) | (Some("usage-pace-tick"), Some("usage-fill"))
+    )
 }
 
 /// A wrapped run's union spans its text's width on every line it touches, so it crosses every other run of that text

@@ -455,7 +455,15 @@ fn a_retry_names_its_cause_and_when_it_goes_out_and_background_tasks_are_counted
     );
     let limited = row(&mut t, system(json!({ "subtype": "api_retry", "attempt": 3, "error_status": 429 })), 3_000);
     assert_eq!(limited.retry_cause.as_deref(), Some("rate_limited"));
-    let other = row(&mut t, system(json!({ "subtype": "api_retry", "attempt": 4, "error_status": 400 })), 3_100);
+    let usage_limited = row(
+        &mut t,
+        system(
+            json!({ "subtype": "api_retry", "attempt": 4, "usage_limit": { "rate_limit_type": "five_hour", "resets_at": 1_800_000_000 } }),
+        ),
+        3_050,
+    );
+    assert_eq!(usage_limited.retry_cause.as_deref(), Some("rate_limited"));
+    let other = row(&mut t, system(json!({ "subtype": "api_retry", "attempt": 5, "error_status": 400 })), 3_100);
     assert_eq!(other.retry_cause.as_deref(), Some("other"));
     t.feed(&message("m1").to_string(), 3_420);
     let streaming = row(&mut t, block(0, "text").to_string(), 3_420);
