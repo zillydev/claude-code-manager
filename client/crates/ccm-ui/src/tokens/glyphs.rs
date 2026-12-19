@@ -85,6 +85,11 @@ pub static SETTINGS: Icon = thin_icon!(
 pub static CLOSE: Icon = line_icon!("close", r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#);
 /// A session's note.
 pub static NOTE: Icon = line_icon!("note", r#"<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>"#);
+/// A session's unsent composer draft.
+pub static DRAFT: Icon = line_icon!(
+    "draft",
+    r#"<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>"#
+);
 /// A folder: the session's working directory.
 pub static FOLDER: Icon = line_icon!(
     "folder",

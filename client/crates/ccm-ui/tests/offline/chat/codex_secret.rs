@@ -55,9 +55,10 @@ fn a_secret_answer_is_masked_in_the_box_never_stored_and_reaches_codex_by_its_qu
     app.pump_until("Codex's secret card", |rt| rt.find("card-own").is_some());
     assert!(app.rt.state.chat.draft.is_secure(), "the box is secure for the secret part");
     assert_eq!(box_text(&app.rt), "", "the plain draft is parked, not masked into the answer");
-    // The session is the thread Codex minted by now.
-    let key = session_key(app.rt.state.active_id().unwrap_or_else(|| panic!("no session")));
+    let id = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    let key = session_key(&id);
     app.pump_until("the parked draft stored", |rt| rt.state.shared().composer_doc().draft(&key) == "draft kept");
+    assert!(app.rt.state.has_draft(&id), "a parked draft still counts as an unsent draft");
 
     past_dwell(&mut app);
     type_text(&mut app.rt, SECRET);
@@ -91,6 +92,8 @@ fn shift_enter_on_the_secret_box_sends_no_prompt_and_keeps_the_secret_off_the_wi
     app.pump_until("Codex's secret card", |rt| rt.find("card-own").is_some());
     past_dwell(&mut app);
     type_text(&mut app.rt, SECRET);
+    let id = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    assert!(!app.rt.state.has_draft(&id), "a typed secret never counts as an unsent draft");
     let log = app.config.path().join("cli/stdin-codex.log");
     let wire = move || std::fs::read_to_string(&log).unwrap_or_default();
     let before = wire();

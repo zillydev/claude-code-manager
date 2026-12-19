@@ -10,7 +10,8 @@ use ccm_ui::State;
 use rune::Runtime;
 
 use crate::support::{
-    Ids, LONG_TAG, Seed, TALL, TestApp, click, elements, every_status, frames, inbox, paints_in, rect_in, reveal, settle,
+    Ids, LONG_TAG, Replay, Seed, TALL, TestApp, click, cmd, elements, every_status, frames, inbox, paints_in, press, rect_in, reveal,
+    settle, type_text,
 };
 use crate::test_app::session_file;
 
@@ -409,4 +410,86 @@ fn a_rows_lines_keep_their_padding_and_the_hover_more_button_takes_no_width() {
     rt.pointer_move(x, y);
     rt.frame(0.0);
     assert_eq!(more(rt).1, 1.0, "hovering the row shows its ⋯ at once");
+}
+
+/// Unsent drafts show the amber draft mark beside the timestamp on unselected rows, hide while the session is open,
+/// ignore whitespace-only input, and clear on send or empty.
+#[test]
+fn a_session_row_shows_a_draft_icon_when_unselected_and_clears_on_send_or_empty() {
+    let mut app = inbox().copied().size(TALL).replay("inbox/login", Replay::new("claude-wire/turn-reply")).start();
+    let (login, dark) = (app.row("inbox/login"), app.row("inbox/dark"));
+    let (login_id, dark_id) = (app.sid("inbox/login"), app.sid("inbox/dark"));
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), None);
+    assert_eq!(elements(&app.rt).label_in(&dark, "draft"), None);
+
+    reveal(&mut app.rt, &login);
+    click(&mut app.rt, &login);
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "   \n");
+    assert!(!app.rt.state.has_draft(&login_id), "whitespace alone is no draft");
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), None);
+
+    type_text(&mut app.rt, "unsent reply");
+    assert!(app.rt.state.has_draft(&login_id), "active session tracks its live draft");
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), None, "the selected row hides the draft icon");
+
+    // Switching away stores the draft on the same frame and shows the icon on the unselected row immediately.
+    reveal(&mut app.rt, &dark);
+    click(&mut app.rt, &dark);
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), Some("Unsent draft"));
+    let draft_el = found_in(&app.rt, &login, "draft");
+    assert_eq!(draft_el.help.as_deref(), Some("Unsent draft"));
+    let [dx, dy, dw, dh] = draft_el.rect;
+    let [ux, uy, _, uh] = rect_in(&app.rt, &login, "updated");
+    assert!(dx + dw <= ux, "draft mark sits left of timestamp: {dx}+{dw} then {ux}");
+    assert!((dy + dh / 2.0 - (uy + uh / 2.0)).abs() < 1.5, "aligned on head line: {dy}+{dh} vs {uy}+{uh}");
+    assert_eq!(elements(&app.rt).label_in(&dark, "draft"), None);
+
+    // An image attachment alone counts in State::has_draft while active, and stays hidden on the selected row.
+    click(&mut app.rt, "composer");
+    crate::chat::images::paste(&mut app, 16);
+    crate::chat::images::attached(&mut app, 1);
+    app.rt.frame(0.0);
+    assert!(app.rt.state.has_draft(&dark_id));
+    assert_eq!(elements(&app.rt).label_in(&dark, "draft"), None);
+    app.rt.update(|s, _| s.remove_attachment(0));
+    app.rt.frame(0.0);
+    assert!(!app.rt.state.has_draft(&dark_id));
+
+    // Returning hides the icon while selected; sending clears the draft so it stays gone after leaving.
+    reveal(&mut app.rt, &login);
+    click(&mut app.rt, &login);
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), None, "selecting the session hides its draft icon");
+    click(&mut app.rt, "composer");
+    press(&mut app.rt, rune::Key::Enter, rune::Mods::default());
+    app.rt.frame(0.0);
+    reveal(&mut app.rt, &dark);
+    click(&mut app.rt, &dark);
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), None, "sending clears the draft mark");
+}
+
+/// Stashing a draft (`⌘S`) moves it out of the composer and clears the draft icon; another window that does not have
+/// the session open shows the icon once saved and clears it once stashed.
+#[test]
+fn stashing_clears_the_draft_icon_and_another_windows_saved_draft_shows_it() {
+    let mut app = inbox().size(TALL).start();
+    let (_, mut other) = app.second_window(None);
+    let login = app.row("inbox/login");
+
+    reveal(&mut app.rt, &login);
+    click(&mut app.rt, &login);
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "hold this thought");
+    app.rt.frame(ccm_ui::tokens::chat::DRAFT_SAVE.as_secs_f64());
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), None, "selected in this window: no icon");
+    app.pump_with(&mut [&mut other], "other window sees saved draft", |_, others| {
+        elements(others[0]).label_in(&login, "draft") == Some("Unsent draft")
+    });
+
+    cmd(&mut app.rt, 's');
+    app.rt.frame(0.0);
+    assert_eq!(elements(&app.rt).label_in(&login, "draft"), None, "stashing clears the unsent draft mark");
+    app.pump_with(&mut [&mut other], "other window clears draft mark after stash", |_, others| {
+        elements(others[0]).label_in(&login, "draft").is_none()
+    });
 }

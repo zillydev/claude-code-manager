@@ -1,5 +1,6 @@
 //! A session's row over a hairline, padded `pl-4 pr-3 py-2`: the status dot
-//! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, and how long
+//! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, an unsent
+//! draft mark on unselected sessions whose composer holds a draft, and how long
 //! since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under it and
 //! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out);
 //! `mt-0.5` lower the model and effort, the context size, the fork count and the note mark; then, `mt-1` apart, the
@@ -19,7 +20,7 @@ use crate::list::time::ago;
 use crate::state::row_menu::more_key;
 use crate::state::session_list::row_key;
 use crate::state::{MenuAnchor, State, TitleStatus, display_name, row_model_label, row_tokens_label, title_status};
-use crate::tokens::glyphs::{CIRCLE_CHECK, FORK, FORKED_FROM, MORE, NOTE, Status};
+use crate::tokens::glyphs::{CIRCLE_CHECK, DRAFT, FORK, FORKED_FROM, MORE, NOTE, Status};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, Tone, opacity, radii, size};
 
@@ -49,7 +50,7 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
         .py(t.space.sm)
         .pr(t.space.md)
         .gap(t.space.xxs)
-        .child(head(s, r, status, picked, t))
+        .child(head(s, r, status, (open, picked), t))
         .child(body.child(facts(s, r, t)).children(tags(s, r, t)).children(origin(s, r, t)));
     let rail = el().w(size::ROW_RAIL).self_stretch();
     let content = row().w_full().child(if open { rail.fill(t.p.accent) } else { rail }).child(lines);
@@ -93,10 +94,11 @@ fn renaming_row(s: &State, r: &SessionRow, name: String, status: Status, (open, 
 }
 
 /// The status gutter (`pl-4`: the dot `left-1.5` in it, the check `left-0.5`), the provider's mark and the project in
-/// the accent (muted while its machine is offline), a remote's quiet `· <machine>` that gives way first, and the time
-/// since the last turn.
-fn head(s: &State, r: &SessionRow, status: Status, picked: bool, t: &Theme) -> El {
-    let (ink, tone) = if s.offline(&r.machine) { (t.p.muted, Tone::Muted) } else { (t.p.accent, Tone::Accent) };
+/// the accent (muted while its machine is offline), a remote's quiet `· <machine>` that gives way first, an unsent
+/// draft mark when present on an unselected row, and the time since the last turn.
+fn head(s: &State, r: &SessionRow, status: Status, (open, picked): (bool, bool), t: &Theme) -> El {
+    let offline = s.offline(&r.machine);
+    let (ink, tone) = if offline { (t.p.muted, Tone::Muted) } else { (t.p.accent, Tone::Accent) };
     let remote = r.machine != MachineId::Local;
     // Beside a caption the project's floor would leave a gap after a short name; the caption gives way first anyway.
     let project = if remote {
@@ -110,13 +112,19 @@ fn head(s: &State, r: &SessionRow, status: Status, picked: bool, t: &Theme) -> E
         text(says).key("machine").font(t.font.caption).color(t.p.muted).shrink_by(MACHINE_GIVES_WAY).min_w(size::ZERO).truncate()
     });
     let named = row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(mono_provider(r.provider, tone, t)).child(project);
+    let draft = (!open && s.has_draft(&r.id)).then(|| {
+        let color = if offline { t.p.muted } else { t.p.warning };
+        glyph(&DRAFT, size::META_ICON).color(color).key("draft").label("Unsent draft").help("Unsent draft")
+    });
+    let updated = text(ago(s.shared().now_ms(), last_turn_ms(r))).key("updated").font(t.font.caption).color(t.p.muted);
+    let trailing = row().gap(t.space.xs).center_y().children(draft).child(updated);
     row()
         .w_full()
         .center_y()
         .child(row().w(t.space.lg).child(gutter(status, picked, t)))
         .child(named.children(machine))
         .child(el().grow(size::FILL).min_w(t.space.sm))
-        .child(text(ago(s.shared().now_ms(), last_turn_ms(r))).key("updated").font(t.font.caption).color(t.p.muted))
+        .child(trailing)
 }
 
 /// The status dot in the left padding (`left-1.5`), or the check (`left-0.5`) while picked.

@@ -1,6 +1,7 @@
 //! The box's text as a stored draft: set by the app, edited by the user, stored after a pause, reloaded when another
 //! window stores the same session's, and parked under its folder when a start screen is left unsent.
 
+use ccm_domain::SessionId;
 use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key};
 use ccm_domain::machines::queue::return_to_box;
 use ccm_domain::machines::request::LockInput;
@@ -9,6 +10,17 @@ use super::super::State;
 use super::super::moment::Moment;
 
 impl State {
+    /// Whether `id` has unsent composer text or attachments: live for the shown session (using any parked draft while
+    /// a secret card holds the box), and stored otherwise.
+    pub fn has_draft(&self, id: &SessionId) -> bool {
+        if self.active.as_ref() == Some(id) {
+            let text = self.chat.secret_box.draft(&self.chat.draft.text);
+            !text.trim().is_empty() || !self.chat.attachments.is_empty()
+        } else {
+            !self.data.composer.draft(&session_key(id)).trim().is_empty()
+        }
+    }
+
     /// The box holds `text` now, caret at its end; edits made by the app fire no `on_input_change`, so what that would
     /// update is updated here.
     pub(super) fn set_box(&mut self, text: String) {
@@ -47,6 +59,7 @@ impl State {
         if draft != self.chat.saved {
             self.chat.saved = draft.to_owned();
             self.shared.compose(ComposerCommand::SetDraft { key, text: self.chat.saved.clone() });
+            self.data.composer = self.shared.composer_doc();
         }
     }
 
