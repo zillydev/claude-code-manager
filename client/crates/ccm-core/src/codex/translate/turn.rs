@@ -227,8 +227,14 @@ pub(super) fn classify(info: Option<&Value>) -> (String, Option<u16>) {
     let status = detail.and_then(|d| d.get("httpStatusCode")).and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok());
     let kind = match variant {
         "unauthorized" => "authentication_failed",
-        "rateLimitExceeded" | "usageLimitExceeded" => "rate_limit",
-        "serverOverloaded" => "overloaded",
+        "rateLimitExceeded"
+        | "usageLimitExceeded"
+        | "sessionBudgetExceeded"
+        | "apiKeySpendLimitExceeded"
+        | "projectSpendLimitExceeded"
+        | "organizationSpendLimitExceeded"
+        | "gatewaySpendLimitExceeded" => "rate_limit",
+        "serverOverloaded" | "flexUnavailable" | "policyCapacityUnavailable" => "overloaded",
         "internalServerError" | "httpConnectionFailed" | "responseStreamConnectionFailed" | "responseStreamDisconnected" => "server_error",
         "badRequest" | "contextWindowExceeded" | "modelNotFound" | "sandboxError" => "invalid_request",
         "" => "server_error",

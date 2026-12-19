@@ -373,6 +373,7 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
         "WebFetch" => &["url"],
         "WebSearch" => &["query"],
         "Agent" | "Task" => &["description", "prompt"],
+        "image_generation" => &["prompt", "path"],
         "SendMessage" => &["summary", "message", "content"],
         "run_command" => &["CommandLine", "toolSummary"],
         "edit_file" | "write_file" | "read_file" => &["Path"],

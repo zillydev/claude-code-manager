@@ -428,3 +428,40 @@ fn codex_assistant_turn_preserves_per_block_timestamps() {
     let iso: Vec<String> = block_times.iter().map(|t| t.unwrap().to_rfc3339()).collect();
     assert_eq!(iso, ["2026-12-10T10:00:05+00:00", "2026-12-10T10:02:10+00:00", "2026-12-10T10:05:30+00:00"]);
 }
+
+#[test]
+fn image_generation_items_render_saved_inline_and_failed_results() {
+    let root = Root::of(&[]);
+    let path = root.dir.join("rollout-2026-12-19T00-00-00-01a25f75-32be-7711-876b-9482da13a839.jsonl");
+    let saved = root.dir.join("gen.png");
+    std::fs::write(&saved, b"\x89PNG\r\n\x1a\nfile-bytes").unwrap();
+    let inline_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"\x89PNG\r\n\x1a\ninline");
+    let line = |ord, payload| super::testkit::codex_line(&serde_json::json!("2026-12-19T00:00:00Z"), ord, "event_msg", payload);
+    let lines = [
+        line(0, serde_json::json!({"type":"task_started","turn_id":"t"})),
+        line(1, serde_json::json!({"type":"item_completed","turn_id":"t","item":{
+            "type":"ImageGeneration","id":"ig1","status":"completed",
+            "revised_prompt":"a small cat","saved_path":saved,"result":""
+        }})),
+        line(2, serde_json::json!({"type":"item_completed","turn_id":"t","item":{
+            "type":"ImageGeneration","id":"ig2","status":"completed",
+            "revised_prompt":"inline art","saved_path":null,"result":inline_b64
+        }})),
+        line(3, serde_json::json!({"type":"item_completed","turn_id":"t","item":{
+            "type":"ImageGeneration","id":"ig3","status":"failed",
+            "revised_prompt":"too many","saved_path":null,"result":"",
+            "failure":{"type":"usageLimitExceeded","limitId":"images","resetsAt":null}
+        }})),
+    ];
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let session = super::transcript::open(&path, "test".into(), true).unwrap();
+    let crate::session::render::RenderedTurn::Assistant { blocks, .. } = &session.turns[0] else { panic!("no reply") };
+    assert_eq!(blocks.len(), 3);
+    let crate::session::render::RenderedBlock::ToolCall { name, input_summary, result: Some(r1), .. } = &blocks[0] else { panic!("missing ig1") };
+    assert_eq!((name.as_str(), input_summary.as_str(), r1.is_error, r1.images.len()), ("image_generation", "a small cat", false, 1));
+    assert_eq!(r1.images[0].media_type, "image/png");
+    let crate::session::render::RenderedBlock::ToolCall { result: Some(r2), .. } = &blocks[1] else { panic!("missing ig2") };
+    assert_eq!((r2.is_error, r2.images.len(), r2.images[0].data.as_str()), (false, 1, inline_b64.as_str()));
+    let crate::session::render::RenderedBlock::ToolCall { result: Some(r3), .. } = &blocks[2] else { panic!("missing ig3") };
+    assert_eq!((r3.is_error, r3.images.len(), r3.text.as_str()), (true, 0, "Image generation usage limit exceeded"));
+}

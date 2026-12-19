@@ -9,6 +9,34 @@ use super::read::CallInfo;
 use crate::session::reader::{Part, Turn};
 use crate::session::render::tool_tokens::{attribute_step, positive_diff, CallPayload};
 
+/// Tokens as Codex counts them: cached input is part of input, reasoning part of output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub cache_write: u64,
+}
+
+impl Usage {
+    pub(super) fn of(v: &Value) -> Usage {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Usage { input: n("input_tokens"), cached: n("cached_input_tokens"), output: n("output_tokens"), cache_write: n("cache_write_input_tokens") }
+    }
+
+    pub(super) fn add(&mut self, u: Usage) {
+        self.input += u.input;
+        self.cached += u.cached;
+        self.output += u.output;
+        self.cache_write += u.cache_write;
+    }
+
+    /// Input, output, cache write and cache read as the store counts them: input without its cached part.
+    pub fn columns(&self) -> [u64; 4] {
+        [self.input.saturating_sub(self.cached), self.output, self.cache_write, self.cached]
+    }
+}
+
 /// Tracks completed calls and prose between consecutive Codex `token_usage_record` lines in one turn.
 #[derive(Default)]
 pub(super) struct StepUsage {
@@ -79,9 +107,30 @@ pub fn failed(item: &Value) -> bool {
         Some("failed" | "declined" | "cancelled" | "canceled")
     ) || exit_code(item).is_some_and(|n| n != 0)
         || !item["error"].is_null()
+        || !item["failure"].is_null()
         || item["success"] == false
         || item["result"]["isError"] == true
         || item["result"]["is_error"] == true
+}
+
+/// Shared tool input for Codex `imageGeneration` items on the wire and in rollouts.
+pub fn image_gen_input(item: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(prompt) = item["revisedPrompt"]
+        .as_str()
+        .or_else(|| item["revised_prompt"].as_str())
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("prompt".into(), Value::String(prompt.to_owned()));
+    }
+    if let Some(path) = item["savedPath"]
+        .as_str()
+        .or_else(|| item["saved_path"].as_str())
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("path".into(), Value::String(super::file_path(path)));
+    }
+    Value::Object(map)
 }
 
 pub fn text(item: &Value, streamed: &str) -> String {
@@ -127,6 +176,7 @@ fn output(item: &Value, streamed: &str) -> String {
             .filter_map(|(_, agent)| agent["message"].as_str())
             .collect::<Vec<_>>()
             .join("\n"),
+        "ImageGeneration" | "imageGeneration" => image_gen_failure(&item["failure"]),
         _ => String::new(),
     };
     if !error.is_empty() && !output.contains(error) {
@@ -159,6 +209,9 @@ pub fn images(item: &Value) -> Vec<RenderedImage> {
     if secret::has_secret(&item["arguments"]) {
         return Vec::new();
     }
+    if matches!(item["type"].as_str(), Some("ImageGeneration" | "imageGeneration")) {
+        return item["result"].as_str().and_then(generated_image).into_iter().collect();
+    }
     content(item)
         .filter_map(|p| {
             match p["type"].as_str()? {
@@ -171,6 +224,49 @@ pub fn images(item: &Value) -> Vec<RenderedImage> {
             }
         })
         .collect()
+}
+
+fn image_gen_failure(failure: &Value) -> String {
+    if let Some(msg) = failure["message"].as_str().or_else(|| failure.as_str()).filter(|s| !s.is_empty()) {
+        return msg.to_owned();
+    }
+    match failure["type"].as_str() {
+        Some("usageLimitExceeded") => "Image generation usage limit exceeded".to_owned(),
+        Some(other) if !other.is_empty() => other.to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn generated_image(raw: &str) -> Option<RenderedImage> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(img) = data_url(trimmed) {
+        return Some(img);
+    }
+    if trimmed.len() as u64 > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return None;
+    }
+    // Sniff the media type from the decoded header without buffering the full image.
+    let prefix_len = trimmed.len().min(64) & !3;
+    let head = base64::Engine::decode(&STANDARD, &trimmed[..prefix_len]).ok()?;
+    let media = sniff_image_media(&head)?;
+    inline_image(media, trimmed)
+}
+
+fn sniff_image_media(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if head.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 pub(super) fn image_url(part: &Value) -> Option<RenderedImage> {

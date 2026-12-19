@@ -169,7 +169,7 @@ fn block(part: &Part, reading: &Reading, previews: Option<&mut Previews>) -> Opt
         Part::Text(text) => RenderedBlock::Text { text: text.clone() },
         Part::Note(text) => RenderedBlock::ThinkingSummary { text: text.clone() },
         Part::Call(c) => {
-            let viewing = previews.is_some() && c.name == "view_image";
+            let viewing = previews.is_some() && matches!(c.name.as_str(), "view_image" | "image_generation");
             let code = reading.calls.get(&c.id).and_then(|info| info.exit_code);
             let images = previews.and_then(|p| p.by_id.remove(&c.id)).unwrap_or_else(|| {
                 if viewing {
@@ -185,7 +185,7 @@ fn block(part: &Part, reading: &Reading, previews: Option<&mut Previews>) -> Opt
                 input_summary: call_summary(&c.name, &c.input),
                 input_full: c.input.clone(),
                 result: c.result.as_ref().map(|r| ToolCallResult {
-                    text: if viewing && images.is_empty() && r.text.is_empty() {
+                    text: if viewing && !r.is_error && images.is_empty() && r.text.is_empty() {
                         "Image unavailable".into()
                     } else {
                         results::display(r.text.clone(), r.is_error, code, !images.is_empty() || r.images > 0)

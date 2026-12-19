@@ -190,6 +190,10 @@ fn a_refused_turn_start_fails_once_and_hands_its_prompt_to_the_notice() {
 fn a_failure_reads_its_kind_from_a_string_or_an_object_and_is_reported_once() {
     for (info, kind, status) in [
         (json!("usageLimitExceeded"), "rate_limit", None),
+        (json!("sessionBudgetExceeded"), "rate_limit", None),
+        (json!("apiKeySpendLimitExceeded"), "rate_limit", None),
+        (json!("flexUnavailable"), "overloaded", None),
+        (json!("policyCapacityUnavailable"), "overloaded", None),
         (json!({"httpConnectionFailed": {"httpStatusCode": 502}}), "server_error", Some(502)),
         (json!({"somethingNew": {}}), "somethingNew", None),
         (json!("brandNewVariant"), "brandNewVariant", None),
@@ -392,4 +396,48 @@ fn web_calls_replace_the_empty_start_with_the_completed_action_in_place() {
         assert_eq!(serde_json::from_str::<Value>(&block.text).unwrap(), case["input"]);
         assert_eq!(block.result.as_ref().unwrap().text, case["output"]);
     }
+}
+
+#[test]
+fn image_generation_updates_its_input_on_completion_and_surfaces_inline_and_failed_results() {
+    let mut open = Open::new(spec());
+    open.running();
+    let mut live = ccm_domain::machines::host::LiveTurn::new();
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    open.hear(
+        "item/started",
+        json!({"threadId":THREAD,"turnId":TURN,"item":{
+            "type":"imageGeneration","id":"ig1","status":"in_progress","revisedPrompt":null,"savedPath":null,"result":""
+        }}),
+    );
+    open.hear(
+        "item/completed",
+        json!({"threadId":THREAD,"turnId":TURN,"item":{
+            "type":"imageGeneration","id":"ig1","status":"completed",
+            "revisedPrompt":"a painted lighthouse","savedPath":null,"result":png_b64
+        }}),
+    );
+    open.hear(
+        "item/completed",
+        json!({"threadId":THREAD,"turnId":TURN,"item":{
+            "type":"imageGeneration","id":"ig2","status":"failed",
+            "revisedPrompt":"quota test","savedPath":null,"result":"",
+            "failure":{"type":"usageLimitExceeded","limitId":"images","resetsAt":null}
+        }}),
+    );
+    for event in open.take() {
+        live.apply(&event);
+    }
+    assert_eq!(live.blocks().len(), 2);
+    let ok = &live.blocks()[0];
+    assert!(ok.done);
+    assert_eq!(ccm_core::store::tool_summary("image_generation", &ok.text), "a painted lighthouse");
+    let ok_res = ok.result.as_ref().unwrap();
+    assert!(!ok_res.is_error);
+    assert_eq!(ok_res.images.len(), 1);
+    assert_eq!((ok_res.images[0].media_type.as_str(), ok_res.images[0].base64.as_str()), ("image/png", png_b64));
+    let fail = &live.blocks()[1];
+    let fail_res = fail.result.as_ref().unwrap();
+    assert!(fail_res.is_error);
+    assert_eq!(fail_res.text, "Image generation usage limit exceeded");
 }

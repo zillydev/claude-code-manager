@@ -50,6 +50,19 @@ impl Previews {
                             batch.push(id.to_owned());
                         }
                     }
+                    Some("ImageGeneration") => {
+                        let mut images = results::images(item);
+                        if images.is_empty() {
+                            if let Some(path) = item["saved_path"].as_str().filter(|p| !p.is_empty()) {
+                                if let Ok(img) = read_image_file(&super::file_path(path)) {
+                                    images.push(img);
+                                }
+                            }
+                        }
+                        if !images.is_empty() {
+                            self.by_id.insert(id.to_owned(), images);
+                        }
+                    }
                     Some("McpToolCall") => {
                         let images = results::images(item);
                         if !images.is_empty() {

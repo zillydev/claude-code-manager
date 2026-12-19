@@ -147,11 +147,11 @@ impl Translator {
                         return;
                     }
                     self.open_calls(out, turn, &id, calls, now_ms);
-                } else if kind == "webSearch"
+                } else if matches!(kind, "webSearch" | "imageGeneration")
                     && let Some(call) = self.stream.items.get(&id).filter(|c| !c.stopped)
                     && let (Some(message_id), [index]) = (&self.stream.message, call.blocks.as_slice())
                 {
-                    let input = web_input(item);
+                    let input = if kind == "webSearch" { web_input(item) } else { results::image_gen_input(item) };
                     if input.as_object().is_some_and(|fields| !fields.is_empty()) {
                         out.events.push(ChatEvent::ToolInput {
                             message_id: message_id.clone(),
@@ -160,7 +160,7 @@ impl Translator {
                         });
                     }
                 }
-                if kind == "webSearch" {
+                if matches!(kind, "webSearch" | "imageGeneration") {
                     self.stop_item(out, &id);
                 }
                 let Some(call) = self.stream.items.get_mut(&id).filter(|c| !c.completed) else { return };
@@ -172,6 +172,18 @@ impl Translator {
                     let preview = str_at(item, "path").and_then(|p| (self.preview)(&file_path(p)));
                     text = if preview.is_some() { String::new() } else { "Image unavailable".to_owned() };
                     preview.into_iter().collect()
+                } else if kind == "imageGeneration" && !failed {
+                    let mut imgs: Vec<_> =
+                        results::images(item).into_iter().map(|i| ImageAttachment { media_type: i.media_type, base64: i.data }).collect();
+                    if imgs.is_empty()
+                        && let Some(preview) = str_at(item, "savedPath").and_then(|p| (self.preview)(&file_path(p)))
+                    {
+                        imgs.push(preview);
+                    }
+                    if imgs.is_empty() && text.is_empty() {
+                        text = "Image unavailable".to_owned();
+                    }
+                    imgs
                 } else {
                     results::images(item).into_iter().map(|i| ImageAttachment { media_type: i.media_type, base64: i.data }).collect()
                 };
@@ -259,8 +271,8 @@ impl Translator {
                 tool_id: Some(tool_id.clone()),
             });
             out.events.push(ChatEvent::Delta { message_id: message_id.clone(), index, text: input.to_string() });
-            // Web searches can start with no action. Keep their block open for the completed request.
-            if name != "web__run" {
+            // Web searches and image generations can start with no details. Keep their block open for completion.
+            if !matches!(name.as_str(), "web__run" | "image_generation") {
                 out.events.push(ChatEvent::BlockStop { message_id: message_id.clone(), index });
                 item.stopped = true;
             }
@@ -353,6 +365,7 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
                 .collect()
         }
         "imageView" => vec![(id, "view_image".into(), json!({"path": file_path(&s("path"))}))],
+        "imageGeneration" => vec![(id, "image_generation".into(), results::image_gen_input(item))],
         "webSearch" => vec![(id, "web__run".into(), web_input(item))],
         "mcpToolCall" => {
             let name = format!("mcp__{}__{}", s("server"), s("tool"));

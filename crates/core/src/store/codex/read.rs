@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 
 use super::meta::{meta_of, Meta};
 use super::previews::Previews;
+pub use super::results::Usage;
 use super::results;
 use super::secret::redact;
 use super::{file_path, rollout_id, root_of, titles};
@@ -26,34 +27,6 @@ const TITLE_CHARS: usize = 100;
 const ROOT_AGENT: &str = "/root";
 /// Raw calls that are not calls of their own: `exec` runs a script whose tools complete as items, `wait` polls it.
 const SCRIPT_CALLS: &[&str] = &["exec", "wait"];
-
-/// Tokens as Codex counts them: cached input is part of input, reasoning part of output.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Usage {
-    pub input: u64,
-    pub cached: u64,
-    pub output: u64,
-    pub cache_write: u64,
-}
-
-impl Usage {
-    fn of(v: &Value) -> Usage {
-        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-        Usage { input: n("input_tokens"), cached: n("cached_input_tokens"), output: n("output_tokens"), cache_write: n("cache_write_input_tokens") }
-    }
-
-    fn add(&mut self, u: Usage) {
-        self.input += u.input;
-        self.cached += u.cached;
-        self.output += u.output;
-        self.cache_write += u.cache_write;
-    }
-
-    /// Input, output, cache write and cache read as the store counts them: input without its cached part.
-    pub fn columns(&self) -> [u64; 4] {
-        [self.input.saturating_sub(self.cached), self.output, self.cache_write, self.cached]
-    }
-}
 
 /// What the store needs of one `Doc` turn.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -432,6 +405,13 @@ impl Builder {
                 let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
                 let input = json!({ "path": file_path(&s("path")) });
                 let (i, _) = self.call(turn, at, call(id.clone(), "view_image", input, results::text(item, ""), 1), info);
+                self.carry(i, &id);
+            }
+            "ImageGeneration" => {
+                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
+                let input = results::image_gen_input(item);
+                let has_image = !failed && (!s("saved_path").is_empty() || !s("result").is_empty());
+                let (i, _) = self.call(turn, at, call(id.clone(), "image_generation", input, results::text(item, ""), usize::from(has_image)), info);
                 self.carry(i, &id);
             }
             "Extension" if s("kind") == "web.search" => {
