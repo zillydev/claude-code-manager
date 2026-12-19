@@ -7,6 +7,28 @@ use serde::Serialize;
 
 use super::RenderedBlock;
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelUsage {
+    pub model: String,
+    pub turn_count: u32,
+    /// Counts by reasoning effort, most used first; lines without one are left out.
+    pub efforts: Vec<EffortUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EffortUsage {
+    pub effort: String,
+    pub turn_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TokenBreakdown {
+    pub input: u64,
+    pub output: u64,
+    pub cache_creation: u64,
+    pub cache_read: u64,
+}
+
 /// Approximate bytes per token for tool payloads when splitting or falling back to an estimate.
 pub const BYTES_PER_TOKEN: u64 = 3;
 /// Approximate vision token weight per image returned by a tool call.

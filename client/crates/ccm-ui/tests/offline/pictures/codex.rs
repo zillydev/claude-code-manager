@@ -13,7 +13,7 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 18] = [
+pub const CASES: [Case; 19] = [
     Case { name: "codex-web-collapsed", seed: web, setup: web_calls, shows: &["tool-summary"], sidebar: false },
     Case {
         name: "codex-web-expanded",
@@ -99,7 +99,65 @@ pub const CASES: [Case; 18] = [
         shows: &["model-chip", "chip-text", "model-menu", "model-strip", "level-high"],
         sidebar: false,
     },
+    Case {
+        name: "chat-model-codex-fast",
+        seed: codex_fast_seed,
+        setup: codex_fast_panel,
+        shows: &["model-chip", "chip-text", "model-menu", "model-strip", "model-fast", "fast-on", "model-default"],
+        sidebar: false,
+    },
 ];
+
+/// A Codex session with 0.179 `serviceTiers` ("priority" / Fast) listed on its models, panel open and Fast toggled on.
+fn codex_fast_seed() -> Seed {
+    use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
+    let astra = ModelChoice {
+        id: "gpt-6.3-astra".into(),
+        label: "GPT-6.3-Astra".into(),
+        efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()],
+        description: Some("Flagship reasoning model".into()),
+        resolved: None,
+        default_effort: Some("medium".into()),
+        fast_description: Some("2x speed, increased usage".into()),
+        default_fast: None,
+    };
+    let terra = ModelChoice {
+        id: "gpt-6.1-terra".into(),
+        label: "GPT-6.1 Terra".into(),
+        efforts: vec!["low".into(), "medium".into(), "high".into()],
+        description: Some("Fast general model".into()),
+        resolved: None,
+        default_effort: Some("low".into()),
+        fast_description: Some("1.5x speed".into()),
+        default_fast: None,
+    };
+    let info = ChatInfo {
+        provider: ccm_domain::Provider::Codex,
+        version: Some("0.179.0".into()),
+        models: vec![astra, terra],
+        default_model: Some("gpt-6.3-astra".into()),
+        ..ChatInfo::default()
+    };
+    Seed::new().files(move |config, _| {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(ccm_domain::Provider::Codex, info.clone());
+        let _ = ccm_core::persist::InfoStore::new(config.path().join("chat-info.json")).save(&map);
+    })
+}
+
+fn codex_fast_panel(app: &mut TestApp, _: (f32, f32)) {
+    let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
+    app.rt.update(|s, _| s.new_session(&cwd));
+    app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-title"));
+    app.pump_until("Codex models loaded", |rt| rt.state.data().infos.contains_key(&ccm_domain::Provider::Codex));
+    crate::support::click(&mut app.rt, "composer");
+    crate::support::press(&mut app.rt, rune::Key::Text("p".into()), rune::Mods { alt: true, ..rune::Mods::default() });
+    app.rt.state.model_tab(ccm_domain::Provider::Codex);
+    settle(&mut app.rt);
+    crate::support::press(&mut app.rt, rune::Key::Text("f".into()), rune::Mods::default());
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.3-Astra · medium · fast");
+}
 
 /// A Codex session another client ran at `high`, its panel open from ⌥P over the chip naming what it ran on.
 fn external_panel(app: &mut TestApp, _: (f32, f32)) {

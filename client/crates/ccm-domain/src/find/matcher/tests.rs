@@ -103,6 +103,7 @@ fn sample() -> Vec<Turn> {
         turn(TurnKind::Assistant {
             model: None,
             effort: None,
+            fast: None,
             context_tokens: None,
             block_times: Vec::new(),
             blocks: vec![
@@ -162,6 +163,7 @@ fn every_drawn_text_field_is_searched() {
         turn(TurnKind::Assistant {
             model: None,
             effort: None,
+            fast: None,
             context_tokens: None,
             block_times: Vec::new(),
             blocks: vec![Block::Narration { text: s() }],

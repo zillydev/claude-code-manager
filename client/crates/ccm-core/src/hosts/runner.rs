@@ -31,8 +31,13 @@ impl Hosts {
         let spec = launch.spec;
         let id = spec.session.clone();
         let mut session = Session::new(launch.provider, spec.cwd.clone());
-        session.wants =
-            Wants { model: spec.model.clone(), effort: spec.effort.clone(), mode: spec.mode.clone(), ultracode: spec.ultracode };
+        session.wants = Wants {
+            model: spec.model.clone(),
+            effort: spec.effort.clone(),
+            mode: spec.mode.clone(),
+            ultracode: spec.ultracode,
+            fast: spec.fast,
+        };
         session.settings = session.wants.applied(launch.provider);
         session.env = spec.env.iter().filter(|(key, _)| key == PARENT_ENV).cloned().collect();
         let window = WindowKey::parse(HOME).ok_or("invalid shim window")?;

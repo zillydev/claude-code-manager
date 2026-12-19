@@ -281,6 +281,8 @@ pub fn model(id: &str, efforts: &[&str]) -> ModelChoice {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     }
 }
 

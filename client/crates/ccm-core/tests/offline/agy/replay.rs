@@ -199,6 +199,7 @@ fn a_recorded_session_replays_turn_by_turn() {
         effort: Some("high".into()),
         mode: Some("default".into()),
         ultracode: None,
+        fast: None,
     })));
 }
 
@@ -251,7 +252,8 @@ fn a_recorded_form_becomes_numbered_questions_and_its_answer_matches() {
             model: Some("gemini-4-neon".into()),
             effort: Some("low".into()),
             mode: Some("default".into()),
-            ultracode: None
+            ultracode: None,
+            fast: None
         }))
     );
 }

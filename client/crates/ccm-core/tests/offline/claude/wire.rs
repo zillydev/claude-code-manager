@@ -74,7 +74,7 @@ fn an_ultracode_toggle_is_a_flag_setting_and_rereads_the_settings() {
     );
     let id = |at: usize| lines[at]["request_id"].as_str().unwrap_or_default().to_string();
     let applied = |available: bool| json!({ "applied": { "model": "claude-haiku-5-5", "effort": "high", "ultracode": true, "ultracodeAvailable": available } });
-    let on = Applied { model: Some("claude-haiku-5-5".into()), effort: Some("high".into()), mode: None, ultracode: Some(true) };
+    let on = Applied { model: Some("claude-haiku-5-5".into()), effort: Some("high".into()), mode: None, ultracode: Some(true), fast: None };
     assert_eq!(t.feed(&answer(&id(1), applied(true)), 0).events, [ChatEvent::Settings(on.clone())]);
     let again: Vec<Value> =
         t.input(DriverInput::SetUltracode { on: false }).unwrap_or_else(|e| panic!("{e}")).iter().map(|l| parsed(l)).collect();

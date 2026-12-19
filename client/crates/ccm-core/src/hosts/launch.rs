@@ -66,6 +66,8 @@ pub(super) struct Wants {
     pub(super) mode: Option<String>,
     /// Claude's ultracode as last chosen or said: an explicit off overrides a CLI setting that turns it on.
     pub(super) ultracode: Option<bool>,
+    /// Codex's Fast service tier as last chosen or said.
+    pub(super) fast: Option<bool>,
 }
 
 impl Wants {
@@ -101,18 +103,20 @@ impl Wants {
             }
             DriverInput::SetMode { mode } => next.mode = Some(mode.clone()),
             DriverInput::SetUltracode { on } if provider == Provider::Claude => next.ultracode = Some(*on),
+            DriverInput::SetFast { on } if provider == Provider::Codex => next.fast = Some(*on),
             _ => {}
         }
         next
     }
 
-    /// What answers once a host starts on these wants: ultracode is Claude's alone.
+    /// What answers once a host starts on these wants: ultracode is Claude's alone, fast is Codex's alone.
     pub(super) fn applied(&self, provider: Provider) -> Applied {
         Applied {
             model: self.model.clone(),
             effort: self.effort.clone(),
             mode: self.mode.clone(),
             ultracode: (provider == Provider::Claude).then_some(self.ultracode.unwrap_or(false)),
+            fast: (provider == Provider::Codex).then_some(self.fast).flatten(),
         }
     }
 }
@@ -173,6 +177,7 @@ impl Launch {
             effort: wants.effort.clone(),
             mode: wants.mode.clone(),
             ultracode: wants.ultracode.filter(|_| provider == Provider::Claude),
+            fast: wants.fast.filter(|_| provider == Provider::Codex),
             ..self.base(provider, session, cwd)?
         };
         spec.permissions = match provider {
@@ -250,6 +255,7 @@ impl Launch {
             effort: None,
             mode: None,
             ultracode: None,
+            fast: None,
             title: None,
             permissions: Permissions::default(),
             returned: Vec::new(),

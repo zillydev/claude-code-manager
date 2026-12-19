@@ -40,6 +40,9 @@ pub struct DriverSpec {
     pub mode: Option<String>,
     /// Claude's ultracode set from the start (`--settings`), on or off; none leaves the CLI's own setting.
     pub ultracode: Option<bool>,
+    /// Codex's Fast service tier (`priority`) set at launch; none leaves the CLI's own setting.
+    #[serde(default)]
+    pub fast: Option<bool>,
     /// While Claude's session file holds no title, what to ask Claude to title it with; `None` for a titled session,
     /// an Agy one or a probe.
     pub title: Option<TitleHint>,
@@ -170,6 +173,10 @@ pub enum DriverInput {
     },
     /// Claude only.
     SetUltracode {
+        on: bool,
+    },
+    /// Codex only.
+    SetFast {
         on: bool,
     },
     /// Stop one background task by the CLI's id (Claude's `stop_task`); the turn and other tasks run on.

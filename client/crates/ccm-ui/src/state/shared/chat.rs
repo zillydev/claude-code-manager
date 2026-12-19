@@ -336,5 +336,8 @@ pub(super) fn replay(pick: &Pick, provider: Provider) -> Vec<ChatCommand> {
     if let Some(on) = pick.ultracode.filter(|_| provider == Provider::Claude) {
         out.push(ChatCommand::SetUltracode { on });
     }
+    if let Some(on) = pick.fast.filter(|_| provider == Provider::Codex) {
+        out.push(ChatCommand::SetFast { on });
+    }
     out
 }

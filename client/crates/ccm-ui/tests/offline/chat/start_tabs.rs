@@ -24,6 +24,8 @@ fn choice(id: &str, label: &str, resolved: Option<&str>, efforts: &[&str]) -> Mo
         description: None,
         resolved: resolved.map(str::to_owned),
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     }
 }
 

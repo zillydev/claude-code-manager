@@ -33,6 +33,7 @@ const SCRIPT_CALLS: &[&str] = &["exec", "wait"];
 pub struct TurnInfo {
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub fast: Option<bool>,
     /// An assistant turn's responses, each counted once; `None` for any other turn.
     pub usage: Option<Usage>,
     /// Its last response's whole input that reported one: the context window that response filled.
@@ -169,6 +170,7 @@ struct CodexTurn {
     last: Option<usize>,
     model: Option<String>,
     effort: Option<String>,
+    fast: Option<bool>,
     aborted: bool,
     completed: bool,
 }
@@ -240,6 +242,11 @@ impl Builder {
                 let ct = self.codex.entry(t).or_default();
                 ct.model = model;
                 ct.effort = s("effort").filter(|e| !e.is_empty());
+                ct.fast = match s("service_tier").as_deref() {
+                    Some("priority") => Some(true),
+                    Some("default" | "standard" | "flex") => Some(false),
+                    _ => None,
+                };
             }
             ("token_usage_record", _) => {
                 let (Some(t), Some(r)) = (s("turn_id"), s("response_id")) else { return };
@@ -522,6 +529,7 @@ impl Builder {
             if self.turns[i].kind == Kind::Assistant {
                 self.info[i].model = ct.model.clone();
                 self.info[i].effort = ct.effort.clone();
+                self.info[i].fast = ct.fast;
             }
         }
         for ct in self.codex.values() {

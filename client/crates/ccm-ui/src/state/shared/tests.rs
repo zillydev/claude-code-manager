@@ -189,7 +189,7 @@ fn a_replayed_pick_sends_claudes_ultracode_off_and_never_agys() {
     use ccm_domain::backend::chat::ChatCommand;
     use ccm_domain::backend::composer::Pick;
 
-    let off = Pick { model: Some("opus".into()), effort: Some("high".into()), ultracode: Some(false), at_ms: 0 };
+    let off = Pick { model: Some("opus".into()), effort: Some("high".into()), ultracode: Some(false), fast: None, at_ms: 0 };
     let sent = super::chat::replay(&off, Provider::Claude);
     assert_eq!(sent.last(), Some(&ChatCommand::SetUltracode { on: false }), "{sent:?}");
     let unset = super::chat::replay(&Pick { ultracode: None, ..off.clone() }, Provider::Claude);

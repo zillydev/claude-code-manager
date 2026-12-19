@@ -298,6 +298,7 @@ impl Translator {
             DriverInput::SetEffort { effort: Some(effort) } => self.set_config(&mut out, &session, "thought_level", effort, SET_EFFORT),
             DriverInput::SetModel { model: None } | DriverInput::SetEffort { effort: None } => {}
             DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
+            DriverInput::SetFast { .. } => return Err(DriverError::Unsupported("fast mode: Codex only".into())),
             // agy's ACP cancels only its whole tree (`session/cancel`).
             DriverInput::StopTask { .. } => return Err(DriverError::Unsupported("stop task: Claude only".into())),
             DriverInput::SetMode { mode } => {

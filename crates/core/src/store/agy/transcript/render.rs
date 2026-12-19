@@ -114,6 +114,7 @@ impl Builder {
                         timestamp: step.timestamp(),
                         model: None,
                         effort: None,
+                        fast: None,
                         blocks: Vec::new(),
                         uuid: uuid.clone(),
                         edit_index: message,

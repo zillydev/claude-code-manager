@@ -70,6 +70,7 @@ impl Step<'_> {
             ChatCommand::SetMode { mode } => self.set(session, "set mode", DriverInput::SetMode { mode }),
             ChatCommand::SetProvider { provider } => self.set_provider(session, provider),
             ChatCommand::SetUltracode { on } => self.set(session, "set ultracode", DriverInput::SetUltracode { on }),
+            ChatCommand::SetFast { on } => self.set(session, "set fast mode", DriverInput::SetFast { on }),
             ChatCommand::Close { force } => {
                 if !force && self.st.sessions.get(session).is_some_and(Session::awaits_user) {
                     self.note(session, ChatEvent::CloseRefused { reason: CLOSE_REFUSED.into() });

@@ -10,6 +10,7 @@ fn reply(uuid: &str, context_tokens: Option<u64>) -> Turn {
     let kind = TurnKind::Assistant {
         model: Some("claude-opus-5-5".into()),
         effort: None,
+        fast: None,
         context_tokens,
         block_times: Vec::new(),
         blocks: vec![text("ok")],

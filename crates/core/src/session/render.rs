@@ -24,7 +24,7 @@ use results::{collect_tool_results, ToolResultEntry};
 pub use results::{tool_result_updates, ToolResultUpdate};
 use thinking::render_thinking;
 pub use tail::{render_appended, tail_seam, HeldLines, TailSeam};
-pub use tool_tokens::{CallPayload, StepMeta, ToolTokens};
+pub use tool_tokens::{CallPayload, EffortUsage, ModelUsage, StepMeta, TokenBreakdown, ToolTokens};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderedSession {
@@ -66,28 +66,6 @@ pub struct SessionStats {
     /// The API messages already in `tokens`, kept so appended lines of one are not counted again.
     #[serde(skip)]
     counted: UsageOnce,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ModelUsage {
-    pub model: String,
-    pub turn_count: u32,
-    /// Counts by reasoning effort, most used first; lines without one are left out.
-    pub efforts: Vec<EffortUsage>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EffortUsage {
-    pub effort: String,
-    pub turn_count: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct TokenBreakdown {
-    pub input: u64,
-    pub output: u64,
-    pub cache_creation: u64,
-    pub cache_read: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,6 +110,8 @@ pub enum RenderedTurn {
         timestamp: Option<DateTime<Utc>>,
         model: Option<String>,
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast: Option<bool>,
         blocks: Vec<RenderedBlock>,
         /// The FIRST merged assistant event's uuid (the head of the turn).
         uuid: String,
@@ -582,6 +562,7 @@ fn render_turns_with_results(
                         timestamp: ev.timestamp(),
                         model: a.message.model.clone(),
                         effort: a.turn_effort().map(str::to_string),
+                        fast: None,
                         blocks,
                         uuid: uuid.clone(),
                         edit_index: idx,
@@ -2032,6 +2013,7 @@ mod render_tests {
                 timestamp: Some(chrono::DateTime::from_timestamp(idx as i64, 0).unwrap()),
                 model: model.map(str::to_string),
                 effort: effort.map(str::to_string),
+                fast: None,
                 blocks,
                 uuid: uuid.into(),
                 edit_index: idx,

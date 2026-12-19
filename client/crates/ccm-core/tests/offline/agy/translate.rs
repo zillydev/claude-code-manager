@@ -208,14 +208,16 @@ fn modes_are_set_only_when_advertised_and_never_yolo() {
         model: Some("n".into()),
         effort: Some("high".into()),
         mode: Some("default".into()),
-        ultracode: None
+        ultracode: None,
+        fast: None
     })));
     let out = t.on_line(&line(json!({"jsonrpc": "2.0", "id": 3, "result": {}})), 0);
     assert!(out.events.contains(&ChatEvent::Settings(Applied {
         model: Some("n".into()),
         effort: Some("high".into()),
         mode: Some("plan".into()),
-        ultracode: None
+        ultracode: None,
+        fast: None
     })));
 }
 

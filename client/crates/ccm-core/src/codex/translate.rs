@@ -59,6 +59,8 @@ enum Pending {
     Steer(Box<queue::Row>, bool),
     /// `thread/name/set` with a title Claude made.
     Name,
+    /// `thread/settings/update` for Fast (`serviceTier`).
+    SetSettings,
 }
 
 /// `thread/start|resume`'s permissions, as Settings → Codex chose them, and the user reviewing approvals.
@@ -86,8 +88,10 @@ pub struct Translator {
     /// The thread's rollout, as `thread/start|resume` named it.
     rollout: Option<PathBuf>,
     info: ChatInfo,
-    /// The model and effort the next `turn/start` names.
+    /// The model, effort and fast tier the next `turn/start` names.
     settings: Applied,
+    /// The thread's last reported `serviceTier` (`"priority"`, `"default"`, …).
+    thread_tier: Option<String>,
     /// Inputs that arrived before the thread opened, run in order once it has.
     held: Vec<DriverInput>,
     /// `model/list` is unanswered: the open thread is announced once it is, so its `Info` names the models.
@@ -122,6 +126,7 @@ impl Translator {
             rollout: None,
             info: ChatInfo { provider: Provider::Codex, ..ChatInfo::default() },
             settings: Applied::default(),
+            thread_tier: None,
             held: Vec::new(),
             listing: false,
             pages: Pages::default(),
@@ -201,6 +206,9 @@ impl Translator {
                     }
                     "thread/start"
                 };
+                if let Some(on) = self.spec.fast {
+                    params["serviceTier"] = if on { json!("priority") } else { json!("default") };
+                }
                 self.request(out, method, params, Pending::Open);
             }
             (Pending::Models, Ok(result)) => {
@@ -247,6 +255,10 @@ impl Translator {
             (Pending::Steer(row, retried), outcome) => self.steered(out, *row, retried, outcome),
             (Pending::Name, Ok(_)) => {}
             (Pending::Name, Err(err)) => eprintln!("ccm-core: Codex kept no name for its thread: {}", err.message),
+            (Pending::SetSettings, Ok(_)) => {}
+            (Pending::SetSettings, Err(err)) => {
+                out.events.push(ChatEvent::Refused { what: "set fast mode".into(), reason: err.to_string() })
+            }
         }
     }
 
@@ -264,11 +276,13 @@ impl Translator {
         if !self.spec.resume && self.spec.model.is_none() {
             self.info.default_model.clone_from(&model);
         }
+        self.thread_tier = str_at(result, "serviceTier").map(str::to_owned);
         self.settings = Applied {
             model: self.spec.model.clone().or(model),
             effort: self.spec.effort.clone().or_else(|| str_at(result, "reasoningEffort").map(str::to_owned)),
             mode: None,
             ultracode: None,
+            fast: None,
         };
         self.announce(out, now_ms);
     }
@@ -279,6 +293,21 @@ impl Translator {
         self.announce(out, now_ms);
     }
 
+    /// Whether `model` offers Codex Fast mode, and whether it is active given `picked` and the thread's `serviceTier`.
+    fn resolve_fast(&self, model: Option<&str>, picked: Option<bool>) -> Option<bool> {
+        let listed = model.and_then(|id| self.info.models.iter().find(|m| m.id == id));
+        let tier = match self.thread_tier.as_deref() {
+            Some("priority") => Some(true),
+            Some("default" | "standard" | "flex") => Some(false),
+            _ => None,
+        };
+        match listed {
+            Some(m) if m.fast_description.is_some() => Some(picked.or(tier).or(m.default_fast).unwrap_or(false)),
+            Some(_) => None,
+            None => picked.or(tier),
+        }
+    }
+
     /// Once the thread is open and the models listed: its `Info` (which rekeys a new session to Codex's id), its
     /// settings and `Live`, then the inputs that waited for it.
     fn announce(&mut self, out: &mut Output, now_ms: i64) {
@@ -286,6 +315,7 @@ impl Translator {
             return;
         }
         self.announced = true;
+        self.settings.fast = self.resolve_fast(self.settings.model.as_deref(), self.spec.fast);
         out.events.push(ChatEvent::Info { info: self.info.clone() });
         out.events.push(ChatEvent::Settings(self.settings.clone()));
         out.events.push(ChatEvent::Phase { phase: HostPhase::Live });
@@ -320,6 +350,15 @@ impl Translator {
                 if let Some(name) = str_at(params, "threadName").map(str::trim).filter(|n| !n.is_empty()) {
                     self.title.named();
                     out.events.push(ChatEvent::Named { name: name.to_owned() });
+                }
+            }
+            "thread/settings/updated" => {
+                if let Some(settings) = params.get("threadSettings").filter(|s| s.is_object())
+                    && settings.get("serviceTier").is_some()
+                {
+                    self.thread_tier = str_at(settings, "serviceTier").map(str::to_owned);
+                    let fast = self.resolve_fast(self.settings.model.as_deref(), None);
+                    self.set(out, Applied { fast, ..self.settings.clone() });
                 }
             }
             "item/started"
@@ -382,11 +421,18 @@ impl Translator {
             DriverInput::Answer { card, answer } => self.answer(&mut out, &card.id, &answer, now_ms)?,
             DriverInput::SetModel { model } => {
                 let model = model.or_else(|| self.info.default_model.clone());
-                self.set(&mut out, Applied { model, ..self.settings.clone() });
+                let fast = self.resolve_fast(model.as_deref(), self.settings.fast);
+                self.set(&mut out, Applied { model, fast, ..self.settings.clone() });
             }
             DriverInput::SetEffort { effort } => self.set(&mut out, Applied { effort, ..self.settings.clone() }),
             DriverInput::SetMode { mode } => return Err(DriverError::Unsupported(format!("mode {mode}: Codex takes no mode here"))),
             DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
+            DriverInput::SetFast { on } => {
+                let tier = if on { json!("priority") } else { Value::Null };
+                self.thread_tier = on.then(|| "priority".to_owned());
+                self.request(&mut out, "thread/settings/update", json!({"threadId": thread, "serviceTier": tier}), Pending::SetSettings);
+                self.set(&mut out, Applied { fast: Some(on), ..self.settings.clone() });
+            }
             DriverInput::StopTask { .. } => return Err(DriverError::Unsupported("stop task: Claude only".into())),
         }
         Ok(out)
@@ -430,6 +476,11 @@ impl Translator {
         }
         if let Some(effort) = &self.settings.effort {
             params["effort"] = json!(effort);
+        }
+        if self.settings.fast == Some(true) {
+            params["serviceTier"] = json!("priority");
+        } else if self.settings.fast == Some(false) && self.thread_tier.as_deref() == Some("priority") {
+            params["serviceTier"] = json!("default");
         }
         self.request(out, "turn/start", params, Pending::TurnStart);
         if let Some(source) = self.title.prompt(&text) {

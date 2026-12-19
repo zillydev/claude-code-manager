@@ -82,7 +82,13 @@ fn settings_chosen_before_or_while_a_host_runs_hold_for_every_later_start() {
     let s = h.session(Provider::Claude);
     h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("opus".into()) });
     h.chat(&s, MAIN, ChatCommand::SetMode { mode: "plan".into() });
-    let said = ChatEvent::Settings(Applied { model: Some("opus".into()), effort: None, mode: Some("plan".into()), ultracode: Some(false) });
+    let said = ChatEvent::Settings(Applied {
+        model: Some("opus".into()),
+        effort: None,
+        mode: Some("plan".into()),
+        ultracode: Some(false),
+        fast: None,
+    });
     assert_eq!(h.chats(&s).last(), Some(&said), "the windows hear what the next start asks for");
     h.send(&s, MAIN, "go");
     let first = next(&started);
@@ -202,6 +208,8 @@ fn agy_rows() -> ChatInfo {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     let models = vec![
         row("gemini-4-neon", "Gemini 4 Neon", &["low", "high"]),
@@ -250,6 +258,8 @@ fn a_claude_model_without_levels_drops_the_effort() {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     first.say(ChatEvent::Info { info: ChatInfo { models: vec![haiku], ..super::claude_info() } });
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("max".into()) });

@@ -41,6 +41,8 @@ pub fn parse_models(out: &str) -> Result<Vec<ModelChoice>, String> {
                 description: None,
                 resolved: None,
                 default_effort: None,
+                fast_description: None,
+                default_fast: None,
             })
         })
         .collect();

@@ -10,8 +10,8 @@ use super::{fit, menu_rows};
 /// The last reply that names its model, as a pick: the model as its row stores it, the effort as that row takes it;
 /// a model `models` does not list keeps its id and effort (the panel adds it as a custom row).
 pub fn ran(turns: &[Turn], models: &[ModelChoice]) -> Option<Pick> {
-    let (model, effort, at_ms) = turns.iter().rev().find_map(|t| match &t.kind {
-        TurnKind::Assistant { model: Some(model), effort, .. } if !model.is_empty() => Some((model, effort, t.at_ms)),
+    let (model, effort, fast, at_ms) = turns.iter().rev().find_map(|t| match &t.kind {
+        TurnKind::Assistant { model: Some(model), effort, fast, .. } if !model.is_empty() => Some((model, effort, *fast, t.at_ms)),
         _ => None,
     })?;
     let (model, effort) = match menu_rows(models, None).into_iter().find(|r| r.names(model)) {
@@ -21,5 +21,5 @@ pub fn ran(turns: &[Turn], models: &[ModelChoice]) -> Option<Pick> {
         }
         None => (model.clone(), effort.clone()),
     };
-    Some(Pick { model: Some(model), effort, ultracode: None, at_ms: at_ms.unwrap_or_default() })
+    Some(Pick { model: Some(model), effort, ultracode: None, fast, at_ms: at_ms.unwrap_or_default() })
 }

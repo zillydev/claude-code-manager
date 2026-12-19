@@ -120,6 +120,7 @@ fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
                     timestamp: t.ts,
                     model: info.model.clone(),
                     effort: info.effort.clone(),
+                    fast: info.fast,
                     blocks,
                     edit_uuid: uuid.clone(),
                     // `thread/fork`'s `lastTurnId`, on the reply ending a Codex turn that ended; empty offers no fork.

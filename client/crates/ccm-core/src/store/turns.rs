@@ -140,8 +140,8 @@ fn fold_summary(turns: &mut [Turn], text: &str, uuid: Option<&str>, at_ms: Optio
 pub(super) fn continue_reply(last: &mut Turn, last_step: &mut Option<StepMeta>, next: Turn, next_step: Option<StepMeta>) {
     let Turn { uuids, message_ids, fork_uuid, kind, .. } = next;
     let (
-        TurnKind::Assistant { model, effort, blocks, context_tokens, block_times },
-        TurnKind::Assistant { model: m2, effort: e2, blocks: b2, context_tokens: c2, block_times: bt2 },
+        TurnKind::Assistant { model, effort, fast, blocks, context_tokens, block_times },
+        TurnKind::Assistant { model: m2, effort: e2, fast: f2, blocks: b2, context_tokens: c2, block_times: bt2 },
     ) = (&mut last.kind, kind)
     else {
         return;
@@ -169,6 +169,9 @@ pub(super) fn continue_reply(last: &mut Turn, last_step: &mut Option<StepMeta>, 
     }
     if effort.is_none() {
         *effort = e2;
+    }
+    if fast.is_none() {
+        *fast = f2;
     }
     last.uuids.extend(uuids);
     last.message_ids.extend(message_ids);
@@ -234,7 +237,9 @@ fn turn(t: &RenderedTurn) -> Turn {
             at_ms,
             kind: TurnKind::User { text: text.clone(), images: self::images(images) },
         },
-        RenderedTurn::Assistant { model, effort, blocks, uuid, fork_uuid, uuids, message_ids, context_tokens, block_times, .. } => Turn {
+        RenderedTurn::Assistant {
+            model, effort, fast, blocks, uuid, fork_uuid, uuids, message_ids, context_tokens, block_times, ..
+        } => Turn {
             uuid: uuid.clone(),
             uuids: uuids.clone(),
             sent_as: None,
@@ -245,6 +250,7 @@ fn turn(t: &RenderedTurn) -> Turn {
             kind: TurnKind::Assistant {
                 model: model.clone(),
                 effort: effort.clone(),
+                fast: *fast,
                 blocks: blocks.iter().map(block).collect(),
                 context_tokens: *context_tokens,
                 block_times: block_times.iter().map(|t| t.map(|dt| dt.timestamp_millis())).collect(),

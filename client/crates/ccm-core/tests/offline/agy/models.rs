@@ -23,6 +23,7 @@ fn settings(model: &str, effort: Option<&str>) -> ChatEvent {
         effort: effort.map(Into::into),
         mode: Some("default".into()),
         ultracode: None,
+        fast: None,
     })
 }
 

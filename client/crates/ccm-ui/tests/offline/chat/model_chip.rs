@@ -20,6 +20,8 @@ pub fn cached_default() -> Seed {
             description: None,
             resolved: None,
             default_effort: None,
+            fast_description: None,
+            default_fast: None,
         };
         let info = ChatInfo {
             provider: Provider::Claude,

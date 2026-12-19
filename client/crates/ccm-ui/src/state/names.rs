@@ -63,7 +63,7 @@ pub fn row_model_label(data: &Data, row: &SessionRow) -> Option<String> {
     let shown = match chat.map(|c| &c.settings).filter(|a| named(&a.model)) {
         Some(live) => Shown { model: live.model.clone(), effort: live.effort.clone(), ..Shown::default() }
             .normalized(row.provider, models)
-            .with_default_effort(models),
+            .with_model_defaults(row.provider, models),
         None => Shown { model: row.model.clone(), effort: row.effort.clone(), ..Shown::default() }.normalized(row.provider, models),
     };
     let name = model_title(models, shown.model.as_deref().filter(|m| !m.is_empty())?);

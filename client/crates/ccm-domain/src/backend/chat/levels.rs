@@ -50,6 +50,8 @@ pub fn collapse_levels(models: Vec<ModelChoice>) -> Vec<ModelChoice> {
                 description: model.description.clone(),
                 resolved: None,
                 default_effort: None,
+                fast_description: None,
+                default_fast: None,
             }),
         }
     }
@@ -73,7 +75,16 @@ mod tests {
     use super::*;
 
     fn choice(id: &str, label: &str) -> ModelChoice {
-        ModelChoice { id: id.into(), label: label.into(), efforts: Vec::new(), description: None, resolved: None, default_effort: None }
+        ModelChoice {
+            id: id.into(),
+            label: label.into(),
+            efforts: Vec::new(),
+            description: None,
+            resolved: None,
+            default_effort: None,
+            fast_description: None,
+            default_fast: None,
+        }
     }
 
     fn row(id: &str, label: &str, efforts: &[&str]) -> ModelChoice {

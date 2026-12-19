@@ -101,6 +101,8 @@ pub enum TurnKind {
     Assistant {
         model: Option<String>,
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fast: Option<bool>,
         blocks: Vec<Block>,
         /// The context window its last request that reported usage filled.
         #[serde(default)]

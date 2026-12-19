@@ -339,6 +339,8 @@ fn an_earlier_changes_settings_leave_a_newer_change_showing_until_its_own() {
         description: None,
         resolved: Some(resolved.into()),
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     let models = vec![alias("opus", "claude-opus-5-5"), alias("haiku", "claude-haiku-4-5")];
     data.chat_mut(&sid("s")).info = Some(ChatInfo { models, ..ChatInfo::default() });

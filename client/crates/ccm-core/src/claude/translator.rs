@@ -194,6 +194,7 @@ impl Translator {
                 wire::set_ultracode(&self.ask(Own::SetUltracode), on),
                 wire::get_settings(&self.ask(Own::GetSettings { first: false })),
             ],
+            DriverInput::SetFast { .. } => return Err(DriverError::Unsupported("fast mode: Codex only".into())),
             DriverInput::StopTask { task } => vec![wire::stop_task(&self.ask(Own::StopTask), &task)],
         };
         let mut out = self.start();

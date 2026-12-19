@@ -61,7 +61,7 @@ impl State {
         if provider == Provider::Codex && shown.model.is_none() {
             shown.model.clone_from(&default_model);
         }
-        Shown { default_model, ..shown }.normalized(provider, self.chat_models()).with_default_effort(self.chat_models())
+        Shown { default_model, ..shown }.normalized(provider, self.chat_models()).with_model_defaults(provider, self.chat_models())
     }
 
     /// The row ticked as the shown session's model.
@@ -135,6 +135,7 @@ impl State {
             MenuAction::Step(up) => self.change_model(&Change::Step(up)),
             MenuAction::Effort(level) => self.change_model(&Change::Effort(level)),
             MenuAction::Ultracode => self.change_model(&Change::Ultracode),
+            MenuAction::Fast => self.change_model(&Change::Fast),
             MenuAction::SaveDefault => {
                 self.save_model_default();
                 self.chat.model = None;

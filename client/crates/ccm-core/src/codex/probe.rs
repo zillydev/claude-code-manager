@@ -98,6 +98,8 @@ pub fn models_page(result: &Value) -> Page {
             page.default_model.get_or_insert_with(|| id.to_owned());
         }
         let efforts = entry.get("supportedReasoningEfforts").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let fast_description = fast_tier_description(entry);
+        let default_fast = (str_at(entry, "defaultServiceTier") == Some("priority")).then_some(true);
         page.models.push(ModelChoice {
             id: id.to_owned(),
             label: str_at(entry, "displayName").filter(|l| !l.is_empty()).unwrap_or(id).to_owned(),
@@ -105,9 +107,24 @@ pub fn models_page(result: &Value) -> Page {
             description: str_at(entry, "description").filter(|d| !d.is_empty()).map(str::to_owned),
             resolved: None,
             default_effort: str_at(entry, "defaultReasoningEffort").map(str::to_owned),
+            fast_description,
+            default_fast,
         });
     }
     page
+}
+
+/// The `"priority"` ("Fast") service tier's description when `entry` advertises it in `serviceTiers` or
+/// `additionalSpeedTiers`; `None` when the model offers no Fast tier.
+fn fast_tier_description(entry: &Value) -> Option<String> {
+    if let Some(tiers) = entry.get("serviceTiers").and_then(Value::as_array)
+        && let Some(priority) = tiers.iter().find(|t| str_at(t, "id") == Some("priority"))
+    {
+        let desc = str_at(priority, "description").filter(|d| !d.is_empty()).unwrap_or("Faster responses");
+        return Some(desc.to_owned());
+    }
+    let speeds = entry.get("additionalSpeedTiers").and_then(Value::as_array)?;
+    speeds.iter().any(|s| s.as_str() == Some("fast")).then(|| "Faster responses".to_owned())
 }
 
 /// The CLI's version from `initialize`'s `userAgent` (`<client>/0.175.0 (Mac OS …) …`).
@@ -164,5 +181,32 @@ mod tests {
         let refused = json!({"id": 1, "error": {"code": -32600, "message": "not now"}}).to_string();
         let got = Listing::default().hear(&refused, &mut Vec::new());
         assert_eq!(got, Some(Err("not now (-32600)".to_owned())));
+    }
+
+    #[test]
+    fn service_tiers_parse_fast_description_and_default() {
+        let page = models_page(&json!({"data": [
+            {
+                "id": "gpt-6.3-astra",
+                "displayName": "GPT-6.3-Astra",
+                "defaultReasoningEffort": "medium",
+                "defaultServiceTier": "priority",
+                "serviceTiers": [{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"}]
+            },
+            {
+                "id": "gpt-legacy",
+                "displayName": "GPT-Legacy",
+                "additionalSpeedTiers": ["fast"]
+            },
+            {
+                "id": "gpt-plain",
+                "displayName": "GPT-Plain"
+            }
+        ]}));
+        assert_eq!(page.models[0].fast_description.as_deref(), Some("2x speed, increased usage"));
+        assert_eq!(page.models[0].default_fast, Some(true));
+        assert_eq!(page.models[1].fast_description.as_deref(), Some("Faster responses"));
+        assert_eq!(page.models[1].default_fast, None);
+        assert_eq!((page.models[2].fast_description.as_deref(), page.models[2].default_fast), (None, None));
     }
 }

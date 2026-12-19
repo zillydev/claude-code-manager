@@ -93,6 +93,9 @@ pub struct Pick {
     /// Claude's ultracode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultracode: Option<bool>,
+    /// Codex's Fast (`priority`) service tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     pub at_ms: i64,
 }
 

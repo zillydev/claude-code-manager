@@ -72,6 +72,8 @@ fn cached() -> Seed {
             description: None,
             resolved: None,
             default_effort: Some("low".into()),
+            fast_description: None,
+            default_fast: None,
         };
         let models = vec![level("gpt-6.2-sol", "GPT-6.2-Sol"), level("gpt-6.2-astra", "GPT-6.2-Astra")];
         let info = ChatInfo { provider: Provider::Codex, models, default_model: Some("gpt-6.2-sol".into()), ..ChatInfo::default() };

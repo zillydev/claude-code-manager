@@ -41,6 +41,8 @@ pub struct Shown {
     pub effort: Option<String>,
     /// Claude's ultracode; `None` where it is not offered.
     pub ultracode: Option<bool>,
+    /// Codex's Fast (`priority`) service tier; `None` where it is not offered.
+    pub fast: Option<bool>,
     /// What the CLI runs a session on unpicked (`ChatInfo::default_model`): the chip names it when `model` is none.
     pub default_model: Option<String>,
     /// The level the model runs at unpicked (`ModelChoice::default_effort`): shown chosen when `effort` is none.
@@ -58,11 +60,21 @@ impl Shown {
         Shown { model: Some(base), effort: self.effort.or_else(|| Some(level.to_owned())), ..self }
     }
 
-    /// These parts with `default_effort` taken from the model they run on (or the CLI's default), as `models` lists it.
-    pub fn with_default_effort(self, models: &[ModelChoice]) -> Shown {
+    /// These parts with `default_effort` and Codex Fast availability taken from the model they run on (or the CLI's
+    /// default), as `models` lists it.
+    pub fn with_model_defaults(self, provider: Provider, models: &[ModelChoice]) -> Shown {
         let id = self.model.as_deref().filter(|m| *m != DEFAULT_ID).or(self.default_model.as_deref());
         let listed = id.and_then(|id| models.iter().find(|m| names(m, id)));
-        Shown { default_effort: listed.and_then(|m| m.default_effort.clone()), ..self }
+        let fast = if provider == Provider::Codex {
+            match listed {
+                Some(m) if m.fast_description.is_some() => Some(self.fast.or(m.default_fast).unwrap_or(false)),
+                Some(_) => None,
+                None => self.fast,
+            }
+        } else {
+            None
+        };
+        Shown { default_effort: listed.and_then(|m| m.default_effort.clone()), fast, ..self }
     }
 
     /// The level that answers next: the picked or applied one, else the model's own default.
@@ -71,27 +83,32 @@ impl Shown {
     }
 }
 
-/// `applied`: the host's last `Settings`, when a host runs. Ultracode is Claude's: once the host has said what answers,
-/// its word (none: the CLI does not offer it); before that the pick's, off unless picked.
+/// `applied`: the host's last `Settings`, when a host runs. Ultracode is Claude's and Fast is Codex's: once the host
+/// has said what answers, its word; before that the pick's.
 pub fn shown(provider: Provider, applied: Option<&Applied>, pick: Option<&Pick>) -> Shown {
-    let Applied { model, effort, ultracode, .. } = applied.cloned().unwrap_or_default();
+    let Applied { model, effort, ultracode, fast, .. } = applied.cloned().unwrap_or_default();
     let said = model.is_some() || ultracode.is_some();
     let ultracode = match provider {
         Provider::Agy | Provider::Codex => None,
         Provider::Claude if said => ultracode,
         Provider::Claude => Some(pick.and_then(|p| p.ultracode).unwrap_or(false)),
     };
+    let fast = match provider {
+        Provider::Codex => fast.or_else(|| pick.and_then(|p| p.fast)),
+        Provider::Claude | Provider::Agy => None,
+    };
     Shown {
         model: model.or_else(|| pick.and_then(|p| p.model.clone())),
         effort: effort.or_else(|| pick.and_then(|p| p.effort.clone())),
         ultracode,
+        fast,
         ..Shown::default()
     }
 }
 
 /// A change the host has not answered yet (`SessionChat::chosen`), part by part as `live` made it.
 pub fn chosen(pick: &Pick) -> Shown {
-    Shown { model: pick.model.clone(), effort: pick.effort.clone(), ultracode: pick.ultracode, ..Shown::default() }
+    Shown { model: pick.model.clone(), effort: pick.effort.clone(), ultracode: pick.ultracode, fast: pick.fast, ..Shown::default() }
 }
 
 /// Whether the host's `applied` settings carry `pick`, a change it was told: a reply to an earlier change (a quick
@@ -102,7 +119,10 @@ pub fn answers(pick: &Pick, applied: &Applied, models: &[ModelChoice]) -> bool {
         (Some(want), Some(said)) => models.iter().find(|m| m.id != DEFAULT_ID && names(m, want)).is_none_or(|m| names(m, said)),
         _ => true,
     };
-    model && agree(pick.effort.as_deref(), applied.effort.as_deref()) && agree(pick.ultracode, applied.ultracode)
+    model
+        && agree(pick.effort.as_deref(), applied.effort.as_deref())
+        && agree(pick.ultracode, applied.ultracode)
+        && agree(pick.fast, applied.fast)
 }
 
 /// A part only one side names agrees.
@@ -150,21 +170,22 @@ pub fn shown_name(models: &[ModelChoice], s: &Shown) -> String {
 }
 
 /// The chip's words beside its provider glyph: `Opus 5.5 · high`, `Opus 5.5 · high · ultracode`, `Gemini 4 Neon ·
-/// low`, `GPT-6.2-Sol · low` at Codex's default level; the model alone in a narrow pane.
+/// low`, `GPT-6.3-Astra · medium · fast`; the model alone in a narrow pane.
 pub fn chip_text(models: &[ModelChoice], s: &Shown, narrow: bool) -> String {
     let name = shown_name(models, s);
     if narrow {
         return name;
     }
     let ultracode = (s.ultracode == Some(true)).then(|| ULTRACODE_CHIP.to_owned());
-    std::iter::once(name).chain(s.level().map(str::to_owned)).chain(ultracode).collect::<Vec<_>>().join(" · ")
+    let fast = (s.fast == Some(true)).then(|| FAST_CHIP.to_owned());
+    std::iter::once(name).chain(s.level().map(str::to_owned)).chain(ultracode).chain(fast).collect::<Vec<_>>().join(" · ")
 }
 
 /// What a session of `provider` would start on, from its saved default `pick` and the CLI's `info`: the footer's words.
 pub fn default_text(provider: Provider, pick: Option<&Pick>, info: Option<&ChatInfo>) -> String {
     let models = info.map(|i| i.models.as_slice()).unwrap_or_default();
     let default_model = info.and_then(|i| i.default_model.clone());
-    let s = Shown { default_model, ..shown(provider, None, pick) }.normalized(provider, models).with_default_effort(models);
+    let s = Shown { default_model, ..shown(provider, None, pick) }.normalized(provider, models).with_model_defaults(provider, models);
     chip_text(models, &s, false)
 }
 
@@ -217,6 +238,9 @@ pub const EFFORT: &str = "Effort";
 pub const ULTRACODE: &str = "Ultracode";
 pub const ULTRACODE_ABOUT: &str = "Dynamic workflows on every task";
 const ULTRACODE_CHIP: &str = "ultracode";
+pub const FAST: &str = "Fast";
+pub const FAST_ABOUT: &str = "2x speed, increased usage";
+const FAST_CHIP: &str = "fast";
 pub const NEW_SESSIONS: &str = "New sessions:";
 pub const SAVE_DEFAULT: &str = "Save as default";
 pub const SAVE_DEFAULT_TOOLTIP: &str = "Start new sessions on this provider, model, effort and ultracode";

@@ -16,6 +16,7 @@ pub enum Change {
     /// ← (`false`) or → through the session's model's levels.
     Step(bool),
     Ultracode,
+    Fast,
 }
 
 /// A change made: the session's pick from now on, and the commands that tell a running host.
@@ -36,6 +37,9 @@ pub fn live(change: &Change, rows: &[ModelRow], ticked: Option<usize>, shown: &S
             let row = rows.get(*at).filter(|_| ticked != Some(*at))?;
             pick.model = Some(row.value.clone());
             pick.effort = fit(&row.efforts, shown.effort.as_deref());
+            if row.fast_description.is_none() {
+                pick.fast = None;
+            }
             commands.push(ChatCommand::SetModel { model: pick.model.clone() });
             commands.extend(pick.effort.clone().map(|effort| ChatCommand::SetEffort { effort: Some(effort) }));
         }
@@ -58,6 +62,11 @@ pub fn live(change: &Change, rows: &[ModelRow], ticked: Option<usize>, shown: &S
             pick.ultracode = Some(on);
             return Some(Live { pick, commands: vec![ChatCommand::SetUltracode { on }] });
         }
+        Change::Fast => {
+            let on = !shown.fast?;
+            pick.fast = Some(on);
+            return Some(Live { pick, commands: vec![ChatCommand::SetFast { on }] });
+        }
     }
     if shown.ultracode == Some(true) {
         commands.push(ChatCommand::SetUltracode { on: true });
@@ -66,9 +75,9 @@ pub fn live(change: &Change, rows: &[ModelRow], ticked: Option<usize>, shown: &S
 }
 
 /// The session's choice as it shows, as a pick: its model as the ticked row names it (`opus`, not the
-/// `claude-opus-5-5` the host reports), none while the CLI's default runs; ⌘↵ saves it, max and ultracode included.
+/// `claude-opus-5-5` the host reports), none while the CLI's default runs; ⌘↵ saves it, max and toggles included.
 pub fn saved(rows: &[ModelRow], ticked: Option<usize>, shown: &Shown, at_ms: i64) -> Pick {
     let row = ticked.and_then(|t| rows.get(t));
     let model = shown.model.as_deref().map(|m| row.filter(|r| r.names(m)).map_or(m, |r| r.value.as_str()).to_owned());
-    Pick { model, effort: shown.effort.clone(), ultracode: shown.ultracode, at_ms }
+    Pick { model, effort: shown.effort.clone(), ultracode: shown.ultracode, fast: shown.fast, at_ms }
 }

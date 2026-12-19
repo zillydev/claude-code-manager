@@ -32,6 +32,7 @@ fn spec(dir: &Path, program: PathBuf) -> DriverSpec {
         effort: None,
         mode: None,
         ultracode: None,
+        fast: None,
         title: None,
         permissions: Default::default(),
         returned: Vec::new(),

@@ -302,7 +302,16 @@ impl Translator {
             let id = str_at(m, "modelId")?.to_string();
             let description = str_at(m, "description").map(str::to_string);
             let label = str_at(m, "name").unwrap_or(&id).to_string();
-            Some(ModelChoice { label, id, efforts: Vec::new(), description, resolved: None, default_effort: None })
+            Some(ModelChoice {
+                label,
+                id,
+                efforts: Vec::new(),
+                description,
+                resolved: None,
+                default_effort: None,
+                fast_description: None,
+                default_fast: None,
+            })
         });
         self.info.models = collapse_levels(listed.collect());
     }
@@ -318,7 +327,13 @@ impl Translator {
             Some(_) => current("thought_level"),
             None => current("thought_level").or(before.effort),
         };
-        let applied = Applied { model: current("model").or(before.model), effort, mode: current("mode").or(before.mode), ultracode: None };
+        let applied = Applied {
+            model: current("model").or(before.model),
+            effort,
+            mode: current("mode").or(before.mode),
+            ultracode: None,
+            fast: None,
+        };
         self.set(out, applied);
     }
 }

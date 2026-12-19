@@ -133,6 +133,7 @@ fn save_as_default_keeps_the_sessions_choice_and_provider_for_new_sessions() {
         model: Some("fable".into()),
         effort: Some("high".into()),
         ultracode: Some(false),
+        fast: None,
         at_ms: saved.as_ref().map_or(0, |p| p.at_ms),
     };
     assert_eq!(saved, Some(fable));

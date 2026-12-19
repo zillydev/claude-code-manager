@@ -23,6 +23,8 @@ fn infos_round_trip_and_a_broken_cache_reads_empty() {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     let info = ChatInfo { provider: Provider::Claude, version: Some("2.1.332".into()), models: vec![model], ..ChatInfo::default() };
     store.save(&BTreeMap::from([(Provider::Claude, info.clone())])).unwrap_or_else(|e| panic!("{e}"));
@@ -88,6 +90,8 @@ fn a_cached_agy_list_with_an_id_per_level_loads_one_row_per_model() {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     let models = vec![choice("gemini-4-neon-high", "Gemini 4 Neon (High)"), choice("gemini-4-neon-low", "Gemini 4 Neon (Low)")];
     let info = ChatInfo { provider: Provider::Agy, models, default_model: Some("gemini-4-neon-high".into()), ..ChatInfo::default() };

@@ -24,6 +24,8 @@ fn listed(id: &str, label: &str, default_effort: Option<&str>) -> ModelChoice {
         description: None,
         resolved: None,
         default_effort: default_effort.map(str::to_owned),
+        fast_description: None,
+        default_fast: None,
     }
 }
 

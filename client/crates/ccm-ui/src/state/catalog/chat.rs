@@ -451,15 +451,24 @@ impl Data {
         }
     }
 
-    /// The host's ultracode (a typed `/effort ultracode off`, a level move) becomes the session's stored pick, so a
-    /// restart's replay asks for what the CLI last said rather than the menu's older choice.
-    pub(super) fn follow_ultracode(&mut self, session: &SessionId, ultracode: Option<bool>) {
+    /// The host's ultracode or fast setting becomes the session's stored pick, so a restart's replay asks for what the
+    /// CLI last said rather than the menu's older choice.
+    pub(super) fn follow_toggles(&mut self, session: &SessionId, ultracode: Option<bool>, fast: Option<bool>) {
         let key = session_key(session);
-        let Some(pick) = self.composer.picks.get(&key).filter(|p| ultracode.is_some_and(|on| p.ultracode.unwrap_or(false) != on)) else {
+        let Some(pick) = self.composer.picks.get(&key) else { return };
+        let uc_changed = ultracode.is_some_and(|on| pick.ultracode.unwrap_or(false) != on);
+        let fast_changed = fast.is_some_and(|on| pick.fast.unwrap_or(false) != on);
+        if !uc_changed && !fast_changed {
             return;
-        };
-        let pick = Pick { ultracode, ..pick.clone() };
-        self.compose(ComposerCommand::SetPick { key, pick: Some(pick) });
+        }
+        let mut next = pick.clone();
+        if uc_changed {
+            next.ultracode = ultracode;
+        }
+        if fast_changed {
+            next.fast = fast;
+        }
+        self.compose(ComposerCommand::SetPick { key, pick: Some(next) });
     }
 
     /// `machine` dropped: prompts held for a run's pick (`Shared::release_held`) never go out on their own once it is

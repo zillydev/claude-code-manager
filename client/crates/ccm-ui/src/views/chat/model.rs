@@ -11,8 +11,8 @@ use rune::{Cx, El, PointerButton, PointerEvent, Tx, col, el, row, text};
 use super::MODEL_CHIP;
 use super::slash::{foot, room, surface, surface_w};
 use crate::chat::model::{
-    EFFORT, Menu, MenuAction, ModelRow, NEW_SESSIONS, SAVE_DEFAULT, SAVE_DEFAULT_TOOLTIP, Shown, TAB_HINT, ULTRACODE, ULTRACODE_ABOUT,
-    effort_glyph, fit, more_label, no_effort_line, no_models_line, shown_name, visible_count,
+    EFFORT, FAST, FAST_ABOUT, Menu, MenuAction, ModelRow, NEW_SESSIONS, SAVE_DEFAULT, SAVE_DEFAULT_TOOLTIP, Shown, TAB_HINT, ULTRACODE,
+    ULTRACODE_ABOUT, effort_glyph, fit, more_label, no_effort_line, no_models_line, shown_name, visible_count,
 };
 use crate::state::State;
 use crate::state::chat::reveal::{self, MODEL_MENU, MODEL_MORE};
@@ -46,9 +46,42 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     }
     let label = ticked.and_then(|at| rows.get(at)).map_or_else(|| shown_name(s.chat_models(), &shown), |r| r.label.clone());
     let efforts = ticked.and_then(|at| rows.get(at)).map(|r| r.efforts.as_slice()).unwrap_or_default();
+    let fast_about = ticked.and_then(|at| rows.get(at)).and_then(|r| r.fast_description.as_deref()).unwrap_or(FAST_ABOUT);
     let rows = padded_scrolling(col().key("model-rows").w_full().children(list), t).w_full().shrink().min_h(size::ZERO);
     let compact = t.model_compact(surface_w(MODEL_CHIP, rune::Align::Start, s, cx, t), efforts.len());
-    let toggle = shown.ultracode.filter(|_| provider == Provider::Claude).map(|on| ultracode_row(on, compact, t));
+    let toggle = match provider {
+        Provider::Claude => shown.ultracode.map(|on| {
+            toggle_row(
+                ToggleRow {
+                    key: "model-ultracode",
+                    mark: "ultracode",
+                    label: ULTRACODE,
+                    about: ULTRACODE_ABOUT,
+                    shortcut: "U",
+                    action: MenuAction::Ultracode,
+                    on,
+                    compact,
+                },
+                t,
+            )
+        }),
+        Provider::Codex => shown.fast.map(|on| {
+            toggle_row(
+                ToggleRow {
+                    key: "model-fast",
+                    mark: "fast",
+                    label: FAST,
+                    about: fast_about,
+                    shortcut: "F",
+                    action: MenuAction::Fast,
+                    on,
+                    compact,
+                },
+                t,
+            )
+        }),
+        Provider::Agy => None,
+    };
     let strip = strip(efforts, &label, &shown, compact, t);
     let settings = col().key("model-effort").w_full().border_sides(TOP_RULE, t.p.border).child(strip).children(toggle);
     let (default_provider, starts) = s.model_default();
@@ -193,25 +226,38 @@ fn strip(efforts: &[String], label: &str, shown: &Shown, compact: bool, t: &Them
     line.child(part(EFFORT, t)).children(levels).child(el().grow(size::FILL)).child(hint("← →", t))
 }
 
-/// The ultracode toggle under the strip: a box ticked while on, what it does, and its key; `compact`, the box first and
-/// no key.
-fn ultracode_row(on: bool, compact: bool, t: &Theme) -> El {
+struct ToggleRow<'a> {
+    key: &'static str,
+    mark: &'static str,
+    label: &'static str,
+    about: &'a str,
+    shortcut: &'static str,
+    action: MenuAction,
+    on: bool,
+    compact: bool,
+}
+
+/// A provider toggle under the effort strip (Claude's Ultracode, Codex's Fast): a ticked box while on, description, and
+/// its key hint; `compact` puts the box first and drops the key hint.
+fn toggle_row(spec: ToggleRow<'_>, t: &Theme) -> El {
     let p = t.p;
-    let mark = el().key(if on { "ultracode-on" } else { "ultracode-off" }).size(size::CHECKBOX, size::CHECKBOX);
+    let mark_key = if spec.on { format!("{}-on", spec.mark) } else { format!("{}-off", spec.mark) };
+    let mark = el().key(mark_key).size(size::CHECKBOX, size::CHECKBOX);
     let mark = mark.center().radius(radii::CHECKBOX);
-    let mark = if on {
+    let mark = if spec.on {
         mark.fill(p.accent_emphasis).child(glyph(&CHECK, size::CHECKBOX_ICON).color(p.on_accent))
     } else {
         mark.border(size::BORDER, p.border).fill(p.inset)
     };
-    let name = if compact { text(ULTRACODE).font(t.font.detail) } else { part(ULTRACODE, t) };
-    let name = name.color(if on { p.text } else { p.muted });
-    let about = text(ULTRACODE_ABOUT).key("about").grow(size::FILL).min_w(size::ZERO).truncate().font(t.font.detail).color(p.muted);
+    let name = if spec.compact { text(spec.label).font(t.font.detail) } else { part(spec.label, t) };
+    let name = name.color(if spec.on { p.text } else { p.muted });
+    let about = text(spec.about.to_owned()).key("about").grow(size::FILL).min_w(size::ZERO).truncate().font(t.font.detail).color(p.muted);
+    let action = spec.action;
     let line = row()
-        .key("model-ultracode")
+        .key(spec.key)
         .role("checkbox")
-        .checked(on)
-        .label(ULTRACODE)
+        .checked(spec.on)
+        .label(spec.label)
         .w_full()
         .h(DOCK_MENU_ROW_H)
         .px(t.space.md)
@@ -219,8 +265,12 @@ fn ultracode_row(on: bool, compact: bool, t: &Theme) -> El {
         .center_y()
         .hover_fill(p.hover)
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut State| s.model_action(MenuAction::Ultracode));
-    if compact { line.child(mark).child(name).child(about) } else { line.child(name).child(mark).child(about).child(hint("U", t)) }
+        .on_press(move |s: &mut State| s.model_action(action.clone()));
+    if spec.compact {
+        line.child(mark).child(name).child(about)
+    } else {
+        line.child(name).child(mark).child(about).child(hint(spec.shortcut, t))
+    }
 }
 
 /// What new sessions start on, and the button that makes this session's choice that.

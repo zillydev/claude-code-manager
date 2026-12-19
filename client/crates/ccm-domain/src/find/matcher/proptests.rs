@@ -68,6 +68,7 @@ fn any_turn() -> impl Strategy<Value = crate::backend::transcript::Turn> {
         prop::collection::vec(block(), 0..4).prop_map(|blocks| turn(TurnKind::Assistant {
             model: None,
             effort: None,
+            fast: None,
             context_tokens: None,
             block_times: Vec::new(),
             blocks

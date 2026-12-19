@@ -21,6 +21,8 @@ pub struct ModelRow {
     /// Every listed id the row stands for, and the model they resolve to.
     pub ids: Vec<String>,
     pub resolved: Option<String>,
+    /// Codex's `priority` ("Fast") tier description when offered by this model.
+    pub fast_description: Option<String>,
     pub custom: bool,
 }
 
@@ -36,6 +38,7 @@ impl ModelRow {
             efforts: m.efforts.clone(),
             ids: vec![m.id.clone()],
             resolved: m.resolved.clone(),
+            fast_description: m.fast_description.clone(),
             custom: false,
         }
     }
@@ -77,6 +80,7 @@ pub fn menu_rows(models: &[ModelChoice], current: Option<&str>) -> Vec<ModelRow>
             efforts,
             ids: vec![value.to_string()],
             resolved: None,
+            fast_description: None,
             custom: true,
         };
         rows.insert(SHOWN_ROWS.min(rows.len()), row);

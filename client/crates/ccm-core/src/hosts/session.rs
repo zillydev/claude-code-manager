@@ -100,9 +100,14 @@ impl Session {
                 None
             }
             ChatEvent::Settings(applied) => {
-                // The CLI's word on ultracode (a typed `/effort ultracode off`) is what the next start restores.
+                // The CLI's word on ultracode or fast is what the next start restores.
                 if let Some(on) = applied.ultracode {
                     self.wants.ultracode = Some(on);
+                }
+                if let Some(on) = applied.fast
+                    && (on || self.wants.fast.is_some())
+                {
+                    self.wants.fast = Some(on);
                 }
                 self.settings = applied.clone();
                 None

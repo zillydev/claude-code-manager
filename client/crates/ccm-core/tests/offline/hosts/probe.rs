@@ -22,6 +22,8 @@ fn agy_models() -> ChatInfo {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     ChatInfo { provider: Provider::Agy, models: vec![model], ..ChatInfo::default() }
 }
@@ -72,6 +74,8 @@ fn a_probe_fills_only_what_no_cli_reported() {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     factory.answer(Ok(ChatInfo { models: vec![model], ..claude_info() }));
     assert_eq!(snapshot(&mut h, &cold).info, Some(claude_info()), "the CLI's own list stays");
@@ -193,7 +197,16 @@ fn a_cached_default_model_outlives_a_report_that_names_none() {
 }
 
 fn model(id: &str) -> ModelChoice {
-    ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), description: None, resolved: Some(id.into()), default_effort: None }
+    ModelChoice {
+        id: id.into(),
+        label: id.into(),
+        efforts: Vec::new(),
+        description: None,
+        resolved: Some(id.into()),
+        default_effort: None,
+        fast_description: None,
+        default_fast: None,
+    }
 }
 
 fn codex_models(ids: &[&str]) -> ChatInfo {

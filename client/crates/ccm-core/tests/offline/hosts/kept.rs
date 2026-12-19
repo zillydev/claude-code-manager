@@ -30,8 +30,13 @@ fn settings_chosen_with_no_host_are_what_a_snapshot_shows() {
     h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("claude-sonnet-4-5".into()) });
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("low".into()) });
     h.chat(&s, MAIN, ChatCommand::SetUltracode { on: true });
-    let settings =
-        Applied { model: Some("claude-sonnet-4-5".to_owned()), effort: Some("low".to_owned()), mode: None, ultracode: Some(true) };
+    let settings = Applied {
+        model: Some("claude-sonnet-4-5".to_owned()),
+        effort: Some("low".to_owned()),
+        mode: None,
+        ultracode: Some(true),
+        fast: None,
+    };
     assert_eq!(snapshot(&mut h, &s).settings, settings);
 }
 

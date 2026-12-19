@@ -55,6 +55,7 @@ pub(in crate::machines::host::tests) fn render(lines: &[Line]) -> Vec<Turn> {
                     kind: TurnKind::Assistant {
                         model: None,
                         effort: None,
+                        fast: None,
                         context_tokens: None,
                         block_times: Vec::new(),
                         blocks: vec![block],

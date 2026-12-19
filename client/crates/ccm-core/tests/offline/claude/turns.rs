@@ -162,6 +162,7 @@ fn initialize_and_get_settings_say_what_answers_next() {
         effort: Some("medium".to_string()),
         mode: Some("bypassPermissions".to_string()),
         ultracode: Some(false),
+        fast: None,
     };
     assert_eq!(settings[0], &first, "2.1.332 offers ultracode (`ultracodeAvailable`), off");
     assert!(settings.iter().any(|s| s.model.as_deref() == Some("claude-sonnet-5-5")), "{settings:?}");

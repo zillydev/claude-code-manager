@@ -15,7 +15,16 @@ const A: Provider = Provider::Agy;
 const X: Provider = Provider::Codex;
 
 fn model(id: &str, label: &str, efforts: &[&str]) -> ModelChoice {
-    ModelChoice { id: id.into(), label: label.into(), efforts: strs(efforts), description: None, resolved: None, default_effort: None }
+    ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        efforts: strs(efforts),
+        description: None,
+        resolved: None,
+        default_effort: None,
+        fast_description: None,
+        default_fast: None,
+    }
 }
 
 fn claude(id: &str, resolved: &str, label: &str, about: &str, efforts: &[&str]) -> ModelChoice {
@@ -91,17 +100,17 @@ fn the_chip_names_the_resolved_model_never_a_bare_alias() {
 #[test]
 fn an_unpicked_codex_session_shows_its_models_default_level() {
     let m = codex_models();
-    let unpicked = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, None) }.with_default_effort(&m);
+    let unpicked = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, None) }.with_model_defaults(X, &m);
     assert_eq!((unpicked.effort.as_deref(), unpicked.level()), (None, Some("low")), "shown, never picked");
     assert_eq!(chip_text(&m, &unpicked, false), "GPT-6.2-Sol · low");
-    let luna = shown(X, None, Some(&pick(Some("gpt-5.6-luna"), None))).with_default_effort(&m);
+    let luna = shown(X, None, Some(&pick(Some("gpt-5.6-luna"), None))).with_model_defaults(X, &m);
     assert_eq!(chip_text(&m, &luna, false), "GPT-5.6-Luna · medium", "the picked model's own default");
-    let picked = shown(X, None, Some(&pick(Some("gpt-6.2-sol"), Some("ultra")))).with_default_effort(&m);
+    let picked = shown(X, None, Some(&pick(Some("gpt-6.2-sol"), Some("ultra")))).with_model_defaults(X, &m);
     assert_eq!(chip_text(&m, &picked, false), "GPT-6.2-Sol · ultra", "a pick wins");
     assert_eq!(shown(X, None, None).ultracode, None, "Codex has no ultracode");
     let info = ChatInfo { provider: X, models: m.clone(), default_model: Some("gpt-6.2-sol".into()), ..ChatInfo::default() };
     assert_eq!(default_text(X, None, Some(&info)), "GPT-6.2-Sol · low", "the footer names the default level too");
-    let claude = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, None) }.with_default_effort(&models());
+    let claude = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, None) }.with_model_defaults(C, &models());
     assert_eq!(claude.level(), None, "Claude says no default level");
 }
 
@@ -109,7 +118,7 @@ fn an_unpicked_codex_session_shows_its_models_default_level() {
 fn a_default_level_is_stepped_and_pressed_from_where_it_shows() {
     let m = codex_models();
     let rows = menu_rows(&m, None);
-    let unpicked = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, None) }.with_default_effort(&m);
+    let unpicked = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, None) }.with_model_defaults(X, &m);
     let ticked = current_row(&rows, None, unpicked.default_model.as_deref());
     assert_eq!(ticked, Some(0));
     assert_eq!(sent(live(&Change::Step(true), &rows, ticked, &unpicked, 1)), [ChatCommand::SetEffort { effort: Some("medium".into()) }]);
@@ -325,7 +334,10 @@ fn a_model_pick_applies_at_once_keeping_the_effort_as_the_model_takes_it() {
     let Some(opus46) = live(&Change::Model(6), &rows, ticked, &on, 5) else { panic!("a change") };
     let set_model = ChatCommand::SetModel { model: Some("claude-opus-4-6".into()) };
     assert_eq!(opus46.commands, [set_model.clone(), ChatCommand::SetEffort { effort: Some("high".into()) }], "xhigh fits to high");
-    assert_eq!(opus46.pick, Pick { model: Some("claude-opus-4-6".into()), effort: Some("high".into()), ultracode: Some(false), at_ms: 5 });
+    assert_eq!(
+        opus46.pick,
+        Pick { model: Some("claude-opus-4-6".into()), effort: Some("high".into()), ultracode: Some(false), fast: None, at_ms: 5 }
+    );
     let haiku = live(&Change::Model(5), &rows, ticked, &on, 5);
     assert_eq!(haiku.as_ref().map(|l| l.pick.effort.clone()), Some(None), "no levels, no effort");
     assert_eq!(sent(haiku), [ChatCommand::SetModel { model: Some("claude-haiku-4-5-20251001".into()) }]);
@@ -389,7 +401,11 @@ fn save_as_default_keeps_the_rows_alias_and_everything_shown() {
     let rows = menu_rows(&models(), None);
     let on = Shown { model: Some("claude-opus-5-5".into()), effort: Some("max".into()), ultracode: Some(true), ..Shown::default() };
     let pick = saved(&rows, current_row(&rows, on.model.as_deref(), None), &on, 9);
-    assert_eq!(pick, Pick { model: Some("opus".into()), effort: Some("max".into()), ultracode: Some(true), at_ms: 9 }, "max too");
+    assert_eq!(
+        pick,
+        Pick { model: Some("opus".into()), effort: Some("max".into()), ultracode: Some(true), fast: None, at_ms: 9 },
+        "max too"
+    );
     let unpicked = Shown { effort: Some("high".into()), ultracode: Some(false), ..Shown::default() };
     assert_eq!(saved(&rows, Some(0), &unpicked, 9).model, None, "the CLI's default stays the CLI's default");
     let custom = Shown { model: Some("opusplan".into()), ..Shown::default() };
@@ -426,6 +442,7 @@ fn reply(model: Option<&str>, effort: Option<&str>) -> Turn {
     let kind = TurnKind::Assistant {
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
+        fast: None,
         context_tokens: None,
         block_times: Vec::new(),
         blocks: Vec::new(),
@@ -489,13 +506,57 @@ fn an_unhosted_session_shows_what_it_ran_on_over_its_providers_default_and_its_o
     doc.picks.insert(default_key(X), default);
     let chip = |doc: &ComposerDoc, ran: Option<&Pick>| {
         let s = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, doc.pick_for("s", X, ran)) };
-        chip_text(&m, &s.with_default_effort(&m), false)
+        chip_text(&m, &s.with_model_defaults(X, &m), false)
     };
     assert_eq!(chip(&doc, ran.as_ref()), "GPT-5.6-Luna · high", "not the provider's default at medium");
     assert_eq!(chip(&doc, None), "GPT-6.2-Sol · medium", "with nothing on file, the provider's default");
     doc.picks.insert("s".into(), pick(Some("gpt-6.2-sol"), Some("low")));
     assert_eq!(chip(&doc, ran.as_ref()), "GPT-6.2-Sol · low", "the user's pick for the session wins");
     let applied = Applied { model: Some("gpt-5.6-luna".into()), effort: Some("max".into()), ..Applied::default() };
-    let hosted = shown(X, Some(&applied), doc.pick_for("s", X, ran.as_ref())).with_default_effort(&m);
+    let hosted = shown(X, Some(&applied), doc.pick_for("s", X, ran.as_ref())).with_model_defaults(X, &m);
     assert_eq!(chip_text(&m, &hosted, false), "GPT-5.6-Luna · max", "a running host's settings win over all");
+}
+
+#[test]
+fn codex_fast_mode_chips_toggles_with_f_saves_in_default_and_reads_from_rollout() {
+    let mut astra = model("gpt-6.3-astra", "GPT-6.3-Astra", &["low", "medium", "high"]);
+    astra.default_effort = Some("medium".into());
+    astra.fast_description = Some("2x speed, increased usage".into());
+    let plain = model("gpt-plain", "GPT-Plain", &["low"]);
+    let m = vec![astra, plain];
+    let rows = menu_rows(&m, None);
+
+    let off = Shown { default_model: Some("gpt-6.3-astra".into()), ..shown(X, None, None) }.with_model_defaults(X, &m);
+    assert_eq!(off.fast, Some(false), "offered by model, off by default");
+    assert_eq!(chip_text(&m, &off, false), "GPT-6.3-Astra · medium");
+
+    let menu = Menu::open(&rows, Some(0));
+    let f = key(Key::Text("f".into()), Mods::default());
+    assert_eq!(menu_key(&Press::bare(&f), &menu, &rows, &off), Some(MenuAction::Fast));
+    let on_live = live(&Change::Fast, &rows, Some(0), &off, 10).expect("flip fast on");
+    assert_eq!(on_live.commands, [ChatCommand::SetFast { on: true }]);
+    assert_eq!(on_live.pick.fast, Some(true));
+
+    let on = Shown { default_model: Some("gpt-6.3-astra".into()), ..chosen(&on_live.pick) }.with_model_defaults(X, &m);
+    assert_eq!(chip_text(&m, &on, false), "GPT-6.3-Astra · medium · fast");
+    assert_eq!(chip_text(&m, &on, true), "GPT-6.3-Astra", "narrow keeps only the model name");
+    assert_eq!(saved(&rows, Some(0), &on, 11).fast, Some(true), "Cmd+Enter saves fast in default pick");
+
+    // Switching to a model without Fast hides the toggle and ignores F.
+    let switched = live(&Change::Model(1), &rows, Some(0), &on, 12).expect("switch to plain");
+    assert_eq!(switched.pick.fast, None);
+    let plain_shown = chosen(&switched.pick).with_model_defaults(X, &m);
+    assert_eq!(plain_shown.fast, None);
+    assert_eq!(menu_key(&Press::bare(&f), &menu, &rows, &plain_shown), Some(MenuAction::Close { handled: false }));
+
+    // Reopening a closed rollout whose last turn ran on priority restores fast.
+    let mut fast_reply = reply(Some("gpt-6.3-astra"), Some("high"));
+    if let TurnKind::Assistant { fast, .. } = &mut fast_reply.kind {
+        *fast = Some(true);
+    }
+    let from_file = ran(&[fast_reply], &m).expect("ran pick");
+    assert_eq!(
+        (from_file.model.as_deref(), from_file.effort.as_deref(), from_file.fast),
+        (Some("gpt-6.3-astra"), Some("high"), Some(true))
+    );
 }

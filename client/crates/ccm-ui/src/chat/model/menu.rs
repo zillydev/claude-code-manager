@@ -40,6 +40,8 @@ pub enum MenuAction {
     More,
     /// U or a press on its row: the session's ultracode flips.
     Ultracode,
+    /// F or a press on its row: the session's Codex Fast mode flips.
+    Fast,
     /// ⌘↵ or the footer's button: the session's choice becomes the default for new sessions; the panel closes.
     SaveDefault,
     /// Tab (⇧Tab `back`): a start screen's next (previous) provider tab, wrapping; nothing once the session took a prompt.
@@ -105,6 +107,7 @@ pub fn menu_key(p: &Press, menu: &Menu, rows: &[ModelRow], shown: &Shown) -> Opt
             (false, false, None) => MenuAction::Swallow,
         },
         Key::Text(_) if bare && p.letter_key('u', PhysicalKeyCode::KeyU) && shown.ultracode.is_some() => held(MenuAction::Ultracode),
+        Key::Text(_) if bare && p.letter_key('f', PhysicalKeyCode::KeyF) && shown.fast.is_some() => held(MenuAction::Fast),
         _ => MenuAction::Close { handled: false },
     })
 }

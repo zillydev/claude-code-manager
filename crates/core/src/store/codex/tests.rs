@@ -465,3 +465,31 @@ fn image_generation_items_render_saved_inline_and_failed_results() {
     let crate::session::render::RenderedBlock::ToolCall { result: Some(r3), .. } = &blocks[2] else { panic!("missing ig3") };
     assert_eq!((r3.is_error, r3.images.len(), r3.text.as_str()), (true, 0, "Image generation usage limit exceeded"));
 }
+
+#[test]
+fn codex_turn_context_service_tier_sets_assistant_fast_flag() {
+    let root = Root::of(&[]);
+    let path = root.dir.join("rollout-2026-12-19T00-00-00-01a25f75-32be-7711-876b-9482da13a840.jsonl");
+    let line = |ord, kind, payload| super::testkit::codex_line(&serde_json::json!("2026-12-19T00:00:00Z"), ord, kind, payload);
+    let lines = [
+        line(0, "event_msg", serde_json::json!({"type":"task_started","turn_id":"t1"})),
+        line(1, "turn_context", serde_json::json!({"turn_id":"t1","model":"gpt-6.3-astra","effort":"medium","service_tier":"priority"})),
+        line(2, "event_msg", serde_json::json!({"type":"item_completed","turn_id":"t1","item":{"type":"AgentMessage","id":"m1","content":[{"type":"Text","text":"fast reply"}]}})),
+        line(3, "event_msg", serde_json::json!({"type":"task_complete","turn_id":"t1"})),
+        line(4, "event_msg", serde_json::json!({"type":"task_started","turn_id":"t2"})),
+        line(5, "turn_context", serde_json::json!({"turn_id":"t2","model":"gpt-6.3-astra","effort":"medium","service_tier":"default"})),
+        line(6, "event_msg", serde_json::json!({"type":"item_completed","turn_id":"t2","item":{"type":"AgentMessage","id":"m2","content":[{"type":"Text","text":"standard reply"}]}})),
+        line(7, "event_msg", serde_json::json!({"type":"task_complete","turn_id":"t2"})),
+    ];
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let session = super::transcript::open(&path, "test".into(), false).unwrap();
+    let fasts: Vec<Option<bool>> = session
+        .turns
+        .iter()
+        .filter_map(|t| match t {
+            crate::session::render::RenderedTurn::Assistant { fast, .. } => Some(*fast),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fasts, [Some(true), Some(false)]);
+}

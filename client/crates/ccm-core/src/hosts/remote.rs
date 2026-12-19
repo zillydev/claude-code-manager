@@ -25,7 +25,7 @@ pub(super) struct Remote {
 
 impl From<Applied> for Wants {
     fn from(value: Applied) -> Self {
-        Self { model: value.model, effort: value.effort, mode: value.mode, ultracode: value.ultracode }
+        Self { model: value.model, effort: value.effort, mode: value.mode, ultracode: value.ultracode, fast: value.fast }
     }
 }
 

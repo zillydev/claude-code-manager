@@ -32,7 +32,14 @@ fn user(uuid: &str, text: &str) -> Turn {
 fn reply(uuid: &str, blocks: Vec<Block>) -> Turn {
     turn(
         uuid,
-        TurnKind::Assistant { model: Some("claude-opus-4-5".into()), effort: None, context_tokens: None, block_times: Vec::new(), blocks },
+        TurnKind::Assistant {
+            model: Some("claude-opus-4-5".into()),
+            effort: None,
+            fast: None,
+            context_tokens: None,
+            block_times: Vec::new(),
+            blocks,
+        },
     )
 }
 

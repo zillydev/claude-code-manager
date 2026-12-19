@@ -117,7 +117,7 @@ fn the_chat_pane_fields_round_trip_and_an_older_document_reads_with_them_default
         during_turn: true,
         spawn_failed: false,
     };
-    let settings = Applied { model: Some("opus".into()), effort: Some("high".into()), mode: None, ultracode: Some(true) };
+    let settings = Applied { model: Some("opus".into()), effort: Some("high".into()), mode: None, ultracode: Some(true), fast: None };
     let snapshot = ChatSnapshot {
         activity,
         exit: Some(exit),
@@ -184,6 +184,8 @@ fn a_provider_info_round_trips_tagged_in_snake_case() {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     let event = Event::ProviderInfo { info: ChatInfo { provider: crate::Provider::Agy, models: vec![model], ..ChatInfo::default() } };
     let (back, json) = round_trip(&event);
@@ -204,6 +206,8 @@ fn probed_models_fill_only_an_empty_cache() {
         description: None,
         resolved: None,
         default_effort: None,
+        fast_description: None,
+        default_fast: None,
     };
     let probed =
         ChatInfo { models: vec![model("probed")], session: Some(sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10")), ..ChatInfo::default() };

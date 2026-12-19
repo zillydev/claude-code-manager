@@ -441,3 +441,62 @@ fn image_generation_updates_its_input_on_completion_and_surfaces_inline_and_fail
     assert!(fail_res.is_error);
     assert_eq!(fail_res.text, "Image generation usage limit exceeded");
 }
+
+#[test]
+fn fast_mode_updates_thread_settings_rides_turn_start_and_clears_on_unsupported_model() {
+    let mut s = spec();
+    s.fast = Some(true);
+    let mut open = Open { t: Translator::new(s), written: Vec::new(), events: Vec::new(), titles: Vec::new() };
+    let first = open.t.start();
+    open.keep(first);
+    open.reply("initialize", json!({"userAgent": "ccm/0.179.0"}));
+    assert_eq!(sent(&open.written, "thread/start")["params"]["serviceTier"], "priority");
+    open.reply(
+        "model/list",
+        json!({"data": [
+            {
+                "id": "gpt-6.3-astra",
+                "displayName": "GPT-6.3-Astra",
+                "isDefault": true,
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+                "serviceTiers": [{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"}]
+            },
+            {
+                "id": "gpt-plain",
+                "displayName": "GPT-Plain",
+                "defaultReasoningEffort": "low",
+                "supportedReasoningEfforts": [{"reasoningEffort": "low"}]
+            }
+        ], "nextCursor": null}),
+    );
+    open.reply(
+        "thread/start",
+        json!({"thread": {"id": THREAD}, "model": "gpt-6.3-astra", "reasoningEffort": "medium", "serviceTier": "priority"}),
+    );
+    let initial =
+        open.take().into_iter().find_map(|e| if let ChatEvent::Settings(a) = e { Some(a) } else { None }).expect("initial settings");
+    assert_eq!(initial.fast, Some(true));
+
+    open.written.clear();
+    open.prompt("p1");
+    assert_eq!(sent(&open.written, "turn/start")["params"]["serviceTier"], "priority");
+    open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": TURN, "status": "completed"}}));
+
+    open.written.clear();
+    open.input(DriverInput::SetFast { on: false });
+    assert_eq!(sent(&open.written, "thread/settings/update")["params"], json!({"threadId": THREAD, "serviceTier": null}));
+    let toggled =
+        open.take().into_iter().find_map(|e| if let ChatEvent::Settings(a) = e { Some(a) } else { None }).expect("toggled settings");
+    assert_eq!(toggled.fast, Some(false));
+
+    open.hear("thread/settings/updated", json!({"threadId": THREAD, "threadSettings": {"serviceTier": "priority"}}));
+    let notified =
+        open.take().into_iter().find_map(|e| if let ChatEvent::Settings(a) = e { Some(a) } else { None }).expect("notified settings");
+    assert_eq!(notified.fast, Some(true));
+
+    open.input(DriverInput::SetModel { model: Some("gpt-plain".into()) });
+    let plain =
+        open.take().into_iter().find_map(|e| if let ChatEvent::Settings(a) = e { Some(a) } else { None }).expect("switched settings");
+    assert_eq!(plain.fast, None, "model without priority tier drops Fast");
+}

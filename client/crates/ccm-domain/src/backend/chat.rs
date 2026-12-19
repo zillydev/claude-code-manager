@@ -97,6 +97,10 @@ pub enum ChatCommand {
     SetUltracode {
         on: bool,
     },
+    /// Codex's Fast service tier (`priority`) on or off, for this session only.
+    SetFast {
+        on: bool,
+    },
     /// The provider an unborn session (minted by `NewSession`, its CLI never sent a prompt) runs on. Taken only while
     /// no host has run for it; after that it is refused (`ChatEvent::Refused`).
     SetProvider {
@@ -116,7 +120,7 @@ pub enum ChatCommand {
     TakeReturned,
 }
 
-/// The model, effort, mode and ultracode that answer next.
+/// The model, effort, mode, ultracode and fast tier that answer next.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     #[serde(default)]
@@ -128,6 +132,9 @@ pub struct Applied {
     /// `None` where the CLI offers no ultracode: Agy, or a Claude model or account without it.
     #[serde(default)]
     pub ultracode: Option<bool>,
+    /// `None` where the CLI or model offers no Fast service tier: Claude, Agy, or a Codex model without `priority`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
 }
 
 /// Every event of one host, numbered: a window drops any event at or below the `seq` its snapshot covered.
@@ -247,6 +254,12 @@ pub struct ModelChoice {
     /// The level the model runs at when none is picked (Codex's `defaultReasoningEffort`); none where the CLI never says.
     #[serde(default)]
     pub default_effort: Option<String>,
+    /// Codex's `priority` ("Fast") tier description when the model offers it; none otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_description: Option<String>,
+    /// `Some(true)` when the model's `defaultServiceTier` is `"priority"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fast: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

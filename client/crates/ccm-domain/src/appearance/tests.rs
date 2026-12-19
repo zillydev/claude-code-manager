@@ -204,6 +204,7 @@ fn any_turn() -> impl Strategy<Value = Turn> {
         prop::collection::vec(block(), 0..4).prop_map(|blocks| TurnKind::Assistant {
             model: None,
             effort: None,
+            fast: None,
             context_tokens: None,
             block_times: Vec::new(),
             blocks
