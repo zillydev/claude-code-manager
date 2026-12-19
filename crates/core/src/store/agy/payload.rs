@@ -60,12 +60,15 @@ pub(super) fn error_of(blob: &[u8]) -> Option<String> {
     m.str(2).or_else(|| m.str(3)).filter(|e| !e.is_empty()).map(str::to_string)
 }
 
-/// The images listed at field `number` of `m` (each one 1 its media type, 2 its bytes).
+/// Images at field `number` of `m`: inline bytes (`1` media type, `2` bytes), or the saved file path (`5`) when `agy`
+/// stores attachments as artifacts instead of inline bytes.
 fn images(m: Option<Message<'_>>, number: u32) -> Vec<Media> {
     let Some(m) = m else { return Vec::new() };
     let image = |i: Message<'_>| {
-        let bytes = i.bytes(2).filter(|b| !b.is_empty())?;
-        Some(Media::Inline { media_type: i.str(1)?.to_string(), bytes: bytes.to_vec() })
+        if let Some(bytes) = i.bytes(2).filter(|b| !b.is_empty()) {
+            return Some(Media::Inline { media_type: i.str(1)?.to_string(), bytes: bytes.to_vec() });
+        }
+        i.str(5).filter(|p| !p.is_empty()).map(|p| Media::File(p.to_string()))
     };
     m.messages(number).filter_map(image).collect()
 }
@@ -271,5 +274,36 @@ mod tests {
             "Tool is running as a background task with task id: c1/task-7\nTask Description: make test\nTask logs are available at: file:///logs/task-7.log\nLog output:\nstep 1 of 3"
         );
         assert_eq!(result_text(step.as_ref(), Some("denied")), "Encountered error in step execution: denied");
+    }
+
+    #[test]
+    fn user_media_stored_as_an_artifact_path_without_inline_bytes_renders_from_the_database() {
+        let root = temp_root("artifact-media");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        let shot = s.files().brain().join(".user_uploaded/shot.png");
+        std::fs::create_dir_all(shot.parent().unwrap()).unwrap();
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nartifact-copy").unwrap();
+        s.user("look at this");
+        let files = s.write();
+
+        // Replace step 0's payload with agy 1.5.32+'s artifact-backed media layout: field 1 mime_type, field 5 path, no field 2.
+        let path = shot.to_string_lossy();
+        let media = encode(&[
+            Field { number: 1, value: Value::Bytes(b"image/png") },
+            Field { number: 5, value: Value::Bytes(path.as_bytes()) },
+        ]);
+        let user_input = encode(&[
+            Field { number: 2, value: Value::Bytes(b"look at this") },
+            Field { number: 9, value: Value::Bytes(&media) },
+        ]);
+        let payload = encode(&[Field { number: 19, value: Value::Bytes(&user_input) }]);
+        let conn = rusqlite::Connection::open(&files.db).unwrap();
+        conn.execute("UPDATE steps SET step_payload = ?1 WHERE idx = 0", rusqlite::params![payload]).unwrap();
+        drop(conn);
+        std::fs::remove_file(files.transcript()).unwrap();
+
+        let rendered = rendered(&files);
+        assert_eq!(rendered.to_string().matches("\"media_type\":\"image/png\"").count(), 1, "{rendered:#}");
+        std::fs::remove_dir_all(&root).ok();
     }
 }

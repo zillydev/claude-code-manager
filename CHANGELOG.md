@@ -50,6 +50,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Antigravity 1.6.1 prompt images stay visible when read from SQLite.** When `transcript_full.jsonl` is absent or trails behind the conversation database, user-attached images saved as artifact paths without inline protobuf bytes now load from their saved path.
 - **Image thumbnails show their whole keyboard focus ring.** Tabbing onto a prompt's thumbnail, which sits flush with the transcript's right edge, now draws the focus ring all the way round it instead of cutting it off along the right and bottom edges.
 - **Unread Space indicators stay visible after an idle host is reaped, across daemon reloads and repeated update restarts.** When a finished session's host exits after the 10-minute idle TTL, `session-status.json` keeps the session's last home window (or a window currently showing an unhosted session) instead of clearing `window` to `null`, closing a window re-homes sessions to another open desktop window rather than the headless CLI routing slot, remembered homes survive daemon reconnects and consecutive update restarts, and restored sibling windows on other Spaces no longer mark their open unread sessions as read while macOS creates and moves them during a restart.
 - **Send while background tasks run.** When only background work remains, prompts already queued during the turn go out immediately one at a time, Enter sends your next message immediately, and Esc leaves the tasks running.
