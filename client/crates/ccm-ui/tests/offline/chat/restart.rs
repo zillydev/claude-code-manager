@@ -3,7 +3,7 @@
 
 use ccm_domain::SessionState::Running;
 
-use super::{HOSTED, box_text, enter, next_run, queued_in_host, quit, sent, show};
+use super::{HOSTED, box_text, next_run, queue, queued_in_host, quit, sent, show};
 use crate::support::{BEFORE_RESULT, Replay, Seed, settle, type_text};
 
 /// A reply held running in `HOSTED` and three prompts queued behind it; their texts.
@@ -12,7 +12,7 @@ fn queued_three() -> (crate::support::TestApp, Vec<String>) {
     app.hold("end");
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     let texts = queued_in_host(&mut app, 3);
     (app, texts)

@@ -97,7 +97,7 @@ fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
         .gap(t.space.sm)
         .center_y()
         .on_hover(move |s: &mut State| s.slash_hover(&hover))
-        .on_press(move |s: &mut State| s.pick_slash(&run, ccm_domain::backend::chat::SendMode::Queue))
+        .on_press(move |s: &mut State| s.pick_slash(&run, ccm_domain::backend::chat::SendMode::Steer))
         .child(name)
         .children(alias.map(|a| dim("alias", format!("({a})"))))
         .child(dim("about", r.description.clone()).help_when_truncated(r.description.clone()).grow(size::FILL).min_w(size::ZERO).truncate())

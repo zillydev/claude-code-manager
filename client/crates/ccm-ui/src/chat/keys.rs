@@ -194,7 +194,7 @@ pub enum QueueKey {
     TakeBack,
     /// A card waits: it owns the box's text.
     Swallow,
-    /// Send the box as the mode says: ⌘Enter steers, ⌃Enter interrupts (idle, either starts a turn).
+    /// Send the box as the mode says: ⌘Enter queues, ⌃Enter interrupts (idle, either starts a turn).
     Submit(SendMode),
     /// ⌃Enter in an empty box: stop the turn so the oldest queued prompt runs now.
     SendNow,
@@ -218,7 +218,7 @@ pub fn queue_key(p: &Press, box_empty: bool, cx: QueueCtx) -> Option<QueueKey> {
     let mode = if p.ctrl_enter() {
         SendMode::Interrupt
     } else if p.cmd_enter() {
-        SendMode::Steer
+        SendMode::Queue
     } else {
         return None;
     };

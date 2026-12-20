@@ -11,7 +11,7 @@ pub enum SlashKey {
     /// ↑ (`false`) or ↓ through the ranked rows (`step_row`), kept for this query.
     Step(bool),
     /// Enter on the highlighted row: the box's first word becomes it (`with_command`), the menu closes and the box
-    /// submits in this mode: ⌘Enter steers and ⌃Enter interrupts when a turn runs.
+    /// submits in this mode: Enter steers, ⌘Enter queues and ⌃Enter interrupts when a turn runs.
     Pick(SendMode),
     /// Tab: `complete` with the highlighted row, else the first ranked; the menu closes.
     Complete,
@@ -37,9 +37,9 @@ pub fn slash_key(p: &Press, in_word: bool, highlighted: bool) -> Option<SlashKey
             let mode = if m.ctrl {
                 SendMode::Interrupt
             } else if m.cmd || m.logo {
-                SendMode::Steer
-            } else {
                 SendMode::Queue
+            } else {
+                SendMode::Steer
             };
             Some(if highlighted { SlashKey::Pick(mode) } else { SlashKey::Close })
         }

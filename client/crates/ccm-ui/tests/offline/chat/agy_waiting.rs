@@ -7,7 +7,7 @@ use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 use serde_json::{Value, json};
 
-use super::{box_text, enter, text_of};
+use super::{box_text, enter, queue, text_of};
 use crate::support::{CMD, Replay, SHIFT, Seed, TestApp, click, elements, escape, new_session, press, type_text};
 
 const SESSION: &str = "3ee1c1fb-3d5e-4153-97a1-812e39f37596";
@@ -88,7 +88,7 @@ fn send_during_wait(mods: Option<Mods>) {
     assert_eq!(box_text(&app.rt), "Report\nprogress");
     let tree = elements(&app.rt);
     assert_eq!(tree.label("chat-action"), Some("Send (Enter)"));
-    assert!(!tree.has("chat-interrupt") && !tree.has("chat-steer"));
+    assert!(!tree.has("chat-interrupt") && !tree.has("chat-queue"));
     match mods {
         Some(m) => press(&mut app.rt, Key::Enter, m),
         None => click(&mut app.rt, "chat-action"),
@@ -102,8 +102,8 @@ fn send_during_wait(mods: Option<Mods>) {
     assert!(elements(&app.rt).has("tasks-chip"));
     type_text(&mut app.rt, "more");
     let tree = elements(&app.rt);
-    assert_eq!(tree.label("chat-action"), Some("Queue (Enter)"));
-    assert!(tree.has("chat-steer") && tree.has("chat-interrupt"));
+    assert_eq!(tree.label("chat-action"), Some("Steer the running reply (Enter)"));
+    assert!(tree.has("chat-queue") && tree.has("chat-interrupt"));
     app.release("end");
     app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
     assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
@@ -132,7 +132,7 @@ fn a_queued_prompt_goes_out_once_only_background_tasks_remain() {
     app.hold("chunk");
     app.pump_until("the foreground turn", |rt| rt.state.turn() == TurnActivity::Running);
     type_text(&mut app.rt, "Summarize failures");
-    enter(&mut app.rt);
+    queue(&mut app.rt);
     app.pump_until("the prompt queued while foreground work runs", |rt| elements(rt).has("queued-send-now"));
     let store = ccm_core::real::agy_store(&app.config.path().join("agy-home"));
     let items = [

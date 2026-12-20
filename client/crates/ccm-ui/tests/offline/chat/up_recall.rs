@@ -6,7 +6,7 @@ use ccm_ui::State;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 use super::tasks::{BEFORE_TASK_ENDS, opt_b, tasks_shown, three_tasks};
-use super::{ANSWER, HOSTED, box_text, enter, on_wire, queue_key, queued_texts, sent, show};
+use super::{ANSWER, HOSTED, box_text, on_wire, queue, queue_key, queued_texts, sent, show};
 use crate::support::{Replay, SHIFT, Seed, TestApp, click, cmd, escape, focused, press, right_click, settle, type_text};
 
 fn up(rt: &mut Runtime<State>) {
@@ -58,7 +58,7 @@ fn up_from_the_transcript_leaves_a_typed_draft_and_the_key_alone() {
 fn up_from_the_transcript_takes_queued_prompts_back_into_the_box() {
     let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw"), "Count to three hundred.", Running);
     type_text(&mut app.rt, "Then the docs.");
-    enter(&mut app.rt);
+    queue(&mut app.rt);
     app.pump_until("one queued", |rt| queued_texts(rt).len() == 1 && rt.state.chat_queued().iter().all(|q| !q.sending));
     click(&mut app.rt, "transcript");
     assert_eq!(app.rt.state.focus(), KeyFocus::Body, "a press on the transcript leaves the box");

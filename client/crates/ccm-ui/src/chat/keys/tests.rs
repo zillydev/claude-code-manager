@@ -74,11 +74,11 @@ fn queue_keys_take_back_steer_interrupt_and_send_now() {
     assert_eq!(queue_key(&ime(&up), true, cx(true, 2, false)), None);
     let interrupt = Some(QueueKey::Submit(SendMode::Interrupt));
     assert_eq!(k(Key::Enter, CTRL, false, cx(true, 0, false)), interrupt);
-    assert_eq!(k(Key::Enter, CMD, false, cx(true, 0, false)), Some(QueueKey::Submit(SendMode::Steer)));
-    assert_eq!(k(Key::Enter, Mods { logo: true, ..NONE }, false, cx(true, 0, false)), Some(QueueKey::Submit(SendMode::Steer)));
+    assert_eq!(k(Key::Enter, CMD, false, cx(true, 0, false)), Some(QueueKey::Submit(SendMode::Queue)));
+    assert_eq!(k(Key::Enter, Mods { logo: true, ..NONE }, false, cx(true, 0, false)), Some(QueueKey::Submit(SendMode::Queue)));
     assert_eq!(k(Key::Enter, CTRL, true, cx(true, 1, false)), Some(QueueKey::SendNow), "an empty box: the oldest queued runs now");
     assert_eq!(k(Key::Enter, CTRL, true, cx(true, 0, false)), None);
-    assert_eq!(k(Key::Enter, CMD, true, cx(true, 1, false)), None, "nothing to steer with");
+    assert_eq!(k(Key::Enter, CMD, true, cx(true, 1, false)), None, "nothing to queue");
     let ctrl_enter = ev(Key::Enter, CTRL);
     assert_eq!(queue_key(&ime(&ctrl_enter), false, cx(true, 1, false)), None);
     for mods in [Mods { ctrl: true, ..CMD }, Mods { alt: true, ..CTRL }, Mods { shift: true, ..CTRL }, Mods { shift: true, ..CMD }, NONE] {
@@ -103,7 +103,7 @@ fn request_keys_send_through_the_lock_and_never_pick_from_digits() {
     assert_eq!(k(Key::Enter, NONE, "2"), Some(RequestKey::Enter), "a number is text, sent as the answer");
     assert_eq!(k(Key::Enter, NONE, "/model opus"), Some(RequestKey::Enter));
     assert_eq!(k(Key::Enter, CTRL, "teal"), Some(RequestKey::Waiting));
-    assert_eq!(k(Key::Enter, CMD, "teal"), Some(RequestKey::Waiting), "⌘Enter never steers past the card");
+    assert_eq!(k(Key::Enter, CMD, "teal"), Some(RequestKey::Waiting), "⌘Enter never queues past the card");
     assert_eq!(k(Key::Enter, CTRL, " "), None, "a blank ⌃Enter goes on to the queue, which swallows it");
     for mods in [SHIFT, ALT] {
         assert_eq!(k(Key::Enter, mods, "x"), None);
@@ -297,7 +297,8 @@ fn the_keys_sheet_names_the_card_numbers_and_who_answers() {
     let number = rows.iter().find(|(k, _)| *k == "A number on the card (Shift+Tab)").map(|(_, d)| d.as_str());
     assert_eq!(number, Some("Choose that option at once"));
     assert!(rows.iter().all(|(k, _)| !k.contains("⌥1")), "no row mentions ⌥ with a digit");
-    assert_eq!(rows[0].1, "Send, or queue while Claude works");
+    assert_eq!(rows[0].1, "Send, or steer the running reply: Claude reads it at its next step");
+    assert_eq!(rows[1].1, "Queue while Claude works");
     let agy = pane_keys(Provider::Agy);
     assert!(agy.iter().all(|(_, d)| !d.contains("Claude")), "{agy:?}");
     assert_eq!(rows.len(), agy.len());

@@ -50,10 +50,10 @@ pub fn returned_texts(returned: &[ReturnedPrompt]) -> Vec<String> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SendMode {
-    /// Waits until the whole running turn ends, then runs as a turn of its own (Enter).
+    /// Waits until the whole running turn ends, then runs as a turn of its own (⌘Enter).
     #[default]
     Queue,
-    /// Joins the running turn at its next model step, its tools left running (⌘Enter).
+    /// Joins the running turn at its next model step, its tools left running (Enter).
     Steer,
     /// Stops the running turn and runs next, ahead of what is queued (⌃Enter).
     Interrupt,

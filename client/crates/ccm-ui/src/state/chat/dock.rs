@@ -69,7 +69,7 @@ impl State {
         let has_text = self.box_has_content();
         let answering = self.chat_answering();
         let running = self.composer_turn() == ComposerTurn::Foreground;
-        let shown = button::button(button::role(running, has_text, answering.as_ref()), has_text, answering.as_ref());
+        let shown = button::button(button::role(running, has_text, self.chat_steers(), answering.as_ref()), has_text, answering.as_ref());
         Button { enabled: shown.enabled && self.reaches_active(), ..shown }
     }
 
@@ -97,9 +97,9 @@ impl State {
         }
     }
 
-    /// The buttons beside the primary one as they draw now: Interrupt and Steer beside Queue, glyphs alone if `compact`.
+    /// The buttons beside the primary one as they draw now: Interrupt and Queue beside Steer, glyphs alone if `compact`.
     pub fn chat_side_buttons(&self, compact: bool) -> Vec<Button> {
-        button::beside(self.chat_button().role, self.chat_steers(), compact)
+        button::beside(self.chat_button().role, compact)
     }
 
     /// A press on the button that drew as `role`: the role it showed when pressed is the one that acts.

@@ -20,9 +20,9 @@ impl State {
         !self.chat.draft.text.trim().is_empty() || !self.chat.attachments.is_empty()
     }
 
-    /// Enter queues behind foreground work only.
+    /// Enter steers foreground work (or queues where the CLI cannot steer).
     pub fn submit(&mut self, anyway: bool) -> Option<PromptId> {
-        self.submit_as(SendMode::Queue, anyway)
+        self.submit_as(SendMode::Steer, anyway)
     }
 
     /// The box sent in `mode` with no card to answer: `/model` and `/effort` open the menu, a refused command says why on

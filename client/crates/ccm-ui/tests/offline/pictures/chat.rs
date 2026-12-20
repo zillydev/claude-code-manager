@@ -1,8 +1,8 @@
 //! The chat dock's picture cases over hosts `ccm-replay` plays: a prompt sent with an image before its CLI runs (the
 //! image under the live prompt), a Claude reply streaming
 //! (the live reply under its head, the working dot, Stop) and writing with the caret in the box, a streaming reply's
-//! Mermaid fence open on its header (an empty place, not its source), text typed mid-turn beside Interrupt, Steer and
-//! Queue, prompts queued behind a running turn, a held prompt `Queued` beside a steer `Steering…`, a rate limit's and a crash's notices, a crash handing back two queued prompts' images (one an image
+//! Mermaid fence open on its header (an empty place, not its source), text typed mid-turn beside Interrupt, Queue and
+//! Steer, prompts queued behind a running turn, a held prompt `Queued` beside a steer `Steering…`, a rate limit's and a crash's notices, a crash handing back two queued prompts' images (one an image
 //! alone) to the box's attachments beside the text, a draft past
 //! the box's cap beside its scroll bar, and (`SHORT`, at the smallest and the narrow window) the header and the box on
 //! screen over a long draft: behind queued prompts, under a permission card squeezed to its floor, on the start screen;
@@ -14,7 +14,7 @@ use rune::Runtime;
 
 use super::{Case, plain};
 use crate::chat::images::{attached, paste};
-use crate::chat::{HOSTED, enter, show, steer, text_of};
+use crate::chat::{HOSTED, enter, queue, show, text_of};
 use crate::support::{BEFORE_RESULT, BEFORE_RUNNING, Replay, Seed, TestApp, click, settle, type_text};
 
 pub const CASES: [Case; 11] = [
@@ -32,7 +32,7 @@ pub const CASES: [Case; 11] = [
         name: "chat-mid-turn",
         seed: streaming,
         setup: mid_turn,
-        shows: &["chat-interrupt", "chat-steer", "chat-action", "context"],
+        shows: &["chat-interrupt", "chat-queue", "chat-action", "context"],
         sidebar: false,
     },
     Case { name: "chat-queued", seed: streaming, setup: queued, shows: &["queue-tray", "queued-text"], sidebar: false },
@@ -82,7 +82,7 @@ pub const NARROW_PANE: [Case; 6] = [
         name: "chat-narrow-mid-turn",
         seed: || large(streaming()),
         setup: narrow_mid_turn,
-        shows: &["chat-interrupt", "chat-steer", "chat-action", "chip-text"],
+        shows: &["chat-interrupt", "chat-queue", "chat-action", "chip-text"],
         sidebar: false,
     },
     Case {
@@ -146,7 +146,7 @@ fn narrow_mid_turn(app: &mut TestApp, size: (f32, f32)) {
     mid_turn(app, size);
     assert_narrow(app);
     let side = app.rt.state.chat_side_buttons(true);
-    assert!(side.iter().all(|b| b.label.is_none()), "glyphs alone beside Queue: {side:?}");
+    assert!(side.iter().all(|b| b.label.is_none()), "glyphs alone beside Steer: {side:?}");
 }
 
 fn narrow_ended(app: &mut TestApp, _: (f32, f32)) {
@@ -240,7 +240,7 @@ fn writing(app: &mut TestApp, size: (f32, f32)) {
     assert_eq!(text_of(&app.rt, "activity-phrase").as_deref(), Some("Writing"));
 }
 
-/// Text typed while the reply streams: Interrupt and Steer beside Queue.
+/// Text typed while the reply streams: Interrupt and Queue beside Steer.
 fn mid_turn(app: &mut TestApp, size: (f32, f32)) {
     claude_streaming(app, size);
     click(&mut app.rt, "composer");
@@ -260,9 +260,9 @@ fn queued_and_steering(app: &mut TestApp, _: (f32, f32)) {
     enter(&mut app.rt);
     app.until_host(HOSTED, Running);
     type_text(&mut app.rt, "Then the docs.");
-    enter(&mut app.rt);
+    queue(&mut app.rt);
     type_text(&mut app.rt, "Skip the slow integration tests.");
-    steer(&mut app.rt);
+    enter(&mut app.rt);
     let both = |rt: &Runtime<State>| {
         let rows = rt.state.chat_queued();
         rows.len() == 2 && !rows[0].sending && !rows[0].steering && rows[1].steering
@@ -276,7 +276,7 @@ fn queued(app: &mut TestApp, size: (f32, f32)) {
     claude_streaming(app, size);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     app.pump_until("three queued", |rt| crate::chat::queued_texts(rt).len() == 3);
     settle(&mut app.rt);
@@ -309,7 +309,7 @@ fn returned_images(app: &mut TestApp, _: (f32, f32)) {
         paste(app, side);
         attached(app, 1);
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     crate::chat::queued_in_host(app, 2);
     app.release("end");

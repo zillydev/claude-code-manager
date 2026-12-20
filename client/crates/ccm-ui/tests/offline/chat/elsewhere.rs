@@ -6,7 +6,7 @@ use ccm_domain::SessionState::Running;
 use ccm_ui::State;
 use rune::Runtime;
 
-use super::{HOSTED, PROMPT, on_wire, sent, steer};
+use super::{HOSTED, PROMPT, enter, on_wire, sent};
 use crate::support::{Replay, Seed, click, type_text};
 
 /// The home window `session`'s host has, as the backend last told `rt`.
@@ -25,7 +25,7 @@ fn a_prompt_from_a_second_window_reaches_the_running_host_and_moves_its_home_the
 
     click(&mut other, "composer");
     type_text(&mut other, "Then the docs.");
-    steer(&mut other);
+    enter(&mut other);
     let there = key.to_string();
     app.pump_with(&mut [&mut other], "the host's home moved", |rt, _| home(rt, &s).as_deref() == Some(there.as_str()));
     assert_eq!(on_wire(&mut app, HOSTED, PROMPT), 2, "both windows' prompts reached the one CLI: {}", app.wire(HOSTED));

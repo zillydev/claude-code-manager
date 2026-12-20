@@ -1,6 +1,6 @@
-//! Codex's queue in the window over traces recorded on 0.175.0 (`codex-wire/queue-*`), with Claude's keys: Enter
+//! Codex's queue in the window over traces recorded on 0.175.0 (`codex-wire/queue-*`), with Claude's keys: ⌘Enter
 //! while a turn runs puts the prompt on the thread's queue (`thread/queue/add`) as a tray row that the next turn
-//! takes; ↑ in an empty box takes it back (`thread/queue/delete`) into the box; ⌘Enter steers the running turn
+//! takes; ↑ in an empty box takes it back (`thread/queue/delete`) into the box; Enter steers the running turn
 //! (`turn/steer`) with no stop on the queue; and a Stop leaves the queue to run next (`thread/queue/start`). After an app crash, a
 //! prompt left on Codex's queue comes back to the box and Enter sends it again on a host that takes exactly its row off
 //! (`codex-wire/resume-queued-0.175.0`, a real close and resume, played as a contract by `ccm-replay --strict` after
@@ -45,11 +45,11 @@ pub(crate) fn running_on(app: &mut TestApp, first: &str) {
     app.pump_until("the turn running", |rt| rt.state.chat().is_some_and(|c| c.run == RunState::Running));
 }
 
-/// `text` typed into the box and sent with Enter while the turn runs: a tray row, which ↑ takes back once Codex
+/// `text` typed into the box and sent with ⌘Enter while the turn runs: a tray row, which ↑ takes back once Codex
 /// named it on its queue.
 pub(crate) fn queue(app: &mut TestApp, text: &str) {
     type_text(&mut app.rt, text);
-    enter(&mut app.rt);
+    super::queue(&mut app.rt);
     let row = text.to_owned();
     app.pump_until("the tray row", move |rt| queued_texts(rt).contains(&row));
     let n = queued_texts(&app.rt).len();
@@ -61,7 +61,7 @@ fn idle(app: &mut TestApp) {
 }
 
 #[test]
-fn enter_mid_turn_queues_a_tray_row_on_codex_s_queue_that_the_next_turn_takes() {
+fn cmd_enter_mid_turn_queues_a_tray_row_on_codex_s_queue_that_the_next_turn_takes() {
     let mut app = running(Replay::new("codex-wire/queue-drain-0.175.0").hold("ended", "turn/completed"), SLEEP_4);
     queue(&mut app, TWO);
     app.hold("ended");
@@ -85,13 +85,13 @@ fn up_in_an_empty_box_takes_a_codex_queue_row_back_into_the_box() {
 }
 
 #[test]
-fn cmd_enter_steers_the_running_turn_straight_away() {
+fn enter_steers_the_running_turn_straight_away() {
     let mut app = running(Replay::new("codex-wire/queue-steer-0.175.0"), SLEEP_6);
     for text in ["Also say: two", "Also say: three"] {
         type_text(&mut app.rt, text);
-        press(&mut app.rt, Key::Enter, Mods { cmd: true, ..Mods::default() });
+        enter(&mut app.rt);
     }
-    assert!(wired(&app, "Also say: three"), "⌘Enter steers: {}", wire(&app));
+    assert!(wired(&app, "Also say: three"), "Enter steers: {}", wire(&app));
     let rows = app.rt.state.chat_queued();
     assert!(rows.iter().all(|q| q.steering || q.sending), "steering, never offered back: {rows:?}");
     assert!(app.rt.state.chat().is_some_and(|c| c.withdrawable().is_empty()));

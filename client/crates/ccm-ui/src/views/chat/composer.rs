@@ -1,6 +1,6 @@
 //! The composer box: a rounded card on the surface whose border lightens while focus is inside it, the pasted or
 //! dropped images' chips over a growing field, then the toolbar: the model chip (⌥P's menu), the paperclip, the context
-//! figure and the action buttons (Interrupt and Steer beside Queue mid-turn). Every control beside the field keeps the
+//! figure and the action buttons (Interrupt and Queue beside Steer mid-turn). Every control beside the field keeps the
 //! caret where it is.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
@@ -20,7 +20,7 @@ use crate::tokens::chat::{
     STOP_ICON,
 };
 use crate::tokens::glyphs::CLOSE;
-use crate::tokens::glyphs::chat::{ARCHIVE, ARROW_UP_BOLD, CORNER_DOWN_LEFT, CORNER_UP_RIGHT, PAPERCLIP, SQUARE_FILLED, ZAP};
+use crate::tokens::glyphs::chat::{ARCHIVE, ARROW_UP_BOLD, CORNER_DOWN_LEFT, LIST_PLUS, PAPERCLIP, SQUARE_FILLED, ZAP};
 use crate::tokens::{Theme, Tone, opacity, radii, size};
 use crate::views::parts::{button, glyph, hard_scrolling, provider_glyph};
 
@@ -28,7 +28,7 @@ use crate::views::parts::{button, glyph, hard_scrolling, provider_glyph};
 const ATTACH_TOOLTIP: &str = "Attach images (or paste or drop them in the box)";
 
 /// The box under the dock's other slots; `narrow`: the pane is under 30 em, `compact`: too narrow for labelled pills
-/// beside Queue, `max_h`: the field's tallest, `floor`: the lines a short pane may squeeze it to, if any.
+/// beside Steer, `max_h`: the field's tallest, `floor`: the lines a short pane may squeeze it to, if any.
 pub(super) fn composer(s: &State, (narrow, compact): (bool, bool), max_h: f32, floor: Option<usize>, raised: bool, t: &Theme) -> El {
     let p = t.p;
     let field = text_input(&s.chat.draft, t.font.t.prose)
@@ -235,15 +235,15 @@ fn action(s: &State, t: &Theme) -> El {
     action_button(s.chat_button(), "chat-action", t)
 }
 
-/// The pills beside Queue while a turn runs and the box has text: Interrupt and Steer, labelled with their shortcuts,
-/// or their glyphs alone in a `compact` pane.
+/// The pills beside Steer (or Queue when the CLI cannot steer) while a turn runs and the box has text: Interrupt and
+/// Queue, labelled with their shortcuts, or their glyphs alone in a `compact` pane.
 fn beside(s: &State, compact: bool, t: &Theme) -> Option<El> {
     let buttons = s.chat_side_buttons(compact);
     if buttons.is_empty() {
         return None;
     }
     let pills = buttons.into_iter().map(|b| {
-        let key = if b.role == Role::Interrupt { "chat-interrupt" } else { "chat-steer" };
+        let key = if b.role == Role::Interrupt { "chat-interrupt" } else { "chat-queue" };
         action_button(b, key, t)
     });
     Some(row().key("chat-beside").gap(t.space.xs).center_y().children(pills))
@@ -295,7 +295,7 @@ fn icon(g: Glyph) -> &'static Icon {
         Glyph::Square => &SQUARE_FILLED,
         Glyph::CornerDownLeft => &CORNER_DOWN_LEFT,
         Glyph::Zap => &ZAP,
-        Glyph::TurnRight => &CORNER_UP_RIGHT,
+        Glyph::ListPlus => &LIST_PLUS,
     }
 }
 
@@ -303,6 +303,6 @@ fn icon_edge(g: Glyph) -> f32 {
     match g {
         Glyph::ArrowUp => SEND_ICON,
         Glyph::Square => STOP_ICON,
-        Glyph::CornerDownLeft | Glyph::Zap | Glyph::TurnRight => KEY_ICON,
+        Glyph::CornerDownLeft | Glyph::Zap | Glyph::ListPlus => KEY_ICON,
     }
 }

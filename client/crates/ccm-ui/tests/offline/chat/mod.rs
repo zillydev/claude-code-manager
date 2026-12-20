@@ -127,8 +127,8 @@ pub fn enter(rt: &mut Runtime<State>) {
     press(rt, Key::Enter, Mods::default());
 }
 
-/// ⌘Enter: a steer into the running turn.
-pub fn steer(rt: &mut Runtime<State>) {
+/// ⌘Enter: queue behind the running turn.
+pub fn queue(rt: &mut Runtime<State>) {
     press(rt, Key::Enter, Mods { cmd: true, ..Mods::default() });
 }
 

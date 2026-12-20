@@ -1,7 +1,7 @@
 //! The composer's action buttons (their `role`s), its placeholder and the toolbar's context figure. While a turn runs
-//! and the box has text, Queue is the primary pill and Interrupt and Steer sit beside it. A role is read when the press
-//! starts (`pressed`), so a press that began on Stop stops even if a keystroke turned the button into Queue before it
-//! ended.
+//! and the box has text, Steer is the primary pill (Queue when the CLI cannot steer) and Interrupt and Queue sit beside
+//! it. A role is read when the press starts (`pressed`), so a press that began on Stop stops even if a keystroke turned
+//! the button into Steer before it ended.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{HostPhase, RunState, SendMode};
@@ -13,10 +13,10 @@ use super::card::Answering;
 pub enum Role {
     Send,
     Stop,
-    /// Wait for the whole running turn, then run (Enter).
-    Queue,
-    /// Join the running turn at its next model step (⌘Enter).
+    /// Join the running turn at its next model step (Enter).
     Steer,
+    /// Wait for the whole running turn, then run (⌘Enter, or Enter when the CLI cannot steer).
+    Queue,
     /// Stop the running turn and run next, ahead of the queue (⌃Enter).
     Interrupt,
     Answer,
@@ -26,8 +26,8 @@ impl Role {
     /// What a send through this role does mid-turn; none for a role that sends nothing.
     pub fn mode(self) -> Option<SendMode> {
         match self {
-            Role::Send | Role::Queue => Some(SendMode::Queue),
-            Role::Steer => Some(SendMode::Steer),
+            Role::Send | Role::Steer => Some(SendMode::Steer),
+            Role::Queue => Some(SendMode::Queue),
             Role::Interrupt => Some(SendMode::Interrupt),
             Role::Stop | Role::Answer => None,
         }
@@ -44,18 +44,18 @@ pub enum Glyph {
     CornerDownLeft,
     /// A compact pane's Interrupt.
     Zap,
-    /// A compact pane's Steer.
-    TurnRight,
+    /// A compact pane's Queue.
+    ListPlus,
 }
 
 /// How a button draws beside the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// The accent fill: Send, Queue, Answer.
+    /// The accent fill: Send, Steer, Queue (when primary), Answer.
     Primary,
     /// The inverted round Stop.
     Inverted,
-    /// A bordered pill: Steer.
+    /// A bordered pill: Queue.
     Ghost,
     /// A bordered pill in the danger tone: Interrupt.
     Danger,
@@ -74,13 +74,13 @@ pub struct Button {
     pub look: Look,
 }
 
-/// A turn runs or the host is starting: what a send would queue behind.
+/// A turn runs or the host is starting: what a send would join or queue behind.
 pub fn running(phase: HostPhase, run: RunState) -> bool {
     run != RunState::Idle || phase == HostPhase::Starting
 }
 
 /// The primary button's role.
-pub fn role(running: bool, has_text: bool, answering: Option<&Answering>) -> Role {
+pub fn role(running: bool, has_text: bool, steers: bool, answering: Option<&Answering>) -> Role {
     match (answering, running, has_text) {
         (Some(a), _, _) => {
             if a.ready {
@@ -89,7 +89,13 @@ pub fn role(running: bool, has_text: bool, answering: Option<&Answering>) -> Rol
                 Role::Stop
             }
         }
-        (None, true, true) => Role::Queue,
+        (None, true, true) => {
+            if steers {
+                Role::Steer
+            } else {
+                Role::Queue
+            }
+        }
         (None, true, false) => Role::Stop,
         (None, false, _) => Role::Send,
     }
@@ -97,12 +103,12 @@ pub fn role(running: bool, has_text: bool, answering: Option<&Answering>) -> Rol
 
 /// The primary button for `role`; Send is disabled over an empty box.
 pub fn button(role: Role, has_text: bool, answering: Option<&Answering>) -> Button {
-    let pill = |label: &str| Button {
+    let pill = |label: &str, tooltip: String| Button {
         role,
         label: Some(label.to_owned()),
         glyph: Glyph::CornerDownLeft,
         keys: None,
-        tooltip: format!("{label} (Enter)"),
+        tooltip,
         enabled: true,
         look: Look::Primary,
     };
@@ -111,27 +117,31 @@ pub fn button(role: Role, has_text: bool, answering: Option<&Answering>) -> Butt
     match role {
         Role::Send => round(Glyph::ArrowUp, "Send (Enter)", has_text, Look::Primary),
         Role::Stop => round(Glyph::Square, "Stop (Esc)", true, Look::Inverted),
-        Role::Queue => pill("Queue"),
-        Role::Steer | Role::Interrupt => side(role, false),
-        Role::Answer => pill(answering.map_or("Answer", |a| a.label.as_str())),
+        Role::Steer => pill("Steer", "Steer the running reply (Enter)".into()),
+        Role::Queue => pill("Queue", "Queue (Enter)".into()),
+        Role::Interrupt => side(role, false),
+        Role::Answer => {
+            let label = answering.map_or("Answer", |a| a.label.as_str());
+            pill(label, format!("{label} (Enter)"))
+        }
     }
 }
 
-/// The buttons beside Queue, left to right: Interrupt, then Steer where the CLI `steers`; their glyphs alone in a
-/// `compact` pane. None beside any other role.
-pub fn beside(primary: Role, steers: bool, compact: bool) -> Vec<Button> {
-    if primary != Role::Queue {
-        return Vec::new();
+/// The buttons beside Steer (or Queue when the CLI cannot steer), left to right: Interrupt, then Queue beside Steer;
+/// their glyphs alone in a `compact` pane. None beside any other role.
+pub fn beside(primary: Role, compact: bool) -> Vec<Button> {
+    match primary {
+        Role::Steer => vec![side(Role::Interrupt, compact), side(Role::Queue, compact)],
+        Role::Queue => vec![side(Role::Interrupt, compact)],
+        _ => Vec::new(),
     }
-    let steer = steers.then(|| side(Role::Steer, compact));
-    std::iter::once(side(Role::Interrupt, compact)).chain(steer).collect()
 }
 
-/// Interrupt or Steer: labelled with its shortcut, or its glyph alone in a `compact` pane.
+/// Interrupt or Queue: labelled with its shortcut, or its glyph alone in a `compact` pane.
 fn side(role: Role, compact: bool) -> Button {
     let (label, keys, glyph, tooltip, look) = match role {
         Role::Interrupt => ("Interrupt", "⌃↵", Glyph::Zap, "Interrupt and send now (⌃Enter)", Look::Danger),
-        _ => ("Steer", "⌘↵", Glyph::TurnRight, "Steer the running reply (⌘Enter)", Look::Ghost),
+        _ => ("Queue", "⌘↵", Glyph::ListPlus, "Queue behind the running reply (⌘Enter)", Look::Ghost),
     };
     let (label, keys) = if compact { (None, None) } else { (Some(label.to_owned()), Some(keys)) };
     Button { role, label, glyph, keys, tooltip: tooltip.to_owned(), enabled: true, look }
@@ -143,7 +153,7 @@ pub fn pressed(down: Option<Role>, now: Role) -> Role {
 }
 
 /// The box's placeholder: a waiting card's, else who answers. The same mid-turn, so the box never changes height as a
-/// turn starts and ends; the pills beside Queue name Steer and Interrupt.
+/// turn starts and ends; the pills beside Steer name Interrupt and Queue.
 pub fn placeholder(provider: Provider, answering: Option<&Answering>) -> String {
     answering.map_or_else(|| format!("Message {}…", provider.who()), |a| a.placeholder.clone())
 }

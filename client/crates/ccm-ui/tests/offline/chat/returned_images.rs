@@ -9,7 +9,7 @@ use ccm_ui::State;
 use rune::Runtime;
 
 use super::images::{attached, paste};
-use super::{box_text, enter, queued_in_host, sent};
+use super::{box_text, queue, queued_in_host, sent};
 use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, settle, type_text};
 
 /// The images on the box's attachments, in order.
@@ -17,13 +17,13 @@ fn attachments(rt: &Runtime<State>) -> Vec<ImageAttachment> {
     rt.state.chat.attachments.iter().map(|a| a.image.clone()).collect()
 }
 
-/// Pastes a `side`×`side` image into the box and sends it with `text` (none: the image alone); the image sent.
+/// Pastes a `side`×`side` image into the box and queues it with `text` (none: the image alone); the image sent.
 fn send_with_image(app: &mut TestApp, side: u32, text: &str) -> ImageAttachment {
     paste(app, side);
     attached(app, 1);
     let image = attachments(&app.rt).remove(0);
     type_text(&mut app.rt, text);
-    enter(&mut app.rt);
+    queue(&mut app.rt);
     assert!(app.rt.state.chat.attachments.is_empty(), "sent with the prompt");
     image
 }
@@ -54,7 +54,7 @@ fn queued_with_image() -> (TestApp, PromptId, ImageAttachment) {
     let image = send_with_image(&mut app, 8, "Then the docs.");
     for text in ["Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
     let first = queued(&app.rt).remove(0);

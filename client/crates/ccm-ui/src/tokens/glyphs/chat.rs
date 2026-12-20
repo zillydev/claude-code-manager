@@ -14,8 +14,9 @@ pub static ZAP: Icon = line_icon!(
     "zap",
     r#"<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>"#
 );
-/// A narrow pane's Steer.
-pub static CORNER_UP_RIGHT: Icon = line_icon!("corner-up-right", r#"<path d="m15 14 5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/>"#);
+/// A narrow pane's Queue.
+pub static LIST_PLUS: Icon =
+    line_icon!("list-plus", r#"<path d="M11 12H3"/><path d="M16 6H3"/><path d="M16 18H3"/><path d="M18 9v6"/><path d="M21 12h-6"/>"#);
 pub static PAPERCLIP: Icon = line_icon!(
     "paperclip",
     r#"<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>"#

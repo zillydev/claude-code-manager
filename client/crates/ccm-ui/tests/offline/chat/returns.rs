@@ -7,7 +7,7 @@ use ccm_domain::SessionState::Running;
 use ccm_ui::State;
 use rune::Runtime;
 
-use super::{HOSTED, box_text, enter, queued_in_host, sent};
+use super::{HOSTED, box_text, enter, queue, queued_in_host, sent};
 use crate::support::{BEFORE_RESULT, Replay, Seed, TestApp, click, frames, type_text};
 use crate::test_app::NEVER;
 
@@ -19,7 +19,7 @@ fn handed_back() -> (TestApp, Runtime<State>, Vec<String>) {
     app.hold("end");
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     let texts = queued_in_host(&mut app, 3);
     let (_, mut other) = app.second_window(Some(app.sid(HOSTED)));

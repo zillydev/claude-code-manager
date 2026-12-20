@@ -142,7 +142,7 @@ impl State {
         self.sync_secret_box();
     }
 
-    /// The queue's layer: take-back on ↑, ⌘Enter's steer, ⌃Enter's interrupt and, in an empty box, its Send now.
+    /// The queue's layer: take-back on ↑, ⌘Enter's queue, ⌃Enter's interrupt and, in an empty box, its Send now.
     fn queue_press(&mut self, p: &Press) -> Option<bool> {
         let chat = self.chat();
         let cx = QueueCtx {

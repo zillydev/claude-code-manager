@@ -9,7 +9,7 @@ use ccm_domain::backend::chat::PromptId;
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 
-use super::{HOSTED, PROMPT, enter, on_its_way, on_wire, sent, steer};
+use super::{HOSTED, PROMPT, enter, on_its_way, on_wire, queue, sent};
 use crate::support::{Replay, SHIFT, Seed, focused, press, settle, type_text};
 
 fn queued(rt: &Runtime<State>) -> Vec<(PromptId, String)> {
@@ -29,7 +29,7 @@ fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves()
     let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw"), "Count to three hundred.", Running);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
     let rows = queued(&app.rt);
@@ -64,7 +64,7 @@ fn keys_on_a_steer_s_row_leave_it_be() {
     let mut app = sent(Seed::new(), play, "Count to three hundred.", Running);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        steer(&mut app.rt);
+        enter(&mut app.rt);
     }
     app.hold("queued");
     app.pump_until("three sending", |rt| rt.state.chat_queued().len() == 3);
@@ -112,7 +112,7 @@ fn follow_ups_sent_before_the_cli_says_it_runs_wait_in_the_tray() {
     let mut app = on_its_way("claude-wire/queue-withdraw", "Count to three hundred.");
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     // The CLI is held, so this is the box's own verdict, before Claude says anything of them.
     app.pump_until("three in the tray as they are sent", |rt| queued(rt).len() == 3);
@@ -129,7 +129,7 @@ fn a_second_windows_withdraw_never_redirects_an_edit_in_flight() {
     let mut app = sent(Seed::new(), Replay::new("claude-wire/queue-withdraw"), "Count to three hundred.", Running);
     for text in ["Then the docs.", "Then the tests.", "Then the release notes."] {
         type_text(&mut app.rt, text);
-        enter(&mut app.rt);
+        queue(&mut app.rt);
     }
     app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
     let (first, text) = queued(&app.rt)[0].clone();
@@ -148,9 +148,9 @@ fn a_second_windows_withdraw_never_redirects_an_edit_in_flight() {
 fn send_now_sits_on_the_oldest_queued_row_past_a_steer() {
     let mut app = sent(Seed::new(), Replay::new("claude-wire/interrupt-queued"), "Run the bash command `sleep 20`.", Running);
     type_text(&mut app.rt, "Skip the slow tests.");
-    steer(&mut app.rt);
-    type_text(&mut app.rt, "Then the docs.");
     enter(&mut app.rt);
+    type_text(&mut app.rt, "Then the docs.");
+    queue(&mut app.rt);
     let both = |rt: &Runtime<State>| {
         let rows = rt.state.chat_queued();
         rows.len() == 2 && rows[0].steering && !rows[1].sending && !rows[1].steering

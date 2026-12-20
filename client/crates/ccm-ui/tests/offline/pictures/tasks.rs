@@ -47,7 +47,7 @@ pub const CASES: [Case; 6] = [
             settle(&mut app.rt);
             let tree = elements(&app.rt);
             assert_eq!(tree.label("chat-action"), Some("Send (Enter)"), "only background tasks remain");
-            assert!(!tree.has("chat-steer") && !tree.has("chat-interrupt"));
+            assert!(!tree.has("chat-queue") && !tree.has("chat-interrupt"));
         },
         shows: &["tasks-chip", "activity-phrase", "chat-action"],
         sidebar: false,

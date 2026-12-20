@@ -8,8 +8,8 @@ pub const KEYS_TITLE: &str = "Keys in a chat session";
 pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
     let w = provider.who();
     vec![
-        ("Enter", format!("Send, or queue while {w} works")),
-        ("⌘Enter", format!("Steer the running reply: {w} reads it at its next step")),
+        ("Enter", format!("Send, or steer the running reply: {w} reads it at its next step")),
+        ("⌘Enter", format!("Queue while {w} works")),
         ("⌃Enter", "Interrupt and send now, or run the queued messages".into()),
         ("Shift+Enter, ⌥Enter, ⌃J", "A new line".into()),
         ("\\ then Enter", "A new line, in place of the \\".into()),
