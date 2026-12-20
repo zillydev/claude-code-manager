@@ -68,8 +68,10 @@ pub const LIGHTBOX_MAX_ZOOM: f32 = 8.0;
 pub const LIGHTBOX_NEAREST_ZOOM: f32 = 4.0;
 pub const LIGHTBOX_PAN_STEP: f32 = 64.0;
 pub const LIGHTBOX_PAN_FAST: f32 = 160.0;
-pub const LIGHTBOX_WHEEL_STEP: f32 = 1.25;
-pub const LIGHTBOX_WHEEL_DIVISOR: f32 = 200.0;
+pub const LIGHTBOX_WHEEL_STEP: f32 = 1.08;
+pub const LIGHTBOX_WHEEL_MAX_TICKS: f32 = 1.0;
+pub const LIGHTBOX_WHEEL_DIVISOR: f32 = 500.0;
+pub const LIGHTBOX_WHEEL_MAX_DY: f32 = 80.0;
 pub const LIGHTBOX_ZOOM_STOPS: [f32; 13] = [0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
 /// Copy as image: the padding round a captured turn, and the scale bounds (`min(2, 16384 / height)`, refused below 0.5).
 pub const CAPTURE_PAD: f32 = 16.0;

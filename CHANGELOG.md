@@ -54,6 +54,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Image preview mouse-wheel zoom scales smoothly.** Scrolling with a mouse wheel (or ⌘+scroll) in the image lightbox steps in gentle increments and caps per-event wheel deltas so macOS scroll acceleration and multi-line mouse settings stay controllable instead of jumping between minimum and maximum zoom.
 - **Antigravity usage refresh stays faster and keeps the plan tier name.** Antigravity's `agy acp` tier lookup runs concurrently with `agy usage --json` (gated on `agy login --status` so signed-out accounts never open a browser) with a 10 s timeout instead of timing out sequentially at 3 s, cutting refresh time by 3–6 s and preventing transient tier timeouts from clearing the plan name.
 - **Unstarted Codex usage windows show no active timer.** When Codex reports `0%` used with a placeholder reset timestamp at the full window length from the fetch time, the Usage popover displays `Full · no active timer` without a `Now: day 1 of 7` pace marker instead of a drifting reset time.
 - **Antigravity 1.6.1 prompt images stay visible when read from SQLite.** When `transcript_full.jsonl` is absent or trails behind the conversation database, user-attached images saved as artifact paths without inline protobuf bytes now load from their saved path.

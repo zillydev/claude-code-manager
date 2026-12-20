@@ -7,7 +7,8 @@ use super::{State, Surface};
 use crate::tokens::WINDOW;
 use crate::tokens::transcript::{
     LIGHTBOX_BOTTOM_CLEAR, LIGHTBOX_FIT_MIN_H_FRAC, LIGHTBOX_MAX, LIGHTBOX_MAX_ZOOM, LIGHTBOX_MIN_ZOOM, LIGHTBOX_NEAREST_ZOOM,
-    LIGHTBOX_PAN_FAST, LIGHTBOX_PAN_STEP, LIGHTBOX_WHEEL_DIVISOR, LIGHTBOX_WHEEL_STEP, LIGHTBOX_ZOOM_STOPS, natural,
+    LIGHTBOX_PAN_FAST, LIGHTBOX_PAN_STEP, LIGHTBOX_WHEEL_DIVISOR, LIGHTBOX_WHEEL_MAX_DY, LIGHTBOX_WHEEL_MAX_TICKS, LIGHTBOX_WHEEL_STEP,
+    LIGHTBOX_ZOOM_STOPS, natural,
 };
 
 /// Tolerance for matching a floating-point zoom factor to Fit or `1:1`.
@@ -252,6 +253,23 @@ fn next_stop(current: f32, fit_zoom: f32, min_zoom: f32, max_zoom: f32, zoom_in:
     }
 }
 
+/// Clamps per-event ticks and pixel deltas so macOS scroll acceleration cannot explode the exponential zoom factor.
+fn wheel_zoom_factor(ev: &WheelEvent) -> Option<f32> {
+    match ev.ticks {
+        Some(t) if t.is_finite() && t != 0.0 => {
+            Some(LIGHTBOX_WHEEL_STEP.powf(t.clamp(-LIGHTBOX_WHEEL_MAX_TICKS, LIGHTBOX_WHEEL_MAX_TICKS)))
+        }
+        Some(_) => None,
+        None => {
+            let dy = ev.unrouted_dy.unwrap_or(ev.dy);
+            if !dy.is_finite() || dy == 0.0 {
+                return None;
+            }
+            Some((dy.clamp(-LIGHTBOX_WHEEL_MAX_DY, LIGHTBOX_WHEEL_MAX_DY) / LIGHTBOX_WHEEL_DIVISOR).exp())
+        }
+    }
+}
+
 impl State {
     /// The image id of the topmost lightbox overlay, if one is active.
     pub fn lightbox_id(&self) -> Option<u64> {
@@ -319,18 +337,9 @@ impl State {
             if ev.momentum {
                 return true;
             }
-            let factor = match ev.ticks {
-                Some(t) if t != 0.0 => LIGHTBOX_WHEEL_STEP.powf(t),
-                Some(_) => return true,
-                None => {
-                    let dy = ev.unrouted_dy.unwrap_or(ev.dy);
-                    if dy == 0.0 {
-                        return true;
-                    }
-                    (dy / LIGHTBOX_WHEEL_DIVISOR).exp()
-                }
-            };
-            self.lightbox.zoom_by_at(factor, [ev.x, ev.y], vp, px);
+            if let Some(factor) = wheel_zoom_factor(&ev) {
+                self.lightbox.zoom_by_at(factor, [ev.x, ev.y], vp, px);
+            }
         } else if ev.dx != 0.0 || ev.dy != 0.0 {
             self.lightbox.pan_by(ev.dx, ev.dy, vp, px);
         }
@@ -482,5 +491,28 @@ mod tests {
         assert_eq!(lb.layout(vp, px, 1.0).pan, zoomed);
         lb.drag_phase(Phase::Up, [120.0, 60.0], false, vp, px);
         assert_eq!(lb.layout(vp, px, 1.0).pan, zoomed);
+    }
+
+    #[test]
+    fn wheel_zoom_clamps_accelerated_ticks_and_large_pixel_deltas() {
+        let one = wheel_zoom_factor(&WheelEvent::new(0.0, 40.0).ticks(Some(1.0))).unwrap();
+        assert!((one - LIGHTBOX_WHEEL_STEP).abs() < 1e-5);
+
+        let half = wheel_zoom_factor(&WheelEvent::new(0.0, 20.0).ticks(Some(0.5))).unwrap();
+        assert!((half - LIGHTBOX_WHEEL_STEP.powf(0.5)).abs() < 1e-5);
+
+        let accel_in = wheel_zoom_factor(&WheelEvent::new(0.0, 400.0).ticks(Some(10.0))).unwrap();
+        assert!((accel_in - LIGHTBOX_WHEEL_STEP).abs() < 1e-5, "accelerated ticks must clamp: {accel_in}");
+
+        let accel_out = wheel_zoom_factor(&WheelEvent::new(0.0, -400.0).ticks(Some(-10.0))).unwrap();
+        assert!((accel_out - LIGHTBOX_WHEEL_STEP.recip()).abs() < 1e-5, "negative accelerated ticks must clamp: {accel_out}");
+
+        let precise_spike = wheel_zoom_factor(&WheelEvent::new(0.0, 400.0).precise(true)).unwrap();
+        let max_precise = (LIGHTBOX_WHEEL_MAX_DY / LIGHTBOX_WHEEL_DIVISOR).exp();
+        assert!((precise_spike - max_precise).abs() < 1e-5);
+
+        assert_eq!(wheel_zoom_factor(&WheelEvent::new(0.0, 0.0).ticks(Some(0.0))), None);
+        assert_eq!(wheel_zoom_factor(&WheelEvent::new(0.0, 0.0).precise(true)), None);
+        assert_eq!(wheel_zoom_factor(&WheelEvent::new(0.0, f32::NAN).ticks(Some(f32::NAN))), None);
     }
 }

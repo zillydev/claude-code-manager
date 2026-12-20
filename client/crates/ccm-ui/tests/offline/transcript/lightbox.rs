@@ -145,8 +145,17 @@ fn mouse_wheel_and_cmd_wheel_zoom_while_trackpad_scroll_pans_and_never_scrolls_t
     assert_eq!(rt.scroll_offset_f64("transcript-scroll"), scroll_before);
     assert_eq!(pct_text(rt), "58%");
 
-    // Notched mouse wheel zooms in directly.
-    rt.wheel_event(WheelEvent::new(0.0, 40.0).at(640.0, 400.0).ticks(Some(2.0)).precise(false));
+    // Notched mouse wheel zooms in modestly even when macOS reports accelerated multi-line ticks.
+    let fit_w = rect(rt, "lightbox-image")[2];
+    rt.wheel_event(WheelEvent::new(0.0, 320.0).at(640.0, 400.0).ticks(Some(8.0)).precise(false));
+    settle(rt);
+    let one_tick = rect(rt, "lightbox-image")[2];
+    assert!(one_tick > fit_w * 1.05 && one_tick < fit_w * 1.12, "accelerated mouse wheel stayed bounded: {fit_w} -> {one_tick}");
+
+    // Additional discrete wheel ticks zoom smoothly past viewport width.
+    for _ in 0..3 {
+        rt.wheel_event(WheelEvent::new(0.0, 40.0).at(640.0, 400.0).ticks(Some(1.0)).precise(false));
+    }
     settle(rt);
     let zoomed = rect(rt, "lightbox-image");
     assert!(zoomed[2] > 1400.0, "mouse wheel zoomed past viewport width: {zoomed:?}");
