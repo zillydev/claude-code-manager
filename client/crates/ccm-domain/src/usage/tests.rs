@@ -72,6 +72,33 @@ fn the_board_follows_a_providers_fetches() {
 }
 
 #[test]
+fn a_fetch_without_a_plan_keeps_the_known_plan_until_replaced_or_cleared() {
+    let mut board = UsageBoard::default();
+    let initial = snapshot(Some("Google AI Ultra"), vec![bucket("gemini-weekly", 2, None)]);
+    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(initial) });
+
+    // A refresh whose optional tier lookup missed still keeps the last known plan beside the new buckets.
+    let no_plan = snapshot(None, vec![bucket("gemini-weekly", 5, None)]);
+    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 1_000, usage: Ok(no_plan) });
+    let Some(UsageStatus::Ready(got)) = board.get(Provider::Agy).map(ProviderUsage::status) else { panic!("no snapshot") };
+    assert_eq!(got.plan.as_deref(), Some("Google AI Ultra"));
+    assert_eq!(got.buckets[0].used_percent, 5);
+
+    // A named plan replaces the old one.
+    let changed = snapshot(Some("Google AI Pro"), vec![bucket("gemini-weekly", 7, None)]);
+    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 2_000, usage: Ok(changed) });
+    let Some(UsageStatus::Ready(got)) = board.get(Provider::Agy).map(ProviderUsage::status) else { panic!("no snapshot") };
+    assert_eq!(got.plan.as_deref(), Some("Google AI Pro"));
+
+    // An error (for example, signed out) clears the previous snapshot and plan.
+    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 3_000, usage: Err("Not signed in".into()) });
+    let no_plan_again = snapshot(None, vec![bucket("gemini-weekly", 1, None)]);
+    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 4_000, usage: Ok(no_plan_again) });
+    let Some(UsageStatus::Ready(got)) = board.get(Provider::Agy).map(ProviderUsage::status) else { panic!("no snapshot") };
+    assert_eq!(got.plan, None);
+}
+
+#[test]
 fn heard_limits_fold_into_the_cached_snapshot() {
     let mut board = UsageBoard::default();
     let first = snapshot(Some("Plus"), vec![bucket("codex/primary", 10, Some(5)), bucket("codex/secondary", 30, Some(9))]);

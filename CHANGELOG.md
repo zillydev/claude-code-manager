@@ -54,6 +54,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Antigravity usage refresh stays faster and keeps the plan tier name.** Antigravity's `agy acp` tier lookup runs concurrently with `agy usage --json` (gated on `agy login --status` so signed-out accounts never open a browser) with a 10 s timeout instead of timing out sequentially at 3 s, cutting refresh time by 3–6 s and preventing transient tier timeouts from clearing the plan name.
 - **Unstarted Codex usage windows show no active timer.** When Codex reports `0%` used with a placeholder reset timestamp at the full window length from the fetch time, the Usage popover displays `Full · no active timer` without a `Now: day 1 of 7` pace marker instead of a drifting reset time.
 - **Antigravity 1.6.1 prompt images stay visible when read from SQLite.** When `transcript_full.jsonl` is absent or trails behind the conversation database, user-attached images saved as artifact paths without inline protobuf bytes now load from their saved path.
 - **Image thumbnails show their whole keyboard focus ring.** Tabbing onto a prompt's thumbnail, which sits flush with the transcript's right edge, now draws the focus ring all the way round it instead of cutting it off along the right and bottom edges.

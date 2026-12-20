@@ -1,5 +1,5 @@
-//! Antigravity's account limits: `agy usage --json` (about 6 s, from the network) keeping Gemini's weekly quota as
-//! `% used`, followed by a short `agy acp` `authenticate` lookup (~50 ms) for the subscription plan name (`Google AI Ultra`).
+//! Antigravity's account limits: `agy usage --json` (~6 s, from the network) keeping Gemini's weekly quota as `% used`,
+//! paired with `agy acp` `authenticate` (~2.5–3 s) for the subscription plan name (`Google AI Ultra`).
 
 use std::time::{Duration, Instant};
 
@@ -15,29 +15,85 @@ use crate::util::str_at;
 
 const INITIALIZE: u64 = 1;
 const AUTHENTICATE: u64 = 2;
-/// `agy acp` tier lookup finishes in ~50 ms; bound it tightly so a slow/older binary never stalls the quota answer.
-const TIER_TIMEOUT: Duration = Duration::from_secs(3);
+/// `agy login --status` reads local credentials in ~0.3 s; bound it so a hung binary never stalls the fetch.
+const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+/// `agy acp` `authenticate` makes two network calls (~2.5–3 s); bound it so a broken binary never stalls quota.
+const TIER_TIMEOUT: Duration = Duration::from_secs(10);
 const SIGNED_OUT: &str = "Not signed in — run agy to sign in";
+
+enum AuthCheck {
+    OAuthSignedIn,
+    SignedOut,
+    Unknown,
+}
+
+enum ParallelTier {
+    Resolved(Option<String>),
+    Deferred,
+}
 
 /// What `agy usage --json` prints for the CLI `spec` names, enriched with the account's plan name from `agy acp`;
 /// `within` bounds the whole run.
 pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, UsageFailure> {
     let started = Instant::now();
+    // Gate the parallel `agy acp` tier lookup on `agy login --status` confirming Google OAuth: `agy acp`
+    // `authenticate` opens a browser sign-in flow when signed out.
+    let (asked, parallel_tier) = std::thread::scope(|scope| {
+        let tier_task = std::thread::Builder::new().name("ccm-agy-tier".into()).spawn_scoped(scope, || {
+            match auth_check(spec, within.min(LOGIN_STATUS_TIMEOUT)) {
+                AuthCheck::OAuthSignedIn => {
+                    let left = within.saturating_sub(started.elapsed()).min(TIER_TIMEOUT);
+                    ParallelTier::Resolved((!left.is_zero()).then(|| tier(spec, left)).flatten())
+                }
+                AuthCheck::SignedOut => ParallelTier::Resolved(None),
+                AuthCheck::Unknown => ParallelTier::Deferred,
+            }
+        });
+        let mut out = String::new();
+        let asked = ask_once(driver::command(spec, &["usage", "--json"]), &[], within, |heard| match heard {
+            Heard::Line(line) => {
+                out.push_str(line);
+                out.push('\n');
+                None
+            }
+            Heard::End { stderr } => Some(parse(&out).map_err(|why| signed_out(stderr).unwrap_or(why))),
+        });
+        let parallel_tier = tier_task.ok().and_then(|h| h.join().ok()).unwrap_or(ParallelTier::Deferred);
+        (asked, parallel_tier)
+    });
+    let mut snapshot = asked.map_err(failure)?;
+    snapshot.plan = match parallel_tier {
+        ParallelTier::Resolved(plan) => plan,
+        ParallelTier::Deferred => {
+            let remaining = within.saturating_sub(started.elapsed()).min(TIER_TIMEOUT);
+            (!remaining.is_zero()).then(|| tier(spec, remaining)).flatten()
+        }
+    };
+    Ok(snapshot)
+}
+
+fn auth_check(spec: &DriverSpec, within: Duration) -> AuthCheck {
     let mut out = String::new();
-    let asked = ask_once(driver::command(spec, &["usage", "--json"]), &[], within, |heard| match heard {
+    let asked = ask_once(driver::command(spec, &["login", "--status"]), &[], within, |heard| match heard {
         Heard::Line(line) => {
             out.push_str(line);
             out.push('\n');
             None
         }
-        Heard::End { stderr } => Some(parse(&out).map_err(|why| signed_out(stderr).unwrap_or(why))),
+        Heard::End { stderr } => Some(Ok(classify_auth(&out, stderr))),
     });
-    let mut snapshot = asked.map_err(failure)?;
-    let remaining = within.saturating_sub(started.elapsed()).min(TIER_TIMEOUT);
-    if !remaining.is_zero() {
-        snapshot.plan = tier(spec, remaining);
+    asked.unwrap_or(AuthCheck::Unknown)
+}
+
+fn classify_auth(stdout: &str, stderr: &[String]) -> AuthCheck {
+    let out = stdout.to_lowercase();
+    if out.contains("signed in") && !out.contains("not signed in") && out.contains("oauth") {
+        return AuthCheck::OAuthSignedIn;
     }
-    Ok(snapshot)
+    if out.contains("not signed in") || stderr.iter().any(|l| l.to_lowercase().contains("not signed in")) {
+        return AuthCheck::SignedOut;
+    }
+    AuthCheck::Unknown
 }
 
 /// Best-effort subscription plan name from `agy acp` (`initialize` -> `authenticate` with `oauth-personal`), only when

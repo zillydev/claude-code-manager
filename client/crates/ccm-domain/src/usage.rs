@@ -163,6 +163,14 @@ impl UsageBoard {
                 entry.missing = false;
             }
             UsageUpdate::Fetched { at_ms, usage } => {
+                // Keep the last known plan across a refresh whose optional tier lookup missed transiently; an error clears it.
+                let usage = match (usage, &entry.last) {
+                    (Ok(mut next), Some(Ok(prev))) if next.plan.is_none() => {
+                        next.plan.clone_from(&prev.plan);
+                        Ok(next)
+                    }
+                    (usage, _) => usage,
+                };
                 *entry = ProviderUsage { last: Some(usage), fetched_at_ms: Some(at_ms), refreshing: false, missing: false };
             }
             // A patch shows at once, yet leaves `fetched_at_ms` to the last full fetch, so staleness still asks for one.

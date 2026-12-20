@@ -12,7 +12,7 @@ use ccm_domain::usage::{HOUR_MS, Meter, UsageBucket, UsageSnapshot, WEEK_MS, rfc
 use serde_json::{Value, json};
 
 use crate::NEVER;
-use crate::cli::{REPLAY, claude_trace, codex_kept, codex_replay, codex_trace, edited, script};
+use crate::cli::{REPLAY, claude_trace, codex_kept, codex_replay, codex_trace, edited, fifo, path, script};
 
 /// A stand-in body playing `agy usage --json` as agy 1.5.31 printed it, one line.
 pub fn agy_usage() -> String {
@@ -161,6 +161,59 @@ fn agy_keeps_only_the_gemini_weekly_limit() {
     let got = ccm_core::agy::usage(&spec(dir.path(), err_acp), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(got.plan, None);
     assert_eq!(rows(&got), [("gemini-weekly", "Gemini · Weekly", 24)]);
+}
+
+#[test]
+fn agy_tier_runs_in_parallel_when_oauth_signed_in_and_skips_acp_when_signed_out() {
+    let dir = dir();
+    let gate = fifo(dir.path(), "acp-started");
+    // `usage --json` blocks on `gate` until `acp` writes to it, proving both run concurrently.
+    let parallel = script(
+        &dir.path().join("agy-parallel"),
+        &format!(
+            "if [ \"$1 $2\" = 'login --status' ]; then echo 'Signed in as user@example.com (Google OAuth).'\n\
+             elif [ \"$1\" = usage ]; then read _ < '{}'\n{}\n\
+             elif [ \"$1\" = acp ]; then printf 'go\\n' > '{}'\nexec '{REPLAY}' '{}' \"$@\"\n\
+             else exit 9\nfi",
+            path(&gate),
+            agy_usage(),
+            path(&gate),
+            crate::cli::agy_trace("tier-1.5.31"),
+        ),
+    );
+    let got = ccm_core::agy::usage(&spec(dir.path(), parallel), Duration::from_secs(5)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(got.plan.as_deref(), Some("Google AI Ultra"));
+    assert_eq!(rows(&got), [("gemini-weekly", "Gemini · Weekly", 24)]);
+
+    // When `login --status` reports signed out, `agy acp` must never run (it would open a browser login flow).
+    let acp_ran = dir.path().join("acp-ran");
+    let signed_out = script(
+        &dir.path().join("agy-signed-out"),
+        &format!(
+            "if [ \"$1 $2\" = 'login --status' ]; then echo \"Error: not signed in; run 'antigravity login' to sign in\" >&2; exit 1\n\
+             elif [ \"$1\" = usage ]; then echo 'Error: Please sign in to view account usage.' >&2; exit 1\n\
+             elif [ \"$1\" = acp ]; then echo ran > '{}'; exit 1\n\
+             else exit 9\nfi",
+            path(&acp_ran),
+        ),
+    );
+    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), signed_out), NEVER), failed("Not signed in — run agy to sign in"));
+    assert!(!acp_ran.exists(), "signed-out agy must never spawn acp authenticate");
+
+    // A non-OAuth sign-in does not launch `acp` ahead of `usage --json`.
+    let non_oauth_acp = dir.path().join("non-oauth-acp");
+    let non_oauth = script(
+        &dir.path().join("agy-api-key"),
+        &format!(
+            "if [ \"$1 $2\" = 'login --status' ]; then echo 'Signed in via GEMINI_API_KEY.'\n\
+             elif [ \"$1\" = usage ]; then echo 'Error: Please sign in to view account usage.' >&2; exit 1\n\
+             elif [ \"$1\" = acp ]; then echo ran > '{}'; exit 1\n\
+             else exit 9\nfi",
+            path(&non_oauth_acp),
+        ),
+    );
+    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), non_oauth), NEVER), failed("Not signed in — run agy to sign in"));
+    assert!(!non_oauth_acp.exists(), "non-OAuth login --status defers acp until usage succeeds");
 }
 
 #[test]
