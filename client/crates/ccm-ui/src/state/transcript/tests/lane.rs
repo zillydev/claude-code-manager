@@ -89,7 +89,7 @@ fn a_fork_or_origin_mark_sits_on_its_divider_and_a_bookmark_on_its_message() {
     let tv = marked();
     let at: Vec<(&str, &str)> = tv.lane().iter().map(|m| (m.target.as_str(), tv.row_key(m.row))).collect();
     assert_eq!(at, [("a1", "origin:a1"), ("a2", "forks:a2"), ("a3", "turn:a3")], "each tick's row");
-    let summed = tv.heights.tops(tv.rows(), tv.turns(), tv.version());
+    let summed = tv.row_tops();
     let y_of = |key: &str| summed.tops[row_of(&tv, key)] / summed.total * LANE_H;
     let Some(origin) = tv.lane_ticks().iter().find(|t| t.marks.contains(&0)) else { panic!("no origin tick") };
     assert!((origin.y - y_of("origin:a1")).abs() < 0.5, "the origin tick at the divider's top: {} vs {}", origin.y, y_of("origin:a1"));
@@ -154,4 +154,46 @@ fn a_bookmark_on_an_orphan_forks_first_turn_sits_on_the_message() {
     assert_eq!(rows, ["turn:u1"]);
     tv.jump_to_mark("u1".into());
     assert!(matches!(tv.take_landing(), Some(Landing::Row(at)) if at == row_of(&tv, "turn:u1")), "the press lands on the message");
+}
+
+#[test]
+fn unmeasured_row_estimates_count_only_mode_drawn_blocks_and_match_row_tops() {
+    let mut blocks = vec![text("Done.")];
+    for i in 0..20 {
+        blocks.push(bash_call(&format!("c{i}")));
+    }
+    let turns = vec![user("u1", "go"), reply("a1", blocks)];
+    let build = |mode: &str| {
+        let mut tv = TranscriptView::default();
+        tv.opening(1, sid(1), false);
+        assert!(tv.opened(1, Transcript { provider: Some(Provider::Claude), ..transcript(1, turns.clone()) }));
+        let chip = |_: &SessionId, _: RefKind| None;
+        let clock = |_: Option<i64>| String::new();
+        let sources = Sources {
+            mode: appearance::by_id(mode),
+            derived: &[],
+            bookmarks: &[],
+            lineage: None,
+            chip: &chip,
+            clock: &clock,
+            find: None,
+            cwd: None,
+            pictures: &std::collections::BTreeMap::new(),
+            running: false,
+            opening: false,
+        };
+        tv.rebuild(&sources);
+        tv
+    };
+    let default_tv = build("default");
+    let conv_tv = build("conversation");
+    let idx = row_of(&default_tv, "turn:a1");
+    assert!(
+        default_tv.row_estimate(idx) > conv_tv.row_estimate(idx) * 2.0,
+        "Default counts drawn tool cards while Conversation ignores hidden ones: default={} conv={}",
+        default_tv.row_estimate(idx),
+        conv_tv.row_estimate(idx),
+    );
+    let tops = conv_tv.row_tops();
+    assert_eq!(tops.total, conv_tv.row_estimate(0) + conv_tv.row_estimate(1));
 }

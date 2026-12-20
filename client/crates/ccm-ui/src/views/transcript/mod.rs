@@ -72,6 +72,8 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
             move |s: &State, at| row_at(s, at, &build),
         )
         .virtual_rows_version(tv.version())
+        .virtual_row_estimates(|s: &State, at| s.transcript_view().row_estimate(at))
+        .virtual_row_estimates_version(tv.estimates_version())
         .on_visible_rows(|s: &mut State, rows| s.transcript_showing(rows))
         .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_content(rect, tx));
     if let Some(w) = t.reading_w {

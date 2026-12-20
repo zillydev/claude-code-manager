@@ -108,7 +108,7 @@ fn tall_reply_then_marks() -> TestApp {
 /// Each tick's top down the lane against its row's top in the height cache's total, and where the window draws it.
 fn assert_placed_by_heights(rt: &Runtime<State>) {
     let tv = rt.state.transcript_view();
-    let summed = tv.heights.tops(tv.rows(), tv.turns(), tv.version());
+    let summed = tv.row_tops();
     let (tops, total) = (&summed.tops, summed.total);
     let h = rect(rt, "mark-lane")[3];
     let drawn = drawn_ticks(rt);
@@ -278,7 +278,7 @@ fn a_fork_origins_tick_sits_at_and_lands_on_its_divider_under_a_tall_message() {
     let Some(id) = divider.strip_prefix("origin:") else { panic!("the origin tick sits on {divider}, not the origin divider") };
     let message = format!("turn:{id}");
     assert!(elements(rt).has(&message) && !elements(rt).has(&divider), "the tall reply fills the top, its divider below");
-    let summed = tv.heights.tops(tv.rows(), tv.turns(), tv.version());
+    let summed = tv.row_tops();
     let h = rect(rt, "mark-lane")[3];
     let y_of = |key: &str| tv.rows().iter().position(|r| r.key == key).map_or(0.0, |at| summed.tops[at] / summed.total * h);
     let Some(tick) = tv.lane_ticks().iter().find(|t| t.marks.contains(&i)) else { panic!("no tick for it") };
@@ -300,4 +300,80 @@ fn a_session_without_marks_has_no_lane() {
     let rt = &app.rt;
     assert!(rt.state.transcript_view().lane().is_empty());
     assert!(!elements(rt).has("mark-lane"));
+}
+
+/// The transcript scroll bar's thumb rect in window points.
+fn transcript_thumb(rt: &Runtime<State>) -> [f32; 4] {
+    let view = rect(rt, super::SCROLL);
+    rt.elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some("thumb")
+                && e.rect[2] > 0.0
+                && e.rect[3] > 0.0
+                && e.rect[0] >= view[0]
+                && e.rect[0] + e.rect[2] <= view[0] + view[2] + 1.0
+                && e.rect[1] >= view[1]
+                && e.rect[1] + e.rect[3] <= view[1] + view[3] + 1.0
+        })
+        .unwrap_or_else(|| panic!("no transcript scrollbar thumb inside {view:?}"))
+        .rect
+}
+
+/// `shapes/long-line` with its first 10 replies grown to 35 lines each, followed by 20 short turns.
+fn uneven_turns(root: &std::path::Path, ids: &mut crate::test_app::fixtures::Ids) {
+    let Some(id) = ids.get("shapes/long-line") else { panic!("no shapes/long-line") };
+    let file = crate::test_app::fixtures::session_file(root, id);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let long_reply = (0..35).map(|i| format!("Line {i} of a detailed architectural explanation.")).collect::<Vec<_>>().join("\\n");
+    let mut grown = String::with_capacity(text.len() + 30_000);
+    let mut replies = 0usize;
+    for line in text.lines() {
+        if line.contains("\"type\":\"assistant\"")
+            && replies < 10
+            && let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line)
+            && let Some(arr) = v.pointer_mut("/message/content").and_then(|c| c.as_array_mut())
+        {
+            for item in arr {
+                if item.get("type").and_then(|t| t.as_str()) == Some("text") {
+                    item["text"] = serde_json::Value::String(long_reply.replace("\\n", "\n"));
+                    replies += 1;
+                    break;
+                }
+            }
+            grown.push_str(&serde_json::to_string(&v).unwrap());
+            grown.push('\n');
+            continue;
+        }
+        grown.push_str(line);
+        grown.push('\n');
+    }
+    assert!(replies >= 5, "expected at least 5 replies grown, got {replies}");
+    let dated = std::fs::metadata(&file).and_then(|m| m.modified()).unwrap();
+    std::fs::write(&file, grown).unwrap();
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(dated).unwrap();
+}
+
+#[test]
+fn bookmark_tick_aligns_with_scrollbar_thumb_when_viewing_bookmark_in_uneven_session() {
+    let mut app = marked(opened(Seed::new().copy(uneven_turns), "shapes/long-line"), |turns| {
+        let p = prompts(turns);
+        vec![p[12].uuid.clone(), p[3].uuid.clone()]
+    });
+    let rt = &mut app.rt;
+    // Jump to each bookmark from the opposite end while rows outside the viewport remain unmeasured.
+    for key in ["tick-1", "tick-0"] {
+        click(rt, key);
+        settle(rt);
+        settle(rt);
+        let thumb = transcript_thumb(rt);
+        let tick = rect(rt, key);
+        let tick_mid = tick[1] + tick[3] / 2.0;
+        let thumb_mid = thumb[1] + thumb[3] / 2.0;
+        assert!(
+            tick_mid >= thumb[1] - 4.0 && tick_mid <= thumb[1] + thumb[3] + 4.0,
+            "{key} ({tick:?}, mid {tick_mid:.1}) should sit beside the scrollbar thumb ({thumb:?}, mid {thumb_mid:.1})"
+        );
+    }
 }

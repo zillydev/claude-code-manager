@@ -174,7 +174,7 @@ impl TranscriptView {
     /// Places the ticks by the height cache and sets each one's offset; true when the merges changed.
     fn place_ticks(&mut self) -> bool {
         self.lane.moved = false;
-        let summed = self.heights.tops(&self.rows, self.turns(), self.version);
+        let summed = self.row_tops();
         let (tops, total) = (&summed.tops, summed.total);
         let h = self.lane.h;
         let at = |row: usize| {
@@ -197,7 +197,7 @@ impl TranscriptView {
     /// wrapping.
     pub(super) fn step_mark(&mut self, dir: StepDir) -> Option<String> {
         let drawn: Vec<&LaneMark> = self.lane.marks.iter().filter(|m| !m.hidden).collect();
-        let summed = self.heights.tops(&self.rows, self.turns(), self.version);
+        let summed = self.row_tops();
         let tops = &summed.tops;
         let marks: Vec<f32> = drawn.iter().map(|m| tops.get(m.row).copied().unwrap_or_default()).collect();
         let here = self.place();

@@ -48,7 +48,7 @@ impl TranscriptView {
         if self.search.active().is_none() {
             return;
         }
-        let summed = self.heights.tops(&self.rows, self.turns(), self.version);
+        let summed = self.row_tops();
         let total = summed.total;
         for (row, (r, &top)) in self.rows.iter().zip(&summed.tops).enumerate() {
             let RowKind::Turn(tr) = &r.kind else { continue };

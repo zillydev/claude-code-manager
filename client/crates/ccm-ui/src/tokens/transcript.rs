@@ -179,15 +179,18 @@ pub fn scroll_box(px: u32) -> f32 {
     px as f32
 }
 
-/// A turn's height before it is measured, by kind, for the transcript's own height cache; the virtual list takes
-/// `ROW_ESTIMATE` for all of them.
+/// Conservative lower-bound row heights before measurement, shared by Rune's `virtual_row_estimates` and the height
+/// cache so the scroll thumb, mark lane and find ruler agree before every row has been measured.
 pub mod estimate {
     pub const ROW: f32 = 96.0;
-    pub const USER: f32 = 64.0;
-    pub const ASSISTANT: f32 = 160.0;
-    pub const LINE: f32 = 24.0;
-    pub const DIVIDER: f32 = 56.0;
-    pub const BOX: f32 = 120.0;
+    pub const USER: f32 = 52.0;
+    pub const ASSISTANT_HEAD: f32 = 32.0;
+    pub const ASSISTANT: f32 = 48.0;
+    pub const LINE: f32 = 16.0;
+    pub const DIVIDER: f32 = 36.0;
+    pub const BOX: f32 = 72.0;
+    /// Conservative character width per visual line for unmeasured wrapped-line lower bounds.
+    pub const WRAP_CHARS: usize = 160;
     /// The most lines a row's estimate counts.
     pub const MAX_LINES: usize = 40;
 

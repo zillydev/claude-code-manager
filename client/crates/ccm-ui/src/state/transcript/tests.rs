@@ -276,12 +276,12 @@ fn a_measured_height_replaces_the_estimate_and_tops_add_up() {
     assert!(!h.measured(&rows[0].key, [0.0, 0.0, 0.0, 40.25]), "a move within the slop is no change");
     assert!(h.measured(&rows[0].key, [0.0, 0.0, 0.0, 50.0]));
     assert_eq!(h.height(&rows[0], turns.first()), 50.0, "a measure wins over the estimate");
-    let summed = h.tops(rows, turns, tv.version());
+    let summed = h.tops(rows, &[], turns, tv.version());
     assert_eq!(summed.tops, [0.0, 50.0, 50.0 + guess[1]]);
     assert_eq!(summed.total, 50.0 + guess[1] + guess[2]);
-    assert!(std::rc::Rc::ptr_eq(&summed, &h.tops(rows, turns, tv.version())), "nothing changed: the same sums");
+    assert!(std::rc::Rc::ptr_eq(&summed, &h.tops(rows, &[], turns, tv.version())), "nothing changed: the same sums");
     assert!(h.measured(&rows[2].key, [0.0, 0.0, 0.0, 7.0]));
-    let again = h.tops(rows, turns, tv.version());
+    let again = h.tops(rows, &[], turns, tv.version());
     assert_eq!(again.total, 50.0 + guess[1] + 7.0, "a moved measure sums them again");
 }
 

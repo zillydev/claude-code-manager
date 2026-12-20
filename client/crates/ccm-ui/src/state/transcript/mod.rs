@@ -97,6 +97,8 @@ pub struct TranscriptView {
     next_rev: u64,
     /// Bumps whenever the rows change (a turn, a fold, the mode, find, a mark or a chip): the virtual list's version.
     version: u64,
+    /// Bumps when row counts, keys or unmeasured height estimates may change (not on in-place find highlight steps).
+    estimates_version: u64,
     /// The turn indexes the mode keeps, the marks over them, and the rows drawn from both.
     kept: Vec<usize>,
     marks: Marks,
@@ -158,6 +160,10 @@ impl TranscriptView {
         self.version
     }
 
+    pub fn estimates_version(&self) -> u64 {
+        self.estimates_version
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -169,6 +175,17 @@ impl TranscriptView {
     /// Row `at`'s element key (the live tail's after the settled rows'), or nothing past the end.
     pub fn row_key(&self, at: usize) -> &str {
         self.entry(at).map_or("", |r| r.key.as_str())
+    }
+
+    /// Row `at`'s unmeasured height estimate (settled or live tail), shared with Rune's `virtual_row_estimates`.
+    pub fn row_estimate(&self, at: usize) -> f32 {
+        let Some(row) = self.entry(at) else { return crate::tokens::transcript::estimate::ROW };
+        self.heights.estimate(row, self.turns().get(row.turn))
+    }
+
+    /// Each settled row's top and the whole list's height (live tail included).
+    pub fn row_tops(&self) -> std::rc::Rc<Tops> {
+        self.heights.tops(&self.rows, &self.tail.rows, self.turns(), self.estimates_version)
     }
 
     pub fn kept(&self) -> &[usize] {
@@ -291,9 +308,9 @@ impl TranscriptView {
         images.clear();
         let mut diffs = std::mem::take(&mut self.diffs);
         diffs.clear();
-        let (version, next_rev) = (self.version + 1, self.next_rev);
+        let (version, estimates_version, next_rev) = (self.version + 1, self.estimates_version + 1, self.next_rev);
         let old = self.view.take();
-        *self = TranscriptView { version, next_rev, scroll, images, diffs, memory, ..TranscriptView::default() };
+        *self = TranscriptView { version, estimates_version, next_rev, scroll, images, diffs, memory, ..TranscriptView::default() };
         old
     }
 
@@ -375,6 +392,7 @@ impl TranscriptView {
         let Some(t) = &self.transcript else {
             if !self.rows.is_empty() {
                 self.version += 1;
+                self.estimates_version += 1;
             }
             (self.kept, self.marks, self.rows, self.ruler) = Default::default();
             self.place_lane(sources.mode);
@@ -439,6 +457,7 @@ impl TranscriptView {
         if rows != self.rows {
             self.rows = rows;
             self.version += 1;
+            self.estimates_version += 1;
         }
         self.hovers.refresh(&self.rows, &t.turns);
         self.place_ruler();

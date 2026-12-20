@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ccm_domain::appearance::line_count;
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
 
 use super::rows::{Row, RowKind};
@@ -74,24 +73,31 @@ impl Heights {
         self.ys.get(key).copied()
     }
 
-    /// A row's height: measured, else estimated from its turn.
-    pub fn height(&self, row: &Row, turn: Option<&Turn>) -> f32 {
-        if let Some(&h) = self.measured.get(&row.key) {
-            return h;
-        }
+    /// A row's unmeasured height estimate, cached at its row revision and rounded to whole points like Rune's
+    /// `virtual_row_estimates`.
+    pub fn estimate(&self, row: &Row, turn: Option<&Turn>) -> f32 {
         let mut guesses = self.guesses.borrow_mut();
         match guesses.get(&row.key) {
             Some(&(rev, h)) if rev == row.rev => h,
             _ => {
-                let h = guess(row, turn);
+                let h = guess(row, turn).round().max(1.0);
                 guesses.insert(row.key.clone(), (row.rev, h));
                 h
             }
         }
     }
 
-    /// The tops of `rows` (at list version `version`), summed again only when they or a measure changed.
-    pub fn tops(&self, rows: &[Row], turns: &[Turn], version: u64) -> Rc<Tops> {
+    /// A row's height: measured, else estimated from its turn.
+    pub fn height(&self, row: &Row, turn: Option<&Turn>) -> f32 {
+        if let Some(&h) = self.measured.get(&row.key) {
+            return h;
+        }
+        self.estimate(row, turn)
+    }
+
+    /// The tops of `rows` (and `total` including any `tail` live rows, at list version `version`), summed again only
+    /// when they or a measure changed.
+    pub fn tops(&self, rows: &[Row], tail: &[Row], turns: &[Turn], version: u64) -> Rc<Tops> {
         if let Some((v, m, tops)) = self.summed.borrow().as_ref()
             && (*v, *m) == (version, self.moves)
         {
@@ -103,6 +109,9 @@ impl Heights {
             tops.push(at);
             at += self.height(row, turns.get(row.turn));
         }
+        for row in tail {
+            at += self.height(row, None);
+        }
         let summed = Rc::new(Tops { tops, total: at });
         *self.summed.borrow_mut() = Some((version, self.moves, Rc::clone(&summed)));
         summed
@@ -110,16 +119,33 @@ impl Heights {
 }
 
 fn guess(row: &Row, turn: Option<&Turn>) -> f32 {
-    let RowKind::Turn(tr) = &row.kind else { return estimate::DIVIDER };
+    let tr = match &row.kind {
+        RowKind::Turn(tr) => tr,
+        RowKind::Live(_) => return estimate::ASSISTANT,
+        RowKind::Forks(_) | RowKind::Origin { .. } => return estimate::DIVIDER,
+    };
     match turn.map(|t| &t.kind) {
-        Some(TurnKind::User { text, .. }) => estimate::USER + estimate::lines(line_count(text).saturating_sub(1)),
+        Some(TurnKind::User { text, .. }) => estimate::USER + estimate::lines(wrapped_lines(text, true).saturating_sub(1)),
         Some(TurnKind::Assistant { blocks, .. }) => {
-            let lines: usize = blocks.iter().map(|b| if let Block::Text { text } = b { line_count(text) } else { 1 }).sum();
-            estimate::ASSISTANT.max(estimate::lines(lines + usize::from(tr.footer().is_some())))
+            let units: usize = tr
+                .blocks
+                .iter()
+                .filter_map(|&at| blocks.get(at))
+                .map(|b| if let Block::Text { text } = b { wrapped_lines(text, false) } else { 1 })
+                .sum();
+            let lines = units + usize::from(tr.footer().is_some());
+            estimate::ASSISTANT.max(estimate::ASSISTANT_HEAD + estimate::lines(lines))
         }
         Some(TurnKind::Compaction { summary: Some(_), .. }) => estimate::DIVIDER + estimate::BOX,
         Some(TurnKind::Compaction { .. }) => estimate::DIVIDER,
         Some(TurnKind::Bash { .. } | TurnKind::TaskNotification { .. }) => estimate::BOX,
-        _ => estimate::lines(2),
+        _ => estimate::ASSISTANT,
     }
+}
+
+/// Conservative lower bound on rendered lines of `text`, counting blank lines only for plain text.
+fn wrapped_lines(text: &str, keep_blank: bool) -> usize {
+    let lines: usize =
+        text.split('\n').filter(|l| keep_blank || !l.trim().is_empty()).map(|l| (l.len() / estimate::WRAP_CHARS).max(1)).sum();
+    lines.max(1)
 }
