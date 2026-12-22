@@ -66,12 +66,12 @@ pub fn scroll_y(rt: &Runtime<State>) -> f32 {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(ROWS)).map_or(0.0, |e| e.scrolled[1])
 }
 
-/// Wheels of 100,000 pt, a frame each, until the first row shows (at most 40).
+/// Wheels of 500,000 pt, a frame each, until the first row shows (at most 40).
 pub fn wheel_to_top(rt: &mut Runtime<State>) {
     let Some((x, y)) = rt.find(SCROLL) else { panic!("no {SCROLL}") };
     rt.pointer_move(x, y);
     for _ in 0..40 {
-        rt.wheel(x, y, 100_000.0);
+        rt.wheel(x, y, 500_000.0);
         rt.frame(FRAME_120);
         if rt.state.transcript_view().scroll.first_visible() == Some(0) && scroll_y(rt) <= 0.5 {
             return;
@@ -80,12 +80,12 @@ pub fn wheel_to_top(rt: &mut Runtime<State>) {
     panic!("the transcript never reached its top");
 }
 
-/// Wheels of 100,000 pt the other way until the transcript rests at its bottom (at most 40).
+/// Wheels of 500,000 pt the other way until the transcript rests at its bottom (at most 40).
 pub fn wheel_to_bottom(rt: &mut Runtime<State>) {
     let Some((x, y)) = rt.find(SCROLL) else { panic!("no {SCROLL}") };
     rt.pointer_move(x, y);
     for _ in 0..40 {
-        rt.wheel(x, y, -100_000.0);
+        rt.wheel(x, y, -500_000.0);
         rt.frame(FRAME_120);
         if rt.scroll_at_bottom(SCROLL) == Some(true) {
             return;

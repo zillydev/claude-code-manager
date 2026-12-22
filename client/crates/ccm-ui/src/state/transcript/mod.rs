@@ -41,7 +41,7 @@ use crate::transcript::tables::Tables;
 pub use diffs::{Diffs, FoundLine, changes_key, diff_key, open_diffs};
 pub use folds::{FoldKey, Folds, Part};
 pub use found::{Found, Hit, Query, Search};
-pub use heights::{Heights, Tops};
+pub use heights::{EstimateMetrics, Heights, Tops};
 pub use hovers::{Hovers, acts};
 pub use images::{Images, Pic, Thumb};
 use landing::Landing;
@@ -123,7 +123,7 @@ pub struct TranscriptView {
     tables: std::rc::Rc<Tables>,
     /// Find's matches over the drawn rows, and its ruler's marks over them.
     search: Search,
-    ruler: Vec<ruler::Mark>,
+    ruler: ruler::Ruler,
     /// The mark lane's marks over the drawn rows, and the last ⌘]/⌘[ step.
     lane: lane::Lane,
     step: Option<lane::Step>,
@@ -181,6 +181,17 @@ impl TranscriptView {
     pub fn row_estimate(&self, at: usize) -> f32 {
         let Some(row) = self.entry(at) else { return crate::tokens::transcript::estimate::ROW };
         self.heights.estimate(row, self.turns().get(row.turn))
+    }
+
+    /// Updates the layout/theme metrics used for unmeasured row estimates; true when they changed.
+    pub(super) fn set_estimate_metrics(&mut self, metrics: EstimateMetrics) -> bool {
+        if !self.heights.set_metrics(metrics) {
+            return false;
+        }
+        self.estimates_version += 1;
+        self.lane_moved();
+        self.ruler_moved();
+        true
     }
 
     /// Each settled row's top and the whole list's height (live tail included).

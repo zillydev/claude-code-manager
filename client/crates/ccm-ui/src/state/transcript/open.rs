@@ -14,7 +14,7 @@ use ccm_domain::marks::{RefKind, derived_refs};
 use ccm_domain::{MachineId, SessionId, SessionRow};
 use rune::Tx;
 
-use super::{FoldKey, Landing, Sources, TranscriptView};
+use super::{EstimateMetrics, FoldKey, Landing, Sources, TranscriptView};
 use crate::list::projects::Folder;
 use crate::search::calendar::clock;
 use crate::state::catalog::SessionChat;
@@ -157,8 +157,16 @@ impl State {
         fold.is_some_and(|c| c.starting() || c.live.opening_unheld(self.transcript.turns()))
     }
 
+    /// Keeps the height cache's unmeasured row metrics aligned with the current theme, reading width and mode.
+    fn sync_estimate_metrics(&mut self) -> bool {
+        let t = crate::tokens::theme(self.config(), false);
+        let text_w = self.transcript.text_w(&t);
+        self.transcript.set_estimate_metrics(EstimateMetrics::from_theme(&t, text_w, self.mode))
+    }
+
     /// The rows again, after the turns, the mode, the folds, the bookmarks, the list's forks or the session's run changed.
     pub(in crate::state) fn rebuild_rows(&mut self) {
+        self.sync_estimate_metrics();
         let (data, shared, mode) = (&self.data, &self.shared, self.mode);
         let Some(id) = self.transcript.session().cloned() else { return };
         let derived = derived_refs(&data.rows, &id);
@@ -207,7 +215,9 @@ impl State {
         if self.transcript.land.is_none() && self.transcript.step_waits() && !self.transcript.step_landed() {
             tx.wake_after(Duration::ZERO);
         }
+        changed |= self.sync_estimate_metrics();
         changed |= self.transcript.settle_lane();
+        changed |= self.transcript.settle_ruler();
         if self.transcript.images.ripen() {
             self.rebuild_rows();
             changed = true;
@@ -259,7 +269,8 @@ impl State {
     }
 
     pub fn transcript_viewport(&mut self, rect: [f32; 4], tx: &mut Tx) {
-        if !self.transcript.scroll.viewport_at(rect) {
+        let changed = self.transcript.scroll.viewport_at(rect) | self.sync_estimate_metrics();
+        if !changed {
             tx.live_only();
         }
     }
@@ -270,11 +281,14 @@ impl State {
         }
     }
 
-    /// Row `key` laid out at `rect`, for the height cache: the next poll places the lane's ticks again when its height
-    /// moved (this frame's poll, once the rows have reported), and the next rebuild find's ruler.
+    /// Row `key` laid out at `rect`, for the height cache: the next poll places the lane's and find ruler's ticks
+    /// again when its height moved (this frame's poll, once the rows have reported).
     pub fn row_measured(&mut self, key: &str, rect: [f32; 4], tx: &mut Tx) {
-        if self.transcript.heights.measured(key, rect) && self.transcript.lane_moved() {
-            tx.request_poll();
+        if self.transcript.heights.measured(key, rect) {
+            let moved = self.transcript.lane_moved() | self.transcript.ruler_moved();
+            if moved {
+                tx.request_poll();
+            }
         }
         tx.live_only();
     }
@@ -282,6 +296,13 @@ impl State {
     /// The mark lane's strip laid out at `rect`: its ticks down its height, the view run only when they merge anew.
     pub fn lane_laid_out(&mut self, rect: [f32; 4], tx: &mut Tx) {
         if !self.transcript.lane_sized(rect[3]) {
+            tx.live_only();
+        }
+    }
+
+    /// Find's overview ruler laid out at `rect`: its ticks down its height, the view run only when thinning changes.
+    pub fn ruler_laid_out(&mut self, rect: [f32; 4], tx: &mut Tx) {
+        if !self.transcript.ruler_sized(rect[3]) {
             tx.live_only();
         }
     }

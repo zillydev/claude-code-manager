@@ -96,8 +96,8 @@ fn a_tick_sits_where_its_mark_is_and_crowded_marks_merge_into_a_count() {
     assert!(tv.rows().len() - last < 4, "the last prompt's mark sits at the end");
 }
 
-/// `shapes/long-line`: a one-line reply of 120 sentences near the top, which the cache guesses at one line until it is
-/// built, and its fifteenth and last of thirty prompts after it bookmarked below it.
+/// `shapes/long-line`: a one-line reply of 120 sentences near the top and its fifteenth and last of thirty prompts
+/// after it bookmarked below it.
 fn tall_reply_then_marks() -> TestApp {
     marked(opened(Seed::new().size(NARROW), "shapes/long-line"), |turns| {
         let p = prompts(turns);
@@ -142,7 +142,10 @@ fn ticks_sit_by_measured_heights_and_move_as_a_tall_row_is_measured_without_a_re
     assert!(elements(rt).has(&tall), "the top built and measured the tall reply");
     assert_eq!(tv.version(), version, "no rebuild placed them");
     let after: Vec<f32> = tv.lane_ticks().iter().map(|t| t.y).collect();
-    assert!(after[0] - before[0] > MIN_GAP_PX && after[1] >= before[1], "its measure pushed the ticks down: {before:?} → {after:?}");
+    assert!(
+        (after[0] - before[0]).abs() < MIN_GAP_PX,
+        "geometry estimate already placed the tick near its measured spot: {before:?} → {after:?}"
+    );
     assert_placed_by_heights(rt);
     // Down through rows never built yet (short of the bottom, whose ↓ button runs it): each one's measure moves the
     // ticks by their live offsets alone. The first steps off the top show ↑.
@@ -376,4 +379,60 @@ fn bookmark_tick_aligns_with_scrollbar_thumb_when_viewing_bookmark_in_uneven_ses
             "{key} ({tick:?}, mid {tick_mid:.1}) should sit beside the scrollbar thumb ({thumb:?}, mid {thumb_mid:.1})"
         );
     }
+}
+
+#[test]
+fn bookmark_and_find_ruler_stay_accurate_before_scrolling_the_whole_chat() {
+    let mut app = marked(opened(Seed::new().copy(uneven_turns), "shapes/long-line"), |turns| {
+        let p = prompts(turns);
+        vec![p[3].uuid.clone()]
+    });
+    let rt = &mut app.rt;
+    let lane_h = rect(rt, "mark-lane")[3];
+    let cold_y = rect(rt, "tick-0")[1];
+    // Open Find on a term present across the uneven turns before scrolling the whole chat.
+    super::find::find(rt, "Line 0");
+    let ruler_y = |rt: &Runtime<State>| -> Vec<(String, f32)> {
+        let mut out: Vec<(String, f32)> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("ruler-")))
+            .map(|e| (e.key.unwrap_or_default(), e.rect[1]))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    };
+    let cold_ruler = ruler_y(rt);
+    assert!(cold_ruler.len() >= 5, "Find marks the tall replies: {cold_ruler:?}");
+    // Scroll through the entire chat so every row measures.
+    rt.update(|s, tx| s.jump_top(tx));
+    settle(rt);
+    for _ in 0..40 {
+        super::wheel(rt, -500.0);
+    }
+    settle(rt);
+    settle(rt);
+    let measured_y = rect(rt, "tick-0")[1];
+    assert!(
+        (cold_y - measured_y).abs() < lane_h * 0.05,
+        "cold bookmark position ({cold_y:.1}) should match fully-scrolled position ({measured_y:.1}) within 5% of lane ({lane_h:.1})"
+    );
+    let measured_ruler = ruler_y(rt);
+    for ((k, cy), (mk, my)) in cold_ruler.iter().zip(&measured_ruler) {
+        assert_eq!(k, mk);
+        assert!((cy - my).abs() < lane_h * 0.06, "cold Find marker {k} ({cy:.1}) should match fully-scrolled position ({my:.1})");
+    }
+    // Jumping to a Find match aligns its active ruler mark with the scrollbar thumb.
+    cmd(rt, 'g');
+    settle(rt);
+    settle(rt);
+    let thumb = transcript_thumb(rt);
+    let vp = rect(rt, super::SCROLL);
+    let active = rt.state.transcript_view().ruler_ticks().iter().find(|t| t.active).copied();
+    let Some(active) = active else { panic!("active ruler tick") };
+    let active_y = vp[1] + active.y;
+    assert!(
+        active_y >= thumb[1] - 8.0 && active_y <= thumb[1] + thumb[3] + 8.0,
+        "active Find marker ({active_y:.1}) should sit beside the scrollbar thumb ({thumb:?})"
+    );
 }

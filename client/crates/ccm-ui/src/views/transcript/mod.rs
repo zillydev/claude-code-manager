@@ -96,7 +96,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .child(rows);
     let pane_w = tv.scroll.viewport().map_or(size::ZERO, |v| v[2]);
     let jump = jump::buttons(tv.scroll.buttons(), t.jump_right(pane_w, shows_lane), &cx);
-    let ruler = tv.scroll.viewport().and_then(|v| ruler::ruler(tv, v[3], &cx));
+    let ruler = tv.scroll.viewport().and_then(|_| ruler::ruler(tv, &cx));
     let lane = lane::lane(tv, s.find_bar.is_open(), &cx);
     col()
         .key("transcript")

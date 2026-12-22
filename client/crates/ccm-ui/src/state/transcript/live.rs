@@ -406,6 +406,7 @@ impl TranscriptView {
             self.version += 1;
             self.estimates_version += 1;
             self.lane_moved();
+            self.ruler_moved();
         }
         if changed {
             self.keep_diffs();
