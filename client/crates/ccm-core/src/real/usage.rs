@@ -36,9 +36,10 @@ impl Runtime {
         lock(&self.usage).remove(&provider);
         let at_ms = (self.clock)();
         let update = match answer {
-            Ok(snapshot) => UsageUpdate::Fetched { at_ms, usage: Ok(snapshot) },
+            Ok(snapshot) => UsageUpdate::Fetched { at_ms, usage: Ok(snapshot), no_limits: false },
             Err(UsageFailure::Missing) => UsageUpdate::Missing,
-            Err(UsageFailure::Failed(why)) => UsageUpdate::Fetched { at_ms, usage: Err(why) },
+            Err(UsageFailure::NoLimits(why)) => UsageUpdate::Fetched { at_ms, usage: Err(why), no_limits: true },
+            Err(UsageFailure::Failed(why)) => UsageUpdate::Fetched { at_ms, usage: Err(why), no_limits: false },
         };
         self.broadcast.push([Event::Usage { provider, update }]);
     }

@@ -1,9 +1,9 @@
 //! The sidebar footer's Usage button and the popover it opens above the footer while hovered: each installed provider's
 //! plan and limits as `% used` bars (amber from the meter's warning, red from its critical), when each resets, where a
-//! weekly limit's window stands now, and a provider that could not say why, with Retry.
+//! weekly limit's window stands now, and for a fetch that failed, why, with Retry (under the last known limits, if any).
 
 use ccm_domain::Provider;
-use ccm_domain::usage::{ProviderUsage, Severity, UsageBucket, UsageStatus, reset_label, weekly_pace};
+use ccm_domain::usage::{ProviderUsage, Severity, UsageBucket, UsageSnapshot, UsageStatus, reset_label, weekly_pace};
 use rune::{Align, El, Side, Tx, col, el, row, text};
 
 use super::parts::{button, glyph, hairline, padded_scrolling, popover, provider_glyph, small_button};
@@ -25,7 +25,7 @@ const TICK_H: f32 = 10.0;
 pub(super) fn usage_button(s: &State, t: &Theme) -> El {
     let open = s.usage_open();
     let ink = if open { t.p.accent } else { t.p.muted };
-    let dot = match s.data().usage.severity() {
+    let dot = match s.data().usage.severity(s.shared().now_ms()) {
         Severity::Normal => None,
         Severity::Warning => Some((t.p.warning, "A limit is nearly used")),
         Severity::Critical => Some((t.p.danger, "A limit is almost used up")),
@@ -131,7 +131,7 @@ pub(super) fn usage_popover(s: &State, t: &Theme) -> Option<El> {
 fn section(provider: Provider, usage: &ProviderUsage, now: i64, zone: &dyn Fn(i64) -> i32, t: &Theme) -> El {
     let key = provider.as_str();
     let (side, tone) = match usage.status() {
-        UsageStatus::Ready(snapshot) => (snapshot.plan.clone().unwrap_or_default(), Tone::Muted),
+        UsageStatus::Ready(limits) | UsageStatus::Outdated(limits, _) => (limits.plan.clone().unwrap_or_default(), Tone::Muted),
         UsageStatus::Error(_) => ("Unavailable".to_owned(), Tone::Danger),
         UsageStatus::Loading | UsageStatus::Idle => (String::new(), Tone::Muted),
     };
@@ -145,17 +145,25 @@ fn section(provider: Provider, usage: &ProviderUsage, now: i64, zone: &dyn Fn(i6
         .child(el().grow(size::FILL))
         .child(text(side).key("usage-state").font(t.font.caption).color(t.p.tone(tone)));
     let section = col().key(format!("usage-{key}")).w_full().pt(t.space.md).pb(t.space.sm).gap(t.space.sm).child(head);
+    let bars = |limits: &UsageSnapshot| {
+        limits.buckets.iter().map(|b| bucket(b, limits.meter.severity(b.used_percent), now, zone, t)).collect::<Vec<_>>()
+    };
+    let failed = |says: String| {
+        let retry = small_button("usage-retry", "Retry", &format!("Fetch {}'s usage again", provider.who()), t)
+            .on_press(move |s: &mut State| s.refresh_usage(Some(provider)));
+        let says = text(says).key("usage-error").grow(size::FILL).min_w(size::ZERO).wrap().max_lines(2);
+        row().w_full().gap(t.space.sm).center_y().child(says.font(t.font.control).color(t.p.muted)).child(retry)
+    };
     match usage.status() {
-        UsageStatus::Ready(snapshot) => {
-            let bars = snapshot.buckets.iter().map(|b| bucket(b, snapshot.meter.severity(b.used_percent), now, zone, t));
-            section.children(bars)
+        UsageStatus::Ready(limits) => section.children(bars(limits)),
+        UsageStatus::Outdated(limits, why) => {
+            let age = usage.fetched_at_ms.map(|at| match ago(now, at).as_str() {
+                "now" => "From just now · ".to_owned(),
+                span => format!("From {span} ago · "),
+            });
+            section.children(bars(limits)).child(failed(format!("{}{why}", age.unwrap_or_default())))
         }
-        UsageStatus::Error(why) => {
-            let retry = small_button("usage-retry", "Retry", &format!("Fetch {}'s usage again", provider.who()), t)
-                .on_press(move |s: &mut State| s.refresh_usage(Some(provider)));
-            let says = text(why.to_owned()).key("usage-error").grow(size::FILL).min_w(size::ZERO).wrap().max_lines(2);
-            section.child(row().w_full().gap(t.space.sm).center_y().child(says.font(t.font.control).color(t.p.muted)).child(retry))
-        }
+        UsageStatus::Error(why) => section.child(failed(why.to_owned())),
         UsageStatus::Loading | UsageStatus::Idle => {
             section.child(text("Loading…").key("usage-loading").font(t.font.control).color(t.p.muted))
         }

@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{hostless, wire};
 use crate::driver::{DriverSpec, UsageFailure};
 use crate::process::Heard;
-use crate::usage::{failure, percent, title_words};
+use crate::usage::{answered, percent, title_words};
 use crate::util::str_at;
 
 const ASK: &str = "ccm-usage-init";
@@ -37,7 +37,7 @@ pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, Usage
         }
         // A signed-out CLI and a token sign-in answer `get_usage` alike: `initialize` tells them apart and names the plan.
         let (account, said) = (account.as_ref()?, said.take()?);
-        Some(said.and_then(|r| {
+        Some(said.map(|r| {
             let mut snapshot = parse(&r, account.signed_in)?;
             if let Some(label) = &account.plan {
                 snapshot.plan = Some(label.clone());
@@ -45,7 +45,7 @@ pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, Usage
             Ok(snapshot)
         }))
     });
-    asked.map_err(failure)
+    answered(asked)
 }
 
 struct Account {
@@ -70,12 +70,15 @@ fn account_from(initialized: Option<&Value>) -> Account {
 
 /// A `get_usage` answer's limits: `rate_limits.limits` in the CLI's order, or its older `five_hour` and `seven_day`
 /// when it lists none; `percent_precise` rounded, as the CLI's own meter draws it.
-pub fn parse(response: &Value, signed_in: bool) -> Result<UsageSnapshot, String> {
+pub fn parse(response: &Value, signed_in: bool) -> Result<UsageSnapshot, UsageFailure> {
     let plan = str_at(response, "subscription_type").filter(|p| !p.is_empty()).map(plan);
     if response.get("rate_limits_available").and_then(Value::as_bool) != Some(true) {
-        return Err(if signed_in { NO_LIMITS } else { SIGNED_OUT }.to_owned());
+        return Err(UsageFailure::NoLimits(if signed_in { NO_LIMITS } else { SIGNED_OUT }.to_owned()));
     }
-    let limits = response.get("rate_limits").unwrap_or(&Value::Null);
+    // Null while available: the CLI could not fetch them this time.
+    let Some(limits) = response.get("rate_limits").filter(|l| l.is_object()) else {
+        return Err(UsageFailure::Failed("Claude could not fetch its limits".to_owned()));
+    };
     let level = |key: &str, or: u8| limits.pointer(key).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok()).unwrap_or(or);
     let defaults = Meter::default();
     let meter = Meter { warning: level("/meter/warning", defaults.warning), critical: level("/meter/critical", defaults.critical) };

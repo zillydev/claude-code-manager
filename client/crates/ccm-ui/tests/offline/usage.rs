@@ -61,11 +61,21 @@ pub fn pace_clock() -> i64 {
 
 /// Codex answering `account/rateLimits/read` as a signed-out one does.
 pub fn codex_signed_out() -> Replay {
+    codex_refusing("codex account authentication required to read rate limits")
+}
+
+/// Codex giving its recorded limits once, then failing to reach its server.
+pub fn codex_then_offline() -> Replay {
+    let offline = "failed to fetch codex rate limits: error sending request";
+    Replay::new("codex-wire/rate-limits-0.177.4").then(codex_refusing(offline))
+}
+
+fn codex_refusing(why: &str) -> Replay {
     let trace = format!("{FIXTURES}/codex-wire/rate-limits-0.177.4.jsonl");
     let text = std::fs::read_to_string(&trace).unwrap_or_else(|e| panic!("{trace}: {e}"));
     let Some(read) = text.lines().find(|l| l.contains(r#""id": 2, "result""#)) else { panic!("no read answer in {trace}") };
-    let refused = r#"{"dir": "in", "proc": "c", "msg": {"id": 2, "error": {"code": -32600, "message": "codex account authentication required to read rate limits"}}}"#;
-    Replay::new("codex-wire/rate-limits-0.177.4").edit(read, refused)
+    let refused = format!(r#"{{"dir": "in", "proc": "c", "msg": {{"id": 2, "error": {{"code": -32600, "message": "{why}"}}}}}}"#);
+    Replay::new("codex-wire/rate-limits-0.177.4").edit(read, &refused)
 }
 
 /// Points at `key` and runs a frame for its hover.
@@ -250,6 +260,29 @@ fn refresh_fetches_every_provider_and_retry_only_its_own() {
     app.pump_until("every answer", |rt| !rt.state.data().usage.refreshing());
     app.rt.frame(0.0);
     assert!(!refresh_spinning(&app.rt), "Refresh done: the refresh icon stops");
+}
+
+/// Every provider's limits in, then, `TWELVE_MIN` on, a refresh that Codex fails.
+pub fn peek_then_fail(app: &mut TestApp) {
+    peek(app);
+    app.advance_clock(TWELVE_MIN);
+    hover(&mut app.rt, "usage-popover");
+    click(&mut app.rt, "usage-refresh");
+    app.pump_until("the second answers", |rt| !rt.state.data().usage.refreshing());
+    app.rt.frame(0.0);
+}
+
+const TWELVE_MIN: i64 = 12 * 60_000;
+
+#[test]
+fn a_failed_refresh_keeps_the_last_known_bars_and_says_why_with_retry() {
+    let mut app = with_usage(Seed::new()).replay_codex(codex_then_offline()).start();
+    peek_then_fail(&mut app);
+    let rt = &app.rt;
+    assert_eq!(texts(rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Pro Lite"], "Codex keeps its plan");
+    assert!(holds(rt, "usage-codex", "usage-bar") && holds(rt, "usage-codex", "usage-retry"));
+    assert_eq!(texts(rt, "usage-error"), ["From 12m ago · failed to fetch codex rate limits: error sending request"]);
+    assert_eq!(texts(rt, "usage-updated"), ["Updated 12m ago"], "the header stands for the oldest limits shown");
 }
 
 #[test]

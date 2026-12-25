@@ -242,7 +242,9 @@ pub type TitleDone = Box<dyn FnOnce(Result<String, TitleFailure>) + Send>;
 pub enum UsageFailure {
     /// The CLI is not installed here, or this copy may not run it: the provider is left out.
     Missing,
-    /// What the user reads beside Retry.
+    /// The CLI answered that its sign-in has no limits (signed out, an API key), in the words the user reads.
+    NoLimits(String),
+    /// No answer this time, in the words the user reads: the limits known before still stand.
     Failed(String),
 }
 

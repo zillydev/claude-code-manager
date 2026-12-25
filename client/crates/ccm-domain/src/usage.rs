@@ -89,8 +89,10 @@ impl UsageSnapshot {
         UsageSnapshot { plan: update.plan.or_else(|| self.plan.clone()), buckets, meter: self.meter }
     }
 
-    pub fn severity(&self) -> Severity {
-        self.buckets.iter().map(|b| self.meter.severity(b.used_percent)).max().unwrap_or_default()
+    /// The worst limit's severity at `now_ms`; one whose reset has passed warns of nothing.
+    pub fn severity(&self, now_ms: i64) -> Severity {
+        let running = self.buckets.iter().filter(|b| b.resets_at_ms.is_none_or(|at| at > now_ms));
+        running.map(|b| self.meter.severity(b.used_percent)).max().unwrap_or_default()
     }
 }
 
@@ -100,8 +102,14 @@ impl UsageSnapshot {
 pub enum UsageUpdate {
     /// A fetch is running (a second ask joins it).
     Refreshing,
-    /// A fetch ended at `at_ms` with the provider's limits, or why there are none.
-    Fetched { at_ms: i64, usage: Result<UsageSnapshot, String> },
+    /// A fetch ended at `at_ms` with the provider's limits, or why there are none; `no_limits` when the CLI said its
+    /// sign-in has none, which clears the limits known before (a daemon that predates it never says so).
+    Fetched {
+        at_ms: i64,
+        usage: Result<UsageSnapshot, String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_limits: bool,
+    },
     /// A running CLI said its limits changed (Codex's `account/rateLimits/updated`): only what it named, so it never
     /// stands for a fetch.
     Heard { usage: UsageSnapshot },
@@ -112,8 +120,14 @@ pub enum UsageUpdate {
 /// One provider's usage as the windows show it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProviderUsage {
-    pub last: Option<Result<UsageSnapshot, String>>,
+    /// The last known limits, kept when a later fetch fails.
+    pub limits: Option<UsageSnapshot>,
+    /// Why the last fetch gave no limits.
+    pub error: Option<String>,
+    /// When a fetch last gave limits.
     pub fetched_at_ms: Option<i64>,
+    /// When a fetch last ended, with limits or without.
+    pub answered_at_ms: Option<i64>,
     pub refreshing: bool,
     pub missing: bool,
 }
@@ -123,24 +137,28 @@ pub enum UsageStatus<'a> {
     Idle,
     Loading,
     Ready(&'a UsageSnapshot),
+    /// The last known limits, and why the fetch after them failed.
+    Outdated(&'a UsageSnapshot, &'a str),
     Error(&'a str),
 }
 
 impl ProviderUsage {
     pub fn status(&self) -> UsageStatus<'_> {
-        match (&self.last, self.refreshing) {
-            (Some(Ok(snapshot)), _) => UsageStatus::Ready(snapshot),
-            (Some(Err(why)), _) => UsageStatus::Error(why),
-            (None, true) => UsageStatus::Loading,
-            (None, false) => UsageStatus::Idle,
+        match (&self.limits, &self.error) {
+            (Some(limits), None) => UsageStatus::Ready(limits),
+            (Some(limits), Some(why)) => UsageStatus::Outdated(limits, why),
+            (None, Some(why)) => UsageStatus::Error(why),
+            (None, None) if self.refreshing => UsageStatus::Loading,
+            (None, None) => UsageStatus::Idle,
         }
     }
 
-    /// Whether a hover fetches it: known installed, not being fetched, and never fetched, fetched over `STALE_MS` ago, or
-    /// holding a limit whose reset has passed.
+    /// Whether a hover fetches it: known installed, not being fetched, and never asked, last answered (or failed) over
+    /// `STALE_MS` ago, or up to date but for a limit whose reset has passed.
     pub fn stale(&self, now_ms: i64) -> bool {
-        let old = self.fetched_at_ms.is_none_or(|at| now_ms - at > STALE_MS);
-        let reset = matches!(&self.last, Some(Ok(s)) if s.buckets.iter().any(|b| b.resets_at_ms.is_some_and(|at| at <= now_ms)));
+        let old = self.answered_at_ms.is_none_or(|at| now_ms - at > STALE_MS);
+        let reset =
+            matches!(self.status(), UsageStatus::Ready(s) if s.buckets.iter().any(|b| b.resets_at_ms.is_some_and(|at| at <= now_ms)));
         !self.missing && !self.refreshing && (old || reset)
     }
 }
@@ -162,24 +180,30 @@ impl UsageBoard {
                 entry.refreshing = true;
                 entry.missing = false;
             }
-            UsageUpdate::Fetched { at_ms, usage } => {
-                // Keep the last known plan across a refresh whose optional tier lookup missed transiently; an error clears it.
-                let usage = match (usage, &entry.last) {
-                    (Ok(mut next), Some(Ok(prev))) if next.plan.is_none() => {
-                        next.plan.clone_from(&prev.plan);
-                        Ok(next)
+            UsageUpdate::Fetched { at_ms, usage, no_limits } => {
+                match usage {
+                    Ok(mut next) => {
+                        // A fetch whose optional tier lookup missed names no plan: the known one stays.
+                        next.plan = next.plan.or_else(|| entry.limits.take().and_then(|old| old.plan));
+                        (entry.limits, entry.error, entry.fetched_at_ms) = (Some(next), None, Some(at_ms));
                     }
-                    (usage, _) => usage,
-                };
-                *entry = ProviderUsage { last: Some(usage), fetched_at_ms: Some(at_ms), refreshing: false, missing: false };
+                    Err(why) => {
+                        if no_limits {
+                            (entry.limits, entry.fetched_at_ms) = (None, None);
+                        }
+                        entry.error = Some(why);
+                    }
+                }
+                (entry.answered_at_ms, entry.refreshing, entry.missing) = (Some(at_ms), false, false);
             }
-            // A patch shows at once, yet leaves `fetched_at_ms` to the last full fetch, so staleness still asks for one.
+            // A patch shows at once, yet leaves both times to the last full fetch, so staleness still asks for one.
             UsageUpdate::Heard { usage } => {
-                entry.last = Some(Ok(match &entry.last {
-                    Some(Ok(old)) => old.merged(usage),
-                    _ => usage,
-                }));
-                entry.missing = false;
+                let known = entry.limits.take().unwrap_or_default();
+                // A failed fetch still outdates any limit the patch does not name.
+                if known.buckets.iter().all(|old| usage.buckets.iter().any(|b| b.id == old.id)) {
+                    entry.error = None;
+                }
+                (entry.limits, entry.missing) = (Some(known.merged(usage)), false);
             }
             UsageUpdate::Missing => *entry = ProviderUsage { missing: true, ..ProviderUsage::default() },
         }
@@ -215,18 +239,15 @@ impl UsageBoard {
         Provider::ALL.into_iter().filter(|p| self.providers.get(p).is_none_or(|u| u.stale(now_ms))).collect()
     }
 
-    /// The highest severity of any installed provider's last limits.
-    pub fn severity(&self) -> Severity {
-        let snapshots = self.shown().filter_map(|(_, u)| match u.status() {
-            UsageStatus::Ready(snapshot) => Some(snapshot.severity()),
-            _ => None,
-        });
-        snapshots.max().unwrap_or_default()
+    /// The highest severity of any installed provider's last limits at `now_ms`.
+    pub fn severity(&self, now_ms: i64) -> Severity {
+        self.shown().filter_map(|(_, u)| u.limits.as_ref().map(|l| l.severity(now_ms))).max().unwrap_or_default()
     }
 
-    /// When the oldest answer shown was fetched: what "Updated … ago" stands for.
+    /// When the oldest answer shown was fetched: what "Updated … ago" stands for. A failed fetch's time never stands for
+    /// limits a running CLI said.
     pub fn updated_at(&self) -> Option<i64> {
-        self.shown().filter_map(|(_, u)| u.fetched_at_ms).min()
+        self.shown().filter_map(|(_, u)| if u.limits.is_some() { u.fetched_at_ms } else { u.answered_at_ms }).min()
     }
 
     pub fn refreshing(&self) -> bool {

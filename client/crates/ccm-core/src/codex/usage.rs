@@ -12,7 +12,7 @@ use super::{APP_SERVER_ARGS, ENV_REMOVE};
 use crate::driver::{DriverSpec, UsageFailure};
 use crate::hosts::{Clock, wall_clock};
 use crate::process::{Heard, converse};
-use crate::usage::{failure, percent, title_words};
+use crate::usage::{answered, percent, title_words};
 use crate::util::str_at;
 
 const INITIALIZE: u64 = 1;
@@ -40,20 +40,20 @@ pub fn usage_on(spec: &DriverSpec, within: Duration, clock: &Clock) -> Result<Us
                 say.push(rpc::request(READ, "account/rateLimits/read", Value::Null));
                 None
             }
-            READ => Some(match outcome {
+            READ => Some(Ok(match outcome {
                 Ok(result) => read(&result, clock()),
-                Err(err) if err.message.contains("authentication") => Err(SIGNED_OUT.to_owned()),
-                Err(err) => Err(err.message),
-            }),
+                Err(err) if err.message.contains("authentication") => Err(UsageFailure::NoLimits(SIGNED_OUT.to_owned())),
+                Err(err) => Err(UsageFailure::Failed(err.message)),
+            })),
             _ => None,
         }
     });
-    asked.map_err(failure)
+    answered(asked)
 }
 
 /// A `account/rateLimits/read` result at `now_ms`: every snapshot of `rateLimitsByLimitId` (the default limit first),
 /// else its one `rateLimits`.
-pub fn read(result: &Value, now_ms: i64) -> Result<UsageSnapshot, String> {
+pub fn read(result: &Value, now_ms: i64) -> Result<UsageSnapshot, UsageFailure> {
     let mut snapshots: Vec<&Value> =
         result.get("rateLimitsByLimitId").and_then(Value::as_object).into_iter().flat_map(|m| m.values()).collect();
     if snapshots.is_empty() {
@@ -62,7 +62,7 @@ pub fn read(result: &Value, now_ms: i64) -> Result<UsageSnapshot, String> {
     snapshots.sort_by_key(|s| str_at(s, "limitId") != Some(DEFAULT_LIMIT));
     let parts: Vec<UsageSnapshot> = snapshots.into_iter().map(|s| limits(s, now_ms)).collect();
     if parts.iter().all(|p| p.buckets.is_empty()) {
-        return Err("Codex reported no limits".to_owned());
+        return Err(UsageFailure::NoLimits("Codex reported no limits".to_owned()));
     }
     Ok(parts.into_iter().fold(UsageSnapshot::default(), |all, part| all.merged(part)))
 }

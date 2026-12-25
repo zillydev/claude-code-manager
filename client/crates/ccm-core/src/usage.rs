@@ -1,16 +1,20 @@
 //! What the three providers' usage fetches share: how a CLI run that gave no answer reads to the user, and the words
 //! plan and limit ids become.
 
+use ccm_domain::usage::UsageSnapshot;
+
 use crate::driver::UsageFailure;
 use crate::process::AskError;
 
-/// A run with no limits in its answer: a missing program leaves the provider out; any other reason is the row's error.
-pub(crate) fn failure(err: AskError) -> UsageFailure {
-    match err {
-        AskError::Start { missing: true, .. } => UsageFailure::Missing,
-        AskError::TimedOut(within) => UsageFailure::Failed(format!("No answer within {within:?}")),
-        AskError::Start { why, .. } | AskError::Unanswered(why) => UsageFailure::Failed(why),
-    }
+/// What a run answered, or why it gave no answer: a missing program leaves the provider out.
+pub(crate) fn answered(asked: Result<Result<UsageSnapshot, UsageFailure>, AskError>) -> Result<UsageSnapshot, UsageFailure> {
+    asked.unwrap_or_else(|err| {
+        Err(match err {
+            AskError::Start { missing: true, .. } => UsageFailure::Missing,
+            AskError::TimedOut(within) => UsageFailure::Failed(format!("No answer within {within:?}")),
+            AskError::Start { why, .. } | AskError::Unanswered(why) => UsageFailure::Failed(why),
+        })
+    })
 }
 
 /// `prolite` → `Prolite`, `self_serve_business` → `Self Serve Business`: an id no table names, as words.

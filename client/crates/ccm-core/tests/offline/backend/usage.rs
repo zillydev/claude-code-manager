@@ -81,9 +81,8 @@ fn a_provider_whose_cli_is_not_there_is_missing() {
         rig.until("a missing CLI", |e| matches!(e, Event::Usage { provider: p, update: UsageUpdate::Missing } if *p == provider));
     }
     rig.rewind(mark);
-    let Event::Usage { update: UsageUpdate::Fetched { usage, .. }, .. } = rig.until("Claude's answer", |e| fetched(e, Provider::Claude))
-    else {
-        panic!()
-    };
+    let answer = rig.until("Claude's answer", |e| fetched(e, Provider::Claude));
+    let Event::Usage { update: UsageUpdate::Fetched { usage, no_limits, .. }, .. } = answer else { panic!() };
+    assert!(no_limits, "signed out: the limits known before go");
     assert_eq!(usage, Err("Not signed in — run claude, then /login".to_owned()), "a signed-out Claude is an error, not missing");
 }

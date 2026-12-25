@@ -58,6 +58,10 @@ fn failed(why: &str) -> Result<UsageSnapshot, UsageFailure> {
     Err(UsageFailure::Failed(why.to_owned()))
 }
 
+fn no_limits(why: &str) -> Result<UsageSnapshot, UsageFailure> {
+    Err(UsageFailure::NoLimits(why.to_owned()))
+}
+
 #[test]
 fn claude_names_its_plan_and_each_limit_from_get_usage() {
     let dir = dir();
@@ -77,7 +81,7 @@ fn claude_names_its_plan_and_each_limit_from_get_usage() {
     assert_eq!(got.plan.as_deref(), Some("Max"));
 
     let signed_out = script(&dir.path().join("out"), &format!("exec '{}' '{}' \"$@\"", replay(), claude_trace("get-usage-signed-out")));
-    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), signed_out), NEVER), failed("Not signed in — run claude, then /login"));
+    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), signed_out), NEVER), no_limits("Not signed in — run claude, then /login"));
 }
 
 #[test]
@@ -87,7 +91,7 @@ fn a_token_sign_in_with_no_plan_limits_is_never_called_signed_out() {
     let token = r#"\"tokenSource\":\"CLAUDE_CODE_OAUTH_TOKEN\""#;
     let trace = edited(&claude_trace("get-usage-signed-out"), &[(r#"\"tokenSource\":\"none\""#, token)], &dir.path().join("token.jsonl"));
     let claude = script(&dir.path().join("claude"), &format!("exec '{}' '{trace}' \"$@\"", replay()));
-    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), claude), NEVER), failed("This sign-in reports no plan limits"));
+    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), claude), NEVER), no_limits("This sign-in reports no plan limits"));
 }
 
 #[test]
@@ -96,7 +100,7 @@ fn claude_reads_the_older_windows_and_a_five_hour_limit() {
         "five_hour": { "utilization": 92, "resets_at": "2026-12-17T23:00:00+00:00" },
         "seven_day": { "utilization": 78.4, "utilization_precise": 78.4, "resets_at": "2026-12-23T18:30:00+00:00" },
         "meter": { "warning": 60, "critical": 85 } } });
-    let got = ccm_core::claude::parse_usage(&windows, true).unwrap_or_else(|e| panic!("{e}"));
+    let got = ccm_core::claude::parse_usage(&windows, true).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!((got.plan.as_deref(), got.meter), (Some("Pro"), Meter { warning: 60, critical: 85 }));
     assert_eq!(rows(&got), [("five_hour", "5-hour", 92), ("seven_day", "Weekly · All models", 78)]);
     assert_eq!(spans(&got), [FIVE_HOURS, WEEK]);
@@ -105,7 +109,7 @@ fn claude_reads_the_older_windows_and_a_five_hour_limit() {
         { "kind": "five_hour", "group": "five_hour", "percent": 40, "resets_at": null },
         { "kind": "weekly_scoped", "group": "weekly", "percent_precise": 99.6, "scope": null, "scope_key": "opus" },
         { "kind": "weekly_overflow", "group": "weekly", "percent": 140 } ] } });
-    let got = ccm_core::claude::parse_usage(&listed, true).unwrap_or_else(|e| panic!("{e}"));
+    let got = ccm_core::claude::parse_usage(&listed, true).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(got.plan.as_deref(), Some("Team Premium"), "an unknown plan id as words");
     assert_eq!(
         rows(&got),
@@ -113,7 +117,9 @@ fn claude_reads_the_older_windows_and_a_five_hour_limit() {
     );
     assert_eq!(spans(&got), [FIVE_HOURS, WEEK, WEEK], "a limit in the weekly group runs a week");
     let unavailable = json!({ "subscription_type": "max", "rate_limits_available": false });
-    assert_eq!(ccm_core::claude::parse_usage(&unavailable, true), Err("This sign-in reports no plan limits".into()));
+    assert_eq!(ccm_core::claude::parse_usage(&unavailable, true), no_limits("This sign-in reports no plan limits"));
+    let unfetched = json!({ "subscription_type": "max", "rate_limits_available": true, "rate_limits": null });
+    assert_eq!(ccm_core::claude::parse_usage(&unfetched, true), failed("Claude could not fetch its limits"));
 }
 
 #[test]
@@ -199,7 +205,7 @@ fn agy_tier_runs_in_parallel_when_oauth_signed_in_and_skips_acp_when_signed_out(
             path(&acp_ran),
         ),
     );
-    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), signed_out), NEVER), failed("Not signed in — run agy to sign in"));
+    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), signed_out), NEVER), no_limits("Not signed in — run agy to sign in"));
     assert!(!acp_ran.exists(), "signed-out agy must never spawn acp authenticate");
 
     // A non-OAuth sign-in does not launch `acp` ahead of `usage --json`.
@@ -214,7 +220,7 @@ fn agy_tier_runs_in_parallel_when_oauth_signed_in_and_skips_acp_when_signed_out(
             path(&non_oauth_acp),
         ),
     );
-    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), non_oauth), NEVER), failed("Not signed in — run agy to sign in"));
+    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), non_oauth), NEVER), no_limits("Not signed in — run agy to sign in"));
     assert!(!non_oauth_acp.exists(), "non-OAuth login --status defers acp until usage succeeds");
 }
 
@@ -225,11 +231,13 @@ fn agy_signed_out_garbage_and_an_unknown_group_read_as_the_user_needs() {
         &dir.path().join("agy"),
         "echo 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.' >&2; exit 1",
     );
-    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), out), NEVER), failed("Not signed in — run agy to sign in"));
+    assert_eq!(ccm_core::agy::usage(&spec(dir.path(), out), NEVER), no_limits("Not signed in — run agy to sign in"));
     let garbage = script(&dir.path().join("garbage"), "echo 'Fetching usage...'; echo 'boom' >&2; exit 2");
     assert_eq!(ccm_core::agy::usage(&spec(dir.path(), garbage), NEVER), failed("agy printed no usage"));
     let failed_status = r#"{"status":"ERROR","response":"Quota service unavailable"}"#;
-    assert_eq!(ccm_core::agy::parse_usage(failed_status), Err("Quota service unavailable".into()));
+    assert_eq!(ccm_core::agy::parse_usage(failed_status), failed("Quota service unavailable"));
+    let refused = r#"{"status":"ERROR","response":"Please sign in to view account usage."}"#;
+    assert_eq!(ccm_core::agy::parse_usage(refused), no_limits("Not signed in — run agy to sign in"));
     let future = json!({"status": "SUCCESS", "command": {"data": {"groups": [
         {"name": "Imagen Models", "buckets": [
             {"id": "img-daily", "name": "Daily Limit Remaining", "window": "daily", "remaining_fraction": 0.5},
@@ -241,7 +249,7 @@ fn agy_signed_out_garbage_and_an_unknown_group_read_as_the_user_needs() {
             {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.4}
         ]}
     ]}}});
-    let got = ccm_core::agy::parse_usage(&future.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let got = ccm_core::agy::parse_usage(&future.to_string()).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(rows(&got), [("img-weekly", "Imagen Models · Weekly", 100), ("img-full", "Imagen Models · Weekly", 0)]);
     assert_eq!(got.buckets[1].resets_at_ms, None, "a full bucket has no timer");
     assert_eq!(spans(&got), [WEEK, WEEK]);
@@ -265,7 +273,7 @@ fn codex_names_a_second_limit_and_says_when_it_is_signed_out() {
     let read = json!({ "rateLimitsByLimitId": {
         "spark": { "limitId": "spark", "limitName": "GPT-6 Spark", "primary": window(91, 300), "secondary": null, "planType": "plus" },
         "codex": { "limitId": "codex", "primary": window(10, 300), "secondary": window(80, 10080), "planType": "plus" } } });
-    let got = ccm_core::codex::usage::read(&read, 0).unwrap_or_else(|e| panic!("{e}"));
+    let got = ccm_core::codex::usage::read(&read, 0).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(got.plan.as_deref(), Some("Plus"));
     assert_eq!(
         rows(&got),
@@ -274,13 +282,13 @@ fn codex_names_a_second_limit_and_says_when_it_is_signed_out() {
     assert_eq!(spans(&got), [FIVE_HOURS, WEEK, FIVE_HOURS]);
     let unspanned = json!({ "rateLimits": { "primary": { "usedPercent": 5, "windowDurationMins": 0 } } });
     assert_eq!(ccm_core::codex::usage::read(&unspanned, 0).map(|s| spans(&s)), Ok(vec![None]), "no length: no window");
-    assert_eq!(ccm_core::codex::usage::read(&json!({ "rateLimits": { "primary": null } }), 0), Err("Codex reported no limits".into()));
+    assert_eq!(ccm_core::codex::usage::read(&json!({ "rateLimits": { "primary": null } }), 0), no_limits("Codex reported no limits"));
 
     let dir = dir();
     let refused = r#"{"id":2,"error":{"code":-32600,"message":"codex account authentication required to read rate limits"}}"#;
     let body = format!("read -r _; echo '{{\"id\":1,\"result\":{{}}}}'; read -r _; read -r _; echo '{refused}'; cat >/dev/null");
     let codex = script(&dir.path().join("codex"), &body);
-    assert_eq!(ccm_core::codex::usage(&spec(dir.path(), codex), NEVER), failed("Not signed in — run codex login"));
+    assert_eq!(ccm_core::codex::usage(&spec(dir.path(), codex), NEVER), no_limits("Not signed in — run codex login"));
 }
 
 #[test]
@@ -310,7 +318,7 @@ fn codex_treats_zero_percent_reset_at_now_plus_window_as_untimed() {
             "primary": { "usedPercent": 1, "windowDurationMins": 10080, "resetsAt": now_s + week_s }
         }
     } });
-    let got = ccm_core::codex::usage::read(&read, now_ms).unwrap_or_else(|e| panic!("{e}"));
+    let got = ccm_core::codex::usage::read(&read, now_ms).unwrap_or_else(|e| panic!("{e:?}"));
     let reset = |id: &str| got.buckets.iter().find(|b| b.id == id).and_then(|b| b.resets_at_ms);
     assert_eq!(reset("codex/primary"), None, "0% resetting at exact now + 7d is unstarted");
     assert_eq!(reset("codex/secondary"), None, "0% within RTT slack of now + 5h is unstarted");

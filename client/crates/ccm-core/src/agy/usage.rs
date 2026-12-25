@@ -10,7 +10,7 @@ use super::rpc::{self, Incoming};
 use super::{ACP_ARGS, driver};
 use crate::driver::{DriverSpec, UsageFailure};
 use crate::process::{Heard, ask_once, converse};
-use crate::usage::{failure, percent};
+use crate::usage::{answered, percent};
 use crate::util::str_at;
 
 const INITIALIZE: u64 = 1;
@@ -56,12 +56,12 @@ pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, Usage
                 out.push('\n');
                 None
             }
-            Heard::End { stderr } => Some(parse(&out).map_err(|why| signed_out(stderr).unwrap_or(why))),
+            Heard::End { stderr } => Some(Ok(parse(&out).map_err(|why| signed_out(stderr).unwrap_or(why)))),
         });
         let parallel_tier = tier_task.ok().and_then(|h| h.join().ok()).unwrap_or(ParallelTier::Deferred);
         (asked, parallel_tier)
     });
-    let mut snapshot = asked.map_err(failure)?;
+    let mut snapshot = answered(asked)?;
     snapshot.plan = match parallel_tier {
         ParallelTier::Resolved(plan) => plan,
         ParallelTier::Deferred => {
@@ -137,14 +137,16 @@ pub fn tier_name(result: &Value) -> Option<String> {
 }
 
 /// Weekly buckets from non-third-party model groups (Gemini weekly), turning `remaining_fraction` into `% used`.
-pub fn parse(out: &str) -> Result<UsageSnapshot, String> {
+pub fn parse(out: &str) -> Result<UsageSnapshot, UsageFailure> {
+    let failed = |why: &str| UsageFailure::Failed(why.to_owned());
     let Some(doc) = out.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(Value::is_object)) else {
-        return Err(signed_out(&[out.to_owned()]).unwrap_or_else(|| "agy printed no usage".to_owned()));
+        return Err(signed_out(&[out.to_owned()]).unwrap_or_else(|| failed("agy printed no usage")));
     };
     if let Some(status) = str_at(&doc, "status").filter(|s| *s != "SUCCESS") {
-        return Err(str_at(&doc, "response").map(str::trim).filter(|r| !r.is_empty()).unwrap_or(status).to_owned());
+        let why = str_at(&doc, "response").map(str::trim).filter(|r| !r.is_empty()).unwrap_or(status);
+        return Err(signed_out(&[why.to_owned()]).unwrap_or_else(|| failed(why)));
     }
-    let groups = doc.pointer("/command/data/groups").and_then(Value::as_array).ok_or_else(|| "agy listed no limits".to_owned())?;
+    let groups = doc.pointer("/command/data/groups").and_then(Value::as_array).ok_or_else(|| failed("agy listed no limits"))?;
     let mut buckets = Vec::new();
     for group in groups {
         let name = str_at(group, "name").unwrap_or("Models");
@@ -180,6 +182,6 @@ fn bucket(group: &str, b: &Value) -> Option<UsageBucket> {
 }
 
 /// agy signed out says so on stderr and exits 1 ("Please sign in to view account usage").
-fn signed_out(text: &[String]) -> Option<String> {
-    text.iter().any(|l| l.to_lowercase().contains("sign in")).then(|| SIGNED_OUT.to_owned())
+fn signed_out(text: &[String]) -> Option<UsageFailure> {
+    text.iter().any(|l| l.to_lowercase().contains("sign in")).then(|| UsageFailure::NoLimits(SIGNED_OUT.to_owned()))
 }

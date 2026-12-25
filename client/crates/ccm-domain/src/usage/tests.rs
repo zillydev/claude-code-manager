@@ -31,9 +31,9 @@ fn severity_turns_at_the_meters_thresholds() {
 
 #[test]
 fn a_snapshots_severity_is_its_worst_bucket() {
-    assert_eq!(snapshot(None, vec![]).severity(), Severity::Normal);
-    assert_eq!(snapshot(None, vec![bucket("a", 12, None), bucket("b", 78, None)]).severity(), Severity::Warning);
-    assert_eq!(snapshot(None, vec![bucket("a", 92, None), bucket("b", 78, None)]).severity(), Severity::Critical);
+    assert_eq!(snapshot(None, vec![]).severity(NOW), Severity::Normal);
+    assert_eq!(snapshot(None, vec![bucket("a", 12, None), bucket("b", 78, None)]).severity(NOW), Severity::Warning);
+    assert_eq!(snapshot(None, vec![bucket("a", 92, None), bucket("b", 78, None)]).severity(NOW), Severity::Critical);
 }
 
 #[test]
@@ -56,8 +56,8 @@ fn the_board_follows_a_providers_fetches() {
     assert_eq!(board.get(Provider::Claude).map(ProviderUsage::status), Some(UsageStatus::Loading));
     board.apply(Provider::Agy, UsageUpdate::Missing);
     let ok = snapshot(Some("Max"), vec![bucket("weekly_all", 12, None)]);
-    board.apply(Provider::Claude, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(ok.clone()) });
-    board.apply(Provider::Codex, UsageUpdate::Fetched { at_ms: NOW - 60_000, usage: Err("Not signed in".into()) });
+    board.apply(Provider::Claude, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(ok.clone()) });
+    board.apply(Provider::Codex, UsageUpdate::Fetched { no_limits: false, at_ms: NOW - 60_000, usage: Err("Not signed in".into()) });
     let shown: Vec<Provider> = board.shown().map(|(p, _)| p).collect();
     assert_eq!(shown, [Provider::Claude, Provider::Codex], "a missing CLI is left out");
     assert_eq!(board.get(Provider::Codex).map(ProviderUsage::status), Some(UsageStatus::Error("Not signed in")));
@@ -75,25 +75,25 @@ fn the_board_follows_a_providers_fetches() {
 fn a_fetch_without_a_plan_keeps_the_known_plan_until_replaced_or_cleared() {
     let mut board = UsageBoard::default();
     let initial = snapshot(Some("Google AI Ultra"), vec![bucket("gemini-weekly", 2, None)]);
-    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(initial) });
+    board.apply(Provider::Agy, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(initial) });
 
     // A refresh whose optional tier lookup missed still keeps the last known plan beside the new buckets.
     let no_plan = snapshot(None, vec![bucket("gemini-weekly", 5, None)]);
-    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 1_000, usage: Ok(no_plan) });
+    board.apply(Provider::Agy, UsageUpdate::Fetched { no_limits: false, at_ms: NOW + 1_000, usage: Ok(no_plan) });
     let Some(UsageStatus::Ready(got)) = board.get(Provider::Agy).map(ProviderUsage::status) else { panic!("no snapshot") };
     assert_eq!(got.plan.as_deref(), Some("Google AI Ultra"));
     assert_eq!(got.buckets[0].used_percent, 5);
 
     // A named plan replaces the old one.
     let changed = snapshot(Some("Google AI Pro"), vec![bucket("gemini-weekly", 7, None)]);
-    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 2_000, usage: Ok(changed) });
+    board.apply(Provider::Agy, UsageUpdate::Fetched { no_limits: false, at_ms: NOW + 2_000, usage: Ok(changed) });
     let Some(UsageStatus::Ready(got)) = board.get(Provider::Agy).map(ProviderUsage::status) else { panic!("no snapshot") };
     assert_eq!(got.plan.as_deref(), Some("Google AI Pro"));
 
-    // An error (for example, signed out) clears the previous snapshot and plan.
-    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 3_000, usage: Err("Not signed in".into()) });
+    // A sign-in with no limits (signed out) clears the previous snapshot and plan.
+    board.apply(Provider::Agy, UsageUpdate::Fetched { no_limits: true, at_ms: NOW + 3_000, usage: Err("Not signed in".into()) });
     let no_plan_again = snapshot(None, vec![bucket("gemini-weekly", 1, None)]);
-    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW + 4_000, usage: Ok(no_plan_again) });
+    board.apply(Provider::Agy, UsageUpdate::Fetched { no_limits: false, at_ms: NOW + 4_000, usage: Ok(no_plan_again) });
     let Some(UsageStatus::Ready(got)) = board.get(Provider::Agy).map(ProviderUsage::status) else { panic!("no snapshot") };
     assert_eq!(got.plan, None);
 }
@@ -102,28 +102,105 @@ fn a_fetch_without_a_plan_keeps_the_known_plan_until_replaced_or_cleared() {
 fn heard_limits_fold_into_the_cached_snapshot() {
     let mut board = UsageBoard::default();
     let first = snapshot(Some("Plus"), vec![bucket("codex/primary", 10, Some(5)), bucket("codex/secondary", 30, Some(9))]);
-    board.apply(Provider::Codex, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(first) });
+    board.apply(Provider::Codex, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(first) });
     board.apply(Provider::Codex, UsageUpdate::Heard { usage: snapshot(None, vec![bucket("codex/primary", 77, Some(6))]) });
     let Some(UsageStatus::Ready(now)) = board.get(Provider::Codex).map(ProviderUsage::status) else { panic!("no snapshot") };
     let used: Vec<u8> = now.buckets.iter().map(|b| b.used_percent).collect();
     assert_eq!((now.plan.as_deref(), used), (Some("Plus"), vec![77, 30]));
-    assert_eq!(board.severity(), Severity::Warning);
+    assert_eq!(board.severity(0), Severity::Warning, "before either limit's reset");
 
     let mut fresh = UsageBoard::default();
     fresh.apply(Provider::Codex, UsageUpdate::Heard { usage: snapshot(None, vec![]) });
     assert_eq!(fresh.get(Provider::Codex), None, "an empty notification says nothing");
     fresh.apply(Provider::Codex, UsageUpdate::Heard { usage: snapshot(None, vec![bucket("codex/primary", 95, None)]) });
-    assert_eq!(fresh.severity(), Severity::Critical, "a notification before any fetch is the snapshot");
+    assert_eq!(fresh.severity(NOW), Severity::Critical, "a notification before any fetch is the snapshot");
 }
 
 #[test]
 fn the_boards_severity_is_the_worst_installed_provider() {
     let mut board = UsageBoard::default();
-    board.apply(Provider::Claude, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(snapshot(None, vec![bucket("a", 80, None)])) });
-    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(snapshot(None, vec![bucket("b", 40, None)])) });
-    assert_eq!(board.severity(), Severity::Warning);
-    board.apply(Provider::Claude, UsageUpdate::Fetched { at_ms: NOW, usage: Err("gone".into()) });
-    assert_eq!(board.severity(), Severity::Normal, "an error has no limits to warn of");
+    board.apply(
+        Provider::Claude,
+        UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(snapshot(None, vec![bucket("a", 80, None)])) },
+    );
+    board.apply(
+        Provider::Agy,
+        UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(snapshot(None, vec![bucket("b", 40, None)])) },
+    );
+    assert_eq!(board.severity(NOW), Severity::Warning);
+    board.apply(Provider::Claude, failed(NOW));
+    assert_eq!(board.severity(NOW), Severity::Warning, "a failed fetch leaves the last known limits to warn of");
+    board.apply(Provider::Claude, UsageUpdate::Fetched { no_limits: true, at_ms: NOW, usage: Err("Not signed in".into()) });
+    assert_eq!(board.severity(NOW), Severity::Normal, "a signed-out provider has no limits to warn of");
+}
+
+fn failed(at_ms: i64) -> UsageUpdate {
+    UsageUpdate::Fetched { at_ms, usage: Err("No answer within 15s".into()), no_limits: false }
+}
+
+#[test]
+fn a_failed_fetch_keeps_the_last_known_limits_until_the_provider_answers() {
+    let mut board = UsageBoard::default();
+    let first = snapshot(Some("Max"), vec![bucket("weekly_all", 80, Some(NOW + 60_000))]);
+    board.apply(Provider::Claude, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(first.clone()), no_limits: false });
+    let later = NOW + 2 * STALE_MS;
+    board.apply(Provider::Claude, failed(later));
+    let outdated = Some(UsageStatus::Outdated(&first, "No answer within 15s"));
+    assert_eq!(board.get(Provider::Claude).map(ProviderUsage::status), outdated);
+    assert_eq!(board.updated_at(), Some(NOW), "the bars are as old as the fetch that gave them");
+    assert!(!board.stale(later).contains(&Provider::Claude), "just asked: a hover waits, though a reset has passed");
+    assert!(board.stale(later + STALE_MS + 1).contains(&Provider::Claude));
+    board.asking(None);
+    assert_eq!(board.get(Provider::Claude).map(ProviderUsage::status), outdated, "while Retry runs");
+
+    let heard = snapshot(None, vec![bucket("weekly_all", 81, None)]);
+    board.apply(Provider::Claude, UsageUpdate::Heard { usage: heard });
+    assert!(matches!(board.get(Provider::Claude).map(ProviderUsage::status), Some(UsageStatus::Ready(_))), "a running CLI answered");
+
+    board.apply(Provider::Claude, failed(later));
+    let next = snapshot(None, vec![bucket("weekly_all", 82, None)]);
+    board.apply(Provider::Claude, UsageUpdate::Fetched { at_ms: later, usage: Ok(next), no_limits: false });
+    let Some(UsageStatus::Ready(got)) = board.get(Provider::Claude).map(ProviderUsage::status) else { panic!("no snapshot") };
+    assert_eq!((got.plan.as_deref(), got.buckets[0].used_percent), (Some("Max"), 82), "the plan outlives the failure too");
+    assert_eq!(board.updated_at(), Some(later));
+}
+
+#[test]
+fn a_patch_after_a_failed_fetch_leaves_the_limits_it_does_not_name_outdated() {
+    let mut board = UsageBoard::default();
+    let both = snapshot(Some("Plus"), vec![bucket("codex/primary", 10, None), bucket("codex/secondary", 30, None)]);
+    board.apply(Provider::Codex, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(both), no_limits: false });
+    board.apply(Provider::Codex, failed(NOW + STALE_MS));
+    let heard = |ids: &[&str]| UsageUpdate::Heard { usage: snapshot(None, ids.iter().map(|id| bucket(id, 50, None)).collect()) };
+    let status = |board: &UsageBoard| board.get(Provider::Codex).map(|u| matches!(u.status(), UsageStatus::Outdated(..)));
+    board.apply(Provider::Codex, heard(&["codex/primary"]));
+    assert_eq!(status(&board), Some(true), "the secondary limit is still the old fetch's");
+    board.apply(Provider::Codex, heard(&["codex/primary", "codex/secondary"]));
+    assert_eq!(status(&board), Some(false), "every limit was heard anew");
+
+    let mut unfetched = UsageBoard::default();
+    unfetched.apply(Provider::Codex, failed(NOW));
+    assert_eq!(unfetched.updated_at(), Some(NOW));
+    unfetched.apply(Provider::Codex, heard(&["codex/primary"]));
+    unfetched.apply(Provider::Codex, failed(NOW + STALE_MS));
+    assert_eq!(unfetched.updated_at(), None, "no fetch gave the limits shown");
+}
+
+#[test]
+fn a_limit_whose_reset_has_passed_warns_of_nothing() {
+    let past = snapshot(None, vec![bucket("a", 95, Some(NOW)), bucket("b", 80, Some(NOW + 1))]);
+    assert_eq!(
+        (past.severity(NOW - 1), past.severity(NOW), past.severity(NOW + 1)),
+        (Severity::Critical, Severity::Warning, Severity::Normal)
+    );
+}
+
+#[test]
+fn a_daemon_that_never_says_no_limits_reads_as_one_whose_fetch_failed() {
+    let old = r#"{"kind":"fetched","at_ms":5,"usage":{"Err":"No answer within 15s"}}"#;
+    let read: UsageUpdate = serde_json::from_str(old).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(read, failed(5));
+    assert_eq!(serde_json::to_string(&read).unwrap_or_else(|e| panic!("{e}")), old);
 }
 
 #[test]
@@ -153,7 +230,10 @@ fn rfc3339_reads_every_form_the_clis_write() {
 #[test]
 fn a_reconnect_clears_every_refreshing_flag_and_keeps_what_was_fetched() {
     let mut board = UsageBoard::default();
-    board.apply(Provider::Claude, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(snapshot(None, vec![bucket("a", 5, None)])) });
+    board.apply(
+        Provider::Claude,
+        UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(snapshot(None, vec![bucket("a", 5, None)])) },
+    );
     board.asking(None);
     board.reconnected();
     assert!(!board.refreshing());
@@ -165,7 +245,7 @@ fn a_reconnect_clears_every_refreshing_flag_and_keeps_what_was_fetched() {
 fn a_rolling_patch_never_passes_for_a_fetch() {
     let mut board = UsageBoard::default();
     let full = snapshot(Some("Plus"), vec![bucket("codex/primary", 10, None), bucket("codex/secondary", 30, None)]);
-    board.apply(Provider::Codex, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(full.clone()) });
+    board.apply(Provider::Codex, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(full.clone()) });
     board.apply(Provider::Codex, UsageUpdate::Heard { usage: snapshot(Some("Pro"), vec![]) });
     let codex = board.get(Provider::Codex).cloned().unwrap_or_default();
     assert_eq!((codex.fetched_at_ms, codex.status()), (Some(NOW), UsageStatus::Ready(&full)), "an empty patch is a no-op");
@@ -186,11 +266,11 @@ fn a_reset_that_has_passed_says_so_and_asks_for_a_fetch() {
 
     let mut board = UsageBoard::default();
     let future = snapshot(None, vec![bucket("a", 92, Some(NOW + 60_000))]);
-    board.apply(Provider::Claude, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(future) });
+    board.apply(Provider::Claude, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(future) });
     assert!(!board.stale(NOW).contains(&Provider::Claude), "fresh, and its reset still ahead");
     assert!(board.stale(NOW + 60_000).contains(&Provider::Claude), "a minute on, the reset has passed: a hover fetches");
     let passed = snapshot(None, vec![bucket("b", 0, None), bucket("a", 92, past)]);
-    board.apply(Provider::Agy, UsageUpdate::Fetched { at_ms: NOW, usage: Ok(passed) });
+    board.apply(Provider::Agy, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(passed) });
     assert!(board.stale(NOW).contains(&Provider::Agy), "fetched a moment ago, but one limit has already reset");
 }
 
