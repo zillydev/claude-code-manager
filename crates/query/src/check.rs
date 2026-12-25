@@ -163,7 +163,13 @@ pub fn check(sources: &mut Sources, text: &str) -> Result<Checked> {
         let mut out = line.to_string();
         if let (Some(mut obj), Some((addr, quote))) = (parsed, fields) {
             match &st {
-                Status::Ok | Status::Invalid(_) => {}
+                Status::Invalid(_) => {}
+                // A line that never carried a verdict stays byte for byte as it was written.
+                Status::Ok => {
+                    if obj.remove("check").is_some() {
+                        out = serde_json::to_string(&obj)?;
+                    }
+                }
                 // A moved line gets its address; `--fix` never picks among several candidates.
                 Status::Moved(to) => {
                     obj.insert("addr".to_string(), json!(to));

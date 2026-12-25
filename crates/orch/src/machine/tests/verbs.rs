@@ -738,6 +738,48 @@ fn a_host_that_crashes_while_it_is_closed_answers_the_close() {
 }
 
 #[test]
+fn a_close_that_meets_a_spawn_being_refused_is_answered() {
+    let spawn = || Request::Spawn {
+        provider: Provider::Claude,
+        cwd: "/w".into(),
+        prompt: "go".into(),
+        model: Some("gpt-9".into()),
+        effort: None,
+        parent: None,
+    };
+    let unlisted = |r: &mut Rig, id: &str| {
+        r.fact(
+            id,
+            Fact::Info {
+                native: None,
+                models: vec![model("opus", &[])],
+            },
+        )
+    };
+    let late = |r: &mut Rig, _: &str| r.advance(90_000);
+    for refuse in [
+        &unlisted as &dyn Fn(&mut Rig, &str) -> Vec<Effect>,
+        &late,
+    ] {
+        let mut r = Rig::new();
+        r.request(spawn());
+        let id = r.started().unwrap();
+        let close = r.request(Request::Close {
+            sessions: Vec::new(),
+            all: true,
+        });
+        assert!(r.replies(close).is_empty(), "its host still runs");
+        refuse(&mut r, &id);
+        assert!(r.replies(close).is_empty(), "refused, and still exiting");
+        r.fact(&id, exit(true));
+        assert_eq!(
+            r.replies(close),
+            [Response::Closed { sessions: vec![id] }]
+        );
+    }
+}
+
+#[test]
 fn a_refused_spawn_leaves_no_row_and_no_session_to_wait_on() {
     let mut r = Rig::new();
     for refuse in [

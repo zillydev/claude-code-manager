@@ -715,6 +715,10 @@ fn check_says_whether_each_quote_is_at_its_address() {
     assert_eq!(statuses[..7], [Ok, Ok, Moved("aaaaaaaa #6".into()), Ambiguous, Missing, Moved("cccccccc #9".into()), Missing]);
     // Checking what `--fix` wrote changes nothing more.
     assert_eq!(check::check(&mut check::Sources::new(s.conn(), &roots), &checked.fixed).unwrap().fixed, checked.fixed);
+    // A line found where it now says drops the verdict an earlier `--fix` left on it.
+    let corrected = r#"{"addr":"aaaaaaaa #6","quote":"run the whole suite first, then ask me","check":"missing"}"#;
+    let again = check::check(&mut check::Sources::new(s.conn(), &roots), corrected).unwrap();
+    assert_eq!(again.fixed, "{\"addr\":\"aaaaaaaa #6\",\"quote\":\"run the whole suite first, then ask me\"}\n");
 }
 
 #[test]

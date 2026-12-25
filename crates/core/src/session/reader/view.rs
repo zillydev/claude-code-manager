@@ -909,6 +909,23 @@ mod tests {
     }
 
     #[test]
+    fn show_stops_at_the_budget_when_every_line_is_longer_than_it() {
+        let mut l = Lines::new();
+        let body: String = (1..=10).map(|i| format!("{i}:{}\n", "x".repeat(30_000))).collect();
+        l.user("a1", "go").assistant("b1", "", &[("t1", "Bash", serde_json::json!({ "command": "cat" }))]).result("c1", "t1", &body, false);
+        let doc = l.doc();
+        let mut o = opts(Detail::Calls);
+        o.budget = Some(6_000);
+        let page = |lines| show(&doc, doc.resolve("2.1").unwrap(), &LineFilter { lines, ..Default::default() }, &o).unwrap();
+        let text = page(None);
+        assert!(text.chars().count() < 25_000, "{} chars", text.chars().count());
+        assert!(text.contains("    1:xx") && !text.contains("    2:xx"), "the first line is cut, not left out");
+        let footer = text.lines().last().unwrap();
+        assert!(footer.starts_with("── budget reached: lines 1–1 of 10 shown") && footer.contains("--lines 2-"), "{footer}");
+        assert!(page(Some((10, None))).lines().last().unwrap().contains("chars of this line"), "the last page ends the paging");
+    }
+
+    #[test]
     fn info_says_how_big_the_session_is_and_what_to_run_next() {
         let doc = sample();
         let kin = Kin::default();

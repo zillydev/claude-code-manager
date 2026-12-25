@@ -18,7 +18,11 @@ impl Machine {
             self.rekey(&id, native, out);
             id = self.current(session).to_owned();
         }
+        let exit = matches!(fact, Fact::Exit { .. });
         let Some(s) = self.sessions.get_mut(&id) else {
+            if exit && self.ending.remove(&id) {
+                self.settle_closes(out);
+            }
             return;
         };
         let mut said = Vec::new();
@@ -28,7 +32,6 @@ impl Machine {
         } else {
             Vec::new()
         };
-        let exit = matches!(fact, Fact::Exit { .. });
         if !models.is_empty() {
             s.models.clone_from(&models);
         }
@@ -58,15 +61,19 @@ impl Machine {
             self.spawn_failed(&id, out);
         }
         self.said(&id, said, out);
-        if warm || !exit {
-            return;
+        if !warm && exit {
+            self.settle_closes(out);
         }
+    }
+
+    /// Answers every close whose sessions all have no host left.
+    fn settle_closes(&mut self, out: &mut Vec<Effect>) {
         let closes = std::mem::take(&mut self.closing);
         for mut close in closes {
             if close
                 .sessions
                 .iter()
-                .all(|c| self.sessions.get(c).is_none_or(|s| !s.warm()))
+                .all(|c| !self.ending.contains(c) && self.sessions.get(c).is_none_or(|s| !s.warm()))
             {
                 let response = Response::Closed {
                     sessions: std::mem::take(&mut close.sessions),

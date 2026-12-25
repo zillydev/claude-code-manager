@@ -316,11 +316,11 @@ pub(super) fn search_file(sf: &SearchFile, f: &MessageFilters, query_lower: &str
             };
             let ((snippet, match_count), tool) = match matched {
                 Some(t) => (snippet_excerpts(&t, query_lower), None),
-                None => {
-                    let (s, tool) = preview_from_scan(&scan, f.tool.as_deref())
-                        .unwrap_or_else(|| ("(no text)".to_string(), None));
-                    ((s, 0), tool)
-                }
+                None => match preview_from_scan(&scan, f.tool.as_deref()) {
+                    Some((call, Some(tool))) => ((call, 0), Some(tool)),
+                    Some((text, None)) => (snippet_excerpts(&text, ""), None),
+                    None => (("(no text)".to_string(), 0), None),
+                },
             };
             let hit = MessageHit {
                 session_id: sf.session_id,
@@ -739,6 +739,27 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].snippet.contains("landed"));
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_bookmarked_reply_lists_as_its_head_on_one_line() {
+        let dir = std::env::temp_dir().join(format!("cm-bmhead-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let id = Uuid::parse_str("00000000-0000-0000-0000-0000000000f1").unwrap();
+        let text = format!("First line.\n\n- a list\n{}", "word ".repeat(200));
+        let content = serde_json::json!([{ "type": "text", "text": text }]);
+        let line = serde_json::json!({
+            "type": "assistant", "uuid": id, "timestamp": "2026-08-15T10:00:00Z", "message": { "role": "assistant", "content": content }
+        });
+        let path = dir.join("s.jsonl");
+        fs::write(&path, format!("{line}\n")).unwrap();
+        let files = [SearchFile { path, session_id: Uuid::nil(), only_uuids: Some(vec![id]) }];
+        let (hits, _) = search_messages(&files, &MessageFilters { limit: 10, ..Default::default() });
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(hits.len(), 1);
+        let snippet = &hits[0].snippet;
+        assert!(snippet.starts_with("First line. - a list word") && snippet.ends_with('…'), "{snippet}");
+        assert!(snippet.chars().count() <= 181, "{} chars", snippet.chars().count());
     }
 
     #[test]

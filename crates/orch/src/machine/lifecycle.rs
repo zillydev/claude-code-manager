@@ -30,6 +30,7 @@ impl Machine {
             }));
             // The caller never got the id: the session leaves no row behind.
             self.sessions.remove(id);
+            self.ending.insert(id.to_owned());
             return reply(out, spawn.conn, Response::error(why));
         }
         let response = Response::Spawned {
@@ -80,6 +81,7 @@ impl Machine {
                     out,
                 );
                 self.sessions.remove(&id);
+                self.ending.insert(id);
             }
         }
         let ignored: Vec<String> = self

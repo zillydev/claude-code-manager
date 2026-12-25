@@ -153,11 +153,12 @@ pub(super) fn page(mut out: String, text: &str, filter: &LineFilter, o: &Opts, m
         let mut line = if numbered { format!("    {i}: {}\n", all[i - 1]) } else { format!("    {}\n", all[i - 1]) };
         if let Some(limit) = limit {
             let size = chars(&line);
+            if idx > 0 && used + size > limit {
+                break;
+            }
             if size > limit {
                 let end = line.char_indices().nth(limit).map_or(line.len(), |(j, _)| j);
                 line = format!("{}…[+{} chars of this line; -o <file> writes it whole]\n", &line[..end], commas(size - limit));
-            } else if used + size > limit && idx > 0 {
-                break;
             }
         }
         used += chars(&line);

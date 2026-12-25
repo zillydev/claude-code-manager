@@ -17,7 +17,7 @@ pub mod session;
 mod verbs;
 mod wait;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ccm_domain::backend::chat::{Applied, ChatCommand, SendMode};
 use ccm_domain::backend::request::RequestAnswer;
@@ -200,6 +200,8 @@ pub struct Machine {
     watchers: Vec<Watcher>,
     spawning: BTreeMap<String, Spawning>,
     closing: Vec<Closing>,
+    /// Refused spawns whose session is gone and whose host has not exited yet: a close waits on these too.
+    ending: BTreeSet<String>,
     held: bool,
     /// Since when no host has been warm, for the daemon's own idle exit.
     empty_since: Option<Millis>,
@@ -217,6 +219,7 @@ impl Machine {
             watchers: Vec::new(),
             spawning: BTreeMap::new(),
             closing: Vec::new(),
+            ending: BTreeSet::new(),
             held: false,
             empty_since: (!timers.persist).then_some(now),
             exited: false,
