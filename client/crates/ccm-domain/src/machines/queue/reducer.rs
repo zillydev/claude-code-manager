@@ -217,6 +217,16 @@ impl Queue {
                         p.stage = Stage::Taken;
                     }
                 }
+                // Agy's and Codex's drivers say `Steering` as they send a steer into a running turn, so one still unheard came
+                // after the turn's end: it starts the next turn, and what is queued waits behind it.
+                if self.caps.provider != Provider::Claude
+                    && let Some(crossed) =
+                        self.prompts.iter_mut().find(|p| p.behind && p.mode == SendMode::Steer && p.stage == Stage::Sending)
+                {
+                    crossed.behind = false;
+                    self.turn.clear();
+                    self.turn_ended = false;
+                }
             }
             ChatEvent::Detached { active } => self.detached = active,
             ChatEvent::Exit { .. } => self.end_host(out),
@@ -241,6 +251,8 @@ impl Queue {
                 p.stage = Stage::Queued;
                 if stage == PromptStage::Steering {
                     self.waiting_tasks = false;
+                    // One that crossed a turn's end joined the turn Codex drained from its own queue instead of starting one.
+                    p.behind |= self.running;
                 }
                 // Codex refused the steer for its turn (a review, a compaction) and queued it instead.
                 if stage == PromptStage::Queued && p.behind && p.mode == SendMode::Steer {
@@ -360,8 +372,10 @@ impl Queue {
             if first.is_some_and(|o| o != at) && !urgent(&self.prompts[at]) {
                 continue;
             }
-            // Once nothing runs, an Agy or Codex steer still unread is the ended turn's, dropped with it; Claude runs its next.
-            let dropped = |p: &Pending| !self.running && self.caps.provider != Provider::Claude && self.unread_steer(p);
+            // Once nothing runs, a steer sent into Agy's or Codex's ended turn and unread counts as dropped with it; Claude runs
+            // its next.
+            let dropped =
+                |p: &Pending| !self.running && self.caps.provider != Provider::Claude && p.stage == Stage::Queued && self.unread_steer(p);
             let busy = self.running || self.prompts.iter().any(|p| matches!(p.stage, Stage::Sending | Stage::Queued) && !dropped(p));
             // An Interrupt's prompt waits only for the stopped turn and for steers the CLI still holds, which would run
             // ahead of it; never for the CLI's own queue, which stays paused.

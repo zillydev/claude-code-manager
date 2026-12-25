@@ -54,6 +54,12 @@ enum Op {
     CliEnd {
         interrupted: bool,
     },
+    /// Agy's or Codex's turn is over, but before the client hears so the user sends a prompt in this mode, or (`None`)
+    /// Agy's wait on background tasks is heard: a steer written now crosses the turn's end.
+    CliEndCrossed {
+        interrupted: bool,
+        mode: Option<SendMode>,
+    },
     CliIdle,
     /// The CLI runs a turn of its own (Claude's background task's end, a row Codex drains) with no prompt of ours:
     /// running, a stream, `TurnEnded`.
@@ -87,6 +93,8 @@ struct Written {
     id: PromptId,
     wire: Wire,
     place: Placement,
+    /// Written after the CLI ended the turn the client still saw running.
+    crossed: bool,
 }
 
 impl Written {
@@ -119,6 +127,10 @@ struct Harness {
     /// An interrupt was written that the client waits out: Agy's while a prompt RPC is open, an Interrupt's while a turn
     /// runs or a prompt is on its way.
     cancel_sent: bool,
+    /// The CLI ended the turn and the client has not heard so.
+    ended: bool,
+    /// Agy and Codex: a turn ended and its `Run{Idle}` is still to be heard, before anything of a later turn.
+    idle_due: bool,
     /// What the CLI says about an input, heard once the input's own effects are carried out.
     later: Vec<ChatEvent>,
     // The ledger.
@@ -152,6 +164,8 @@ impl Harness {
             detached: false,
             waiting_tasks: false,
             cancel_sent: false,
+            ended: false,
+            idle_due: false,
             later: Vec::new(),
             submitted: Vec::new(),
             modes: BTreeMap::new(),
@@ -236,6 +250,7 @@ impl Harness {
         self.detached = false;
         self.waiting_tasks = false;
         self.cancel_sent = false;
+        self.idle_due = false;
     }
 
     fn run(&mut self, ops: impl IntoIterator<Item = Op>) {
@@ -247,6 +262,13 @@ impl Harness {
 
     fn step(&mut self, op: &Op) {
         let closed = self.agy && !self.open;
+        let user = matches!(
+            op,
+            Op::Submit { .. } | Op::Flood | Op::SendNow | Op::Withdraw(_) | Op::Stop | Op::Edit(_) | Op::Close | Op::Quit | Op::CliIdle
+        );
+        if self.idle_due && !user {
+            self.idle();
+        }
         let chosen = |n: usize| (!self.submitted.is_empty()).then(|| self.submitted[n % self.submitted.len()].0.clone());
         match *op {
             Op::Submit { blank, mode } => {
@@ -293,6 +315,7 @@ impl Harness {
             Op::CliStart(_)
             | Op::CliTakeAll
             | Op::CliEnd { .. }
+            | Op::CliEndCrossed { .. }
             | Op::CliIdle
             | Op::CliDetachedCard
             | Op::CliDetached
@@ -315,6 +338,7 @@ impl Harness {
             Op::CliNoQueue if self.codex && self.steers => self.no_queue(),
             Op::CliSteerLost(n) if self.codex && self.running => {
                 let Some(i) = self.pick(n, |w| w.wire != Wire::Started && w.place == Placement::Steer) else { return };
+                self.hear_steering();
                 let w = self.written.remove(i);
                 self.end_turn(true);
                 self.stage(w.id, PromptStage::Cancelled);
@@ -367,6 +391,16 @@ impl Harness {
                 settles_each: false,
             }),
             Op::CliEnd { interrupted } if self.turn_running() => self.end_turn(interrupted),
+            Op::CliEndCrossed { interrupted, mode } if (self.agy || self.codex) && self.turn_running() => {
+                self.hear_steering();
+                self.ended = true;
+                match mode {
+                    Some(mode) => self.step(&Op::Submit { blank: false, mode }),
+                    None => self.step(&Op::CliWaitingTasks),
+                }
+                self.end_turn(interrupted);
+            }
+            Op::CliIdle if self.idle_due => self.idle(),
             Op::CliIdle if !self.running && self.written.is_empty() => {
                 self.card = false;
                 self.turn.clear();
@@ -382,6 +416,7 @@ impl Harness {
                     prompts: Vec::new(),
                     settles_each: false,
                 });
+                self.hear_steering();
                 // Any turn's end settles an Interrupt's cancel, though the turn was the CLI's own.
                 self.cancel_sent = false;
                 // Codex drops a steer the turn never showed, after its end.
@@ -432,6 +467,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => n.clone().prop_map(Op::CliCancel),
         1 => Just(Op::CliStream),
         2 => any::<bool>().prop_map(|interrupted| Op::CliEnd { interrupted }),
+        1 => (any::<bool>(), prop::option::of(mode())).prop_map(|(interrupted, mode)| Op::CliEndCrossed { interrupted, mode }),
         1 => Just(Op::CliIdle),
         1 => Just(Op::CliOwnTurn),
         2 => Just(Op::CliOpen),
@@ -476,10 +512,28 @@ fn an_agy_card_can_start_detached_work_and_survive_a_turn() {
         Op::Submit { blank: false, mode: SendMode::Queue },
         Op::CliStart(0),
         Op::CliEnd { interrupted: false },
+        Op::CliIdle,
     ]);
     assert!(h.card && h.detached, "a detached card stays open across a foreground turn");
     h.run([Op::Stop]);
     assert!(!h.card, "Stop must still reach the detached card");
+}
+
+/// Shrunk failures as op lists: a seed replays through `op()`, so it names another case once that strategy changes.
+#[test]
+fn an_agy_turn_stopped_on_background_tasks_settles_its_steers_before_the_next_turn() {
+    let send = |mode| Op::Submit { blank: false, mode };
+    let (queue, steer, stopped) = (send(SendMode::Queue), send(SendMode::Steer), Op::CliEnd { interrupted: true });
+    let blank_steer = Op::Submit { blank: true, mode: SendMode::Steer };
+    let cases = [
+        vec![queue.clone(), queue.clone(), Op::CliOpen, steer.clone(), Op::CliWaitingTasks, stopped.clone(), queue.clone()],
+        vec![queue.clone(), Op::CliOpen, queue.clone(), steer, Op::CliWaitingTasks, queue.clone(), stopped.clone()],
+        vec![queue.clone(), Op::CliOpen, Op::Flood, Op::CliWaitingTasks, stopped.clone()],
+        vec![queue.clone(), Op::CliOpen, blank_steer, Op::CliWaitingTasks, queue.clone(), stopped, queue],
+    ];
+    for ops in cases {
+        Harness::new(Cli::Agy(Some("1.5.21"), true)).run(ops.into_iter().chain([Op::Close]));
+    }
 }
 
 proptest! {

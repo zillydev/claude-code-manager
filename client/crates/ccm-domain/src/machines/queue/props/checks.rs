@@ -49,7 +49,7 @@ impl Harness {
                     self.turn.clear();
                     self.turn_open = true;
                 }
-                self.written.push(Written { id: prompt, wire: Wire::Sent, place });
+                self.written.push(Written { id: prompt, wire: Wire::Sent, place, crossed: self.ended });
             }
             QueueEffect::Interrupt { for_prompts, cancel_steers, hold_queue } => {
                 assert!(!self.awaiting_end(), "a second interrupt before the cancelled turn ended");

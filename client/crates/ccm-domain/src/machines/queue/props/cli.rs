@@ -1,6 +1,6 @@
 //! The model CLI's side of a turn: Agy opening its session, a prompt starting, the interrupt, the turn's end.
 
-use super::{Harness, Wire};
+use super::{Harness, Wire, Written};
 use crate::backend::chat::{ChatEvent, PromptStage, RunState};
 use crate::machines::queue::Placement;
 
@@ -74,24 +74,37 @@ impl Harness {
         self.cancel_sent = self.rpc_open();
     }
 
-    // Agy reports dropped steers after TurnEnded, so a new turn can start before their cancellations arrive.
+    /// Agy and Codex say `Steering` of each steer they took into the running turn, before anything of its end.
+    pub(super) fn hear_steering(&mut self) {
+        let unheard = |w: &Written| w.place == Placement::Steer && w.wire == Wire::Sent && !w.crossed;
+        while !self.claude()
+            && let Some(i) = self.pick(0, unheard)
+        {
+            self.written[i].wire = Wire::Queued;
+            self.stage(self.written[i].id.clone(), PromptStage::Steering);
+        }
+    }
+
+    /// The turn ends. Claude's prompts complete before its `TurnEnded`; Agy's and Codex's settle after it, then what the
+    /// turn never took comes back, and the oldest steer that crossed the end starts the next turn.
     pub(super) fn end_turn(&mut self, interrupted: bool) {
+        self.hear_steering();
+        self.ended = true;
+        let mut dropped = Vec::new();
         if !self.agy {
             while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && !w.behind()) {
                 self.start(i);
             }
             if self.codex {
-                while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.place == Placement::Steer) {
-                    let w = self.written.remove(i);
-                    self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
+                while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.place == Placement::Steer && !w.crossed) {
+                    dropped.push(self.written.remove(i).id);
                 }
             }
         } else {
-            while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.behind()) {
+            while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.behind() && !w.crossed) {
                 let w = self.written.remove(i);
                 if interrupted {
-                    // agy names what it never took only after the turn's end, as its prompt RPCs reply.
-                    self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
+                    dropped.push(w.id);
                 } else {
                     self.running = true;
                     self.consumed.insert(w.id.clone());
@@ -101,26 +114,52 @@ impl Harness {
                 }
             }
         }
-        while let Some(i) = self.pick(0, |w| w.wire == Wire::Started) {
+        let mut settled = Vec::new();
+        while let Some(i) = self.pick(0, |w| w.wire == Wire::Started || (w.wire == Wire::Sent && !w.behind())) {
             let w = self.written.remove(i);
-            self.stage(w.id, PromptStage::Completed);
-        }
-        while let Some(i) = self.pick(0, |w| w.wire == Wire::Sent && !w.behind()) {
-            let w = self.written.remove(i);
-            self.consumed.insert(w.id);
+            self.consumed.insert(w.id.clone());
+            if self.claude() {
+                self.stage(w.id, PromptStage::Completed);
+            } else {
+                settled.push(w.id);
+            }
         }
         self.running = false;
         self.waiting_tasks = false;
         self.turn_open = false;
         self.cancel_sent = false;
-        let fates = std::mem::take(&mut self.later);
-        self.feed(ChatEvent::TurnEnded { ok: !interrupted, interrupted, local: false, text: None });
-        for event in fates {
-            self.feed(event);
+        self.ended = false;
+        if let Some(i) = self.pick(0, |w| w.crossed && w.place == Placement::Steer) {
+            self.written[i].place = Placement::Turn;
+            self.turn.clear();
+            self.turn_open = true;
         }
+        for w in &mut self.written {
+            w.crossed = false;
+        }
+        self.idle_due = !self.claude();
+        self.feed(ChatEvent::TurnEnded { ok: !interrupted, interrupted, local: false, text: None });
+        let fate = if self.agy && interrupted { PromptStage::Cancelled } else { PromptStage::Completed };
+        for id in settled {
+            self.stage(id, fate);
+        }
+        for id in dropped {
+            self.stage(id, PromptStage::Cancelled);
+        }
+    }
+
+    /// The `Run{Idle}` that closes a turn's end is heard, though the client may have written the next turn's prompt since.
+    pub(super) fn idle(&mut self) {
+        self.idle_due = false;
+        self.turn.clear();
+        self.feed(ChatEvent::Run { run: RunState::Idle });
         // A surviving card makes detached work stoppable again after the foreground turn.
         if self.card {
             self.set_detached(true);
         }
+    }
+
+    fn claude(&self) -> bool {
+        !self.agy && !self.codex
     }
 }

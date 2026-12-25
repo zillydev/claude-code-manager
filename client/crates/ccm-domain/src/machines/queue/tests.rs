@@ -366,6 +366,42 @@ fn agy_steers_let_go_as_a_turn_ends_go_back_together_in_send_order() {
     }
 }
 
+/// The driver says `Steering` as it sends a steer into a running turn, so one unheard at `TurnEnded` came after its end.
+#[test]
+fn a_steer_that_crosses_the_turns_end_starts_the_next_turn_ahead_of_what_is_queued() {
+    let codex = Capabilities { queues: false, ..Capabilities::codex() };
+    for caps in [Capabilities::agy(Some("1.5.31")), codex] {
+        let mut q = running(caps);
+        submit(&mut q, "queued");
+        assert_eq!(send(&mut q, "crossed", SendMode::Steer), [write("crossed", Placement::Steer)]);
+        assert_eq!(event(&mut q, turn_ended()), [], "the CLI starts crossed: queued waits for its turn to end");
+        assert!(q.turn_active(), "Stop reaches the turn on its way");
+        stage(&mut q, "a", PromptStage::Completed);
+        assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), []);
+        if caps.provider == Provider::Codex {
+            assert_eq!(stage(&mut q, "crossed", PromptStage::Steering), [], "Codex says so even as it starts a turn for it");
+        }
+        stage(&mut q, "crossed", PromptStage::Started);
+        assert_eq!(event(&mut q, turn_ended()), [write("queued", Placement::Turn)]);
+    }
+}
+
+#[test]
+fn a_steer_that_crosses_into_the_turn_codex_drained_from_its_queue_is_that_turns() {
+    let mut q = running(Capabilities::codex());
+    assert_eq!(submit(&mut q, "row"), [write("row", Placement::Queue)]);
+    stage(&mut q, "row", PromptStage::Queued);
+    assert_eq!(send(&mut q, "crossed", SendMode::Steer), [write("crossed", Placement::Steer)]);
+    event(&mut q, turn_ended());
+    stage(&mut q, "a", PromptStage::Completed);
+    event(&mut q, ChatEvent::Run { run: RunState::Idle });
+    event(&mut q, ChatEvent::Run { run: RunState::Running });
+    stage(&mut q, "row", PromptStage::Started);
+    stage(&mut q, "crossed", PromptStage::Steering);
+    let crossed = q.prompts().iter().find(|p| p.id == id("crossed")).unwrap();
+    assert_eq!(q.shown(crossed), Some(PromptStage::Steering));
+}
+
 /// `queue-fold` (lines 120–134): a steer Claude took is put back on its queue by the stop and starts at once, ahead of
 /// what the stop made way for, unless the stop cancels it too.
 #[test]
