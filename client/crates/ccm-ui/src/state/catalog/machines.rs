@@ -62,6 +62,8 @@ pub struct Machine {
     pub last_seen_ms: Option<i64>,
     /// What its daemon offered when it last connected, kept while it is away; `None` until it first connects.
     pub capabilities: Option<Vec<String>>,
+    /// Why it last failed to connect or lost its connection, kept through the retries until it connects.
+    pub why: Option<String>,
 }
 
 /// How a machine reads at a moment.
@@ -255,12 +257,17 @@ impl Data {
         };
         let home = snapshot.home.or_else(|| was.as_ref().and_then(|m| m.home.clone()));
         let last_seen_ms = snapshot.last_seen_ms.or_else(|| was.as_ref().and_then(|m| m.last_seen_ms));
+        let why = match &snapshot.status {
+            MachineStatus::Connected { .. } => None,
+            MachineStatus::Offline { reason: why, .. } | MachineStatus::Error { message: why, .. } => failure_line(why),
+            MachineStatus::Connecting | MachineStatus::Reconnecting { .. } => was.as_ref().and_then(|m| m.why.clone()),
+        };
         let capabilities = match &snapshot.status {
             MachineStatus::Connected { capabilities, .. } => Some(capabilities.clone()),
             _ => was.and_then(|m| m.capabilities),
         };
         let (id, label, status) = (snapshot.id, snapshot.label, snapshot.status);
-        let machine = Machine { id, label, status, home, down_since, last_seen_ms, capabilities };
+        let machine = Machine { id, label, status, home, down_since, last_seen_ms, capabilities, why };
         match at {
             Some(at) => machines[at] = machine,
             None => machines.push(machine),
@@ -340,6 +347,13 @@ impl Data {
         self.meta = Arc::new(merge_meta(docs.iter().map(|d| &*d.meta)));
         self.composer = Arc::new(merge_composer(docs.iter().map(|d| &*d.composer)));
     }
+}
+
+/// The line of a connection failure to show: `ssh` prints its warnings and banners first and the refusal last.
+fn failure_line(why: &str) -> Option<String> {
+    const MAX: usize = 200;
+    let line = why.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    Some(line.char_indices().nth(MAX).map_or_else(|| line.to_owned(), |(end, _)| format!("{}…", &line[..end])))
 }
 
 /// Every machine's meta in order: a session's own entry from the first that holds it, and each tag once by name

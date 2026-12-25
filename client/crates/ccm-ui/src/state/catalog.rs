@@ -20,6 +20,7 @@ pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
 pub use pictures::{Again, Picture, TurnPicture};
 pub use retitle::Retitle;
 use stash::StashMove;
+pub use stash::blob_gone;
 
 /// Each part's count of changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

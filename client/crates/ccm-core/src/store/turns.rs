@@ -310,15 +310,13 @@ pub fn tool_summary(name: &str, input_json: &str) -> String {
     } else {
         serde_json::from_str(input_json).unwrap_or_else(|_| serde_json::Value::String(input_json.to_owned()))
     };
-    // Codex's shell call heads as its rollout's transcript heads it: by the command it runs.
-    if name == CODEX_SHELL {
-        return call_summary(name, &input);
+    // `call_summary` heads Codex's own calls as its rollout's transcript does, but marks a Claude or Agy command's line
+    // breaks, which their settled rows do not.
+    if matches!(name, "Bash" | "!" | "task" | "run_command") {
+        return display::tool_input_summary(name, &input);
     }
-    display::tool_input_summary(name, &input)
+    call_summary(name, &input)
 }
-
-/// The name Codex's transcript and live stream give a shell command.
-const CODEX_SHELL: &str = "exec_command";
 
 fn block(b: &RenderedBlock) -> Block {
     match b {

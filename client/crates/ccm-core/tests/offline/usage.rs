@@ -92,6 +92,18 @@ fn a_token_sign_in_with_no_plan_limits_is_never_called_signed_out() {
     let trace = edited(&claude_trace("get-usage-signed-out"), &[(r#"\"tokenSource\":\"none\""#, token)], &dir.path().join("token.jsonl"));
     let claude = script(&dir.path().join("claude"), &format!("exec '{}' '{trace}' \"$@\"", replay()));
     assert_eq!(ccm_core::claude::usage(&spec(dir.path(), claude), NEVER), no_limits("This sign-in reports no plan limits"));
+
+    // Synthetic: no recording of an API-key sign-in exists. `regenerate_title` reads the same account as signed in.
+    let key = r#"\"tokenSource\":\"none\",\"apiKeySource\":\"ANTHROPIC_API_KEY\""#;
+    let trace = edited(&claude_trace("get-usage-signed-out"), &[(r#"\"tokenSource\":\"none\""#, key)], &dir.path().join("key.jsonl"));
+    let claude = script(&dir.path().join("keyed"), &format!("exec '{}' '{trace}' \"$@\"", replay()));
+    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), claude), NEVER), no_limits("This sign-in reports no plan limits"));
+
+    // Synthetic too: Bedrock signs in through AWS, so its account names the provider alone.
+    let edits = [(r#"\"tokenSource\":\"none\","#, ""), (r#"\"apiProvider\":\"firstParty\""#, r#"\"apiProvider\":\"bedrock\""#)];
+    let trace = edited(&claude_trace("get-usage-signed-out"), &edits, &dir.path().join("bedrock.jsonl"));
+    let claude = script(&dir.path().join("bedrock"), &format!("exec '{}' '{trace}' \"$@\"", replay()));
+    assert_eq!(ccm_core::claude::usage(&spec(dir.path(), claude), NEVER), no_limits("This sign-in reports no plan limits"));
 }
 
 #[test]

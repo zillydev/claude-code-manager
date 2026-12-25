@@ -3,6 +3,7 @@
 
 mod actions;
 mod composer;
+mod details;
 mod new;
 mod seams;
 mod sidebar;

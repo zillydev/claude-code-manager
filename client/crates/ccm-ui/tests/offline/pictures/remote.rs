@@ -2,12 +2,13 @@
 
 use super::Case;
 use crate::remote::{fleet, fleet_live, past_grace};
+use ccm_domain::{MachineErrorKind, MachineStatus};
 use ccm_ui::state::Menu;
 use rune::{Key, Mods};
 
 use crate::support::{TestApp, click, press, type_text};
 
-pub const CASES: [Case; 9] = [
+pub const CASES: [Case; 10] = [
     Case { name: "remote-sidebar", seed: fleet, setup: offline, shows: &["machine", "filter-machine"], sidebar: true },
     Case { name: "remote-machine-menu", seed: fleet, setup: machine_menu, shows: &["menu", "menu-items"], sidebar: true },
     Case { name: "remote-new-menu", seed: fleet, setup: new_menu, shows: &["menu", "menu-items"], sidebar: true },
@@ -22,6 +23,13 @@ pub const CASES: [Case; 9] = [
     },
     Case { name: "remote-reconnecting", seed: fleet, setup: reconnecting, shows: &["activity-reconnecting"], sidebar: false },
     Case { name: "remote-details", seed: fleet, setup: details, shows: &["details", "details-machine", "details-cwd"], sidebar: false },
+    Case {
+        name: "remote-refused",
+        seed: fleet,
+        setup: refused,
+        shows: &["details", "details-machine", "details-machine-why", "details-cwd"],
+        sidebar: false,
+    },
     Case { name: "remote-start", seed: fleet, setup: remote_start, shows: &["start-machine", "start-folder"], sidebar: false },
 ];
 
@@ -87,5 +95,16 @@ fn reconnecting(app: &mut TestApp, _: (f32, f32)) {
 
 fn details(app: &mut TestApp, _: (f32, f32)) {
     show(app, "omarchy", 0);
+    click(&mut app.rt, "header-details");
+}
+
+/// Details of a session on a machine whose SSH refused the sign-in, its reason long enough to wrap.
+fn refused(app: &mut TestApp, _: (f32, f32)) {
+    show(app, "build-box", 0);
+    if let Some(f) = app.fleet.clone() {
+        let message = "zilly@build-box.tailnet.example: Permission denied (publickey,password,keyboard-interactive).".into();
+        f.report("build-box", MachineStatus::Error { kind: MachineErrorKind::Auth, message });
+    }
+    app.settle();
     click(&mut app.rt, "header-details");
 }

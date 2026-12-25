@@ -66,6 +66,18 @@ fn each_operator_suggests_its_values() {
 }
 
 #[test]
+fn a_session_sharing_its_first_block_is_suggested_by_its_whole_id() {
+    let (first, second) = ("019b5a01-6f1a-7d4e-8001-000000000001", "019b5a01-9c2b-7d4e-8001-000000000002");
+    let sessions =
+        vec![(first.into(), "Codex one".into()), (second.into(), "Codex two".into()), ("5f0d9a64-2c1b".into(), "Dark mode".into())];
+    let sources = Sources { sessions, ..sources() };
+    let text = "session:";
+    let Some((Popup::List(list), _)) = popup(text, text.len(), &sources) else { panic!("sessions") };
+    let offered: Vec<&str> = list.iter().map(|s| s.insert.as_str()).collect();
+    assert_eq!(offered, [&format!("session:{first}"), &format!("session:{second}"), "session:5f0d9a64"], "each names one session");
+}
+
+#[test]
 fn a_date_operator_offers_the_calendar() {
     assert_eq!(offered("before:"), ["calendar before \"\""]);
     assert_eq!(offered("x after:2026-1"), ["calendar after \"2026-1\""]);
@@ -166,6 +178,8 @@ fn the_pills_read_back_each_narrowing_and_the_free_text_last() {
             "\"cookie\"",
         ]
     );
+    assert_eq!(pills("machine:lab in:web"), ["machine: lab", "in: web"]);
+    assert_eq!(pills("host:lab"), ["machine: lab"]);
     assert_eq!(pills("login from:bot"), ["\"login\""], "a malformed operator adds no pill");
     assert!(pills("  ").is_empty());
 }

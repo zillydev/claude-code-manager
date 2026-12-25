@@ -12,7 +12,12 @@ use ccm_domain::backend::composer::ComposerCommand;
 use super::{Data, Picture};
 
 /// `StashBlobStore::read`'s answers for a blob file that will never read; any other failure may pass.
-const GONE: [&str; 3] = ["not_found", "not_image", "too_large"];
+const GONE: [&str; 4] = ["not_found", "not_image", "too_large", "invalid_name"];
+
+/// Whether a stash blob whose read failed with `why` is lost for good, so a stash may go on without it.
+pub fn blob_gone(why: &str) -> bool {
+    GONE.contains(&why)
+}
 
 /// A move of `from_key`'s stashes on `from` to `to_key` (on its own machine), waiting on blob reads from `from`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,10 +51,16 @@ impl Data {
         self.write(machine, Command::WriteStashBlob { blob, image });
     }
 
-    /// Of `blobs`, returns those not yet cached or in-flight on `machine` and marks them asked.
-    pub(in crate::state) fn ask_stash_blobs(&mut self, machine: MachineId, blobs: BTreeSet<String>) -> Vec<String> {
+    /// Of `blobs`, returns those not yet cached or in-flight on `machine` and marks them asked; with `retry`, also those
+    /// whose last read failed in a way that may pass.
+    pub(in crate::state) fn ask_stash_blobs(&mut self, machine: MachineId, blobs: BTreeSet<String>, retry: bool) -> Vec<String> {
         let known = self.stash_blobs.get(&machine);
-        let asks: Vec<String> = blobs.into_iter().filter(|b| !known.is_some_and(|m| m.contains_key(b))).collect();
+        let wanted = |b: &String| match known.and_then(|m| m.get(b)) {
+            None => true,
+            Some(Picture::Missing(why)) => retry && !blob_gone(why),
+            Some(Picture::Asked | Picture::Read(_)) => false,
+        };
+        let asks: Vec<String> = blobs.into_iter().filter(wanted).collect();
         if !asks.is_empty() {
             let map = Arc::make_mut(&mut self.stash_blobs).entry(machine).or_default();
             for blob in &asks {
@@ -78,7 +89,7 @@ impl Data {
             for att in &entry.attachments {
                 match self.stash_blobs.get(&source).and_then(|m| m.get(&att.blob)) {
                     Some(Picture::Read(image)) => blobs.push((att.blob.clone(), (**image).clone())),
-                    Some(Picture::Missing(why)) if GONE.contains(&why.as_str()) => {}
+                    Some(Picture::Missing(why)) if blob_gone(why) => {}
                     Some(Picture::Missing(_) | Picture::Asked) => waiting = true,
                     None => {
                         waiting = true;
@@ -100,7 +111,7 @@ impl Data {
             let (from_key, to_key) = (from.to_owned(), to.to_owned());
             self.stash_moves.push(StashMove { from: source.clone(), from_key, to_key });
             // A read, not a document write: the supervisor replays it after a reconnect, so it never waits in the outbox.
-            for blob in self.ask_stash_blobs(source.clone(), unread) {
+            for blob in self.ask_stash_blobs(source.clone(), unread, false) {
                 self.writes.push((source.clone(), Command::ReadStashBlob { blob }));
             }
         }

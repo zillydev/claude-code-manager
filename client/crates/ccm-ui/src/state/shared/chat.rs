@@ -44,12 +44,12 @@ impl Shared {
         self.composing(|catalog| catalog.write_stash_blob(machine.clone(), blob, image));
     }
 
-    /// Asks `machine` for whichever of `blobs` is neither cached nor asked yet.
-    pub(in crate::state) fn want_stash_blobs(&self, machine: &MachineId, blobs: BTreeSet<String>) {
+    /// Asks `machine` for whichever of `blobs` `Data::ask_stash_blobs` says to read.
+    pub(in crate::state) fn want_stash_blobs(&self, machine: &MachineId, blobs: BTreeSet<String>, retry: bool) {
         if blobs.is_empty() {
             return;
         }
-        let asks = lock(&self.catalog).ask_stash_blobs(machine.clone(), blobs);
+        let asks = lock(&self.catalog).ask_stash_blobs(machine.clone(), blobs, retry);
         for blob in asks {
             self.backend.send_to(machine, Command::ReadStashBlob { blob });
         }

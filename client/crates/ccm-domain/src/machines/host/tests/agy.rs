@@ -55,6 +55,8 @@ fn validation_signature_and_status_kinds() {
     let denied = failed(&[row(11, 17, 3, Some(&body(403)))]);
     assert_eq!((denied.kind.as_str(), denied.status), ("permission_denied", Some(403)), "the body's code alone gives the status");
     assert_eq!(denied.message, "say \"no\"\nnow", "the body's message, unescaped");
+    let escaped = r#"{"error":{"code":400,"message":"use \u003cb\u003e \ud83d\ude00 \/ C:\\u003c \ud83d \u12"}}"#;
+    assert_eq!(failed(&[row(11, 17, 3, Some(escaped))]).message, "use <b> 😀 / C:\\u003c \u{fffd} u12", "a broken escape keeps its text");
     assert_eq!(failed(&[row(11, 17, 3, Some(&body(401)))]).kind, "authentication_failed");
     let planner = failed(&[row(11, 15, 7, Some("HTTP 500 upstream"))]);
     assert_eq!((planner.kind.as_str(), planner.status), ("server_error", Some(500)));

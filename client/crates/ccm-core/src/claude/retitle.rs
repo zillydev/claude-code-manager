@@ -88,10 +88,11 @@ fn title_in(response: &Value) -> Option<String> {
     str_at(response, "title").map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned)
 }
 
-/// `initialize`'s `account` with no sign-in: `tokenSource: none` and no API key or subscription (2.1.340).
-fn no_sign_in(account: &Value) -> bool {
-    let none = |key: &str| str_at(account, key).is_none_or(|v| v == "none");
-    none("tokenSource") && none("apiKeySource") && account.get("subscriptionType").is_none()
+/// `initialize`'s `account` with no sign-in: `tokenSource: none` and no API key or subscription (2.1.340). Bedrock and
+/// Vertex sign in outside Claude and name no `tokenSource` at all.
+pub(super) fn no_sign_in(account: &Value) -> bool {
+    let no_key = str_at(account, "apiKeySource").is_none_or(|v| v == "none");
+    str_at(account, "tokenSource") == Some("none") && no_key && account.get("subscriptionType").is_none()
 }
 
 fn says_signed_out(refused: &str) -> bool {

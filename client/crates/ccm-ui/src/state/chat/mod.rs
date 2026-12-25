@@ -112,6 +112,8 @@ pub struct ChatPane {
     pub stash_hint: Option<Moment<()>>,
     stash_thumbs: BTreeMap<String, u64>,
     pending_stash: Option<stash::PendingPop>,
+    /// The entry whose last restore was refused for an unreadable image: the next gives its text without it.
+    refused_stash: Option<String>,
     stop_seen: u64,
     /// No control had focus when the frame began: a card arriving may give the box focus.
     pub(in crate::state) focus_free: bool,
@@ -239,7 +241,7 @@ impl State {
         self.chat.fresh = None;
         let pane = &mut self.chat;
         (pane.recall, pane.shown_card, pane.slash, pane.model, pane.line) = (None, None, None, None, None);
-        (pane.stash, pane.stash_hint, pane.pending_stash) = (None, None, None);
+        (pane.stash, pane.stash_hint, pane.pending_stash, pane.refused_stash) = (None, None, None, None);
         // The transcript's image cache these ids point into is cleared on a switch too.
         pane.stash_thumbs.clear();
         pane.taking.clear();

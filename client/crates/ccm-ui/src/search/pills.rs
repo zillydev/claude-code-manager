@@ -1,6 +1,6 @@
 //! The read-only pills under the find field: how the query parses, one pill per narrowing in this order
-//! (`in:`, `session:`, `provider:`, `from:`, the dates, each tag, bookmarked, `tool:`, `has:link`) and the free text
-//! last, in quotes. Dates are parsed and shown at one offset, so a pill reads back the minute that was typed.
+//! (`machine:`, `in:`, `session:`, `provider:`, `from:`, the dates, each tag, bookmarked, `tool:`, `has:link`) and the
+//! free text last, in quotes. Dates are parsed and shown at one offset, so a pill reads back the minute that was typed.
 
 use ccm_domain::Provider;
 use ccm_domain::find::query::{LocalDateTime, SearchQuery};
@@ -10,6 +10,9 @@ pub fn pills(input: &str) -> Vec<String> {
     let q = SearchQuery::parse(input, 0);
     let mut out = Vec::new();
     let mut add = |key: &str, value: &str| out.push(format!("{key}: {value}"));
+    if let Some(machine) = &q.machine {
+        add("machine", machine);
+    }
     if let Some(project) = &q.project {
         add("in", project);
     }

@@ -460,7 +460,8 @@ fn fast_mode_updates_thread_settings_rides_turn_start_and_clears_on_unsupported_
                 "isDefault": true,
                 "defaultReasoningEffort": "medium",
                 "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
-                "serviceTiers": [{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"}]
+                "serviceTiers": [{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"}],
+                "defaultServiceTier": "priority"
             },
             {
                 "id": "gpt-plain",
@@ -485,10 +486,17 @@ fn fast_mode_updates_thread_settings_rides_turn_start_and_clears_on_unsupported_
 
     open.written.clear();
     open.input(DriverInput::SetFast { on: false });
-    assert_eq!(sent(&open.written, "thread/settings/update")["params"], json!({"threadId": THREAD, "serviceTier": null}));
+    // `null` would leave the thread on the model's own default tier, which is Fast here.
+    assert_eq!(sent(&open.written, "thread/settings/update")["params"], json!({"threadId": THREAD, "serviceTier": "default"}));
     let toggled =
         open.take().into_iter().find_map(|e| if let ChatEvent::Settings(a) = e { Some(a) } else { None }).expect("toggled settings");
     assert_eq!(toggled.fast, Some(false));
+    // No recording shows how Codex echoes the default tier, so both ways it could must keep Fast off.
+    for tier in [json!("default"), Value::Null] {
+        open.hear("thread/settings/updated", json!({"threadId": THREAD, "threadSettings": {"serviceTier": tier}}));
+        let echoed = open.take().into_iter().find_map(|e| if let ChatEvent::Settings(a) = e { Some(a.fast) } else { None });
+        assert!(echoed.is_none_or(|fast| fast == Some(false)), "echoed {tier}: {echoed:?}");
+    }
 
     open.hear("thread/settings/updated", json!({"threadId": THREAD, "threadSettings": {"serviceTier": "priority"}}));
     let notified =

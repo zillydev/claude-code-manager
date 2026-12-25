@@ -6,6 +6,7 @@ use std::time::Duration;
 use ccm_domain::usage::{HOUR_MS, Meter, UsageBucket, UsageSnapshot, WEEK_MS, rfc3339_ms};
 use serde_json::Value;
 
+use super::retitle::no_sign_in;
 use super::{hostless, wire};
 use crate::driver::{DriverSpec, UsageFailure};
 use crate::process::Heard;
@@ -53,12 +54,12 @@ struct Account {
     plan: Option<String>,
 }
 
-/// Whether `initialize`'s `account` names a sign-in (`tokenSource: "none"` when signed out) and its display plan name.
+/// Whether `initialize`'s `account` names a sign-in (`no_sign_in`) and its display plan name.
 fn account_from(initialized: Option<&Value>) -> Account {
     let Some(initialized) = initialized else {
         return Account { signed_in: false, plan: None };
     };
-    let signed_in = initialized.pointer("/account/tokenSource").and_then(Value::as_str) != Some("none");
+    let signed_in = !initialized.get("account").is_some_and(no_sign_in);
     let label = initialized
         .pointer("/account/subscriptionType")
         .and_then(Value::as_str)

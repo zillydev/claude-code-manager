@@ -102,9 +102,8 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     Some(hang.pr(size::DETAILS_RIGHT - size::ANCHOR_INSET).child(surface))
 }
 
-/// A figure in the text colour, then what it is, dim.
-/// A remote session's machine and how its connection stands: connected with its round trip in the accent, else when
-/// it last synced; none for This Mac.
+/// A remote session's machine and how its connection stands: connected with its round trip in the accent, else
+/// reconnecting or when it last synced, over why it is not; none for This Mac.
 fn machine(s: &State, id: &MachineId, t: &Theme) -> Option<El> {
     if *id == MachineId::Local {
         return None;
@@ -113,18 +112,28 @@ fn machine(s: &State, id: &MachineId, t: &Theme) -> Option<El> {
     let m = data.machine(id);
     let label = data.label_of(id);
     let now = s.shared().now_ms();
-    let (says, ink) = match (s.link_of(id), m.and_then(|m| m.rtt_ms())) {
-        (Link::Up, Some(rtt)) => (format!("{label} · connected ({rtt} ms)"), t.p.accent),
-        (Link::Offline, _) | (_, None) => {
+    let link = s.link_of(id);
+    let (says, ink) = match (m, link) {
+        (Some(m), Link::Up) => match (m.rtt_ms(), &m.capabilities) {
+            (Some(rtt), _) => (format!("{label} · connected ({rtt} ms)"), t.p.accent),
+            // A link that just dropped still reads as connected (`QUIET_MS`).
+            (None, Some(_)) => (format!("{label} · connected"), t.p.accent),
+            (None, None) => (format!("{label} · connecting…"), t.p.muted),
+        },
+        (Some(_), Link::Reconnecting) => (format!("{label} · reconnecting…"), t.p.muted),
+        (None, _) | (_, Link::Offline) => {
             let seen =
                 m.and_then(|m| m.last_seen_ms).map_or_else(|| "never synced".to_owned(), |at| format!("last synced {} ago", ago(now, at)));
             (format!("{label} · {seen}"), t.p.muted)
         }
-        (Link::Reconnecting, _) => (format!("{label} · reconnecting…"), t.p.muted),
     };
-    Some(text(says).key("details-machine").truncate().w_full().font(t.font.control).color(ink))
+    let stands = text(says).key("details-machine").truncate().w_full().font(t.font.control).color(ink);
+    let why = m.and_then(|m| m.why.clone()).filter(|_| link != Link::Up);
+    let why = why.map(|why| text(why).key("details-machine-why").wrap().w_full().font(t.font.control).color(t.p.warning));
+    Some(col().w_full().child(stands).children(why))
 }
 
+/// A figure in the text colour, then what it is, dim.
 fn pair(key: &str, says: String, what: &str, t: &Theme) -> El {
     let figure = text(says).key(key).font(t.font.control).color(t.p.text);
     row().w_full().flex_wrap().gap(t.space.md).child(figure).child(text(what.to_owned()).font(t.font.control).color(t.p.muted))

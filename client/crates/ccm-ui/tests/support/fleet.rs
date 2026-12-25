@@ -211,6 +211,13 @@ impl Fleet {
         self.wake();
     }
 
+    /// `label`'s supervisor reports `status`.
+    pub fn report(&self, label: &str, status: MachineStatus) {
+        let Some(m) = self.machines.iter().find(|m| m.label == label) else { panic!("no remote {label}") };
+        lock(&self.pending).push(Event::Machine(MachineSnapshot { status, ..self.snapshot(m) }));
+        self.wake();
+    }
+
     /// `event` as if `label`'s daemon sent it.
     pub fn push(&self, label: &str, event: Event) {
         lock(&self.pending).push(scoped(&self.id_of(label), event));

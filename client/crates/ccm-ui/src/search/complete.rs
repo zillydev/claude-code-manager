@@ -2,6 +2,8 @@
 //! value from what the app knows), and the query once a suggestion is taken. `before:`/`after:` values come from the
 //! calendar instead of a list.
 
+use std::collections::HashMap;
+
 use ccm_domain::Provider;
 use ccm_domain::find::query::KEYS;
 
@@ -129,7 +131,8 @@ fn values(key: &'static str, typed: &str, sources: &Sources) -> Vec<Suggestion> 
         "is" => fixed(&["bookmarked"]),
         "has" => fixed(&["link"]),
         "session" => {
-            sources.sessions.iter().map(|(id, name)| (name.clone(), short_id(id).to_owned(), Some(short_id(id).to_owned()))).collect()
+            let ids = session_values(&sources.sessions);
+            sources.sessions.iter().zip(ids).map(|((_, name), id)| (name.clone(), id.to_owned(), Some(id.to_owned()))).collect()
         }
         "tool" => named(&sources.tools),
         "machine" | "host" => named(&sources.machines),
@@ -147,9 +150,21 @@ fn values(key: &'static str, typed: &str, sources: &Sources) -> Vec<Suggestion> 
         .collect()
 }
 
-/// A session id's first block, which `session:` matches as a prefix.
-fn short_id(id: &str) -> &str {
-    id.split('-').next().unwrap_or(id)
+/// What names each session to `session:`, which matches a prefix: its id's first block, or the whole id when another
+/// session shares that block, as Codex's do when they start within about a minute.
+fn session_values(sessions: &[(String, String)]) -> Vec<&str> {
+    let block = |id: &str| id.find('-').unwrap_or(id.len());
+    let mut sharing: HashMap<&str, usize> = HashMap::new();
+    for (id, _) in sessions {
+        *sharing.entry(&id[..block(id)]).or_default() += 1;
+    }
+    sessions
+        .iter()
+        .map(|(id, _)| {
+            let first = &id[..block(id)];
+            if sharing.get(first).is_some_and(|n| *n > 1) { id.as_str() } else { first }
+        })
+        .collect()
 }
 
 /// A value as the grammar reads it back: in quotes when it holds a space.

@@ -115,6 +115,16 @@ pub fn missing_warning(has_text: bool, restored_images: usize, missing: &[String
     }
 }
 
+/// Why a restore was called off: `name` failed to read with `why`, and a later read may pass.
+pub fn unread_warning(name: &str, why: &str) -> String {
+    format!("Stash kept: couldn't read {name} ({why}). Restore it again to retry, or to get the rest without it.")
+}
+
+/// What a second restore gave without the images it still could not read.
+pub fn kept_warning(unread: &[String]) -> String {
+    format!("Restored without {}. The stash is kept.", unread.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

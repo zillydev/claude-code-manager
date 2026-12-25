@@ -138,3 +138,45 @@ fn of_two_images_sharing_a_name_only_the_missing_one_is_reported_and_the_other_r
     let line = app.rt.state.chat.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
     assert_eq!(line, "Restored draft — 1 attachment could not be found (shot.png).");
 }
+
+#[test]
+fn an_image_on_disk_that_fails_to_read_keeps_its_stash_and_restores_once_it_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = hosting(Seed::new(), TRACE);
+    let (blob, image) = cold_stash(&mut app, "locked", "a shot in there", false);
+    let file = app.config.stash_attachments_dir().join(&blob);
+    let readable = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap_or_else(|e| panic!("{e}"));
+    readable(0o000);
+    cmd(&mut app.rt, 's');
+    app.pump_until("the failed read told", |rt| rt.state.chat.line.is_some());
+    settle(&mut app.rt);
+    assert!(file.is_file(), "an image that is still on disk is never deleted by a restore");
+    assert_eq!(app.rt.state.stashes().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["locked"], "the stash keeps it");
+    assert_eq!(box_text(&app.rt), "");
+    let line = app.rt.state.chat.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+    let refused =
+        "Stash kept: couldn't read shot.png (Permission denied (os error 13)). Restore it again to retry, or to get the rest without it.";
+    assert_eq!(line, refused);
+
+    cmd(&mut app.rt, 's');
+    app.pump_until("the text without its image", |rt| box_text(rt) == "a shot in there");
+    settle(&mut app.rt);
+    assert!(app.rt.state.chat.attachments.is_empty() && file.is_file());
+    assert_eq!(app.rt.state.stash_count(), 1, "the image is still only in the stash");
+    let line = app.rt.state.chat.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+    assert_eq!(line, "Restored without shot.png. The stash is kept.");
+
+    app.rt.update(|s, _| {
+        s.chat.draft.replace_text(String::new());
+        s.composer_changed();
+    });
+    settle(&mut app.rt);
+    readable(0o644);
+    cmd(&mut app.rt, 's');
+    app.pump_until("the stash popped", |rt| rt.state.stash_count() == 0);
+    settle(&mut app.rt);
+    assert_eq!(box_text(&app.rt), "a shot in there");
+    let images: Vec<_> = app.rt.state.chat.attachments.iter().map(|a| a.image.clone()).collect();
+    assert_eq!(images, [image], "restoring again reads the image again");
+    assert!(app.rt.state.chat.line.is_none(), "the refusal is gone: {:?}", app.rt.state.chat.line);
+}

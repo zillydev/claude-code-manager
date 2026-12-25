@@ -96,11 +96,32 @@ fn unescape(s: &str) -> String {
         match chars.next() {
             Some('n') => out.push('\n'),
             Some('t') => out.push('\t'),
+            Some('u') => match unicode(chars.as_str()) {
+                Some((c, rest)) => {
+                    out.push(c);
+                    chars = rest.chars();
+                }
+                None => out.push('u'),
+            },
             Some(other) => out.push(other),
             None => {}
         }
     }
     out
+}
+
+/// The character after a `\u`, and what follows it: four hex digits, or a surrogate pair written as two escapes.
+fn unicode(s: &str) -> Option<(char, &str)> {
+    let unit = |s: &str| u16::from_str_radix(s.get(..4).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?, 16).ok();
+    let (first, rest) = (unit(s)?, &s[4..]);
+    let pair = rest.strip_prefix("\\u").and_then(|low| Some((unit(low)?, &low[4..])));
+    if let Some((second, after)) = pair
+        && let Some(Ok(c)) = char::decode_utf16([first, second]).next()
+        && c.len_utf16() == 2
+    {
+        return Some((c, after));
+    }
+    Some((char::from_u32(u32::from(first)).unwrap_or(char::REPLACEMENT_CHARACTER), rest))
 }
 
 /// When the quota resets, epoch seconds: an absolute stamp first, then the quota's own delay, the retry delay, and

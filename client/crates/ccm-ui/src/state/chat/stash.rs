@@ -15,9 +15,9 @@ use rune::Key;
 
 use super::{Attached, Line};
 use crate::chat::keys::Press;
-use crate::chat::stash::{StashPanel, missing_warning};
+use crate::chat::stash::{StashPanel, attachment_label, kept_warning, missing_warning, unread_warning};
 use crate::state::State;
-use crate::state::catalog::Picture;
+use crate::state::catalog::{Picture, blob_gone};
 use crate::state::moment::Moment;
 use crate::state::transcript::Thumb;
 
@@ -154,7 +154,7 @@ impl State {
         self.chat.stash_hint = None;
         self.chat.draft.focused = true;
         self.chat.stash = Some(StashPanel::open(&entries));
-        self.request_stash_blobs(&entries);
+        self.request_stash_blobs(&entries, true);
         self.sync_stash_thumbs(&entries);
     }
 
@@ -228,7 +228,8 @@ impl State {
             return;
         };
         let machine = self.active_machine();
-        self.shared.want_stash_blobs(&machine, entry.attachments.iter().map(|a| a.blob.clone()).collect());
+        self.chat.line = None;
+        self.shared.want_stash_blobs(&machine, entry.attachments.iter().map(|a| a.blob.clone()).collect(), true);
         self.chat.pending_stash = Some(PendingPop { key, machine, id: entry.id });
         self.advance_pending_pop();
     }
@@ -265,7 +266,7 @@ impl State {
                 if let Some(panel) = self.chat.stash.as_mut() {
                     panel.clamp(&entries, None);
                 }
-                self.request_stash_blobs(&entries);
+                self.request_stash_blobs(&entries, false);
                 self.sync_stash_thumbs(&entries);
             }
         }
@@ -289,11 +290,10 @@ impl State {
         StashEntry { id, text, attachments: stashed, at_ms: now_ms }
     }
 
-    fn request_stash_blobs(&self, entries: &[StashEntry]) {
+    /// `retry` belongs to a press alone: every answer calls `follow_stash`, so asking again there would never end.
+    fn request_stash_blobs(&self, entries: &[StashEntry], retry: bool) {
         let blobs: BTreeSet<String> = entries.iter().flat_map(|e| e.attachments.iter()).map(|a| a.blob.clone()).collect();
-        if !blobs.is_empty() {
-            self.shared.want_stash_blobs(&self.active_machine(), blobs);
-        }
+        self.shared.want_stash_blobs(&self.active_machine(), blobs, retry);
     }
 
     fn sync_stash_thumbs(&mut self, entries: &[StashEntry]) {
@@ -309,7 +309,9 @@ impl State {
         }
     }
 
-    /// Completes the pending pop once every blob is read or missing; drops it when its entry, key or box went away.
+    /// Completes the pending pop once every blob is read or gone; drops it when its entry, key or box went away. A blob
+    /// whose read may yet pass calls it off, since removing the entry would delete that blob; asked for again, the rest
+    /// is restored and the entry stays.
     fn advance_pending_pop(&mut self) {
         let Some(pending) = self.chat.pending_stash.clone() else { return };
         let here = self.chat.key.as_deref() == Some(pending.key.as_str()) && !self.chat.draft.is_secure();
@@ -318,20 +320,34 @@ impl State {
             return;
         };
         let mut reads = Vec::with_capacity(entry.attachments.len());
-        for att in &entry.attachments {
+        let mut unread = None;
+        for (idx, att) in entry.attachments.iter().enumerate() {
             match self.shared.stash_blob(&pending.machine, &att.blob) {
                 Some(Picture::Read(image)) => reads.push(Some(image)),
-                Some(Picture::Missing(_)) => reads.push(None),
+                Some(Picture::Missing(why)) if blob_gone(&why) => reads.push(None),
+                Some(Picture::Missing(why)) => {
+                    reads.push(None);
+                    unread = unread.or(Some((attachment_label(att, idx).0, why)));
+                }
                 Some(Picture::Asked) | None => return,
             }
         }
         self.chat.pending_stash = None;
-        self.restore_stash(pending.key, entry, reads);
+        let refused = self.chat.refused_stash.take();
+        if let Some((name, why)) = &unread
+            && refused.as_ref() != Some(&entry.id)
+        {
+            self.chat.line = Some(Line { text: unread_warning(name, why), send_anyway: false });
+            self.chat.refused_stash = Some(entry.id);
+            return;
+        }
+        self.restore_stash(pending.key, entry, reads, unread.is_some());
     }
 
-    /// Puts `entry` in the box with `reads` (by attachment index; `None` is missing), then removes it from the stack and
-    /// pushes the swapped-out draft. The remove goes first so a blob both share is rewritten, and a full stack evicts none.
-    fn restore_stash(&mut self, key: String, entry: StashEntry, reads: Vec<Option<Arc<ImageAttachment>>>) {
+    /// Puts `entry` in the box with `reads` (by attachment index; `None` is missing), then removes it from the stack
+    /// unless `keep`, and pushes the swapped-out draft. The remove goes first so a blob both share is rewritten, and a
+    /// full stack evicts none.
+    fn restore_stash(&mut self, key: String, entry: StashEntry, reads: Vec<Option<Arc<ImageAttachment>>>, keep: bool) {
         let swap = self.box_has_content().then(|| (self.chat.draft.text.clone(), std::mem::take(&mut self.chat.attachments)));
         self.chat.recall = None;
         self.set_box(entry.text.clone());
@@ -339,19 +355,22 @@ impl State {
         for (idx, (att, read)) in entry.attachments.iter().zip(reads).enumerate() {
             match read {
                 Some(image) => self.attach_image(att.name.clone(), att.bytes, (*image).clone()),
-                None => missing.push(att.name.clone().unwrap_or_else(|| format!("Image {}", idx + 1))),
+                None => missing.push(attachment_label(att, idx).0),
             }
         }
         self.store_draft();
         self.chat.draft.focused = true;
-        self.shared.compose(ComposerCommand::RemoveStash { key: key.clone(), id: entry.id.clone() });
+        if !keep {
+            self.shared.compose(ComposerCommand::RemoveStash { key: key.clone(), id: entry.id.clone() });
+        }
         if let Some((text, attachments)) = swap {
             let swapped = self.stash_entry(text, &attachments);
             self.shared.compose(ComposerCommand::PushStash { key, entry: swapped });
         }
         self.chat.line = (!missing.is_empty()).then(|| {
             let restored = entry.attachments.len() - missing.len();
-            Line { text: missing_warning(!entry.text.trim().is_empty(), restored, &missing), send_anyway: false }
+            let text = if keep { kept_warning(&missing) } else { missing_warning(!entry.text.trim().is_empty(), restored, &missing) };
+            Line { text, send_anyway: false }
         });
     }
 }

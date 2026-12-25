@@ -356,7 +356,9 @@ impl Translator {
                 if let Some(settings) = params.get("threadSettings").filter(|s| s.is_object())
                     && settings.get("serviceTier").is_some()
                 {
-                    self.thread_tier = str_at(settings, "serviceTier").map(str::to_owned);
+                    let said = str_at(settings, "serviceTier").map(str::to_owned);
+                    // `null` names no tier, so it never turns Fast back on over a tier named to turn it off.
+                    self.thread_tier = said.or_else(|| self.thread_tier.take().filter(|tier| tier == "default"));
                     let fast = self.resolve_fast(self.settings.model.as_deref(), None);
                     self.set(out, Applied { fast, ..self.settings.clone() });
                 }
@@ -428,8 +430,9 @@ impl Translator {
             DriverInput::SetMode { mode } => return Err(DriverError::Unsupported(format!("mode {mode}: Codex takes no mode here"))),
             DriverInput::SetUltracode { .. } => return Err(DriverError::Unsupported("ultracode: Claude only".into())),
             DriverInput::SetFast { on } => {
-                let tier = if on { json!("priority") } else { Value::Null };
-                self.thread_tier = on.then(|| "priority".to_owned());
+                // Off is named too: `null` leaves the thread on the model's own default tier, which can be Fast.
+                let tier = if on { "priority" } else { "default" };
+                self.thread_tier = Some(tier.to_owned());
                 self.request(&mut out, "thread/settings/update", json!({"threadId": thread, "serviceTier": tier}), Pending::SetSettings);
                 self.set(&mut out, Applied { fast: Some(on), ..self.settings.clone() });
             }

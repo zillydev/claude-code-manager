@@ -11,7 +11,7 @@ use super::slash::{foot, room, surface};
 use super::{COMPOSER_BOX, STASH_CHIP};
 use crate::chat::stash::{attachment_label, preview_lines, relative_time};
 use crate::state::State;
-use crate::state::catalog::Picture;
+use crate::state::catalog::{Picture, blob_gone};
 use crate::state::chat::reveal::{self, STASH_POPOVER};
 use crate::tokens::chat::{STASH_DELETE, STASH_DELETE_ICON, STASH_RAIL, STASH_THUMB};
 use crate::tokens::glyphs::IMAGE_OFF;
@@ -175,8 +175,12 @@ fn stash_row(s: &State, entry: &StashEntry, active: bool, divider: bool, has_dra
 fn attachment_chip(s: &State, a: &StashAttachment, index: usize, t: &Theme) -> El {
     let p = t.p;
     let (name, size_str) = attachment_label(a, index);
-    let missing = matches!(s.stash_blob(&a.blob), Some(Picture::Missing(_)));
-    if missing {
+    if let Some(Picture::Missing(why)) = s.stash_blob(&a.blob) {
+        let (says, help) = if blob_gone(&why) {
+            ("missing", "Attachment blob missing from stash cache".to_owned())
+        } else {
+            ("unreadable", format!("Couldn't read the attachment: {why}"))
+        };
         return row()
             .key(format!("stash-att-{index}"))
             .shrink()
@@ -188,9 +192,9 @@ fn attachment_chip(s: &State, a: &StashAttachment, index: usize, t: &Theme) -> E
             .radius(radii::CONTROL)
             .fill(p.inset)
             .border(size::BORDER, p.warning)
-            .help("Attachment blob missing from stash cache")
+            .help(help)
             .child(glyph(&IMAGE_OFF, size::META_ICON).color(p.warning))
-            .child(text(format!("{name} · missing")).shrink().truncate().font(t.font.detail).color(p.warning));
+            .child(text(format!("{name} · {says}")).shrink().truncate().font(t.font.detail).color(p.warning));
     }
     let thumb = s
         .stash_thumb(&a.blob)

@@ -499,6 +499,23 @@ fn a_live_mcp_or_agent_call_is_named_as_its_settled_row() {
     }
 }
 
+#[test]
+fn a_live_agent_call_is_headed_in_words_and_never_by_its_json() {
+    let heads: Vec<(String, String)> = replay("turn-agent-0.175.0")
+        .events
+        .windows(2)
+        .filter_map(|w| match w {
+            [ChatEvent::BlockStart { tool_name: Some(name), .. }, ChatEvent::Delta { text, .. }] => {
+                Some((name.clone(), ccm_core::store::tool_summary(name, text)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heads, [("spawn_agent".to_owned(), "pong".to_owned()), ("wait_agent".to_owned(), String::new())]);
+    let waits = ccm_core::store::tool_summary("wait_agent", r#"{"targets":"pong","timeout_ms":1000}"#);
+    assert_eq!(waits, "targets: pong · timeout_ms: 1000", "as its rollout's transcript heads it");
+}
+
 /// Mid-turn, once the rollout holds an MCP or agent call and nothing after it, the call draws once: as its settled row,
 /// never also as its live block.
 #[test]
