@@ -14,7 +14,7 @@ use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::agy_step_uuid;
 
 use super::{Harness, path};
-use crate::cli::{REPLAY, agy_steps, agy_trace, fifo, hold};
+use crate::cli::{agy_steps, agy_trace, fifo, hold, replay};
 use crate::{MAIN, NEVER, ended, field};
 
 /// The id agy 1.5.22 minted for the recorded session.
@@ -28,7 +28,7 @@ fn harness(trace: String, flags: impl FnOnce(&Path) -> Vec<String> + 'static) ->
     Harness::with(Arc::new(AgyDriverFactory), move |launch, dir| {
         let log = path(&dir.join("stdin.jsonl"));
         let args = [trace, "--log".into(), log].into_iter().chain(flags(dir)).collect();
-        launch.agy = Cli { program: REPLAY.into(), args, env: Vec::new(), env_remove: Vec::new() };
+        launch.agy = Cli { program: replay().into(), args, env: Vec::new(), env_remove: Vec::new() };
     })
 }
 

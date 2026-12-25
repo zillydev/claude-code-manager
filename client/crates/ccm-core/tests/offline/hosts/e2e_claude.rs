@@ -12,7 +12,7 @@ use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use ccm_domain::session::{Provider, SessionId};
 
 use super::Harness;
-use crate::cli::{REPLAY, asked, claude_trace, fifo, hold, logged, path, script};
+use crate::cli::{asked, claude_trace, fifo, hold, logged, path, replay, script};
 use crate::store::{line, user};
 use crate::{MAIN, NEVER, ended};
 
@@ -21,7 +21,7 @@ fn harness(trace: &str, flags: impl FnOnce(&Path) -> Vec<String> + 'static) -> H
     let trace = claude_trace(trace);
     Harness::with(Arc::new(ClaudeDriverFactory), move |launch, dir| {
         let args = std::iter::once(trace).chain(flags(dir)).collect();
-        launch.claude = Cli { program: REPLAY.into(), args, env: Vec::new(), env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()] };
+        launch.claude = Cli { program: replay().into(), args, env: Vec::new(), env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()] };
         launch.claude_config_dir = Some(dir.join("claude"));
     })
 }
@@ -83,9 +83,10 @@ fn crash_then_resume(dir: &Path) -> Cli {
     std::fs::write(&prompt, line(user("sleep"), recorded.as_str(), 1, None, 1)).unwrap_or_else(|e| panic!("{e}"));
     let (argv, first, resumed) = (path(&dir.join("argv")), claude_trace("interrupt-queued"), claude_trace("turn-reply"));
     let body = format!(
-        "echo \"$@\" >> '{argv}'\ncase \" $* \" in *' --resume '*) exec '{REPLAY}' '{resumed}' \"$@\";; esac\n\
-         exec '{REPLAY}' '{first}' --append '{}' --after '\"type\":\"user\"' \"$@\"",
-        path(&prompt)
+        "echo \"$@\" >> '{argv}'\ncase \" $* \" in *' --resume '*) exec '{replay}' '{resumed}' \"$@\";; esac\n\
+         exec '{replay}' '{first}' --append '{}' --after '\"type\":\"user\"' \"$@\"",
+        path(&prompt),
+        replay = replay()
     );
     let program = script(&dir.join("claude.sh"), &body);
     Cli { program, args: Vec::new(), env: Vec::new(), env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()] }

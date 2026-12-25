@@ -12,11 +12,11 @@ use ccm_domain::usage::{HOUR_MS, Meter, UsageBucket, UsageSnapshot, WEEK_MS, rfc
 use serde_json::{Value, json};
 
 use crate::NEVER;
-use crate::cli::{REPLAY, claude_trace, codex_kept, codex_replay, codex_trace, edited, fifo, path, script};
+use crate::cli::{claude_trace, codex_kept, codex_replay, codex_trace, edited, fifo, path, replay, script};
 
 /// A stand-in body playing `agy usage --json` as agy 1.5.31 printed it, one line.
 pub fn agy_usage() -> String {
-    format!("exec '{REPLAY}' '{}' \"$@\"", crate::cli::agy_trace("usage-1.5.31"))
+    format!("exec '{}' '{}' \"$@\"", replay(), crate::cli::agy_trace("usage-1.5.31"))
 }
 
 fn spec(dir: &Path, program: PathBuf) -> DriverSpec {
@@ -61,7 +61,7 @@ fn failed(why: &str) -> Result<UsageSnapshot, UsageFailure> {
 #[test]
 fn claude_names_its_plan_and_each_limit_from_get_usage() {
     let dir = dir();
-    let claude = script(&dir.path().join("claude"), &format!("exec '{REPLAY}' '{}' \"$@\"", claude_trace("get-usage")));
+    let claude = script(&dir.path().join("claude"), &format!("exec '{}' '{}' \"$@\"", replay(), claude_trace("get-usage")));
     let got = ccm_core::claude::usage(&spec(dir.path(), claude), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(got.plan.as_deref(), Some("Claude Ultra"));
     assert_eq!(rows(&got), [("weekly_all", "Weekly · All models", 28), ("weekly_scoped:fable", "Weekly · Fable", 29)]);
@@ -72,11 +72,11 @@ fn claude_names_its_plan_and_each_limit_from_get_usage() {
     // Without `account.subscriptionType` in `initialize`, the plan falls back to `get_usage`'s `subscription_type`.
     let no_init_plan =
         edited(&claude_trace("get-usage"), &[(r#"\"subscriptionType\":\"Claude Ultra\","#, "")], &dir.path().join("fallback.jsonl"));
-    let fallback = script(&dir.path().join("fallback"), &format!("exec '{REPLAY}' '{no_init_plan}' \"$@\""));
+    let fallback = script(&dir.path().join("fallback"), &format!("exec '{}' '{no_init_plan}' \"$@\"", replay()));
     let got = ccm_core::claude::usage(&spec(dir.path(), fallback), NEVER).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(got.plan.as_deref(), Some("Max"));
 
-    let signed_out = script(&dir.path().join("out"), &format!("exec '{REPLAY}' '{}' \"$@\"", claude_trace("get-usage-signed-out")));
+    let signed_out = script(&dir.path().join("out"), &format!("exec '{}' '{}' \"$@\"", replay(), claude_trace("get-usage-signed-out")));
     assert_eq!(ccm_core::claude::usage(&spec(dir.path(), signed_out), NEVER), failed("Not signed in — run claude, then /login"));
 }
 
@@ -86,7 +86,7 @@ fn a_token_sign_in_with_no_plan_limits_is_never_called_signed_out() {
     let dir = dir();
     let token = r#"\"tokenSource\":\"CLAUDE_CODE_OAUTH_TOKEN\""#;
     let trace = edited(&claude_trace("get-usage-signed-out"), &[(r#"\"tokenSource\":\"none\""#, token)], &dir.path().join("token.jsonl"));
-    let claude = script(&dir.path().join("claude"), &format!("exec '{REPLAY}' '{trace}' \"$@\""));
+    let claude = script(&dir.path().join("claude"), &format!("exec '{}' '{trace}' \"$@\"", replay()));
     assert_eq!(ccm_core::claude::usage(&spec(dir.path(), claude), NEVER), failed("This sign-in reports no plan limits"));
 }
 
@@ -129,8 +129,9 @@ fn agy_keeps_only_the_gemini_weekly_limit() {
     let both = script(
         &dir.path().join("agy-both"),
         &format!(
-            "if [ \"$1\" = usage ]; then {}\nelif [ \"$1\" = acp ]; then exec '{REPLAY}' '{}' \"$@\"\nelse exit 9\nfi",
+            "if [ \"$1\" = usage ]; then {}\nelif [ \"$1\" = acp ]; then exec '{}' '{}' \"$@\"\nelse exit 9\nfi",
             agy_usage(),
+            replay(),
             crate::cli::agy_trace("tier-1.5.31"),
         ),
     );
@@ -173,11 +174,12 @@ fn agy_tier_runs_in_parallel_when_oauth_signed_in_and_skips_acp_when_signed_out(
         &format!(
             "if [ \"$1 $2\" = 'login --status' ]; then echo 'Signed in as user@example.com (Google OAuth).'\n\
              elif [ \"$1\" = usage ]; then read _ < '{}'\n{}\n\
-             elif [ \"$1\" = acp ]; then printf 'go\\n' > '{}'\nexec '{REPLAY}' '{}' \"$@\"\n\
+             elif [ \"$1\" = acp ]; then printf 'go\\n' > '{}'\nexec '{}' '{}' \"$@\"\n\
              else exit 9\nfi",
             path(&gate),
             agy_usage(),
             path(&gate),
+            replay(),
             crate::cli::agy_trace("tier-1.5.31"),
         ),
     );

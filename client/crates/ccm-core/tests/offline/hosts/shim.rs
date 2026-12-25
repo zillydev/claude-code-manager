@@ -16,7 +16,7 @@ use ccm_domain::session::SessionState;
 use ccm_domain::{Command, Event, Provider};
 
 use super::{Harness, path};
-use crate::cli::{REPLAY, agy_trace, at_hold, fifo, hold, logged, script};
+use crate::cli::{agy_trace, at_hold, fifo, hold, logged, replay, script};
 use crate::{MAIN, NEVER, ended, sid};
 
 const TTL: Duration = Duration::from_millis(500);
@@ -50,7 +50,7 @@ fn daemon(config: &ShimConfig, locks: &LockDir, args: Vec<String>) -> Harness {
     let mut h = Harness::with(Arc::new(AgyDriverFactory), move |launch, _| {
         launch.shims = Some(config);
         launch.locks = Some(locks);
-        launch.agy = Cli { program: REPLAY.into(), args, ..Cli::default() };
+        launch.agy = Cli { program: replay().into(), args, ..Cli::default() };
     });
     h.window(MAIN);
     h
@@ -202,10 +202,10 @@ fn claude_and_codex_keep_separate_groups_and_shutdown_closes_both() {
     let thread = sid(&crate::cli::codex_thread(&trace, "c"));
     first.hosts.configure(|launch| {
         launch.claude_config_dir = Some(launch.claude_root.clone());
-        launch.claude = Cli { program: REPLAY.into(), args: vec![crate::cli::claude_trace("turn-reply")], ..Cli::default() };
+        launch.claude = Cli { program: replay().into(), args: vec![crate::cli::claude_trace("turn-reply")], ..Cli::default() };
         launch.codex_home = dir.path().join("codex");
         std::fs::create_dir(&launch.codex_home).unwrap();
-        launch.codex = Cli { program: REPLAY.into(), args: vec![trace], ..Cli::default() };
+        launch.codex = Cli { program: replay().into(), args: vec![trace], ..Cli::default() };
     });
     let claude = first.minted(Provider::Claude);
     first.send(&claude, MAIN, "hello");

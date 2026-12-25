@@ -9,7 +9,7 @@ use ccm_domain::backend::request::RequestAnswer;
 
 use super::Run;
 use crate::NEVER;
-use crate::cli::{REPLAY, agy_trace};
+use crate::cli::{agy_trace, replay};
 
 fn stage(prompt: &str, stage: PromptStage) -> impl Fn(&ChatEvent) -> bool {
     move |e| matches!(e, ChatEvent::Prompt { prompt: p, stage: s } if p.0 == prompt && *s == stage)
@@ -138,7 +138,7 @@ fn close_ends_the_whole_group_with_a_grandchild_that_ignores_sigterm() {
     let wrapper = "(trap '' TERM; exec tail -f /dev/null) </dev/null >/dev/null 2>&1 & echo $! > \"$HOME/grandchild\"; exec \"$0\" \"$@\"";
     let mut run = Run::launch(home, |spec| {
         spec.program = "/bin/sh".into();
-        spec.program_args = vec!["-c".into(), wrapper.into(), REPLAY.into(), agy_trace("acp-session")];
+        spec.program_args = vec!["-c".into(), wrapper.into(), replay().into(), agy_trace("acp-session")];
     });
     run.until("Live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
     let pid: i32 = std::fs::read_to_string(&pidfile).ok().and_then(|p| p.trim().parse().ok()).unwrap_or_else(|| panic!("no pid"));
@@ -182,7 +182,7 @@ fn the_claude_bypass_flag_never_reaches_agy() {
     let mut run = Run::launch(home, |spec| {
         spec.env.push(bypass);
         spec.program = "/bin/sh".into();
-        spec.program_args = vec!["-c".into(), "env > \"$HOME/env\"; exec \"$0\" \"$@\"".into(), REPLAY.into(), agy_trace("acp-session")];
+        spec.program_args = vec!["-c".into(), "env > \"$HOME/env\"; exec \"$0\" \"$@\"".into(), replay().into(), agy_trace("acp-session")];
     });
     run.until("Live", |e| matches!(e, ChatEvent::Phase { phase: HostPhase::Live }));
     let seen = std::fs::read_to_string(&env).unwrap_or_else(|e| panic!("{e}"));
@@ -204,7 +204,7 @@ fn close_ends_a_cli_that_stops_reading_its_stdin() {
     );
     let mut run = Run::launch(home, |spec| {
         spec.program = "/bin/sh".into();
-        spec.program_args = vec!["-c".into(), deaf, REPLAY.into()];
+        spec.program_args = vec!["-c".into(), deaf, replay().into()];
     });
     run.prompt("p1", "reply ok", false);
     run.until("ok", |e| matches!(e, ChatEvent::Delta { text, .. } if text == "ok"));

@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use crate::NEVER;
-use crate::cli::{REPLAY, claude_trace, codex_trace, fifo, path};
+use crate::cli::{claude_trace, codex_trace, fifo, path, replay};
 
 const TRACE: &str = "ask-command-0.175.0";
 const THREAD: &str = "01a25f75-8395-7cb3-8200-fd713db75f99";
@@ -98,7 +98,7 @@ impl Replay {
     fn bytes(self, stdin: Vec<u8>) -> Played {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let report = self.report.unwrap_or_else(|| dir.path().join("report"));
-        let mut child = Command::new(REPLAY)
+        let mut child = Command::new(replay())
             .arg(&self.trace)
             .args(["--strict".to_owned(), path(&report)])
             .args(&self.flags)
@@ -108,7 +108,7 @@ impl Replay {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| panic!("{REPLAY}: {e}"));
+            .unwrap_or_else(|e| panic!("{}: {e}", replay()));
         let pid = child.id();
         let mut input = child.stdin.take().unwrap_or_else(|| panic!("stdin"));
         // A replay that stops early closes its end; what it read is what the report says.

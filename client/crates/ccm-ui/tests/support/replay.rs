@@ -10,6 +10,9 @@ use std::sync::OnceLock;
 use super::NEVER;
 use super::fixtures::FIXTURES;
 
+#[path = "../../../ccm-core/tests/shared/replay_copy.rs"]
+mod replay_copy;
+
 /// One recorded CLI run, with the holds and flags `ccm-replay` plays it under.
 #[derive(Clone)]
 pub struct Replay {
@@ -203,8 +206,8 @@ pub fn at_hold(fifo: &Path) -> Release {
     }
 }
 
-/// `ccm-replay`, built once per test process by cargo itself, so it is never older than its source. `CARGO_BIN_EXE_*`
-/// names only a test's own package's binaries, and the build is a no-op when it is current.
+/// `ccm-replay`'s copy (`replay_copy.rs`), built once per test process by cargo itself, so it is never older than its
+/// source. `CARGO_BIN_EXE_*` names only a test's own package's binaries, and the build is a no-op when it is current.
 fn replay_bin() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
@@ -221,7 +224,8 @@ fn replay_bin() -> PathBuf {
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .find_map(|v| (v["target"]["name"] == "ccm-replay").then(|| v["executable"].as_str().map(PathBuf::from)).flatten());
-        found.unwrap_or_else(|| panic!("cargo built no ccm-replay:\n{stderr}"))
+        let built = found.unwrap_or_else(|| panic!("cargo built no ccm-replay:\n{stderr}"));
+        replay_copy::copy_of(&built, Path::new(env!("CARGO_TARGET_TMPDIR")))
     })
     .clone()
 }

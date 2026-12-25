@@ -5,12 +5,20 @@
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
 use crate::NEVER;
 
-pub const REPLAY: &str = env!("CARGO_BIN_EXE_ccm-replay");
+#[path = "../shared/replay_copy.rs"]
+pub mod replay_copy;
+
+/// `ccm-replay`, as this binary's own CLIs start it.
+pub fn replay() -> &'static str {
+    static REPLAY: OnceLock<String> = OnceLock::new();
+    REPLAY.get_or_init(|| path(&replay_copy::copy_of(Path::new(env!("CARGO_BIN_EXE_ccm-replay")), Path::new(env!("CARGO_TARGET_TMPDIR")))))
+}
 
 /// `tests/fixtures/claude-wire/<name>.jsonl`.
 pub fn claude_trace(name: &str) -> String {
@@ -60,8 +68,9 @@ pub fn codex_replay(at: &Path, trace: &str, runs: &[Vec<String>]) -> PathBuf {
         "echo \"$@\" > '{at}.argv'\necho \"$CODEX_HOME\" > '{at}.home'\nn=0\n\
          while ! mkdir \"{at}.run.$n\" 2>/dev/null; do n=$((n + 1)); done\n\
          case $n in\n{cases}esac\ntrap '' TERM\n\
-         '{REPLAY}' '{trace}' --strict \"{at}.run.$n/report\" --log '{at}.stdin' \"$@\"\necho $? > \"{at}.run.$n/exit\"",
-        at = at.display()
+         '{replay}' '{trace}' --strict \"{at}.run.$n/report\" --log '{at}.stdin' \"$@\"\necho $? > \"{at}.run.$n/exit\"",
+        at = at.display(),
+        replay = replay()
     );
     script(at, &body)
 }
@@ -176,7 +185,7 @@ pub fn script(at: &Path, body: &str) -> PathBuf {
 /// A script at `at` replaying `trace` with `flags` ahead of the arguments the driver gives it.
 pub fn replay_script(at: &Path, trace: &str, flags: &[String]) -> PathBuf {
     let args: String = std::iter::once(trace.to_owned()).chain(flags.iter().cloned()).map(|a| format!(" '{a}'")).collect();
-    script(at, &format!("exec '{REPLAY}'{args} \"$@\""))
+    script(at, &format!("exec '{}'{args} \"$@\"", replay()))
 }
 
 /// Every line `--log` kept so far, as JSON.

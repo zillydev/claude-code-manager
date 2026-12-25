@@ -1,11 +1,15 @@
 //! `ClaudeDriver` over each of `ccm-replay`'s flags: a hold, an exit, a signal, companion lines in the session file and
 //! the stdin log, and a setting the trace answers later.
 
+use std::fs::File;
+use std::path::Path;
+
 use ccm_core::driver::{ChatDriver, DriverError, DriverInput};
 use ccm_domain::backend::chat::{ChatEvent, HostPhase, PromptStage};
 
 use super::driver::{Host, stage};
-use crate::cli::{REPLAY, at_hold, claude_trace, fifo, hold, logged_until, path};
+use crate::cli::replay_copy::{copy_of, copy_opened};
+use crate::cli::{at_hold, claude_trace, fifo, hold, logged_until, path, replay, script};
 use crate::{NEVER, ended};
 
 const INIT_ANSWER: &str = "\"request_id\":\"rec-1\"";
@@ -120,7 +124,7 @@ fn two_holds_take_one_release_each() {
 fn closing_stdin_at_a_hold_ends_the_replay() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let release = fifo(dir.path(), "release");
-    let mut child = std::process::Command::new(REPLAY)
+    let mut child = std::process::Command::new(replay())
         .arg(claude_trace("turn-reply"))
         .args(hold(INIT_ANSWER, &release))
         .stdin(std::process::Stdio::piped())
@@ -140,4 +144,25 @@ fn closing_stdin_at_a_hold_ends_the_replay() {
         child.kill().ok();
     }
     assert!(exited, "the replay still waits at its hold with stdin closed");
+}
+
+/// Cargo replaces the built `ccm-replay` while tests run, even with nothing to compile (`shared/replay_copy.rs`).
+#[test]
+fn a_cli_starts_while_cargo_has_the_built_replay_out_of_place() {
+    let target_tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    assert!(Path::new(replay()).starts_with(target_tmp), "start CLIs from cli::replay()'s copy, not from {}", replay());
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let (built, copies) = (dir.path().join("ccm-replay"), dir.path().join("copies"));
+    let put_in_place_after_a_miss = || {
+        let opened = File::open(&built);
+        if opened.is_err() {
+            script(&built, "exit 7");
+        }
+        opened
+    };
+    let copy = copy_opened(put_in_place_after_a_miss, &copies);
+    assert_eq!(copy_of(&built, &copies), copy, "one copy a build");
+    std::fs::remove_file(&built).unwrap_or_else(|e| panic!("{e}"));
+    let status = std::process::Command::new(&copy).status().unwrap_or_else(|e| panic!("{}: {e}", copy.display()));
+    assert_eq!(status.code(), Some(7));
 }

@@ -22,7 +22,7 @@ use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId};
 use ccm_domain::session::SessionId;
 
 use crate::NEVER;
-use crate::cli::{REPLAY, agy_trace, path};
+use crate::cli::{agy_trace, path, replay};
 
 const MINTED: &str = "00000000-0000-4000-8000-000000000001";
 /// The session agy 1.5.27 minted in `acp-resume-1.5.27` and its second process resumed.
@@ -40,7 +40,7 @@ fn spec(home: &Path, resume: bool) -> DriverSpec {
         session: SessionId::new(MINTED).unwrap_or_else(|e| panic!("{e}")),
         cwd: home.to_path_buf(),
         resume,
-        program: PathBuf::from(REPLAY),
+        program: PathBuf::from(replay()),
         program_args: replay_args("acp-session", home, &[]),
         env: vec![("HOME".into(), home.display().to_string())],
         env_remove: Vec::new(),

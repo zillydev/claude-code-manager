@@ -15,7 +15,7 @@ use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
 use ccm_domain::{Provider, SessionId};
 use serde_json::json;
 
-use crate::cli::{REPLAY, claude_trace, logged, logged_until, path};
+use crate::cli::{claude_trace, logged, logged_until, path, replay};
 use crate::{NEVER, ended};
 
 /// A fresh session's spec for a replay of `turn-reply` in `dir`: `config/` its `CLAUDE_CONFIG_DIR`, `work/` its folder.
@@ -28,7 +28,7 @@ pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
         session: SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}")),
         cwd: work,
         resume: false,
-        program: PathBuf::from(REPLAY),
+        program: PathBuf::from(replay()),
         program_args: vec![claude_trace("turn-reply")],
         env: vec![("CLAUDE_CONFIG_DIR".into(), path(&config))],
         env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()],
@@ -62,7 +62,7 @@ impl Host {
     /// As `replay`, with `edit` changing the spec last.
     pub(super) fn replay_with(trace: &str, flags: &[String], edit: impl FnOnce(&mut DriverSpec)) -> Host {
         let args: Vec<String> = std::iter::once(claude_trace(trace)).chain(flags.iter().cloned()).collect();
-        Host::start_with(|_| (PathBuf::from(REPLAY), args), edit)
+        Host::start_with(|_| (PathBuf::from(replay()), args), edit)
     }
 
     /// `command` gets the temp dir and gives the program and the args before the driver's own.
@@ -357,7 +357,8 @@ fn dropping_the_driver_closes_it() {
 #[test]
 fn close_leaves_no_orphan_of_a_background_tool() {
     let stray = "python3 -I -c 'import signal; signal.pause()' </dev/null >/dev/null 2>&1 & echo $! >&2; exec \"$0\" \"$@\"";
-    let mut host = Host::start(|_| (PathBuf::from("/bin/sh"), vec!["-c".into(), stray.into(), REPLAY.into(), claude_trace("turn-reply")]));
+    let mut host =
+        Host::start(|_| (PathBuf::from("/bin/sh"), vec!["-c".into(), stray.into(), replay().into(), claude_trace("turn-reply")]));
     host.send("bg", false);
     host.until("the turn's end", ended);
     let Some(pgid) = host.driver.pgid() else { panic!("no group") };

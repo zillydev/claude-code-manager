@@ -25,7 +25,7 @@ use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId, 
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{Command, Event, Provider, SessionId, SessionRow, SessionState};
 
-use crate::cli::{REPLAY, agy_models, agy_trace, claude_trace, replay_script, script};
+use crate::cli::{agy_models, agy_trace, claude_trace, replay, replay_script, script};
 use crate::store::{line, text_reply, user};
 use crate::{MAIN, NEVER};
 
@@ -99,7 +99,7 @@ impl Rig {
         for d in [&dirs.claude, &dirs.agy_home, &dirs.codex_root, &dirs.config, &dirs.work, &dirs.bin] {
             std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
         }
-        let agy = format!("[ \"$1\" = models ] && exec cat '{}'\nexec '{REPLAY}' '{}' \"$@\"", agy_models(), agy_trace("acp-session"));
+        let agy = format!("[ \"$1\" = models ] && exec cat '{}'\nexec '{}' '{}' \"$@\"", agy_models(), replay(), agy_trace("acp-session"));
         let mut settings = Config::default();
         settings.sessions.agy.binary_path = script(&dirs.bin.join("agy"), &agy).display().to_string();
         let codex = crate::cli::codex_replay(&dirs.bin.join("codex"), &crate::cli::codex_trace("model-list-0.175.0"), &[Vec::new()]);
