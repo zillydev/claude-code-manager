@@ -1,14 +1,14 @@
 //! The transcript's sideways invariants: text cut at a row's edge only inside a sideways scroll, and every such scroll
 //! that holds more than it shows drawing its bar at rest.
 
-use super::{BODY, TOL, Tree, deeply_nested, empty, is_transcript_row, right};
+use super::{TOL, Tree, deeply_nested, empty, is_body, is_transcript_row, right};
 
 /// A transcript row's text laid out past the row's padding but drawn inside it (or not at all) was cut by a clip that
 /// does not scroll; one drawn past it is `overflow`'s.
 pub(super) fn cut_text(tree: &Tree, out: &mut Vec<String>) {
     for (r, row) in tree.nodes.iter().enumerate().filter(|(_, n)| is_transcript_row(n)) {
         let (left, end) = (row.rect[0] + row.inset[0], right(row.rect) - row.inset[2]);
-        let body = tree.below(r).find(|&d| tree.nodes[d].key.as_deref().is_some_and(|k| k.starts_with(BODY)));
+        let body = tree.below(r).find(|&d| is_body(&tree.nodes[d]));
         let texts = tree.below(r).filter(|&d| {
             let n = &tree.nodes[d];
             n.live && n.text.is_some() && !n.truncate && !deeply_nested(&n.path)

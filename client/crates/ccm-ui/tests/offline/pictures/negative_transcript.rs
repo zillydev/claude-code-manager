@@ -50,6 +50,25 @@ fn anything_else_crossing_a_turns_text_overlaps() {
     assert!(found.iter().any(|v| v.starts_with("overlap: under app-root/transcript, text")), "{found:?}");
 }
 
+/// Two turn rows, each text in the body that clips it sideways, the first text `h` tall in a 40-point row.
+fn stacked(h: f32) -> Vec<Node> {
+    let mut nodes = vec![node("app-root", [0.0, 0.0, 400.0, 300.0]), node("app-root/transcript", [0.0, 0.0, 400.0, 300.0])];
+    for (id, y, h) in [("a1", 100.0, h), ("a2", 140.0, 30.0)] {
+        let (row, body) = (format!("app-root/transcript/turn:{id}"), format!("app-root/transcript/turn:{id}/body:turn:{id}"));
+        nodes.push(node(&row, [20.0, y, 360.0, 40.0]));
+        nodes.push(Node { clips: true, ..node(&body, [17.0, y, 366.0, 40.0]) });
+        nodes.push(text(&format!("{body}/{id}-text"), [20.0, y, 330.0, h], "A reply."));
+    }
+    nodes
+}
+
+#[test]
+fn a_rows_text_spilling_below_its_body_overlaps_the_next_rows() {
+    assert_eq!(violations(&stacked(40.0), WINDOW, IDS), Vec::<String>::new());
+    let found = violations(&stacked(60.0), WINDOW, IDS);
+    assert!(found.iter().any(|v| v.starts_with("overlap: under app-root/transcript, a1-text")), "{found:?}");
+}
+
 /// The turn row holding a table cell that clips, its text laid out past the row's right edge; the cell sits in a
 /// sideways scroll when `scrolls`, whose scroll area draws its bar when `bar` (a bar faded out at rest is not live).
 fn wide_cell(scrolls: bool, bar: bool) -> Vec<Node> {

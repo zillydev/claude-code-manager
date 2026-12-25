@@ -190,10 +190,10 @@ impl<'a> Tree<'a> {
     /// `rect` cut to every clipping ancestor of `i` below `stop`.
     fn cut(&self, i: usize, rect: [f32; 4], stop: Option<usize>) -> [f32; 4] {
         let mut ink = rect;
-        for a in self.ancestors(i).take_while(|&a| Some(a) != stop) {
-            if self.nodes[a].clips {
-                ink = intersect(ink, self.nodes[a].rect);
-            }
+        for clip in self.ancestors(i).take_while(|&a| Some(a) != stop).map(|a| &self.nodes[a]).filter(|n| n.clips) {
+            let [x, y, w, h] = clip.rect;
+            // Rune's `clips` does not say which axis; a body cuts only sideways, so what spills below it still draws.
+            ink = intersect(ink, if is_body(clip) { [x, ink[1], w, ink[3]] } else { [x, y, w, h] });
         }
         ink
     }
@@ -350,6 +350,11 @@ const ROWS: [&str; 4] = ["session:", "turn:", "forks:", "origin:"];
 /// The column each transcript row's body sits in, which clips sideways a focus ring's width past the row; its clip is
 /// the last resort, not a licence, so the check looks through it.
 const BODY: &str = "body:";
+
+fn is_body(n: &Node) -> bool {
+    n.key.as_deref().is_some_and(|k| k.starts_with(BODY))
+}
+
 /// Blocks (`b{n}`, rune-kit's Markdown keys) nested deeper than this, lists and quotes inside each other, may run past
 /// the row: each level's marker or rule keeps its width, so Markdown nested deeper than the column is wide overflows
 /// and the row's column clips it.
@@ -373,7 +378,7 @@ fn overflow(tree: &Tree, out: &mut Vec<String>) {
     for (r, row) in tree.nodes.iter().enumerate().filter(|(_, n)| n.live && is_row(n)) {
         // Inside its padding: content pushed into it has already spilled past the row's own layout.
         let (left, end) = (row.rect[0] + row.inset[0], right(row.rect) - row.inset[2]);
-        let body = tree.below(r).find(|&d| tree.nodes[d].key.as_deref().is_some_and(|k| k.starts_with(BODY)));
+        let body = tree.below(r).find(|&d| is_body(&tree.nodes[d]));
         // The body itself draws nothing: its box reaching past the row is the focus ring's room inside its clip.
         let checked = |&d: &usize| tree.nodes[d].live && Some(d) != body && !deeply_nested(&tree.nodes[d].path);
         for d in tree.below(r).filter(checked) {
