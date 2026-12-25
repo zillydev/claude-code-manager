@@ -45,7 +45,7 @@ pub use chat::{NO_PROVIDER, PROVIDER_FIXED};
 pub use launch::{Cli, Launch};
 use session::Session;
 use step::Step;
-pub use stores::{BranchOf, Clock, HostStores, InfoCache, MemoryInfos, PendingPrompts, ReturnedPrompts, wall_clock};
+pub use stores::{BranchOf, Clock, HostStores, InfoCache, MemoryInfos, MovedTo, PendingPrompts, ReturnedPrompts, wall_clock};
 
 /// A fresh prompt id: a UUID, as Claude writes a prompt's id as its line's `uuid` in the session file.
 pub fn new_prompt_id() -> ccm_domain::backend::chat::PromptId {

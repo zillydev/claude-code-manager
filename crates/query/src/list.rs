@@ -33,7 +33,7 @@ pub struct Row {
     pub sid: String,
     pub id: String,
     pub provider: String,
-    pub project: Option<String>,
+    pub label: Option<String>,
     pub title: String,
     /// The last turn in scope.
     pub last_active: Option<String>,
@@ -46,10 +46,10 @@ pub struct Row {
 /// The sessions in scope that loaded, with what the scope holds of each.
 pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
     let mut q = conn.prepare(
-        "select s.sid, s.id, s.project, coalesce(s.title, ''), t.last, coalesce(t.prompts, 0), coalesce(t.calls, 0),
+        "select s.sid, s.id, s.label, coalesce(s.title, ''), t.last, coalesce(t.prompts, 0), coalesce(t.calls, 0),
                 coalesce(t.failed, 0), coalesce(s.read_chars, 0), s.provider
          from sessions s
-         left join (select sid, max(ts) as last, sum(kind in ('user', 'command', 'bash')) as prompts, sum(calls) as calls,
+         left join (select sid, max(ts) as last, sum(turn_kind in ('user', 'command', 'bash')) as prompts, sum(calls) as calls,
                            sum(failed) as failed from turns group by sid) t on t.sid = s.sid
          where s.error is null",
     )?;
@@ -60,7 +60,7 @@ pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
                 sid: r.get(0)?,
                 id: r.get(1)?,
                 provider: r.get(9)?,
-                project: r.get(2)?,
+                label: r.get(2)?,
                 title: r.get(3)?,
                 last_active: r.get(4)?,
                 prompts: n(r, 5)?,
@@ -85,12 +85,12 @@ pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
 /// The column header and one entry per row.
 pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
     let sid = rows.iter().map(|r| r.sid.len()).max().unwrap_or(8).max(8);
-    let head = format!("{:<sid$}  provider  last active  prompts  calls  failed  read        title\n", "sid");
+    let head = format!("{:<sid$}  provider  last active  prompts  calls  failed  read        workspace  title\n", "sid");
     let entries = rows
         .iter()
         .map(|r| Entry {
             text: format!(
-                "{:<sid$}  {:<8}  {:<11}  {:>7}  {:>5}  {:>6}  {:<10}  {}\n",
+                "{:<sid$}  {:<8}  {:<11}  {:>7}  {:>5}  {:>6}  {:<10}  {}  {}\n",
                 r.sid,
                 r.provider,
                 zone.stamp(r.last_active.as_deref(), "%m-%d %H:%M"),
@@ -98,6 +98,7 @@ pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
                 r.calls,
                 r.failed,
                 fmt_tok(r.read_chars),
+                r.label.as_deref().unwrap_or("-"),
                 one_line(&r.title, 60)
             ),
             cursor: r.sid.clone(),
@@ -113,7 +114,7 @@ pub fn json(rows: &[Row]) -> Value {
                 "sid": r.sid,
                 "id": r.id,
                 "provider": r.provider,
-                "project": r.project,
+                "workspace": r.label,
                 "title": r.title,
                 "last_active": r.last_active,
                 "prompts": r.prompts,

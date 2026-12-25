@@ -17,6 +17,7 @@ help:
 	  app 'client/build/Claude Code Manager.app: the release app, checked and signed ad hoc, never launched' \
 	  install 'make app, then install it into /Applications (user terminal, or via scripts/land.sh on merge)' \
 	  claude-version 'the upgrade gate: sdk-wire.txt and the current recordings match the installed claude' \
+	  own-targets 'clean target dirs another checkout built (part of every test target)' \
 	  print 'list sessions through the CLI' \
 	  clean 'remove build output' \
 	  test-client-live 'make test-live' \
@@ -61,6 +62,13 @@ if [ -n "$$rune" ]; then echo "claude-code-manager-cli resolves Rune ($$(echo $$
 echo "cli-rune-free: claude-code-manager-cli resolves no rune package"
 endef
 
+# Cleans what another checkout built in a cloned or moved target dir, whose tests would otherwise run here.
+.PHONY: own-targets
+lint test-client test-live _perf print: own-targets
+own-targets:
+	@scripts/own-target.sh .
+	@scripts/own-target.sh client
+
 # checks.toml rules against the ratchet baseline (scripts/check), then clippy, which also refuses a
 # lock held through a whole match or if-let: the guard of a scrutinee lives until the block ends.
 lint:
@@ -78,6 +86,7 @@ test: lint
 	run spec-hygiene 'bash scripts/tests/spec_hygiene_test.sh'; \
 	run file-size 'bash scripts/tests/file_size_test.sh'; \
 	run test-lock 'bash scripts/tests/test_lock_test.sh'; \
+	run own-target 'bash scripts/tests/own_target_test.sh'; \
 	run land 'bash scripts/tests/land_test.sh'; \
 	run make-help 'bash scripts/tests/make_help_test.sh'; \
 	run check-test 'python3 -B scripts/tests/check_test.py'; \
@@ -133,7 +142,7 @@ test-client:
 # `finished in` must stay under the budget. Real model turns, so never part of `test`.
 # Then crates/orch's live tests (scripts/orch-live.sh): `ran` fails the run when one named here did not run.
 LIVE_BUDGET_S := 45
-ORCH_LIVE := claude_session_lifecycle agy_session_lifecycle codex_session_lifecycle
+ORCH_LIVE := claude_session_lifecycle agy_session_lifecycle codex_session_lifecycle claude_workspace_guidance agy_workspace_guidance codex_workspace_guidance
 test-live:
 	client/scripts/live-tests.sh --budget $(LIVE_BUDGET_S)
 	@$(call ran,scripts/orch-live.sh,$(ORCH_LIVE))

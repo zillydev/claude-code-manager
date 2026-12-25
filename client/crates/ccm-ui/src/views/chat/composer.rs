@@ -31,11 +31,13 @@ const ATTACH_TOOLTIP: &str = "Attach images (or paste or drop them in the box)";
 /// beside Steer, `max_h`: the field's tallest, `floor`: the lines a short pane may squeeze it to, if any.
 pub(super) fn composer(s: &State, (narrow, compact): (bool, bool), max_h: f32, floor: Option<usize>, raised: bool, t: &Theme) -> El {
     let p = t.p;
+    // A prompt on its way to a new workspace is not the box's to send any more.
+    let ink = if s.lazy_sending() { p.muted } else { p.text };
     let field = text_input(&s.chat.draft, t.font.t.prose)
         .key(COMPOSER)
         .label("Message")
-        .color(p.text)
-        .caret(p.text, p.composer_selection)
+        .color(ink)
+        .caret(ink, p.composer_selection)
         .selection_color(p.composer_selection)
         .placeholder(s.chat_placeholder(), p.muted)
         .on_edit(|s: &mut State| &mut s.chat.draft)
@@ -107,7 +109,8 @@ fn attachments(s: &State, t: &Theme) -> Option<El> {
             .child(says)
             .child(remove)
     });
-    Some(row().key("attachments").w_full().flex_wrap().gap(t.space.xs).px(t.space.md).pt(t.space.sm).children(chips))
+    let chips = row().key("attachments").w_full().flex_wrap().gap(t.space.xs).px(t.space.md).pt(t.space.sm).children(chips);
+    Some(if s.lazy_sending() { chips.opacity(opacity::DISABLED_SOFT) } else { chips })
 }
 
 /// The chip and paperclip at the left, the context figure and the action buttons at the right.

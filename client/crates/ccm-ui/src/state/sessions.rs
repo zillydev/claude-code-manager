@@ -3,16 +3,19 @@
 
 use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
+use ccm_domain::backend::projects::Place;
 use ccm_domain::{MachineId, Provider, SessionId};
 use rune::{Mods, Tx};
 
 use super::catalog::{Deleted, Failure};
+use super::chat::lazy::LazyTarget;
 use super::menus::{MenuItem, PROJECTS, Pick, item_key};
 use super::overlays::Surface;
 use super::{Menu, State, ZED_FAILURE};
 use crate::list::filter::range;
 use crate::list::paths::{absolute, ssh_url};
 use crate::list::projects::Folder;
+use crate::list::registry::Project;
 use crate::list::{Column, ProjectPick, TimeWindow};
 
 impl State {
@@ -76,6 +79,7 @@ impl State {
 
     pub fn set_project(&mut self, project: Option<ProjectPick>) {
         self.filters.project = project;
+        self.dismiss_refused_start();
         self.default_unchecked = false;
         self.default_pending = None;
         self.resort();
@@ -116,7 +120,9 @@ impl State {
 
     /// The one folder the project filter names, which Open in Zed opens.
     pub fn filter_folder(&self) -> Option<Folder> {
-        self.filters.project.as_ref()?.folder(&self.data.rows)
+        let folder = self.filters.project.as_ref()?.folder(&self.data.rows, &self.data.projects)?;
+        let hidden = folder.machine == MachineId::Local && self.data.projects.place(&folder.path) == Place::Hidden;
+        (!hidden).then_some(folder)
     }
 
     pub fn open_in_zed(&mut self) {
@@ -141,8 +147,28 @@ impl State {
         self.data.failure.as_ref().filter(|f| f.what == ZED_FAILURE)
     }
 
-    /// "+ New": the start screen in the folder the project filter names, else the folder popover.
+    /// What "+ New" makes under a space's or a repo's filter: a workspace there, on its first send.
+    pub fn lazy_target(&self) -> Option<LazyTarget> {
+        let doc = &self.data.projects;
+        match self.filters.project.as_ref()? {
+            ProjectPick::Space(name) => doc.space(name).map(|s| LazyTarget::space(&s.name)),
+            ProjectPick::Project(id) => doc.repo(id).filter(|r| !doc.is_kb(r)).map(LazyTarget::repo),
+            _ => None,
+        }
+    }
+
+    /// "+ New": the start screen in the one folder the project filter names, or for a new workspace under its space or
+    /// repo; a project put away says so; else the popover asks where.
     pub fn new_session_here(&mut self, tx: &mut Tx) {
+        if let Some(ProjectPick::Project(id)) = self.filters.project.clone()
+            && let Some(p) = Project::find(&self.data.projects, &id)
+            && let Some(blocker) = self.start_blocker(p).map(|p| p.id().to_owned())
+        {
+            return self.refuse_start(&blocker);
+        }
+        if let Some(target) = self.lazy_target() {
+            return self.open_lazy(target);
+        }
         match self.filter_folder() {
             Some(folder) => self.new_session_on(&folder.machine, &folder.path),
             None => self.open_new_folders(tx),
@@ -153,15 +179,23 @@ impl State {
     /// session's folder (a filtered project's own, which are all it lists).
     fn open_new_folders(&mut self, tx: &mut Tx) {
         self.open_menu(Menu::NewSession);
+        if self.has_registry() {
+            return;
+        }
         let rows = &self.data.rows;
         let scope = self.filters.project.as_ref();
         let default = scope.is_none().then(|| ProjectPick::parse(&self.config().ui.default_project, &self.data.places())).flatten();
         let folders: Vec<Folder> = match &default {
             Some(ProjectPick::Dir(dir)) => vec![dir.clone()],
-            Some(pick) => rows.iter().filter(|r| pick.admits(r)).filter_map(Folder::of).collect(),
+            Some(pick) => rows.iter().filter(|r| pick.admits(r, self.place_of(r), &self.data.projects)).filter_map(Folder::of).collect(),
             None => Vec::new(),
         };
-        let newest: Vec<Folder> = rows.iter().filter(|r| scope.is_none_or(|p| p.admits(r))).find_map(Folder::of).into_iter().collect();
+        let newest: Vec<Folder> = rows
+            .iter()
+            .filter(|r| scope.is_none_or(|p| p.admits(r, self.place_of(r), &self.data.projects)))
+            .find_map(Folder::of)
+            .into_iter()
+            .collect();
         let items = self.menu_items(Menu::NewSession);
         let at = |wanted: &[Folder], section: Option<&str>| {
             let hit = |i: &MenuItem| i.enabled && matches!(&i.pick, Pick::Folder(f) if wanted.contains(f));
@@ -179,9 +213,29 @@ impl State {
         self.new_session_on(&MachineId::Local, cwd);
     }
 
-    /// A new session in `cwd` on `machine`, `~` meaning that machine's home.
+    /// The workspace or repo This Mac's folder `cwd` belongs to, however it is spelled: the registry keeps real paths.
+    fn project_at(&self, cwd: &str) -> Option<Project<'_>> {
+        let real = std::fs::canonicalize(cwd).map_or_else(|_| cwd.to_owned(), |path| path.display().to_string());
+        let doc = &self.data.projects;
+        doc.owner(&real).map(Project::Workspace).or_else(|| doc.repo_at(&real).map(Project::Repo))
+    }
+
+    /// A new session in `cwd` on `machine`, `~` meaning that machine's home. On This Mac a repo's main copy opens the
+    /// start screen of a new workspace under it instead, and none starts where a `start_blocker` stands.
     pub fn new_session_on(&mut self, machine: &MachineId, cwd: &str) {
         let Some(cwd) = absolute(cwd, self.data.home_of(machine)).filter(|_| self.data.connected(machine)) else { return };
+        if *machine == MachineId::Local
+            && let Some(p) = self.project_at(&cwd)
+        {
+            if let Some(blocker) = self.start_blocker(p).map(|p| p.id().to_owned()) {
+                return self.refuse_start(&blocker);
+            }
+            if let Project::Repo(r) = p {
+                let target = LazyTarget::repo(r);
+                return self.open_lazy(target);
+            }
+        }
+        self.dismiss_refused_start();
         let ask = self.shared.next_number();
         self.pending_new = Some(ask);
         self.shared.new_session(machine, cwd, ask);

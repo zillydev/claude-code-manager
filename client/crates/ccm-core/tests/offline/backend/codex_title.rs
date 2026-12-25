@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use ccm_domain::backend::chat::{ChatEvent, RunState};
 use ccm_domain::{Command, Event, Provider, SessionId};
+use claude_code_manager_core::registry::{RegistryStore, testkit};
 use serde_json::{Value, json};
 
 use super::{Dirs, Rig, claude};
@@ -86,7 +87,15 @@ fn started(rig: &mut Rig, proc: &str) -> SessionId {
 
 #[test]
 fn a_new_codex_session_s_first_prompt_names_its_thread_and_the_row_reads_the_name() {
-    let (mut rig, codex) = rig(true, |_| Vec::new());
+    let (mut rig, codex) = rig(true, |dirs| {
+        let store = RegistryStore::new(&dirs.config);
+        let root = dirs.work.parent().unwrap_or_else(|| panic!("the rig's folder"));
+        testkit::space(&store, "dev", root).unwrap_or_else(|e| panic!("{e:#}"));
+        let (_, w) = store.create("dev", "", &[]).unwrap_or_else(|e| panic!("{e:#}"));
+        std::fs::remove_dir(&dirs.work).unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&w.path, &dirs.work).unwrap_or_else(|e| panic!("{e}"));
+        Vec::new()
+    });
     let thread = started(&mut rig, "a");
     rig.chat_until(&thread, "Codex keeping the name", |e| *e == ChatEvent::Named { name: RECORDED.into() });
     assert_eq!(names_set(&codex), [json!({"threadId": thread.as_str(), "name": RECORDED})], "set once, on Codex's own thread");
@@ -98,7 +107,9 @@ fn a_new_codex_session_s_first_prompt_names_its_thread_and_the_row_reads_the_nam
 
     let rows = rig.sessions_until("the row by Codex's name", |rows| rows.iter().any(|r| r.id == thread && r.title == RECORDED));
     let row = rows.iter().find(|r| r.id == thread).unwrap_or_else(|| panic!("listed"));
-    assert_eq!(row.provider, Provider::Codex);
+    assert_eq!((row.provider, row.has_generated_title), (Provider::Codex, true));
+    rig.rewind(0);
+    rig.until("the workspace by Codex's name", |e| matches!(e, Event::Projects(doc) if doc.workspaces[0].name == RECORDED));
     let failed = rig.seen.iter().any(|e| {
         matches!(e, Event::Failed { .. })
             || matches!(e, Event::Chat(env) if matches!(env.event, ChatEvent::Failure { .. } | ChatEvent::Refused { .. }))

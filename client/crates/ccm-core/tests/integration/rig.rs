@@ -240,7 +240,11 @@ impl Rig {
     }
 
     pub fn chat(&self, command: ChatCommand) {
+        let pin = matches!(command, ChatCommand::SetProvider { provider: Provider::Agy }) && self.provider == Provider::Agy;
         self.send(Command::Chat { session: self.session(), window: MAIN.into(), command });
+        if pin {
+            self.chat(ChatCommand::SetModel { model: Some("gemini-4-carbon-low".into()) });
+        }
     }
 
     pub fn prompt(&mut self, text: &str) -> PromptId {

@@ -63,6 +63,8 @@ impl EngineClient {
     pub fn localize(&self, event: &mut Event) -> bool {
         match event {
             Event::Settings(config) if !self.local_preferences => config.device = Default::default(),
+            // Another machine's desktop works by folder: this registry is for the one beside it.
+            Event::Projects(_) if !self.local_preferences => return false,
             Event::Activity(list) => {
                 for a in list {
                     a.window = a.window.as_ref().and_then(|w| self.local_key(w)).map(str::to_owned);
@@ -155,6 +157,9 @@ impl EngineClient {
             Command::SaveDevice(_) | Command::PinMachine { .. } | Command::ReadAttachment { .. } if !self.local_preferences => {
                 return self.shared.failed("device preferences", "requires a local connection");
             }
+            Command::Projects(command) if !self.local_preferences => {
+                return self.shared.push([command.refusal("requires a local connection")]);
+            }
             Command::LoadSessions
             | Command::OpenTranscript { .. }
             | Command::CloseTranscript { .. }
@@ -166,9 +171,11 @@ impl EngineClient {
             | Command::ReadTurnImage { .. }
             | Command::MessagePreviews { .. }
             | Command::Lineage { .. }
+            | Command::Projects(_)
             | Command::Fork { .. }
             | Command::RegenerateTitle { .. } => {
-                let work = matches!(command, Command::Fork { .. } | Command::RegenerateTitle { .. }).then(|| self.shared.work());
+                let work = matches!(command, Command::Fork { .. } | Command::RegenerateTitle { .. } | Command::Projects(_))
+                    .then(|| self.shared.work());
                 self.jobs.send(Job::Client(self.shared.clone(), Box::new(command), work, charge)).ok();
                 return;
             }

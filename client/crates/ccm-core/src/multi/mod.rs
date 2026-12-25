@@ -208,7 +208,7 @@ impl Backend for MultiBackend {
                 d.send(Command::WindowShows { key: key.clone(), session: None });
             }
         }
-        if matches!(command, Command::ReadAttachment { .. } | Command::SaveDevice(_) | Command::PinMachine { .. }) {
+        if matches!(command, Command::ReadAttachment { .. } | Command::SaveDevice(_) | Command::PinMachine { .. } | Command::Projects(_)) {
             self.local.send(command);
         } else if let Some(d) = self.daemon(machine) {
             d.send(command);

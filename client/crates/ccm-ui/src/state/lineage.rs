@@ -31,10 +31,17 @@ impl State {
     /// The Tree button: `focus`'s family over the window, asked of the backend with its branch points' previews.
     pub fn open_lineage(&mut self, focus: SessionId) {
         self.close_menu();
-        let wanted = branch_points(&lineage::build_tree(&self.data.rows, &focus));
         self.overlays.open(Surface::Lineage(focus.clone()));
         self.shared.send(Command::Lineage { session: focus });
-        self.shared.want_previews(Some(wanted), false);
+        self.want_branch_points();
+    }
+
+    /// The open tree's branch points with no preview yet: asked for on opening, and again once a machine is back.
+    pub(super) fn want_branch_points(&self) {
+        let open = self.overlays.layers().iter().find_map(|l| if let Surface::Lineage(focus) = &l.surface { Some(focus) } else { None });
+        if let Some(focus) = open {
+            self.shared.want_previews(Some(branch_points(&lineage::build_tree(&self.data.rows, focus))), false);
+        }
     }
 
     pub fn close_lineage(&mut self) {

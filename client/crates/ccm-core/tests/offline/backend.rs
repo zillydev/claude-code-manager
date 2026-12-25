@@ -12,6 +12,7 @@ mod composer;
 mod list;
 mod live;
 mod probe;
+mod projects;
 mod retitle;
 mod usage;
 mod worker;

@@ -2,9 +2,10 @@
 //! what a press on it does, the placeholder, the model chip, the context figure, the activity row, the notice over the
 //! box, the queue tray's rows and the start screen's facts. The words are `crate::chat`'s; this joins them to the state.
 
-use ccm_domain::SessionId;
-use ccm_domain::backend::chat::{PromptId, PromptStage};
+use ccm_domain::backend::chat::{PromptId, PromptStage, SendMode};
+use ccm_domain::backend::projects::{Place, WorkspaceRecord};
 use ccm_domain::machines::queue::{Capabilities, ComposerTurn};
+use ccm_domain::{MachineId, SessionId};
 use rune::{FileDialogOptions, Tx};
 
 use crate::chat::activity::{RowLine, row_line, steered};
@@ -14,6 +15,7 @@ use crate::chat::card::{Answering, answering};
 use crate::chat::notice::{Notice, exit_notice, turn_notice};
 use crate::list::filter::last_turn_ms;
 use crate::list::paths::abbreviate;
+use crate::list::registry::Label;
 use crate::list::time::ago;
 use crate::state::catalog::Link;
 use crate::state::transcript::Thumb;
@@ -36,7 +38,7 @@ pub struct Queued {
 /// What a new session's start screen says over and under its box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
-    pub project: String,
+    pub project: Label,
     /// The folder, `~` for its machine's home.
     pub folder: String,
     /// A remote's name; This Mac's start screen names none.
@@ -70,7 +72,31 @@ impl State {
         let answering = self.chat_answering();
         let running = self.composer_turn() == ComposerTurn::Foreground;
         let shown = button::button(button::role(running, has_text, self.chat_steers(), answering.as_ref()), has_text, answering.as_ref());
-        Button { enabled: shown.enabled && self.reaches_active(), ..shown }
+        let archived = shown.role.mode().is_some_and(|mode| self.starts_in_archived(mode));
+        Button { enabled: shown.enabled && self.reaches_active() && !self.lazy_busy() && !archived, ..shown }
+    }
+
+    /// Whether a prompt sent in `mode` runs as a turn of its own in an archived workspace: any but one that joins the
+    /// running turn.
+    pub(super) fn starts_in_archived(&self, mode: SendMode) -> bool {
+        let turn = self.composer_turn();
+        let joins = turn != ComposerTurn::Idle && turn.send_mode(mode) == SendMode::Steer && self.chat_steers();
+        !joins && self.archived_here().is_some()
+    }
+
+    /// The shown session's workspace while it is archived, being archived or being brought back, when its checkouts are
+    /// gone or may go at any moment.
+    pub fn archived_here(&self) -> Option<&WorkspaceRecord> {
+        let id = self.active.as_ref()?;
+        let place = match (self.data.row(id), self.fresh_session()) {
+            (Some(row), _) => self.place_of(row),
+            (None, Some(cwd)) if self.active_machine() == MachineId::Local => self.data.projects.place(cwd),
+            _ => return None,
+        };
+        match place {
+            Place::Workspace(w) if w.archived_at_ms.is_some() || self.moving(&w.id).is_some() => Some(w),
+            _ => None,
+        }
     }
 
     /// How the shown session's machine reads; This Mac, or no session, is always up.
@@ -99,7 +125,8 @@ impl State {
 
     /// The buttons beside the primary one as they draw now: Interrupt and Queue beside Steer, glyphs alone if `compact`.
     pub fn chat_side_buttons(&self, compact: bool) -> Vec<Button> {
-        button::beside(self.chat_button().role, compact)
+        let sends = |b: &Button| b.role.mode().is_none_or(|mode| !self.starts_in_archived(mode));
+        button::beside(self.chat_button().role, compact).into_iter().map(|b| Button { enabled: sends(&b), ..b }).collect()
     }
 
     /// A press on the button that drew as `role`: the role it showed when pressed is the one that acts.
@@ -170,7 +197,6 @@ impl State {
         }
         let cwd = self.fresh_session()?;
         let branch = self.active.as_ref().and_then(|id| self.data.created.get(id)?.branch.clone());
-        let project = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(cwd).to_owned();
         let now = self.shared.now_ms();
         let machine = self.active.as_ref().map(|id| self.data.machine_of(id)).unwrap_or_default();
         let mut here: Vec<_> = self.data.rows.iter().filter(|r| r.machine == machine && r.cwd.as_deref() == Some(cwd)).collect();
@@ -180,6 +206,7 @@ impl State {
             .take(RECENT_SESSIONS)
             .map(|r| (r.id.clone(), display_name(r, self.data.meta.sessions.get(r.id.as_str())).0, ago(now, last_turn_ms(r))))
             .collect();
+        let project = self.folder_label(&machine, cwd);
         let folder = abbreviate(cwd, self.data.home_of(&machine));
         let machine = (machine != ccm_domain::MachineId::Local).then(|| self.data.label_of(&machine));
         Some(Start { project, folder, machine, branch, recent })

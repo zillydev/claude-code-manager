@@ -49,6 +49,7 @@ fn both_providers_list_as_full_rows_newest_first() {
     assert_eq!((agy_row.provider, agy_row.title.as_str(), agy_row.project.as_str()), (Provider::Agy, "Greeting", "agy-app"));
     assert_eq!(agy_row.file_path, files.db.display().to_string());
     assert_eq!(agy_row.latest_prompt.as_deref(), Some("hi there"));
+    assert!(agy_row.has_generated_title && !rich.has_generated_title, "a prompt is no title");
 }
 
 #[test]

@@ -1,0 +1,178 @@
+use super::shell::{actions, Action};
+use std::path::{Path, PathBuf};
+
+fn launches(command: &str) -> Vec<Option<PathBuf>> {
+    actions(command, Path::new("/w"), Path::new("/home/test"))
+        .into_iter()
+        .filter_map(|a| match a {
+            Action::Launch(dir) => Some(dir),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn command_positions_ignore_comments_literals_heredoc_data_and_probes() {
+    for command in [
+    "claude --version --verbose", "codex exec --help", "agy run -h --", "claude -p -V",
+    "grep claude file","printf '%s' 'x; agy'","echo '$(codex)'","echo \"a (claude)\"","command -pv agy; which codex; type claude",
+    "claude --version 2>&1 | cat; agy -h; codex --help; /bin/claude -V",
+    "git -C foo commit -m 'feat(codex): unfinished","echo ok # cd sub; agy",
+    "cat <<'END'\nclaude\nEND\ntrue","cat <<END\ncodex --model x\nEND","cat <<'END' | python3 -\nprint('claude')\nEND",
+    "cat <<'END'\nclaude\nEND\necho \"unfinished","echo $((2 << 3))","sudo -h; xargs -I; env -C","echo ok; git commit -m 'a; claude'",
+    "cd /tmp; agy usage --json; agy models; codex debug prompt-input; codex app-server generate-json-schema --out dir",
+    "jq '.[] | select(.name | test(\"codex|other\"))' file; echo \"unfinished",
+    "python - <<'PY'\n# docs: $(claude)\nPY",
+    &format!("{}echo codex{}","$(".repeat(65),")".repeat(65)),
+ ]{assert!(launches(command).is_empty(),"{command}");}
+}
+
+#[test]
+fn nested_commands_are_checked_in_their_own_directory() {
+    for (command, dir) in [
+        ("FOO=1 env -i X=a exec /bin/claude", "/w"),
+        ("X=1 nohup timeout -k 1 10s command codex", "/w"),
+        ("cd away && env -u SHELL sudo -D /x nice -n 1 agy", "/x"),
+        ("echo a | xargs -n 1 caffeinate -t 10 claude", "/w"),
+        ("timeout --signal TERM 1 codex exec -C /x hi", "/x"),
+        ("codex --cd=/x", "/x"),
+        ("agy --cwd sub", "/w/sub"),
+        ("codex -C/x", "/x"),
+        ("codex -- -C /x", "/w"),
+        ("cd /x &&\n bash -lc 'env --chdir=y zsh -c \"agy\"'", "/x/y"),
+        ("for f in x; do claude; done", "/w"),
+        ("if true; then codex; fi", "/w"),
+        ("cat <<-'EOF' | bash\n\tcd /x; claude\n\tEOF", "/x"),
+        ("bash <<< 'cd /x; codex'", "/x"),
+        ("cat <<EOF\n$(cd /x; agy)\nEOF", "/x"),
+        ("echo \"$(cd /x && claude)\"", "/x"),
+        ("out=`cd /x && agy`", "/x"),
+        ("eval 'cd /x'; claude", "/x"),
+        ("cd /x || agy", "/w"),
+        ("cd /x || exit 1; codex", "/x"),
+        ("(cd /x); agy", "/w"),
+        ("cd /x | cat; claude", "/w"),
+        ("cd /x && echo yes & agy", "/w"),
+        ("true && \\\n codex --cd 'with space'", "/w/with space"),
+        ("cd ~/projects; agy", "/home/test/projects"),
+        ("claude -- --version", "/w"),
+        ("codex exec -- --help", "/w"),
+        ("claude -p \"unfinished", "/w"),
+        ("git status # mention\nagy", "/w"),
+        ("sh -c 'cd /x && codex app-server'", "/x"),
+    ] {
+        assert_eq!(
+            launches(command),
+            vec![Some(PathBuf::from(dir))],
+            "{command}"
+        );
+    }
+    for cmd in [
+        "cd -; agy",
+        "cd $DIR; claude",
+        "codex -C \"$dir\"",
+        "cd $(mktemp -d); agy",
+    ] {
+        assert_eq!(launches(cmd), [None], "{cmd}");
+    }
+}
+
+#[test]
+fn writes_are_distinct_from_path_mentions() {
+    for cmd in [
+        "git -c a.b=c -C /x restore f",
+        "git --no-pager -C /x checkout -- f",
+        "git --git-dir /g --namespace test --config-env a.b=VAR --work-tree=/x reset",
+        "git -C / --no-pager -Cx -c key=value clean",
+    ] {
+        assert!(
+            matches!(actions(cmd, Path::new("/w"), Path::new("/home/test")).as_slice(),
+            [Action::Write(p)] if p == Path::new("/x")),
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "echo data > /x/file",
+        "touch /x/file",
+        "sed -i '' s/a/b/ /x/file",
+        "sh -c 'tee /x/file'",
+        "mv a /x/file",
+        "apply_patch <<'PATCH'\n*** Add File: /x/file\nPATCH",
+    ] {
+        assert!(
+            actions(cmd, Path::new("/w"), Path::new("/home/test"))
+                .iter()
+                .any(|a| matches!(a,Action::Write(p) if p==Path::new("/x/file"))),
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "cd /x; rm file",
+        "rm -rf a /x/file",
+        "rmdir /x/file",
+        "mv -f /x/file a",
+    ] {
+        assert!(
+            actions(cmd, Path::new("/w"), Path::new("/home/test"))
+                .iter()
+                .any(|a| matches!(a,Action::Remove(r) if r.glob.is_none() && r.path==Path::new("/x/file"))),
+            "{cmd}"
+        );
+    }
+}
+
+#[test]
+fn removals_name_what_a_glob_a_brace_or_find_reaches() {
+    let removed = |cmd: &str| {
+        actions(cmd, Path::new("/w"), Path::new("/home/test"))
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Remove(r) => Some((r.path.display().to_string(), r.glob)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let glob = |path: &str, glob: &str| vec![(path.to_owned(), Some(glob.to_owned()))];
+    let whole = |path: &str| vec![(path.to_owned(), None)];
+    assert_eq!(removed("rm -rf /x/*"), glob("/x", "*"));
+    assert_eq!(removed("cd /x && rm -rf r*/"), glob("/x/.", "r*"));
+    assert_eq!(removed("rm /*"), glob("/", "*"));
+    assert_eq!(
+        removed("rm -rf /x/{a,b}"),
+        [whole("/x/a"), whole("/x/b")].concat()
+    );
+    assert_eq!(removed("find /x -name y -delete"), whole("/x"));
+    assert_eq!(removed("find -type f -exec rm {} +"), whole("/w/."));
+    assert_eq!(removed("mv -t /tmp /x"), whole("/x"));
+    assert_eq!(removed("mv --target-directory=/x y"), whole("/w/y"));
+    assert_eq!(removed("find /x -name y"), []);
+    assert_eq!(removed("find -L /x -delete"), whole("/x"));
+    assert_eq!(removed("mv -vt /tmp /x"), whole("/x"));
+    assert_eq!(removed("mv /x{,.bak}"), whole("/x"));
+    assert_eq!(
+        removed("rm -r /{a,{b,c}}"),
+        [whole("/a"), whole("/b"), whole("/c")].concat()
+    );
+    assert!(removed(&format!("rm {}", "{a,b}".repeat(40))).len() <= 512);
+    for (glob, name, yes) in [
+        ("*", "repos", true),
+        ("re*s", "repos", true),
+        ("*.tmp", "repos", false),
+        ("re?os", "repos", true),
+        ("[a-z]epos", "repos", true),
+        ("repo", "repos", false),
+        ("[0-9]*", "repos", false),
+        ("[!r]*", "repos", false),
+        ("[!0-9]*", "repos", true),
+        ("[]r]epos", "repos", true),
+        ("*[0-9a-f-]*z", "019b3f2a-7c41-7000-8000-000000000001", false),
+        (&"*".repeat(40), "repos", true),
+        (
+            &format!("{}z", "*[0-9a-f-]".repeat(12)),
+            "019b3f2a-7c41-7000-8000-000000000001",
+            false,
+        ),
+    ] {
+        assert_eq!(super::shell::matches(glob, name), yes, "{glob} {name}");
+    }
+}

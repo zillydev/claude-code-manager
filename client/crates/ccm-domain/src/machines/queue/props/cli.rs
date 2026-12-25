@@ -53,7 +53,13 @@ impl Harness {
                     self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
                 }
             }
-            self.cancel_sent = hold_queue;
+            // Codex's driver lets go of the steers the last turn left unanswered, and with no other turn nothing will end.
+            while let Some(i) = self.pick(0, |w| w.unanswered && w.wire != Wire::Started) {
+                let w = self.written.remove(i);
+                self.turn.retain(|t| t != &w.id);
+                self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
+            }
+            self.cancel_sent = hold_queue && (!self.codex || self.turn_running());
             return;
         }
         if !self.open {
@@ -72,6 +78,12 @@ impl Harness {
             self.later.push(ChatEvent::Detached { active: false });
         }
         self.cancel_sent = self.rpc_open();
+    }
+
+    /// Codex runs no turn and starts none, but for steers the last one left unanswered.
+    pub(super) fn only_unanswered(&self) -> bool {
+        let starts = |w: &Written| w.wire != Wire::Started && !w.behind();
+        !self.running && self.written.iter().any(|w| w.unanswered) && self.written.iter().filter(|w| starts(w)).all(|w| w.unanswered)
     }
 
     /// Agy and Codex say `Steering` of each steer they took into the running turn, before anything of its end.
@@ -131,6 +143,7 @@ impl Harness {
         self.ended = false;
         if let Some(i) = self.pick(0, |w| w.crossed && w.place == Placement::Steer) {
             self.written[i].place = Placement::Turn;
+            self.written[i].late = true;
             self.turn.clear();
             self.turn_open = true;
         }

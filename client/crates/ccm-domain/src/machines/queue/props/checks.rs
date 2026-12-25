@@ -49,7 +49,10 @@ impl Harness {
                     self.turn.clear();
                     self.turn_open = true;
                 }
-                self.written.push(Written { id: prompt, wire: Wire::Sent, place, crossed: self.ended });
+                // With no turn but an unanswered steer's to come, Codex's driver starts one for a steer sent now.
+                let late = place == Placement::Steer && self.only_unanswered();
+                let place = if late { Placement::Turn } else { place };
+                self.written.push(Written { id: prompt, wire: Wire::Sent, place, crossed: self.ended, unanswered: false, late });
             }
             QueueEffect::Interrupt { for_prompts, cancel_steers, hold_queue } => {
                 assert!(!self.awaiting_end(), "a second interrupt before the cancelled turn ended");
@@ -63,7 +66,8 @@ impl Harness {
                 // Claude puts a steer it took back on its queue when the stop lands before the model read it.
                 let claude = !self.agy && !self.codex;
                 let taken = claude && self.written.iter().any(|w| w.place == Placement::Steer && w.wire == Wire::Started);
-                assert_eq!(cancel_steers, unread || taken, "cancel_steers against the steers the CLI holds or may put back");
+                // Codex's driver takes no notice of it.
+                assert!(self.codex || cancel_steers == (unread || taken), "cancel_steers against the steers the CLI holds or may put back");
                 let held_urgent = self.q.prompts().iter().any(|p| p.stage == Stage::Held && self.urgent(&p.id));
                 assert!(!hold_queue || held_urgent, "an interrupt holds the queue with no Interrupt's prompt waiting");
                 self.interrupted(cancel_steers, hold_queue);

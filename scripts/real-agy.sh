@@ -57,7 +57,7 @@ try:
     settings = json.load(open(path))
 except (OSError, ValueError):
     settings = {}
-settings["model"] = "Gemini 3.8 Flash (Low)"
+settings["model"] = "Gemini Carbon (Low)"
 with open(path + ".tmp", "w") as f:
     json.dump(settings, f, indent=2)
 os.replace(path + ".tmp", path)' "$ROOT/settings.json"

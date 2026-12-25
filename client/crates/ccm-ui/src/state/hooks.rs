@@ -51,6 +51,7 @@ pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
 
 /// Rune visits every main window. The final draft must enter the queue before the single shutdown.
 pub fn on_quit(s: &mut State, _tx: &mut Tx) {
+    s.shared.stop_first_sends();
     s.chat_closing();
     if !s.shared.last_flush(&s.key) {
         return;

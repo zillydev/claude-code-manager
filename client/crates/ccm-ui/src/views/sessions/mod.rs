@@ -8,6 +8,8 @@ mod confirm;
 mod editors;
 mod filters;
 mod menu;
+mod picker;
+mod picker_edit;
 mod row;
 mod row_menu;
 mod tag_editor;
@@ -26,6 +28,7 @@ use crate::tokens::{Theme, Tone, size};
 pub(super) use confirm::confirm;
 pub(super) use editors::editor;
 pub(super) use menu::menu;
+pub(super) use picker::project_actions;
 pub(super) use row_menu::row_menu;
 
 pub(super) fn pane(s: &State, t: &Theme) -> El {
@@ -45,7 +48,7 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
     let offset = s.list_scroll.offset();
     let viewport = col().key(LIST).role("listbox").w_full().grow(size::FILL).min_h(size::ZERO).child(rows);
     let list = scrolling(viewport.on_scroll_offset(move |at| _ = offset.set(at.offset[1])), t);
-    let mut pane = col().child(filters::bar(s, t)).child(chrome::sort_bar(s, t));
+    let mut pane = col().child(filters::bar(s, t)).child(chrome::sort_bar(s, t)).children(menu::unread_filter(s, t));
     if let Some(report) = s.delete_report() {
         pane = pane.child(delete_report(s, report, t));
     }

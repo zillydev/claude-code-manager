@@ -60,6 +60,7 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
         id,
         machine: Default::default(),
         title: s.title.clone(),
+        has_generated_title: s.has_generated_title,
         project: s.project_label.clone(),
         state: SessionState::Idle,
         provider: provider(s.provider),

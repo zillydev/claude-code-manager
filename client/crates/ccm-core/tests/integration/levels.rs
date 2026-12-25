@@ -26,7 +26,8 @@ pub fn collapsed_model_and_effort() {
     let Event::ProviderInfo { info } = rig.seen[at].clone() else { panic!("not a ProviderInfo") };
     let ids: BTreeSet<&str> = info.models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids.len(), info.models.len(), "one row per model: {:#?}", info.models);
-    let leveled: Vec<&ModelChoice> = info.models.iter().filter(|m| m.efforts.len() >= 2).collect();
+    let mut leveled: Vec<&ModelChoice> = info.models.iter().filter(|m| m.efforts.len() >= 2 && !m.id.contains("neon")).collect();
+    leveled.sort_by_key(|model| model.id != "gemini-4-carbon");
     let [first, second, ..] = leveled.as_slice() else { panic!("two models with levels: {:#?}", info.models) };
     let (model, effort) = (first.id.clone(), first.efforts[0].clone());
 

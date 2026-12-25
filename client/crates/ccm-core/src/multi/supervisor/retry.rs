@@ -51,16 +51,22 @@ impl ConnectionSupervisor {
                     if s.quitting {
                         return;
                     }
+                    s.refused = matches!(err.kind, MachineErrorKind::IdentityMismatch | MachineErrorKind::Incompatible);
+                    if s.refused {
+                        for _ in 0..s.replay.give_up_asks() {
+                            s.failed("new session", err.message.clone());
+                        }
+                    }
                     if err.kind == MachineErrorKind::Unreachable {
                         s.offline(err.message);
                     } else if let Some(mut snapshot) = s.snapshot.clone() {
                         snapshot.status = MachineStatus::Error { kind: err.kind, message: err.message };
                         s.publish(snapshot);
                     }
-                    let wakers = s.wakers.clone();
+                    let (wakers, refused) = (s.wakers.clone(), s.refused);
                     drop(s);
                     notify(wakers);
-                    if matches!(err.kind, MachineErrorKind::IdentityMismatch | MachineErrorKind::Incompatible) {
+                    if refused {
                         return;
                     }
                 }

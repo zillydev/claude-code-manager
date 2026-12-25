@@ -20,6 +20,7 @@ fn every_shortcut_maps_to_its_action() {
         ('4', false, Action::Tab(Tab::Open)),
         ('b', false, Action::ToggleSidebar),
         (',', false, Action::Settings),
+        ('p', false, Action::ProjectPicker),
         ('n', false, Action::NewWindow),
         ('.', false, Action::Stop),
         ('f', false, Action::FindInSession),
@@ -40,6 +41,8 @@ fn every_shortcut_maps_to_its_action() {
 fn keys_that_are_no_shortcut_pass() {
     assert_eq!(action(&chord(Key::Command('d'), false), None), None, "⌘D alone is no shortcut");
     assert_eq!(action(&chord(Key::Command('5'), false), None), None);
+    assert_eq!(action(&chord(Key::Command('p'), true), None), None);
+    assert_eq!(action(&chord(Key::Command('a'), true), None), None, "⇧⌘A is the project selector's own");
     assert_eq!(action(&chord(Key::Command('}'), true), None), None, "⇧⌘] is no step");
     assert_eq!(action(&KeyEvent { key: Key::Text("b".into()), mods: Mods::default() }, None), None, "no ⌘, no chord");
     let opt = KeyEvent { key: Key::Command('b'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };

@@ -12,7 +12,7 @@ use ccm_domain::SessionId;
 use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::backend::transcript::{ImageSource, TurnImage, TurnImageKey};
 use claude_code_manager_core::image_file::{MAX_IMAGE_BYTES, read_image_bytes_at};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::file;
 use super::stash::sha256_hex;
@@ -126,6 +126,17 @@ impl MediaStore {
         f(conn)
     }
 
+    /// Runs `f` as the only writer in any process. Blob files are written and removed only in here, so none goes while
+    /// another writer pins it.
+    fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> io::Result<T>) -> io::Result<T> {
+        self.with_conn(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
+            let done = f(&tx)?;
+            tx.commit().map_err(sql_err)?;
+            Ok(done)
+        })
+    }
+
     fn lookup_pin(&self, key: &TurnImageKey) -> io::Result<Option<(String, String)>> {
         if !self.inner.db_path.exists() {
             return Ok(None);
@@ -148,14 +159,11 @@ impl MediaStore {
             return Ok(false);
         };
         let blob_path = self.inner.blobs_dir.join(&blob);
-        if !blob_path.exists() {
-            file::write_atomic(&blob_path, bytes)?;
-        }
         let block = i64::try_from(key.block).unwrap_or(i64::MAX);
         let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-        let evicted = self.with_conn(|conn| {
+        self.write(|tx| {
             // Keep an existing pin whose blob is still on disk immutable across concurrent captures.
-            let existing: Option<String> = conn
+            let existing: Option<String> = tx
                 .query_row(
                     "SELECT blob FROM refs WHERE session_id = ?1 AND turn_key = ?2 AND block_idx = ?3 AND path = ?4",
                     params![key.session.as_str(), &key.turn, block, &key.path],
@@ -167,9 +175,11 @@ impl MediaStore {
                 && valid_media_blob(&prev)
                 && self.inner.blobs_dir.join(&prev).is_file()
             {
-                return Ok(None);
+                return Ok(false);
             }
-            let tx = conn.transaction().map_err(sql_err)?;
+            if !blob_path.exists() {
+                file::write_atomic(&blob_path, bytes)?;
+            }
             tx.execute(
                 "INSERT INTO blobs (blob, media_type, size_bytes, created_at_ms, last_used_at_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?4) \
@@ -183,15 +193,9 @@ impl MediaStore {
                 params![key.session.as_str(), &key.turn, block, &key.path, &blob, now_ms],
             )
             .map_err(sql_err)?;
-            let evicted = enforce_budget(&tx, self.inner.budget_bytes, &blob)?;
-            tx.commit().map_err(sql_err)?;
-            Ok(Some(evicted))
-        })?;
-        let Some(evicted) = evicted else {
-            return Ok(false);
-        };
-        unlink_blobs(&self.inner.blobs_dir, &evicted);
-        Ok(true)
+            unlink_blobs(&self.inner.blobs_dir, &enforce_budget(tx, self.inner.budget_bytes, &blob)?);
+            Ok(true)
+        })
     }
 
     /// Captures the live file at `key.path` if `key` is not already pinned to an existing blob.
@@ -240,8 +244,7 @@ impl MediaStore {
         if from == to || !self.inner.db_path.exists() {
             return Ok(0);
         }
-        self.with_conn(|conn| {
-            let tx = conn.transaction().map_err(sql_err)?;
+        self.write(|tx| {
             let moved = tx
                 .execute(
                     "INSERT OR IGNORE INTO refs (session_id, turn_key, block_idx, path, blob, captured_at_ms) \
@@ -250,7 +253,6 @@ impl MediaStore {
                 )
                 .map_err(sql_err)?;
             tx.execute("DELETE FROM refs WHERE session_id = ?1", params![from.as_str()]).map_err(sql_err)?;
-            tx.commit().map_err(sql_err)?;
             Ok(moved)
         })
     }
@@ -260,22 +262,18 @@ impl MediaStore {
         if from == to || kept_turns.is_empty() || !self.inner.db_path.exists() {
             return Ok(0);
         }
-        self.with_conn(|conn| {
-            let tx = conn.transaction().map_err(sql_err)?;
+        self.write(|tx| {
             let mut copied = 0;
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT OR IGNORE INTO refs (session_id, turn_key, block_idx, path, blob, captured_at_ms) \
-                         SELECT ?2, turn_key, block_idx, path, blob, captured_at_ms FROM refs \
-                         WHERE session_id = ?1 AND turn_key = ?3",
-                    )
-                    .map_err(sql_err)?;
-                for turn in kept_turns {
-                    copied += stmt.execute(params![from.as_str(), to.as_str(), turn]).map_err(sql_err)?;
-                }
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO refs (session_id, turn_key, block_idx, path, blob, captured_at_ms) \
+                     SELECT ?2, turn_key, block_idx, path, blob, captured_at_ms FROM refs \
+                     WHERE session_id = ?1 AND turn_key = ?3",
+                )
+                .map_err(sql_err)?;
+            for turn in kept_turns {
+                copied += stmt.execute(params![from.as_str(), to.as_str(), turn]).map_err(sql_err)?;
             }
-            tx.commit().map_err(sql_err)?;
             Ok(copied)
         })
     }
@@ -285,20 +283,15 @@ impl MediaStore {
         if sessions.is_empty() || !self.inner.db_path.exists() {
             return Ok(0);
         }
-        let unreferenced = self.with_conn(|conn| {
-            let tx = conn.transaction().map_err(sql_err)?;
-            {
-                let mut del = tx.prepare("DELETE FROM refs WHERE session_id = ?1").map_err(sql_err)?;
-                for id in sessions {
-                    del.execute(params![id.as_str()]).map_err(sql_err)?;
-                }
+        self.write(|tx| {
+            let mut del = tx.prepare("DELETE FROM refs WHERE session_id = ?1").map_err(sql_err)?;
+            for id in sessions {
+                del.execute(params![id.as_str()]).map_err(sql_err)?;
             }
-            let unreferenced = prune_unreferenced_blobs(&tx)?;
-            tx.commit().map_err(sql_err)?;
-            Ok(unreferenced)
-        })?;
-        unlink_blobs(&self.inner.blobs_dir, &unreferenced);
-        Ok(unreferenced.len())
+            let unreferenced = prune_unreferenced_blobs(tx)?;
+            unlink_blobs(&self.inner.blobs_dir, &unreferenced);
+            Ok(unreferenced.len())
+        })
     }
 
     /// Removes unreferenced blob rows, stale `.tmp` files and orphan files in `media/blobs/`.
@@ -306,38 +299,28 @@ impl MediaStore {
         if !self.inner.dir.exists() {
             return Ok(0);
         }
-        let mut live: HashSet<String> = HashSet::new();
-        let mut removed = 0;
-        if self.inner.db_path.exists() {
-            let unreferenced = self.with_conn(|conn| {
-                let tx = conn.transaction().map_err(sql_err)?;
-                let unreferenced = prune_unreferenced_blobs(&tx)?;
-                let mut stmt = tx.prepare("SELECT blob FROM blobs").map_err(sql_err)?;
-                let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(sql_err)?;
-                for blob in rows.flatten() {
-                    live.insert(blob);
-                }
-                drop(stmt);
-                tx.commit().map_err(sql_err)?;
-                Ok(unreferenced)
-            })?;
+        self.write(|tx| {
+            let unreferenced = prune_unreferenced_blobs(tx)?;
             unlink_blobs(&self.inner.blobs_dir, &unreferenced);
-            removed += unreferenced.len();
-        }
-        let entries = match std::fs::read_dir(&self.inner.blobs_dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(removed),
-            Err(e) => return Err(e),
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let stale = name.ends_with(".tmp") || !live.contains(name);
-            if stale && entry.file_type().is_ok_and(|t| t.is_file()) && std::fs::remove_file(entry.path()).is_ok() {
-                removed += 1;
+            let mut removed = unreferenced.len();
+            let mut stmt = tx.prepare("SELECT blob FROM blobs").map_err(sql_err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(sql_err)?;
+            let live: HashSet<String> = rows.collect::<Result<_, _>>().map_err(sql_err)?;
+            let entries = match std::fs::read_dir(&self.inner.blobs_dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(removed),
+                Err(e) => return Err(e),
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let stale = name.ends_with(".tmp") || !live.contains(name);
+                if stale && entry.file_type().is_ok_and(|t| t.is_file()) && std::fs::remove_file(entry.path()).is_ok() {
+                    removed += 1;
+                }
             }
-        }
-        Ok(removed)
+            Ok(removed)
+        })
     }
 }
 
@@ -368,7 +351,7 @@ fn classify_original(path: &str, home: Option<&Path>, pinned: &[u8]) -> ImageSou
     }
 }
 
-fn prune_unreferenced_blobs(tx: &rusqlite::Transaction<'_>) -> io::Result<Vec<String>> {
+fn prune_unreferenced_blobs(tx: &Transaction<'_>) -> io::Result<Vec<String>> {
     let mut stmt =
         tx.prepare("SELECT b.blob FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM refs r WHERE r.blob = b.blob)").map_err(sql_err)?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(sql_err)?;
@@ -383,7 +366,7 @@ fn prune_unreferenced_blobs(tx: &rusqlite::Transaction<'_>) -> io::Result<Vec<St
     Ok(orphans)
 }
 
-fn enforce_budget(tx: &rusqlite::Transaction<'_>, budget_bytes: u64, protect: &str) -> io::Result<Vec<String>> {
+fn enforce_budget(tx: &Transaction<'_>, budget_bytes: u64, protect: &str) -> io::Result<Vec<String>> {
     let total: i64 = tx.query_row("SELECT COALESCE(SUM(size_bytes), 0) FROM blobs", [], |row| row.get(0)).map_err(sql_err)?;
     let total = u64::try_from(total).unwrap_or(0);
     if total <= budget_bytes {
@@ -523,6 +506,30 @@ mod tests {
         // Deleting last referencing session removes the blob file.
         assert_eq!(store.forget_sessions(&[sid("fork1")]).unwrap_or_else(|e| panic!("{e}")), 1);
         assert_eq!(std::fs::read_dir(store.blobs_dir()).unwrap_or_else(|e| panic!("{e}")).count(), 0);
+    }
+
+    /// A second store on the same folder, with a connection of its own, stands for another process.
+    #[test]
+    fn an_image_pinned_while_blobs_are_swept_and_dropped_keeps_its_file() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = MediaStore::new(dir.path().join("media"));
+        let shot = dir.path().join("shot.png");
+        let other = MediaStore::new(store.dir());
+        for n in 0..200 {
+            std::fs::write(&shot, [PNG_A, n.to_string().as_bytes()].concat()).unwrap_or_else(|e| panic!("{e}"));
+            let (old, new) = (sid(&format!("old{n}")), key(&format!("new{n}"), "t", 0, &shot));
+            store.capture_if_unpinned(&key(old.as_str(), "t", 0, &shot), None, 1).unwrap_or_else(|e| panic!("{e}"));
+            // One session's image goes just as another's, with the same bytes, is pinned.
+            std::thread::scope(|threads| {
+                threads.spawn(|| store.sweep_orphans().unwrap_or_else(|e| panic!("{e}")));
+                threads.spawn(|| other.sweep_orphans().unwrap_or_else(|e| panic!("{e}")));
+                threads.spawn(|| other.forget_sessions(&[old]).unwrap_or_else(|e| panic!("{e}")));
+                threads.spawn(|| store.capture_if_unpinned(&new, None, 2).unwrap_or_else(|e| panic!("{e}")));
+            });
+            let pin = store.lookup_pin(&new).unwrap_or_else(|e| panic!("{e}"));
+            let kept = pin.is_some_and(|(blob, _)| store.blobs_dir().join(blob).is_file());
+            assert!(kept, "round {n}: a pinned image lost its file");
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub const MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const STASH_MAX_ITEMS: usize = 20;
 
 const NEW_PREFIX: &str = "new:";
+const LAZY_PREFIX: &str = "lazy:";
 const DEFAULT_PREFIX: &str = "default:";
 
 /// A partial file fills the missing fields from `Default`.
@@ -23,11 +24,11 @@ const DEFAULT_PREFIX: &str = "default:";
 #[serde(default)]
 pub struct ComposerDoc {
     pub version: u32,
-    /// By key: a session id, or `new:<cwd>` for a new session's start screen.
+    /// By key: a session id, or a start screen's, `new:<cwd>` or a `lazy_key`.
     pub drafts: BTreeMap<String, Draft>,
-    /// By key: a session id, `new:<cwd>#<provider>` or `default:<provider>`.
+    /// By key: a session id, a start screen's key and `#<provider>`, or `default:<provider>`.
     pub picks: BTreeMap<String, Pick>,
-    /// By key: a session id, or `new:<cwd>` for a new session's start screen. Newest first (LIFO).
+    /// By key: a session id, or a start screen's (one target's screens share their first's). Newest first (LIFO).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stashes: BTreeMap<String, Vec<StashEntry>>,
 }
@@ -129,9 +130,35 @@ pub fn folder_key(cwd: &str) -> String {
     format!("{NEW_PREFIX}{cwd}")
 }
 
+/// The key a start screen keeps its draft under whose workspace is made on the first send. Windows on one target take a
+/// `seat` each, so none writes over another's draft.
+pub fn lazy_key(space: &str, repo: Option<&str>, seat: u32) -> String {
+    match (repo, seat) {
+        (None, 0) => format!("{LAZY_PREFIX}{space}"),
+        (Some(repo), 0) => format!("{LAZY_PREFIX}{space}:{repo}"),
+        (repo, seat) => format!("{LAZY_PREFIX}{space}:{}:{seat}", repo.unwrap_or_default()),
+    }
+}
+
+/// The seat `key` is of, if it is one of this target's `lazy_key`s.
+pub fn lazy_seat(space: &str, repo: Option<&str>, key: &str) -> Option<u32> {
+    let after = key.strip_prefix(LAZY_PREFIX)?.strip_prefix(space)?;
+    let seat = match (repo, after) {
+        (None, "") => 0,
+        (Some(repo), after) if after.strip_prefix(':') == Some(repo) => 0,
+        (repo, after) => after.strip_prefix(':')?.strip_prefix(repo.unwrap_or_default())?.strip_prefix(':')?.parse().ok()?,
+    };
+    (lazy_key(space, repo, seat) == key).then_some(seat)
+}
+
+/// The key a start screen keeps `provider`'s tab's pick under, `screen` being its draft's key.
+pub fn tab_key(screen: &str, provider: Provider) -> String {
+    format!("{screen}#{}", provider.as_str())
+}
+
 /// The key a new session's start screen in `cwd` keeps `provider`'s tab's pick under.
 pub fn start_key(cwd: &str, provider: Provider) -> String {
-    format!("{}#{}", folder_key(cwd), provider.as_str())
+    tab_key(&folder_key(cwd), provider)
 }
 
 /// The key of `provider`'s default pick.
@@ -172,7 +199,12 @@ impl ComposerDoc {
 
     /// The provider whose start pick in `cwd` changed last, which a start screen there opens on.
     pub fn start_provider(&self, cwd: &str) -> Option<Provider> {
-        let at = |p: Provider| Some((self.picks.get(&start_key(cwd, p))?.at_ms, p));
+        self.last_tab(&folder_key(cwd))
+    }
+
+    /// The provider whose pick on the start screen keyed `screen` changed last.
+    pub fn last_tab(&self, screen: &str) -> Option<Provider> {
+        let at = |p: Provider| Some((self.picks.get(&tab_key(screen, p))?.at_ms, p));
         Provider::ALL.into_iter().filter_map(at).max_by_key(|(at_ms, _)| *at_ms).map(|(_, p)| p)
     }
 

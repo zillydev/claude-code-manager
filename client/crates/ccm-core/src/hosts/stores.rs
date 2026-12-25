@@ -1,10 +1,10 @@
 //! What the host manager keeps outside itself: prompts handed back with no window to take them (`returned.json`),
 //! prompts written ahead before the CLI took them (`pending.json`), each provider's last `ChatInfo` (`chat-info.json`),
-//! a folder's git branch and the clock. The real backend keeps them on disk.
+//! a folder's git branch, where a moved folder's work goes on and the clock. The real backend keeps them on disk.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::chat::{ChatInfo, PromptId, ReturnedPrompt};
@@ -23,6 +23,9 @@ pub fn wall_clock() -> Clock {
 
 /// The git branch checked out in a folder, if it is in a repository.
 pub type BranchOf = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
+/// Where the work of a missing folder goes on, if its workspace moved; an error says why it cannot go on there yet.
+pub type MovedTo = Arc<dyn Fn(&Path) -> Result<Option<PathBuf>, String> + Send + Sync>;
 
 /// Keeps prompts a torn-down host never read when no window is left to take them (`returned.json`), and the ids of
 /// every prompt handed back to a box until a host of the session has made sure its CLI never runs them.
@@ -69,6 +72,7 @@ pub struct HostStores {
     pub pending: Arc<dyn PendingPrompts>,
     pub infos: Arc<dyn InfoCache>,
     pub branch_of: BranchOf,
+    pub moved_to: MovedTo,
     pub clock: Clock,
 }
 
@@ -80,6 +84,7 @@ impl HostStores {
             pending: Arc::new(DroppedPending),
             infos: Arc::new(MemoryInfos::default()),
             branch_of: Arc::new(|_: &Path| None),
+            moved_to: Arc::new(|_: &Path| Ok(None)),
             clock: wall_clock(),
         }
     }

@@ -134,6 +134,9 @@ fn append_steps(file: &Path, session: &str) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let copy = || -> rusqlite::Result<()> {
         let mut db = rusqlite::Connection::open(&path)?;
+        // As agy, whose WAL stays beside the database: without one a reader takes the file as unchanging.
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         db.execute("ATTACH DATABASE ?1 AS src", [file.to_string_lossy()])?;
         let tables: Vec<(String, String)> = db
             .prepare("SELECT name, sql FROM src.sqlite_master WHERE type = 'table'")?

@@ -23,6 +23,9 @@ impl Shared {
                     request.after = after;
                     request.before = before;
                 }
+                if request.select.project.is_some() {
+                    request.select.registry = self.sync_projects();
+                }
                 // Finds in a session written since the last pass too.
                 self.refresh(false);
                 self.store.search(&self.rows(), &request)

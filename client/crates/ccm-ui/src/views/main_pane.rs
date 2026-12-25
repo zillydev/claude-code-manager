@@ -1,19 +1,43 @@
 //! The main pane on the canvas: the notices a refused link or a failed command left, then the open session's header
 //! bar, its find bar and banners over the reading column its transcript draws in and the chat dock under it, a new
 //! session's bar over its start screen (or, once its first prompt went, its live transcript and dock), or the empty
-//! state when no session is open.
+//! state when no session is open. A new workspace's start screen stands there until its first send.
 
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col, row, text};
 
-use super::parts::{glyph, hairline, notice};
+use super::parts::{choice, dot, glyph, hairline, notice};
 use super::{chat, header, lineage, transcript};
+use crate::list::registry::Label;
 use crate::state::State;
-use crate::tokens::glyphs::SESSIONS;
+use crate::state::projects::NoStart;
+use crate::tokens::glyphs::{SESSIONS, Status};
 use crate::tokens::{Theme, Tone, size};
 
 pub(super) fn main(s: &State, t: &Theme) -> El {
     let mut pane = col().key("main").grow(size::FILL).min_w(size::ZERO).h_full().fill(t.p.bg);
+    let refused = s.refused_start().map(|(p, why)| {
+        let is = match why {
+            NoStart::KnowledgeBase => "a knowledge base",
+            NoStart::Archived => "archived",
+        };
+        let says = format!("{} is {is}, so no session starts there.", p.name().name);
+        let id = p.id().to_owned();
+        let moving = s.moving(p.id());
+        let working =
+            moving.map(|says| row().gap(t.space.sm).center_y().child(dot(Status::Running, size::ROW_DOT, t)).child(quiet(says, t)));
+        let back = (why == NoStart::Archived && working.is_none()).then(|| {
+            let back = choice("archived-unarchive", "Unarchive", Tone::Text, true, t);
+            back.on_press(move |s: &mut State| s.unarchive_project(&id))
+        });
+        notice("start-refused", &says, Tone::Warning, Some(State::dismiss_refused_start), t).children(back).children(working)
+    });
+    let report = s.project_report().map(|r| {
+        let tone = if r.failed { Tone::Danger } else { Tone::Warning };
+        notice("project-report", &r.text, tone, Some(State::dismiss_project_report), t)
+    });
     let notices: Vec<El> = [
+        refused,
+        report,
         s.link_refused().map(|why| notice("deep-link", &format!("Link refused: {why}"), Tone::Warning, Some(State::dismiss_link), t)),
         s.load_error().map(|failure| notice("load-error", &failure.to_string(), Tone::Danger, None, t)),
     ]
@@ -39,14 +63,26 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
         }
         (None, Some(cwd)) => {
             let provider = s.chat_provider().unwrap_or(s.config().ui.default_new_provider);
-            let pane = pane.child(header::fresh(provider, cwd, t)).child(hairline(t));
+            let project = s.folder_label(&s.active_machine(), cwd);
+            let pane = pane.child(header::fresh(provider, &project, t)).child(hairline(t));
             match chat::start(s, t) {
                 Some(start) => pane.child(chat_body(t).child(start)),
                 None => pane.child(below_header(transcript::transcript(s, t), s, t)),
             }
         }
-        (None, None) => pane.child(empty(s, t)),
+        (None, None) => match (&s.chat.lazy, chat::lazy_start(s, t)) {
+            (Some(_), Some(start)) => {
+                let provider = s.chat_provider().unwrap_or(s.config().ui.default_new_provider);
+                let project = Label { untitled: true, ..Label::plain(s.lazy_says().unwrap_or_default().0) };
+                pane.child(header::fresh(provider, &project, t)).child(hairline(t)).child(chat_body(t).child(start))
+            }
+            _ => pane.child(empty(s, t)),
+        },
     }
+}
+
+fn quiet(says: String, t: &Theme) -> El {
+    text(says).key("moving").font(t.font.control).color(t.p.muted)
 }
 
 /// The transcript over the dock, in the pane below the header that the dock's caps are shares of.

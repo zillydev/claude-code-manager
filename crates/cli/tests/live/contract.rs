@@ -362,6 +362,18 @@ fn a_daemon_that_hangs_up_without_answering_fails_the_verb() {
         stderr(&out)
     );
     assert!(stdout(&out).is_empty());
+
+    // Not knowing what runs in a workspace is no licence to remove its folders.
+    use claude_code_manager_core::registry::{testkit, RegistryStore};
+    let store = RegistryStore::new(env.path("config"));
+    testkit::space(&store, "dev", &env.path("space")).unwrap();
+    let (id, _) = store.create("dev", "Work", &[]).unwrap();
+    let out = env.run(&["workspace", "archive", &id.to_string()]);
+    assert!(
+        !out.status.success() && stderr(&out).contains("cannot tell"),
+        "{out:?}"
+    );
+    assert!(store.load().unwrap().workspaces[&id].archived_at.is_none());
 }
 
 /// A client-side failure under `--json` is a JSON error line on stdout, as a daemon's refusal is.

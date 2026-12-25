@@ -135,6 +135,7 @@ fn summary_of(rollout: &Rollout, facts: &Facts, name: Option<&String>, mtime: Sy
         cwd: facts.cwd.clone(),
         git_branch: facts.branch.clone(),
         title: truncate_title(title.clone()),
+        has_generated_title: name.is_some_and(|n| !n.trim().is_empty()),
         latest_prompt: facts.latest_prompt.clone().map(truncate_title),
         mtime,
         last_event_at: facts.last_event_at,

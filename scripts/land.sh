@@ -3,9 +3,12 @@
 # push main to origin, rebuild ccm when CCM_SOURCES changed, and run install-app.sh when APP_SOURCES changed.
 # Pass --no-ship on intermediate branches in a multi-branch batch so the final land pushes and installs once for the
 # whole batch (diffed against origin/main before pushing). Holds <git common dir>/land.lock end to end.
+# In a space, where this repo is <space>/repos/<id> and its worktrees are in workspaces, `ccm repo land` squashes, pushes
+# and cleans up, `ccm todo` closes the todos, and --no-ship defers only the installs.
 set -euo pipefail
 
 PROJ="${PROJ:-proj}"
+CCM="${CCM:-ccm}"
 # Skills go live through their symlinks on landing; ccm needs `cargo install` when any path dependency or skill changes.
 CCM_SOURCES=(crates/cli crates/core crates/query crates/orch client/crates/ccm-core client/crates/ccm-domain
   Cargo.toml Cargo.lock client/Cargo.toml skills/session-read skills/session-run)
@@ -52,6 +55,9 @@ cd "$TOP"
 [[ "$(real "$(git rev-parse --path-format=absolute --git-dir)")" == "$(real "$(git rev-parse --path-format=absolute --git-common-dir)")" ]] ||
   die "run from the main checkout, not the linked worktree $TOP"
 [[ "$(git symbolic-ref --short -q HEAD || true)" == main ]] || die "the main checkout is not on main"
+SPACE=""
+main_copy='^(.*)/repos/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$'
+if [[ "$TOP" =~ $main_copy && -d "${BASH_REMATCH[1]}/w" ]]; then SPACE="${BASH_REMATCH[1]}"; fi
 
 # mkdir is atomic: the one lander that makes it holds main until it exits. A holder killed outright leaves it behind.
 LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/land.lock"
@@ -82,52 +88,89 @@ echo "$$ $BRANCH" >"$LOCK/holder"
 
 [[ -z "$(git status --porcelain --untracked-files=all)" ]] || die "the main checkout has uncommitted or untracked changes"
 
-WT="$TOP/worktrees/$BRANCH"
-[[ -d "$WT" ]] || die "no worktree at worktrees/$BRANCH"
-WT="$(real "$WT")"
-[[ "$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null || true)" == "$WT" ]] ||
-  die "worktrees/$BRANCH is not a git worktree"
-[[ "$(real "$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)")" == "$(real "$(git rev-parse --path-format=absolute --git-common-dir)")" ]] ||
-  die "worktrees/$BRANCH belongs to another repository"
-[[ "$(git -C "$WT" symbolic-ref --short -q HEAD || true)" == "$BRANCH" ]] ||
-  die "worktrees/$BRANCH is not on branch $BRANCH"
-[[ -z "$(git -C "$WT" status --porcelain --untracked-files=all)" ]] ||
-  die "worktrees/$BRANCH has uncommitted or untracked changes"
-# `git worktree lock` marks its admin dir with a `locked` file, and `git worktree remove` then refuses it.
-[[ ! -e "$(git -C "$WT" rev-parse --path-format=absolute --git-dir)/locked" ]] ||
-  die "worktrees/$BRANCH is locked; unlock it with 'git worktree unlock worktrees/$BRANCH' first"
-[[ "$(git rev-list --count "main..refs/heads/$BRANCH")" -gt 0 ]] || die "$BRANCH has no commits that main lacks"
-# Its gates ran on the branch as it stands, so main must be in it: a squash onto a main that moved since lands a tree
-# nothing verified.
-git merge-base --is-ancestor main "refs/heads/$BRANCH" ||
-  die "main has moved since $BRANCH was rebased; rebase it on main in its worktree, rerun its gates, then land it"
-# With main in the branch, the squash's result is the branch's own tree.
-[[ "$(git rev-parse "refs/heads/$BRANCH^{tree}")" != "$(git rev-parse 'main^{tree}')" ]] ||
-  die "squashing $BRANCH into main changes nothing"
+# A landing origin accepted and ccm did not finish: its journal names the branch, and only ccm can check the rest.
+PENDING=""
+if [[ -n "$SPACE" ]]; then
+  PENDING="$(grep -lF -e "\"branch\":\"$BRANCH\"" -e "\"branch\": \"$BRANCH\"" "$SPACE"/w/*.land.json 2>/dev/null | head -1 || true)"
+fi
+if [[ -n "$PENDING" ]]; then
+  WORKSPACE="${PENDING%.land.json}"
+  DIR="$(sed -n 's/.*"dir": *"\([^"]*\)".*/\1/p' "$PENDING" | head -1)"
+elif [[ -n "$SPACE" ]]; then
+  WT="$(git worktree list --porcelain | awk -v b="branch refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0==b{print p}')"
+  [[ "$WT" == "$SPACE"/w/*/worktrees/* && -d "$WT" ]] || die "no workspace in $SPACE has $BRANCH open"
+  AT="$WT"
+  WORKSPACE="${WT%/worktrees/*}"
+  DIR="$(basename "$WT")"
+  git fetch -q origin main || die "could not fetch origin"
+  git merge-base --is-ancestor refs/remotes/origin/main "refs/heads/$BRANCH" ||
+    die "main has moved on origin since $BRANCH was rebased; rebase it on origin/main in its worktree, rerun its gates, then land it"
+else
+  WT="$TOP/worktrees/$BRANCH"
+  AT="worktrees/$BRANCH"
+fi
+if [[ -z "$PENDING" ]]; then
+  [[ -d "$WT" ]] || die "no worktree at $AT"
+  WT="$(real "$WT")"
+  [[ "$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null || true)" == "$WT" ]] ||
+    die "$AT is not a git worktree"
+  [[ "$(real "$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)")" == "$(real "$(git rev-parse --path-format=absolute --git-common-dir)")" ]] ||
+    die "$AT belongs to another repository"
+  [[ "$(git -C "$WT" symbolic-ref --short -q HEAD || true)" == "$BRANCH" ]] ||
+    die "$AT is not on branch $BRANCH"
+  [[ -z "$(git -C "$WT" status --porcelain --untracked-files=all)" ]] ||
+    die "$AT has uncommitted or untracked changes"
+  # `git worktree lock` marks its admin dir with a `locked` file, and `git worktree remove` then refuses it.
+  [[ ! -e "$(git -C "$WT" rev-parse --path-format=absolute --git-dir)/locked" ]] ||
+    die "$AT is locked; unlock it with 'git worktree unlock $AT' first"
+  [[ "$(git rev-list --count "main..refs/heads/$BRANCH")" -gt 0 ]] || die "$BRANCH has no commits that main lacks"
+  # Its gates ran on the branch as it stands, so main must be in it: a squash onto a main that moved since lands a tree
+  # nothing verified.
+  git merge-base --is-ancestor main "refs/heads/$BRANCH" ||
+    die "main has moved since $BRANCH was rebased; rebase it on main in its worktree, rerun its gates, then land it"
+  # With main in the branch, the squash's result is the branch's own tree.
+  [[ "$(git rev-parse "refs/heads/$BRANCH^{tree}")" != "$(git rev-parse 'main^{tree}')" ]] ||
+    die "squashing $BRANCH into main changes nothing"
+fi
 
-main_before="$(git rev-parse HEAD)"
-git merge --squash -q "refs/heads/$BRANCH" >/dev/null || die "squash-merging $BRANCH failed; main is unchanged"
-if git diff --cached --quiet; then die "squashing $BRANCH into main changes nothing"; fi
-git commit -q -m "$MSG" || die "the commit failed (see the hook output above); main is unchanged"
-landed=1
-echo "landed $BRANCH on main as $(git log -1 --format='%h %s')"
+# The last commit whose installs ran. `ccm repo land` pushes every landing, so origin cannot tell.
+SHIP_BASE=refs/land/ship-base
+if [[ -n "$SPACE" ]]; then
+  TODO="$CCM"
+  git rev-parse -q --verify "$SHIP_BASE" >/dev/null || git update-ref "$SHIP_BASE" HEAD
+  (cd "$WORKSPACE" && "$CCM" repo land "$DIR" -m "$MSG") >/dev/null || {
+    [[ ! -e "$WORKSPACE.land.json" ]] || die "origin accepted $BRANCH, but '$CCM repo land' did not finish (see above); fix that and run this again with the same arguments"
+    die "'$CCM repo land $DIR' failed (see above); main is unchanged"
+  }
+  echo "landed $BRANCH on main and origin/main as $(git log -1 --format='%h %s')"
+else
+  TODO="$PROJ"
+  main_before="$(git rev-parse HEAD)"
+  git merge --squash -q "refs/heads/$BRANCH" >/dev/null || die "squash-merging $BRANCH failed; main is unchanged"
+  if git diff --cached --quiet; then die "squashing $BRANCH into main changes nothing"; fi
+  git commit -q -m "$MSG" || die "the commit failed (see the hook output above); main is unchanged"
+  landed=1
+  echo "landed $BRANCH on main as $(git log -1 --format='%h %s')"
 
-git worktree remove "$WT" || die "committed, but could not remove worktrees/$BRANCH; remove it and delete $BRANCH by hand"
-# A slashed branch leaves its parent dirs (worktrees/fix for fix/x); drop those that are now empty.
-d="$(dirname "$WT")"
-while [[ "$d" == "$TOP/worktrees/"* ]] && rmdir "$d" 2>/dev/null; do d="$(dirname "$d")"; done
-git worktree prune
-git branch -q -D "$BRANCH"
-echo "removed worktrees/$BRANCH and branch $BRANCH"
+  git worktree remove "$WT" || die "committed, but could not remove $AT; remove it and delete $BRANCH by hand"
+  # A slashed branch leaves its parent dirs (worktrees/fix for fix/x); drop those that are now empty.
+  d="$(dirname "$WT")"
+  while [[ "$d" == "$TOP/worktrees/"* ]] && rmdir "$d" 2>/dev/null; do d="$(dirname "$d")"; done
+  git worktree prune
+  git branch -q -D "$BRANCH"
+  echo "removed $AT and branch $BRANCH"
+fi
 
 for id in "${TODOS[@]+"${TODOS[@]}"}"; do
-  "$PROJ" todo done "$id" || warn "'$PROJ todo done $id' failed; run it by hand"
+  "$TODO" todo done "$id" || warn "'$TODO todo done $id' failed; run it by hand"
 done
 
 if [[ -n "$NO_SHIP" ]]; then
   echo
   git worktree list
-  if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+  if [[ -n "$SPACE" ]]; then
+    echo "installs deferred with --no-ship"
+  elif git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
     echo "main is $(git rev-list --count refs/remotes/origin/main..main) commit(s) ahead of origin/main (push and install deferred with --no-ship)"
   else
     echo "push and install deferred with --no-ship"
@@ -137,7 +180,9 @@ fi
 
 # Inspect every unpushed commit (origin/main..HEAD) so a batch using --no-ship on earlier lands still rebuilds what they touched.
 ship_base="$main_before"
-if git rev-parse -q --verify refs/remotes/origin/main >/dev/null &&
+if [[ -n "$SPACE" ]]; then
+  ship_base="$(git rev-parse "$SHIP_BASE")"
+elif git rev-parse -q --verify refs/remotes/origin/main >/dev/null &&
   git merge-base --is-ancestor refs/remotes/origin/main HEAD; then
   ship_base="$(git rev-parse refs/remotes/origin/main)"
 fi
@@ -151,7 +196,9 @@ for s in "${APP_SOURCES[@]}"; do
   git diff --quiet "$ship_base" HEAD -- "$s" || app_touched+="$s "
 done
 
-if git remote get-url origin >/dev/null 2>&1; then
+if [[ -n "$SPACE" ]]; then
+  :
+elif git remote get-url origin >/dev/null 2>&1; then
   git push origin main || die "landed on main, but 'git push origin main' failed"
   echo "pushed main to origin/main"
 else
@@ -169,6 +216,7 @@ if [[ -n "$ccm_touched" ]]; then
   echo "land: rebuilding ccm (changed: ${ccm_touched% })"
   cargo install --path "$TOP/crates/cli" --locked || die "landed and pushed, but rebuilding ccm failed"
 fi
+if [[ -n "$SPACE" ]]; then git update-ref "$SHIP_BASE" HEAD; fi
 
 echo
 git worktree list

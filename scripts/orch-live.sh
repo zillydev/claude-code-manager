@@ -41,6 +41,7 @@ trap 'exit 130' INT TERM
 live_versions "$RUN"
 export CCM_LIVE_RUN="$RUN"
 cd "$ROOT"
+scripts/own-target.sh .
 # Built first, so a compile error spends no model turn.
 cargo build -q -p claude-code-manager-cli --locked
 export CCM_SHIM_TEST_EXE="${CARGO_TARGET_DIR:-$ROOT/target}/debug/ccm"

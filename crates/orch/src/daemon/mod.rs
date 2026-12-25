@@ -183,7 +183,9 @@ fn real(cfg: &OrchConfig, clock: ccm_core::hosts::Clock) -> RealConfig {
         if login.path().is_some() {
             login
         } else {
-            LoginEnv::with_path(cfg.path.clone())
+            // Still the desktop's lookup, so a missing CLI gets the app's advice.
+            let path = cfg.path.clone();
+            LoginEnv::probing(move || Some(path.iter().map(|p| ("PATH".to_owned(), p.clone())).collect()))
         }
     } else {
         LoginEnv::with_path(cfg.path.clone())

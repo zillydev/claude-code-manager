@@ -5,6 +5,7 @@ use ccm_domain::backend::{FindPage, Transcript, TranscriptDelta};
 use ccm_domain::{BlockReason, MachineId, SessionId, WindowKey};
 
 use super::Registry;
+use crate::state::chat::lazy::LazyTarget;
 
 /// An event for one window.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +38,11 @@ pub enum WindowEvent {
     },
     /// A page of this window's global find.
     FindResults(FindPage),
+    /// The workspace of a first send no window shows could not be made.
+    FirstSendFailed {
+        target: LazyTarget,
+        error: String,
+    },
     /// This window's global find had errors and never ran.
     FindRefused(Vec<String>),
 }

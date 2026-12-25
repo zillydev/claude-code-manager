@@ -80,7 +80,7 @@ const WAL_INDEX_HEADER: usize = 96;
 
 /// What [`poll_wal`] compares between looks: the WAL's size and mtime, and the WAL-index header in `-shm`, which SQLite
 /// writes through its memory map after the commit's last WAL write.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct WalStamp {
     wal: Option<(u64, SystemTime)>,
     index: Option<[u8; WAL_INDEX_HEADER]>,
@@ -99,7 +99,7 @@ impl WalStamp {
 
 /// A look at one of `agy`'s databases: its own size and mtime (a checkpoint, or a database not in WAL mode) and its
 /// [`WalStamp`]; a commit moves one or the other.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DbStamp {
     db: Option<(u64, SystemTime)>,
     wal: WalStamp,
@@ -109,6 +109,11 @@ impl DbStamp {
     pub fn of(db: &Path) -> DbStamp {
         let own = std::fs::metadata(db).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
         DbStamp { db: own, wal: WalStamp::of(&super::agy::sidecar(db, "-wal"), &super::agy::sidecar(db, "-shm")) }
+    }
+
+    /// When the database or its WAL was last written.
+    pub fn mtime(&self) -> Option<SystemTime> {
+        [self.db, self.wal.wal].into_iter().flatten().map(|(_, at)| at).max()
     }
 }
 

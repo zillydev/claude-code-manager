@@ -42,6 +42,7 @@ impl State {
     /// The box's text changed: the draft is stored after a pause, the waiting card hears it, the line goes.
     pub(super) fn box_edited(&mut self) {
         self.chat.save = Some(Moment::new(()));
+        self.lazy_edited();
         if let Some(session) = self.active.clone() {
             let text = self.chat.draft.text.clone();
             if self.chat().is_some_and(|c| c.lock.head().is_some()) {
@@ -91,6 +92,7 @@ impl State {
         // What the backend said and no frame took in yet (a host's last prompts handed back) is folded first.
         self.shared.absorb();
         self.store_draft();
+        self.keep_failed();
         self.park_fresh();
         self.shared.showing(&self.key, None);
         self.shared.chat_absorbed();

@@ -25,8 +25,8 @@ use files::{canonical, stat_all, File, Fnv};
 
 /// The layout of the stored rows. A store written by another version is deleted and rebuilt.
 /// `ROWS_HASH` in the tests pins what one fixture stores: when it moves, move this.
-pub const VERSION: i32 = 7;
-pub const ROWS_HASH: &str = "4c689365ee5d6335";
+pub const VERSION: i32 = 9;
+pub const ROWS_HASH: &str = "ec15625e97a8de71";
 
 const BUSY: Duration = Duration::from_secs(10);
 const PRAGMAS: &str = "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; pragma cache_size = -65536;";
@@ -37,7 +37,7 @@ pub const SCHEMA: &str = "
 create table s_sessions(
   key integer primary key, id text not null, provider text not null, path text not null unique, dir text not null,
   sig int not null, birth_ns int not null,
-  cwd text, project text, branch text, title text, started text, ended text,
+  cwd text, branch text, title text, started text, ended text,
   turns int, prompts int, calls int, failed int, compactions int, abandoned int, subagents int, workflows int,
   in_tok int, out_tok int, cache_write int, cache_read int, read_chars int, stamp text, versions text, error text);
 create table s_turns(
@@ -139,6 +139,12 @@ struct Stale {
     changed: Vec<(File, Option<i64>)>,
     /// Stored sessions whose file is gone.
     gone: Vec<i64>,
+}
+
+pub struct SessionActivity {
+    pub id: String,
+    pub cwd: String,
+    pub last: Option<String>,
 }
 
 pub struct Store {
@@ -316,9 +322,8 @@ impl Store {
         if stale.changed.is_empty() && stale.gone.is_empty() {
             return Ok(Synced::default());
         }
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| {
-            anyhow!("the session store is busy: another ccm command has been syncing it for over {} s ({e})", BUSY.as_secs())
-        })?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("the session store is busy: another ccm command is syncing it")?;
         // Another command may have done the work while this one waited for the lock.
         let Stale { changed, gone } = Self::stale(&tx, &self.roots)?;
         for key in &gone {
@@ -351,6 +356,19 @@ impl Store {
         // A first build leaves a WAL as large as the store; fold it in so the cache is not kept twice.
         let _ = self.conn.execute_batch("pragma wal_checkpoint(truncate)");
         Ok(Synced { read: changed.len(), removed: gone.len() })
+    }
+
+    pub fn activity(&mut self) -> Result<Vec<SessionActivity>> {
+        // A concurrent writer's last committed snapshot is enough for the workspace table.
+        self.conn.busy_timeout(Duration::ZERO)?;
+        if let Err(e) = self.sync() {
+            if !e.downcast_ref::<rusqlite::Error>().is_some_and(|cause| cause.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)) {
+                return Err(e);
+            }
+        }
+        let mut q = self.conn.prepare("select id, cwd, ended from s_sessions where error is null and cwd is not null order by ended desc, id")?;
+        let rows = q.query_map([], |r| Ok(SessionActivity { id: r.get(0)?, cwd: r.get(1)?, last: r.get(2)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn info(&self) -> Result<Info> {
@@ -417,7 +435,7 @@ fn write(conn: &Connection, file: &File, key: Option<i64>, loaded: &Result<Sessi
     let ok = error.is_none();
     let count = |n: usize| ok.then_some(n as i64);
     conn.prepare_cached(
-        "insert or replace into s_sessions values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "insert or replace into s_sessions values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?
     .execute(params![
         key,
@@ -428,7 +446,6 @@ fn write(conn: &Connection, file: &File, key: Option<i64>, loaded: &Result<Sessi
         file.sig,
         file.birth_ns,
         r.cwd,
-        r.project,
         r.branch,
         ok.then_some(&r.title),
         r.started,

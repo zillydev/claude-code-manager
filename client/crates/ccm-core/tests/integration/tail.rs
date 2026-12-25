@@ -37,7 +37,7 @@ pub fn print_session_wakes_its_tail_mid_turn() {
     let prompt =
         format!("Use your run_command tool to run exactly this command: sleep {SLEEP_S} && echo {TOKEN}. Then reply with exactly: done");
     let mut agy = Command::new("agy")
-        .args(["-p", &prompt, "--dangerously-skip-permissions"])
+        .args(["--model", "gemini-4-carbon-low", "-p", &prompt, "--dangerously-skip-permissions"])
         .current_dir(&cwd)
         .env("HOME", &sandbox.agy_home)
         .env(ccm_core::agy::FORCE_FILE_TOKEN_STORAGE_ENV, "1")

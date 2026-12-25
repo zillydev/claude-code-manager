@@ -8,6 +8,7 @@ mod activity;
 mod card;
 mod composer;
 mod keys;
+mod lazy;
 mod model;
 mod notice;
 mod queue;
@@ -24,7 +25,7 @@ use crate::tokens::chat::{COMPOSER_MAX_EMS, DOCK_SHELF_SHADOW};
 use crate::tokens::transcript::TOP_RULE;
 use crate::tokens::{Theme, size};
 
-pub use start::start;
+pub use start::{lazy as lazy_start, start};
 
 /// The box's field, which focus and the caret name.
 pub const COMPOSER: &str = "composer";

@@ -1,11 +1,14 @@
 //! A restarted daemon reading its journal: a turn or question it cut off reads as the host dying, a finished turn whose
 //! background work outlived it keeps its outcome, and a second restart reads the same.
 
-use ccm_domain::session::Provider;
+use ccm_domain::backend::chat::{Applied, ChatSnapshot, HostPhase};
+use ccm_domain::backend::shim::{SHIM_PROTOCOL, ShimHello};
+use ccm_domain::session::{Provider, SessionId, SessionState};
 
 use super::super::record::{Entry, Recovered};
 use super::super::{Effect, Fact, Input, Outcome};
 use super::{Rig, exit, permission, question, send};
+use crate::clock::Clock;
 use crate::protocol::{Request, SendAction, State, Wake, code};
 
 const TURN_CUT: &str = "the daemon stopped while this turn ran; it was not replayed";
@@ -89,6 +92,68 @@ fn a_restart_cuts_off_a_question_whether_or_not_its_turn_had_ended() {
     card.detached = true;
     r.fact(&s, Fact::Card(card));
     check_restarts(&r, &s, State::AwaitingInput, true, &died, Wake::HostDied);
+}
+
+/// What a live host says to a daemon that finds it: parked on `cards`, the answer to `answering` on its way.
+fn parked(session: &str, cards: &[&str], answering: Option<&str>) -> ShimHello {
+    ShimHello {
+        protocol: SHIM_PROTOCOL,
+        capabilities: vec![],
+        launch_id: SessionId::new(session).unwrap(),
+        canonical_id: SessionId::new(session).unwrap(),
+        provider: Provider::Claude,
+        cwd: "/w".into(),
+        pid: 10,
+        pgid: None,
+        phase: HostPhase::Live,
+        state: SessionState::AwaitingInput,
+        started_ms: 0,
+        last_wire_ms: 0,
+        parent: None,
+        minted: false,
+        waiting: 0,
+        turn_active: Some(true),
+        answering: answering.map(str::to_owned),
+        wants: Applied::default(),
+        snapshot: ChatSnapshot {
+            requests: cards.iter().map(|id| question(id)).collect(),
+            ..Default::default()
+        },
+        buffered: vec![],
+        overflowed: false,
+    }
+}
+
+#[test]
+fn a_reload_keeps_an_answer_on_its_way_from_asking_again() {
+    for (cards, state, wakes) in [
+        (&["q"][..], State::Running, None),
+        (
+            &["q", "other"],
+            State::AwaitingInput,
+            Some((code::INPUT, vec![Wake::Question])),
+        ),
+    ] {
+        let mut r = Rig::new();
+        let s = r.spawned(Provider::Claude, None);
+        let now = r.clock.now();
+        r.m.reconcile(&parked(&s, cards, Some("q")), now);
+        assert_eq!(r.state(&s), state);
+        let w = r.wait(&[&s], |_| {});
+        assert_eq!(r.wakes(w), wakes);
+        r.fact(
+            &s,
+            Fact::AnswerFailed {
+                request: "q".into(),
+            },
+        );
+        assert_eq!(r.m.session(&s).unwrap().cards.len(), cards.len());
+    }
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    let now = r.clock.now();
+    r.m.reconcile(&parked(&s, &["q"], None), now);
+    assert_eq!(r.state(&s), State::AwaitingInput);
 }
 
 #[test]

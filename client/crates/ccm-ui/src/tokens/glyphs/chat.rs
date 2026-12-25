@@ -58,3 +58,10 @@ pub static TRASH: Icon = line_icon!(
     "trash",
     r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>"#
 );
+/// A refusal's or a failure's card.
+pub static TRIANGLE_ALERT: Icon = line_icon!(
+    "triangle-alert",
+    r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
+);
+/// A space's hook on the start screen.
+pub static TERMINAL: Icon = line_icon!("terminal", r#"<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>"#);

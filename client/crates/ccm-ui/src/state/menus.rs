@@ -14,11 +14,16 @@ use rune::{Align, FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
 use super::State;
 use super::catalog::THIS_MAC;
+use super::chat::lazy::LazyTarget;
 use super::keys;
 use super::overlays::Surface;
+use super::projects::Picker;
 use super::settings::FontKind;
+use super::sidebar::Tab;
 use crate::list::projects::{self, choices, groups};
+use crate::list::registry::ALL_SPACES;
 use crate::list::{ProjectPick, TimeWindow};
+use crate::tokens::glyphs::Status;
 
 /// The sidebar's filter row, which its menus span.
 pub const FILTER_ROW: &str = "filter-controls";
@@ -37,6 +42,8 @@ pub enum Menu {
     Browse,
     /// The shown session's appearance mode, under the session header's trigger.
     Mode,
+    /// The type a new workspace's start screen makes, under its chip.
+    Kind,
     /// Settings' pickers.
     DefaultProject,
     DefaultProvider,
@@ -55,6 +62,7 @@ impl Menu {
             Menu::Machine => "filter-machine",
             Menu::NewSession | Menu::Browse => "new-session",
             Menu::Mode => "header-mode",
+            Menu::Kind => "start-kind",
             Menu::DefaultProject => "settings-default-project",
             Menu::DefaultProvider => "settings-default-provider",
             Menu::DefaultMode => "settings-default-mode",
@@ -65,7 +73,7 @@ impl Menu {
 
     pub fn label(self) -> &'static str {
         match self {
-            Menu::Project => "Projects",
+            Menu::Project => "Work",
             Menu::Tags => "Tags",
             Menu::Time => "Updated within",
             Menu::Provider => "Provider",
@@ -73,7 +81,8 @@ impl Menu {
             Menu::NewSession => "New session in",
             Menu::Browse => "Browse a remote machine",
             Menu::Mode => "Appearance mode",
-            Menu::DefaultProject => "Default project",
+            Menu::Kind => "Workspace type",
+            Menu::DefaultProject => "Default work",
             Menu::DefaultProvider => "Default provider",
             Menu::DefaultMode => "Default appearance mode",
             Menu::Font(FontKind::Ui) => "UI font",
@@ -84,11 +93,18 @@ impl Menu {
     /// The menus that filter as you type, and their field's placeholder.
     pub fn search(self) -> Option<&'static str> {
         match self {
-            Menu::Project | Menu::DefaultProject => Some("Filter projects"),
+            Menu::Project | Menu::DefaultProject => Some("Filter work"),
             Menu::Tags => Some("Filter tags"),
             Menu::NewSession => Some("Filter folders, or type a path"),
             Menu::Browse => Some("A folder, or ~/path"),
-            Menu::Time | Menu::Provider | Menu::Machine | Menu::Mode | Menu::DefaultProvider | Menu::DefaultMode | Menu::Font(_) => None,
+            Menu::Time
+            | Menu::Provider
+            | Menu::Machine
+            | Menu::Mode
+            | Menu::Kind
+            | Menu::DefaultProvider
+            | Menu::DefaultMode
+            | Menu::Font(_) => None,
         }
     }
 
@@ -124,6 +140,10 @@ pub enum Pick {
     Machine(Option<MachineId>),
     /// Start a new session in a folder on its machine.
     Folder(Folder),
+    /// A start screen whose first send makes its workspace.
+    Lazy(LazyTarget),
+    /// The type the shown start screen makes, by its key.
+    Kind(String),
     /// Browse a remote machine's folders in place of the menu.
     Browse(MachineId),
     /// A remote folder to go into, its path absolute.
@@ -148,6 +168,11 @@ pub enum Pick {
 pub struct MenuItem {
     pub pick: Pick,
     pub label: String,
+    /// What places the label, muted before it.
+    pub prefix: Option<String>,
+    /// The label names an untitled workspace.
+    pub untitled: bool,
+    pub status: Option<Status>,
     pub detail: Option<String>,
     pub checked: bool,
     /// A tag's stored colour.
@@ -167,6 +192,9 @@ impl MenuItem {
         MenuItem {
             pick,
             label: label.into(),
+            prefix: None,
+            untitled: false,
+            status: None,
             detail: None,
             checked,
             tag_color: None,
@@ -192,6 +220,8 @@ pub struct MenuState {
     pub query: TextEdit,
     pub cursor: usize,
     pub show_archived: bool,
+    /// The project selector's popover over a registry.
+    pub picker: Picker,
     /// The remote `Menu::Browse` lists folders of, and the folders already asked of it.
     pub browsing: Option<MachineId>,
     pub asked: BTreeSet<(MachineId, String)>,
@@ -217,7 +247,7 @@ const ARCHIVED: &str = "Archived";
 
 /// The new-session menu's headers over its recent folders and its projects.
 pub(super) const RECENT: &str = "Recent";
-pub(super) const PROJECTS: &str = "Projects";
+pub(super) const PROJECTS: &str = "Folders";
 
 /// The most recent folders a new-session menu offers.
 pub(super) const RECENT_FOLDERS: usize = 8;
@@ -241,10 +271,38 @@ pub fn rule_at(items: &[MenuItem], at: usize) -> bool {
 }
 
 impl State {
+    /// What the filter says while it lists everything: a Mac with no registry has folders and no spaces.
+    pub fn all_work(&self) -> &'static str {
+        if self.has_registry() { ALL_SPACES } else { "All folders" }
+    }
+
     /// Opens `menu` in place of any other, its search field focused.
     pub fn open_menu(&mut self, menu: Menu) {
         self.open_menu_surface(Surface::Menu(menu));
         self.menu.query.focused = menu.search().is_some();
+        if menu == Menu::Project && self.has_registry() {
+            self.picker_opened();
+        }
+        if menu == Menu::Kind {
+            self.menu.cursor = self.kind_items().iter().position(|i| i.checked).unwrap_or_default();
+        }
+    }
+
+    /// ⌘P: closes the project selector, or opens it on the Sessions tab, its query focused. Under a dialog or the keys
+    /// sheet, which own the keyboard, it does nothing.
+    pub(super) fn toggle_project_picker(&mut self) -> bool {
+        if self.chat.keys_open || self.overlays.layers().iter().any(|l| !l.surface.is_menu()) {
+            return false;
+        }
+        if self.open_menu_kind() == Some(Menu::Project) {
+            self.close_menu();
+        } else {
+            self.show_tab(Tab::Sessions);
+            self.close_usage();
+            self.close_dock_menus();
+            self.open_menu(Menu::Project);
+        }
+        true
     }
 
     /// Opens a menu surface in place of any other, its highlight on the first item.
@@ -254,8 +312,10 @@ impl State {
         self.overlays.open(surface);
     }
 
-    /// Closes every menu: the filters', the new-session folders and a session's actions.
+    /// Closes every menu: the filters', the new-session folders and a session's actions. An edit in the project selector
+    /// goes with it, so what refuses it later is said in a notice.
     pub fn close_menu(&mut self) {
+        self.menu.picker.inline = None;
         self.overlays.close_where(Surface::is_menu);
     }
 
@@ -269,6 +329,7 @@ impl State {
     /// The query changed: the highlight goes back to the first item, and a browsed folder not yet listed is asked for.
     pub fn menu_query_changed(&mut self) {
         self.menu.cursor = 0;
+        self.picker_query_changed();
         self.want_listing();
     }
 
@@ -285,7 +346,7 @@ impl State {
                 // While the provider filter narrows, only its projects are offered, beside the one already picked.
                 let provider = self.filters.provider;
                 let rows: Vec<SessionRow> = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider)).cloned().collect();
-                self.project_items(&rows, self.filters.project.as_ref(), &query, "All projects", Pick::Project)
+                self.project_items(&rows, self.filters.project.as_ref(), &query, self.all_work(), Pick::Project)
             }
             Menu::Tags => self.tag_items(&query),
             Menu::Time => {
@@ -295,12 +356,14 @@ impl State {
             }
             Menu::Provider => provider_items(self.filters.provider, Pick::Provider),
             Menu::Machine => self.machine_items(),
+            Menu::NewSession if self.has_registry() => self.new_items(&query),
             Menu::NewSession => self.folder_items(&query),
             Menu::Browse => self.browse_items(),
             Menu::Mode => MODES
                 .iter()
                 .map(|m| MenuItem::new(Pick::Mode(m.id), m.name, m.id == self.mode().id).detail(Some(m.description.to_owned())))
                 .collect(),
+            Menu::Kind => self.kind_items(),
             settings => self.settings_menu_items(settings, &query).unwrap_or_default(),
         }
     }
@@ -382,6 +445,11 @@ impl State {
             Pick::Provider(provider) => self.set_provider(provider),
             Pick::Machine(machine) => self.set_machine(machine),
             Pick::Mode(id) => self.set_mode(id),
+            Pick::Lazy(target) => self.open_lazy(target),
+            Pick::Kind(kind) => {
+                self.set_lazy_kind(&kind);
+                self.chat.draft.focused = true;
+            }
             Pick::Folder(folder) => {
                 if matches!(menu, Menu::NewSession | Menu::Browse) {
                     self.new_session_on(&folder.machine, &folder.path);
@@ -468,3 +536,4 @@ mod browse;
 mod folders;
 #[cfg(test)]
 mod tests;
+mod workspaces;

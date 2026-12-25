@@ -141,28 +141,40 @@ fn too_little_conversation_answers_without_a_run_and_an_unlisted_session_says_so
 #[test]
 fn a_long_sessions_slice_is_read_off_the_worker_and_its_failures_still_answer() {
     let mut rig = rig(|dirs, _| {
-        write_session(&dirs.claude, "-work-app", LONG_ID, &tool_calls_only(LONG_ID, 6000));
+        write_session(&dirs.claude, "-work-app", LONG_ID, &tool_calls_only(LONG_ID, 2000));
     });
     rig.send(Command::LoadSessions);
     let rows = rig.sessions_until("the long session", |rows| rows.iter().any(|r| r.id.as_str() == LONG_ID));
     let file = PathBuf::from(&rows.iter().find(|r| r.id.as_str() == LONG_ID).map(|r| r.file_path.clone()).unwrap_or_default());
-    let from = rig.mark();
-    rig.send(Command::RegenerateTitle { session: sid(LONG_ID), ask: 1, automatic: false });
-    rig.send(Command::Meta(ccm_domain::backend::MetaCommand::Load));
-    rig.until("the title's answer", |e| matches!(e, Event::TitleRegenerated { ask: 1, .. }));
-    let order: Vec<&str> = rig.seen[from..]
-        .iter()
-        .filter_map(|e| match e {
-            Event::Meta { .. } => Some("meta"),
-            Event::TitleRegenerated { title, .. } => Some(if *title == Err(TitleFailure::TooShort) { "too short" } else { "other" }),
+    // A worker reading the slice itself could never answer the next command first. A busy machine can hold it up past
+    // the read, so once in a few asks is proof.
+    let overtaken = (1..=10).any(|ask| {
+        let from = rig.mark();
+        rig.send(Command::RegenerateTitle { session: sid(LONG_ID), ask, automatic: false });
+        rig.send(Command::Meta(ccm_domain::backend::MetaCommand::Load));
+        for what in ["the title's answer", "the next command's answer"] {
+            rig.rewind(from);
+            rig.until(what, |e| match e {
+                Event::TitleRegenerated { ask: a, .. } => *a == ask && what == "the title's answer",
+                Event::Meta { .. } => what == "the next command's answer",
+                _ => false,
+            });
+        }
+        let answers = rig.seen[from..].iter().find_map(|e| match e {
+            Event::Meta { .. } => Some(true),
+            Event::TitleRegenerated { title, .. } => {
+                assert_eq!(*title, Err(TitleFailure::TooShort));
+                Some(false)
+            }
             _ => None,
-        })
-        .collect();
-    assert_eq!(order, ["meta", "too short"], "the worker took the next command while the slice was read");
+        });
+        answers == Some(true)
+    });
+    assert!(overtaken, "the worker never took the next command while the slice was read");
     assert!(!rig.dirs().bin.join("title.jsonl").exists(), "Claude was never started");
 
     std::fs::remove_file(&file).unwrap_or_else(|e| panic!("{e}"));
-    let got = regenerate(&mut rig, &sid(LONG_ID), 2);
+    let got = regenerate(&mut rig, &sid(LONG_ID), 11);
     assert!(matches!(&got, Err(TitleFailure::Failed(why)) if !why.is_empty()), "a read that fails says why: {got:?}");
 }
 

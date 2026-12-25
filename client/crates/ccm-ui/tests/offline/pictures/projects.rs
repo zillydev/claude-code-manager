@@ -1,0 +1,283 @@
+//! The registry's pictures: the selector on All, browsing a space and after picking it; its edits in place (the ⋯ menu, a
+//! rename of a named and an untitled workspace, aliases with one refused, an archive refused by todos and by a checkout,
+//! the undo); archived projects in place and folded under a search; "+ New" under no filter, the start screens it opens
+//! under a space and a repo, a repo being opened and one that could not be, and the labels and Open in Zed each filter
+//! leaves.
+
+use ccm_domain::backend::settings::FONT_SIZE_RANGE;
+use ccm_ui::list::ProjectPick;
+use rune::{Key, Mods};
+
+use super::Case;
+use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_to, send_first};
+use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
+use crate::support::{TestApp, click, press, settle, type_text};
+
+pub const CASES: [Case; 32] = [
+    Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
+    Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
+    Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
+    Case { name: "projects-hover-fold", seed: registry_seed, setup: |app, _| over(app, "fold"), shows: &["menu"], sidebar: false },
+    Case { name: "projects-picked", seed: registry_seed, setup: picked, shows: &["check", "open-in-zed"], sidebar: true },
+    Case { name: "projects-long-names", seed: registry_seed, setup: long_names, shows: &["check", "alias"], sidebar: false },
+    Case { name: "projects-space", seed: registry_seed, setup: browsed, shows: &["menu", "filter-hint"], sidebar: true },
+    Case { name: "projects-case-repo", seed: registry_seed, setup: acme, shows: &["menu"], sidebar: false },
+    Case { name: "projects-more-repos", seed: crowded_seed, setup: |app, _| crowd(app, false), shows: &["menu"], sidebar: false },
+    Case { name: "projects-more-repos-open", seed: crowded_seed, setup: |app, _| crowd(app, true), shows: &["menu"], sidebar: false },
+    Case { name: "projects-space-picked", seed: registry_seed, setup: space_picked, shows: &["project-label"], sidebar: true },
+    Case { name: "projects-menu", seed: registry_seed, setup: row_menu, shows: &["project-menu"], sidebar: false },
+    Case { name: "projects-rename", seed: registry_seed, setup: renaming, shows: &["project-name"], sidebar: true },
+    Case { name: "projects-name-untitled", seed: registry_seed, setup: naming, shows: &["project-name"], sidebar: false },
+    Case { name: "projects-aliases", seed: registry_seed, setup: aliases, shows: &["alias-box", "alias-refused"], sidebar: true },
+    Case { name: "projects-blocked", seed: registry_seed, setup: blocked, shows: &["project-blocked"], sidebar: true },
+    Case { name: "projects-change-type", seed: registry_seed, setup: change_type, shows: &["project-kinds"], sidebar: false },
+    Case { name: "projects-empty", seed: registry_seed, setup: empty, shows: &["project-blocked", "empty-path"], sidebar: true },
+    Case { name: "projects-unsafe", seed: registry_seed, setup: unsafe_copy, shows: &["project-blocked", "unsafe-ways"], sidebar: true },
+    Case { name: "projects-working", seed: registry_seed, setup: working, shows: &["project-blocked", "working-ways"], sidebar: true },
+    Case { name: "projects-archived", seed: registry_seed, setup: archived, shows: &["archive-undo"], sidebar: true },
+    Case { name: "projects-archived-repo", seed: registry_seed, setup: archived_repo, shows: &["archive-undo"], sidebar: false },
+    Case {
+        name: "projects-large-text",
+        seed: || registry_seed().settings(|c| c.typography.font_size = FONT_SIZE_RANGE.1),
+        setup: |app, _| open_picker(app),
+        shows: &["projects-legend"],
+        sidebar: false,
+    },
+    Case { name: "projects-search", seed: registry_seed, setup: |app, _| search(app), shows: &["menu", "alias"], sidebar: true },
+    Case { name: "projects-search-open", seed: registry_seed, setup: search_open, shows: &["menu", "alias"], sidebar: false },
+    Case { name: "projects-new", seed: registry_seed, setup: new_menu, shows: &["menu", "new-hints"], sidebar: true },
+    Case { name: "projects-lazy-space", seed: registry_seed, setup: lazy_space, shows: &["start-later", "start-kind"], sidebar: false },
+    Case { name: "projects-lazy-types", seed: three_kinds_seed, setup: lazy_types, shows: &["start-kind", "menu"], sidebar: false },
+    Case { name: "projects-lazy-repo", seed: registry_seed, setup: lazy_repo, shows: &["start-repo"], sidebar: false },
+    Case { name: "projects-lazy-working", seed: registry_seed, setup: lazy_working, shows: &["lazy-waiting"], sidebar: false },
+    Case { name: "projects-lazy-failed", seed: registry_seed, setup: lazy_failed, shows: &["lazy-failed", "lazy-copy"], sidebar: false },
+    Case { name: "projects-repo-picked", seed: registry_seed, setup: repo_picked, shows: &["session-project"], sidebar: true },
+];
+
+/// Reads the fixture's folders as the user's own, from `~`.
+fn at_home(app: &mut TestApp) {
+    app.rt.state.shared().set_home_for_test(app.root.to_str().unwrap());
+}
+
+fn hovered(app: &mut TestApp, _: (f32, f32)) {
+    open_picker(app);
+    let row = row_key(app, "Selector Redesign");
+    hover(&mut app.rt, &row);
+}
+
+/// The pointer on claude-manager's `button`, `more` or `fold`.
+fn over(app: &mut TestApp, button: &str) {
+    open_picker(app);
+    let row = row_key(app, "claude-manager");
+    hover(&mut app.rt, &row);
+    hover(&mut app.rt, &row.replace("menu-item", &format!("project-{button}")));
+}
+
+/// The selector reopened while it filters by a workspace, whose row is checked and highlighted.
+fn picked(app: &mut TestApp, _: (f32, f32)) {
+    start_on(app, ProjectPick::Project(pid("selector")));
+    open_picker(app);
+}
+
+fn long_names(app: &mut TestApp, _: (f32, f32)) {
+    lengthen(app);
+    open_picker(app);
+    type_text(&mut app.rt, "proj-todo");
+    settle(&mut app.rt);
+}
+
+fn browsed(app: &mut TestApp, _: (f32, f32)) {
+    open_picker(app);
+    pill(app, "personal");
+    let other = row_key(app, "Other");
+    scroll_to(&mut app.rt, &other);
+    let fold = other.replace("menu-item", "project-fold");
+    click(&mut app.rt, &fold);
+    app.rt.state.menu.cursor = 0;
+    settle(&mut app.rt);
+}
+
+/// The 40 repos of Personal, those without workspaces folded or, `open`, listed.
+fn crowd(app: &mut TestApp, open: bool) {
+    personal(app);
+    if open {
+        let more = row_key(app, "38 more repos");
+        scroll_to(&mut app.rt, &more);
+        click(&mut app.rt, &more);
+        settle(&mut app.rt);
+    }
+}
+
+fn space_picked(app: &mut TestApp, _: (f32, f32)) {
+    open_picker(app);
+    pill(app, "personal");
+    press(&mut app.rt, Key::Enter, Mods::default());
+    settle(&mut app.rt);
+}
+
+fn personal(app: &mut TestApp) {
+    open_picker(app);
+    pill(app, "personal");
+}
+
+fn row_menu(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "Selector Redesign");
+}
+
+fn renaming(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "Selector Redesign");
+    click(&mut app.rt, "project-rename");
+    type_text(&mut app.rt, "Project Selector");
+    settle(&mut app.rt);
+}
+
+fn naming(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "New spike");
+    click(&mut app.rt, "project-rename");
+    settle(&mut app.rt);
+}
+
+fn aliases(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "Selector Redesign");
+    click(&mut app.rt, "project-aliases");
+    type_text(&mut app.rt, "CCM TODO");
+    press(&mut app.rt, Key::Enter, Mods::default());
+    app.pump_until("the refusal", |rt| crate::support::elements(rt).has("alias-refused"));
+}
+
+fn blocked(app: &mut TestApp, _: (f32, f32)) {
+    open_todos(app, "selector", &[("2e41aa", "Project selector & workspace UX"), ("7c0abb", "Alias-aware search ranking")]);
+    personal(app);
+    act(app, "Selector Redesign");
+    click(&mut app.rt, "project-archive");
+    app.pump_until("the refusal", |rt| crate::support::elements(rt).has("project-blocked"));
+}
+
+/// Acme alone, whose case has a repo open and stands among the cases all the same.
+fn acme(app: &mut TestApp, _: (f32, f32)) {
+    at_home(app);
+    open_picker(app);
+    pill(app, "acme");
+}
+
+fn change_type(app: &mut TestApp, at: (f32, f32)) {
+    acme(app, at);
+    act(app, "Checkout timeout");
+    click(&mut app.rt, "project-kind");
+    settle(&mut app.rt);
+}
+
+/// A case whose verdict was never written.
+fn empty(app: &mut TestApp, at: (f32, f32)) {
+    acme(app, at);
+    act(app, "Checkout timeout");
+    click(&mut app.rt, "project-archive");
+    app.pump_until("the refusal", |rt| crate::support::elements(rt).has("project-blocked"));
+}
+
+fn unsafe_copy(app: &mut TestApp, _: (f32, f32)) {
+    let checkout = open_in(app, "cm", "selector");
+    std::fs::write(checkout.join("draft.txt"), "unsaved").unwrap();
+    personal(app);
+    act(app, "Selector Redesign");
+    click(&mut app.rt, "project-archive");
+    app.pump_until("the refusal", |rt| crate::support::elements(rt).has("project-blocked"));
+}
+
+fn working(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "UUID Projects");
+    click(&mut app.rt, "project-archive");
+    settle(&mut app.rt);
+}
+
+fn archived(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "Selector Redesign");
+    click(&mut app.rt, "project-archive");
+    app.pump_until("the undo", |rt| crate::support::elements(rt).has("archive-undo"));
+    click(&mut app.rt, "projects-archived");
+    settle(&mut app.rt);
+}
+
+fn archived_repo(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "claude-manager");
+    click(&mut app.rt, "project-archive");
+    app.pump_until("the undo", |rt| crate::support::elements(rt).has("archive-undo"));
+    click(&mut app.rt, "projects-archived");
+    let fold = row_key(app, "claude-manager").replace("menu-item", "project-fold");
+    click(&mut app.rt, &fold);
+    settle(&mut app.rt);
+}
+
+fn search(app: &mut TestApp) {
+    open_picker(app);
+    type_text(&mut app.rt, "todo");
+    settle(&mut app.rt);
+}
+
+fn search_open(app: &mut TestApp, _: (f32, f32)) {
+    search(app);
+    let fold = row_key(app, "2 archived matches");
+    click(&mut app.rt, &fold);
+    settle(&mut app.rt);
+}
+
+fn new_menu(app: &mut TestApp, _: (f32, f32)) {
+    ready(app);
+    click(&mut app.rt, "new-session");
+    settle(&mut app.rt);
+}
+
+/// `pick` filtered by and "+ New" pressed, the start screen's draft typed.
+fn lazy(app: &mut TestApp, pick: ProjectPick) {
+    at_home(app);
+    start_on(app, pick);
+    click(&mut app.rt, "new-session");
+    settle(&mut app.rt);
+}
+
+fn lazy_space(app: &mut TestApp, _: (f32, f32)) {
+    lazy(app, ProjectPick::Space("personal".into()));
+}
+
+/// The chip's menu, over a space with a third type.
+fn lazy_types(app: &mut TestApp, _: (f32, f32)) {
+    lazy(app, ProjectPick::Space("acme".into()));
+    click(&mut app.rt, "start-kind");
+    settle(&mut app.rt);
+}
+
+fn lazy_repo(app: &mut TestApp, _: (f32, f32)) {
+    lazy(app, ProjectPick::Project(pid("cm")));
+}
+
+const PROMPT: &str = "Add an Archived pill to the tag menu so both menus toggle the same way.";
+
+fn lazy_working(app: &mut TestApp, _: (f32, f32)) {
+    lazy(app, ProjectPick::Project(pid(UNCLONED)));
+    // Held until the test process ends, so every picture is of the wait.
+    std::mem::forget(hold_repo(app, UNCLONED));
+    send_first(app, PROMPT);
+    app.pump_until("the wait", |rt| crate::support::elements(rt).has("lazy-waiting"));
+}
+
+/// Nothing stands at the repo's `origin`, so its first clone fails.
+fn lazy_failed(app: &mut TestApp, _: (f32, f32)) {
+    lazy(app, ProjectPick::Project(pid(UNCLONED)));
+    send_first(app, PROMPT);
+    app.pump_until("the failure", |rt| crate::support::elements(rt).has("lazy-again"));
+}
+
+fn repo_picked(app: &mut TestApp, _: (f32, f32)) {
+    start_on(app, ProjectPick::Project(pid("cm")));
+    let (row, session) = (app.row("session-2"), app.sid("session-2"));
+    click(&mut app.rt, &row);
+    app.until_shown(&session);
+    settle(&mut app.rt);
+}

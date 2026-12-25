@@ -8,6 +8,7 @@ mod dock;
 mod draft;
 mod floor;
 mod keys;
+pub mod lazy;
 mod menus;
 mod model;
 pub mod reveal;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ccm_domain::backend::chat::{ChatCommand, ChatInfo, ImageAttachment, PromptId};
-use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key, start_key};
+use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key, start_key, tab_key};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::machines::queue::{Recall, return_to_box};
 use ccm_domain::machines::request::{ARRIVAL_DWELL_MS, LockInput, SecretBox};
@@ -104,6 +105,8 @@ pub struct ChatPane {
     /// The new session this window shows, until the window leaves it: left before any file lists it, its draft goes
     /// back under its folder's key.
     fresh: Option<Fresh>,
+    /// The start screen of a workspace not made yet.
+    pub lazy: Option<lazy::LazyScreen>,
     pub keys_open: bool,
     /// The background tasks' panel over the activity row's chip, and the fold's last refused Stop it took.
     pub tasks: Option<TasksPanel>,
@@ -182,7 +185,8 @@ impl State {
 
     /// The start screen's provider tab, while the shown session waits for its first prompt.
     pub fn start_tab(&self) -> Option<Provider> {
-        self.chat.fresh.as_ref().filter(|f| !f.sent).map(|f| f.tab)
+        let lazy = self.chat.lazy.as_ref().map(|l| l.tab);
+        lazy.or_else(|| self.chat.fresh.as_ref().filter(|f| !f.sent).map(|f| f.tab))
     }
 
     /// What the shown view's CLI offers: a start screen's tab's provider's last word, else the session's fold's.
@@ -206,6 +210,9 @@ impl State {
 
     /// The key the shown session's model choices are stored under: a start screen's folder and tab, else the session.
     pub(super) fn pick_key(&self) -> Option<String> {
+        if let Some(lazy) = &self.chat.lazy {
+            return Some(tab_key(&lazy.target.key(), lazy.tab));
+        }
         match self.chat.fresh.as_ref().filter(|f| !f.sent) {
             Some(f) => Some(start_key(&f.cwd, f.tab)),
             None => self.active.as_ref().map(session_key),
@@ -214,7 +221,9 @@ impl State {
 
     /// The start screen shows `provider`'s tab; the draft stays as it is.
     pub fn show_start_tab(&mut self, provider: Provider) {
-        if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
+        if let Some(lazy) = &mut self.chat.lazy {
+            lazy.tab = provider;
+        } else if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
             fresh.tab = provider;
         }
     }
@@ -239,6 +248,7 @@ impl State {
             self.park_fresh();
         }
         self.chat.fresh = None;
+        self.leave_lazy();
         let pane = &mut self.chat;
         (pane.recall, pane.shown_card, pane.slash, pane.model, pane.line) = (None, None, None, None, None);
         (pane.stash, pane.stash_hint, pane.pending_stash, pane.refused_stash) = (None, None, None, None);
@@ -328,6 +338,9 @@ impl State {
         // Before texts are handed back (a card holding the box parks them) and before a card is shown (a parked
         // draft is no early draft).
         self.sync_secret_box();
+        // One the queue gives back again was never answered (its connection dropped): nothing waits for it.
+        let open = chat.withdrawable();
+        self.chat.taking.retain(|(id, _)| !open.contains(id));
         let taken = |id: &PromptId| chat.live.prompts().iter().any(|p| p.prompt == *id && p.is_taken());
         let pending = take_back::waiting(&self.chat.taking, &chat.unclaimed_texts(), taken);
         let hold: Vec<String> = if pending { self.chat.taking.iter().map(|(_, t)| t.clone()).collect() } else { Vec::new() };

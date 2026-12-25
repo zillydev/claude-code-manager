@@ -21,6 +21,7 @@ pub mod menus;
 mod moment;
 mod names;
 mod overlays;
+pub mod projects;
 pub mod rename;
 pub mod row_menu;
 pub mod session_list;
@@ -42,6 +43,7 @@ use ccm_core::Command;
 use ccm_domain::appearance::{self, Mode};
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::meta::MetaCommand;
+use ccm_domain::backend::projects::Place;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::{SessionId, SessionRow, WindowKey};
@@ -107,6 +109,8 @@ pub struct State {
     pub sort: Sort,
     /// The open menu's query, highlighted item and archived-tags toggle.
     pub menu: MenuState,
+    /// The project selector's folds and asks, which outlive its popover.
+    projects: projects::Projects,
     /// The open editor's field and tag suggestions.
     pub editing: EditorState,
     /// The row whose name is being edited inline.
@@ -134,6 +138,8 @@ pub struct State {
     focus: KeyFocus,
     /// `data.rows`' indices the filters admit, in list order, and a count of its changes for the virtual list.
     visible: Vec<usize>,
+    /// How many sessions the list holds with no filter on: all but the registry's hidden ones.
+    listed: usize,
     list_version: u64,
     /// The open session, unread when it opened or its window came to the front: reading it leaves it among the unread.
     held: Option<Held>,
@@ -237,6 +243,7 @@ impl State {
             filters,
             sort,
             menu: MenuState::default(),
+            projects: projects::Projects::default(),
             editing: EditorState::default(),
             renaming: Renaming::default(),
             find: FindState::default(),
@@ -252,6 +259,7 @@ impl State {
             find_bar: FindBar::default(),
             focus: KeyFocus::Body,
             visible: Vec::new(),
+            listed: 0,
             list_version: 0,
             held: None,
             list_scroll: session_list::ListScroll::default(),
@@ -299,6 +307,11 @@ impl State {
     /// The rows the filters admit, in list order.
     pub fn visible(&self) -> impl Iterator<Item = &SessionRow> {
         self.visible.iter().filter_map(|&at| self.data.rows.get(at))
+    }
+
+    /// How many sessions there are to show with no filter on.
+    pub fn listed_len(&self) -> usize {
+        self.listed
     }
 
     pub fn visible_len(&self) -> usize {
@@ -399,6 +412,8 @@ impl State {
 
     /// Shows `session` in this window.
     pub fn select(&mut self, id: &SessionId) {
+        // A new session answered late, as after a lost connection, never takes the window from what was opened since.
+        self.pending_new = None;
         self.show(Some(id.clone()));
     }
 
@@ -494,14 +509,17 @@ impl State {
         } else {
             BTreeMap::new()
         };
-        let admits = |r: &SessionRow| self.filters.admits(r, meta, labels.get(&r.machine).map(String::as_str), now);
+        let projects = &self.data.projects;
+        let admits =
+            |r: &SessionRow| self.filters.admits(r, self.place_of(r), meta, projects, labels.get(&r.machine).map(String::as_str), now);
         let mut visible: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| admits(r)).map(|(at, _)| at).collect();
         self.relist_at = self
             .filters
             .window
             .and_then(|w| visible.iter().filter_map(|&at| rows.get(at)).map(|r| last_turn_ms(r) + w.span_ms() + 1).min());
-        self.sort.order(&mut visible, rows, meta);
+        self.sort.order(&mut visible, rows, meta, |r| self.project_name(r));
         tier::group(&mut visible, |at| rows.get(at).map_or(Tier::Other, |r| self.tier_of(r)));
+        self.listed = rows.iter().filter(|r| self.place_of(r) != Place::Hidden).count();
         if !always && visible == self.visible {
             return;
         }

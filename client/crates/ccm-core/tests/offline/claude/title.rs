@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ccm_core::claude::{Translator, title_hint};
 use ccm_core::driver::{DriverInput, DriverSpec, Placement, TitleHint};
-use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::chat::{ChatEvent, PromptId};
 use serde_json::{Value, json};
 
 use super::driver::Host;
@@ -54,14 +54,16 @@ fn ask(description: &str) -> Value {
     json!({ "subtype": "generate_session_title", "description": description, "persist": true })
 }
 
-/// Claude's answer to the ask `asked`: none of it reaches the chat (no `Refused`, no event at all).
+/// Claude's answer to the ask `asked`: only a title is heard of, as the name Claude keeps (no `Refused`).
 fn answered(t: &mut Translator, asked: &Value, response: Value) {
     let id = asked["request_id"].as_str().unwrap_or_default();
+    let title = response["title"].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let named: Vec<ChatEvent> = title.map(|t| ChatEvent::Named { name: t.to_owned() }).into_iter().collect();
     let fed = t.feed(
         &json!({ "type": "control_response", "response": { "request_id": id, "subtype": "success", "response": response } }).to_string(),
         0,
     );
-    assert_eq!((fed.events, fed.replies), (Vec::new(), Vec::new()), "the answer to {asked}");
+    assert_eq!((fed.events, fed.replies), (named, Vec::new()), "the answer to {asked}");
 }
 
 fn refused(t: &mut Translator, asked: &Value, error: &str) {

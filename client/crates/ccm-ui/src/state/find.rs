@@ -4,7 +4,9 @@
 //! here before it is sent, with the same errors the backend would give. Return searches, unless the list offers values
 //! for the operator being typed or ↑/↓ moved its highlight: then it takes the highlighted suggestion.
 
+use ccm_domain::SessionRow;
 use ccm_domain::backend::find::{FindHit, FindPage};
+use ccm_domain::backend::projects::Place;
 use ccm_domain::find::query::{LocalDateTime, SearchQuery};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
@@ -196,7 +198,14 @@ impl State {
     /// sessions called, most used first.
     fn find_sources(&self) -> Sources {
         let meta = &self.data.meta;
-        let mut projects: Vec<String> = self.data.rows.iter().map(|r| r.project.clone()).filter(|p| !p.is_empty()).collect();
+        // A workspace is offered by its name and its repos', never by its folder, which is an id.
+        let doc = &self.data.projects;
+        let named = |r: &SessionRow| match self.data.place_of(r) {
+            Place::Workspace(w) => std::iter::once(w.shown_name()).chain(doc.repos_of(w).map(|r| r.name.clone())).collect(),
+            Place::Stray => vec![r.project.clone()],
+            Place::Hidden => r.cwd.as_deref().and_then(|cwd| doc.repo_at(cwd)).map(|r| r.name.clone()).into_iter().collect(),
+        };
+        let mut projects: Vec<String> = self.data.rows.iter().flat_map(named).filter(|p| !p.is_empty()).collect();
         projects.sort_unstable();
         projects.dedup();
         Sources {

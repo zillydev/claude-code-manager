@@ -39,6 +39,7 @@ fn spec(home: &Path, resume: bool) -> DriverSpec {
     DriverSpec {
         session: SessionId::new(MINTED).unwrap_or_else(|e| panic!("{e}")),
         cwd: home.to_path_buf(),
+        moved: false,
         resume,
         program: PathBuf::from(replay()),
         program_args: replay_args("acp-session", home, &[]),

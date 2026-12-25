@@ -304,6 +304,17 @@ fn a_take_back_is_claimed_once_and_released_by_the_hosts_events() {
     data.absorb(at(0, 5, ChatEvent::Withdrawable { prompts: vec![pid("p1")], waiting: 1 }));
     let chat = data.chat_of(&sid("s")).unwrap_or_else(|| panic!("folded"));
     assert_eq!(chat.withdrawable(), [pid("p1")], "taken, then put back: the user's to ask for again");
+
+    assert!(data.chat_mut(&sid("s")).claim(&pid("p1"), &main, true), "asked back once more");
+    data.absorb(Event::Reattached { epoch_changed: false });
+    let chat = data.chat_mut(&sid("s"));
+    assert_eq!(chat.withdrawable(), [pid("p1")], "the connection that would have answered is gone");
+    let mut late = chat.clone();
+    let returned = vec![ReturnedPrompt { text: "later".into(), images: Vec::new() }];
+    late.apply(ChatEvent::Returned { owner: None, returned, prompts: vec![pid("p1")] }, 0);
+    assert!(late.unclaimed.is_empty() && late.timed.len() == 1, "withdrawn before the drop: its text still goes to recall");
+    assert!(chat.claim(&pid("p1"), &main, false), "an Edit asks for it");
+    assert!(chat.away.is_empty(), "so its text goes to the box");
 }
 
 #[test]

@@ -99,7 +99,7 @@ pub fn query_rows(conn: &Connection, sql: &str, limit: Duration, max_rows: usize
         let interrupted = matches!(e.downcast_ref::<rusqlite::Error>(),
             Some(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::OperationInterrupted);
         if interrupted {
-            anyhow!("the query ran for {} s and was stopped: narrow the scope (--project, --since, --session) or add a limit", limit.as_secs_f32())
+            anyhow!("the query ran for {} s and was stopped: narrow the scope (--repo, --since, --session) or add a limit", limit.as_secs_f32())
         } else if ["not authorized", "authorization denied"].iter().any(|denied| e.to_string().contains(denied)) {
             anyhow!("only SELECT is allowed here: the query may read the views and call functions, nothing else")
         } else if let Some(column) = e.to_string().strip_prefix("no such column: ") {

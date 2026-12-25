@@ -22,6 +22,8 @@ pub(super) struct Session {
     pub(super) remote: Option<super::remote::Remote>,
     pub(super) provider: Provider,
     pub(super) cwd: PathBuf,
+    /// `cwd` is not the folder the session was recorded in, which is gone.
+    pub(super) moved: bool,
     pub(super) queue: Queue,
     pub(super) lock: RequestLock,
     /// The current turn as the CLI streamed it, for snapshots; reset when the turn ends (the file holds it then).
@@ -68,6 +70,7 @@ impl Session {
             remote: None,
             provider,
             cwd,
+            moved: false,
             queue: Queue::new(Capabilities::for_provider(provider, None)),
             lock: RequestLock::new(),
             live: LiveTurn::new(),

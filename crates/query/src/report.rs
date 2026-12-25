@@ -31,14 +31,14 @@ pub const REPORTS: &[Report] = &[
     Report { name: "slow", answers: "longest replies with measured duration", sql: crate::analytics::SLOW },
     Report {
         name: "activity",
-        answers: "sessions, prompts, calls, failures and tokens by project and week",
-        sql: "select project, strftime('%Y-W%W', ts) as week, count(distinct sid) as sessions,
-       sum(kind in ('user', 'command', 'bash')) as prompts, sum(calls) as calls, sum(failed) as failed,
+        answers: "sessions, prompts, calls, failures and tokens by workspace and week",
+        sql: "select workspace, strftime('%Y-W%W', ts) as week, count(distinct sid) as sessions,
+       sum(turn_kind in ('user', 'command', 'bash')) as prompts, sum(calls) as calls, sum(failed) as failed,
        sum(out_tok) as out_tok, sum(cache_read) as cache_read
 from turns
 where ts is not null
-group by project, week
-order by week desc, sessions desc, project",
+group by workspace, week
+order by week desc, sessions desc, workspace",
     },
     Report {
         name: "failures",
@@ -70,7 +70,7 @@ order by n desc, error",
     Report {
         name: "stops",
         answers: "each interrupt and declined call: what was running, what the user typed next, their reason",
-        sql: "select i.at, i.ts, i.project, 'interrupt' as stop,
+        sql: "select i.at, i.ts, i.workspace, 'interrupt' as stop,
        (select c.tool || ' ' || c.summary from calls c where c.sid = i.sid and c.n <= i.n order by c.n desc, c.k desc limit 1) as running,
        null as reason,
        (select p.text from prompts p where p.sid = i.sid and p.n > i.n order by p.n limit 1) as typed_next
@@ -78,7 +78,7 @@ from turns i
 where i.interrupted = 1
   and not exists (select 1 from calls c where c.sid = i.sid and c.n in (i.n, i.n - 1) and c.rejected = 1)
 union all
-select c.at, c.ts, c.project, 'declined', c.tool || ' ' || c.summary,
+select c.at, c.ts, c.workspace, 'declined', c.tool || ' ' || c.summary,
        case when instr(c.result_head, 'the user said:') > 0
             then trim(substr(c.result_head, instr(c.result_head, 'the user said:') + 14)) end,
        (select p.text from prompts p where p.sid = c.sid and p.n > c.n order by p.n limit 1)
@@ -91,7 +91,7 @@ order by ts desc",
         answers: "prompts typed many times, with session counts",
         sql: "select count(*) as n, count(distinct sid) as sessions, substr(max(ts), 1, 10) as last_typed, one_line(min(text), 160) as prompt
 from prompts
-where kind = 'user' and chars <= 400
+where turn_kind = 'user' and chars <= 400
 group by lower(one_line(text, 400))
 having count(*) >= 3
 order by n desc, prompt",
@@ -99,7 +99,7 @@ order by n desc, prompt",
     Report {
         name: "questions",
         answers: "what the agent asked, the answer, the wait",
-        sql: "select at, ts, project, header, question, case when rejected then '(declined)' else answer end as answer,
+        sql: "select at, ts, workspace, header, question, case when rejected then '(declined)' else answer end as answer,
        round(wait_ms / 60000.0, 1) as wait_min
 from questions
 order by ts desc",
@@ -126,10 +126,12 @@ from calls
 group by what
 order by calls desc, what",
     },
+    // An address holds a random turn id, so the first read is the lowest turn and call, padded to compare as text.
     Report {
         name: "rereads",
         answers: "files read more than once in a session, most first",
-        sql: "select sid, project, count(*) as reads, tok(sum(result_chars)) as result_tok, path, min(at) as first_read
+        sql: "select sid, workspace, count(*) as reads, tok(sum(result_chars)) as result_tok, path,
+       substr(min(printf('%08d.%06d ', n, k) || at), 17) as first_read
 from calls
 where op = 'read' and path is not null
 group by sid, path
@@ -139,7 +141,7 @@ order by reads desc, result_tok desc, sid, path",
     Report {
         name: "compactions",
         answers: "each compaction: its trigger and the size before it",
-        sql: "select at, ts, project, json_extract(data, '$.trigger') as trigger, json_extract(data, '$.preTokens') as pre_tokens,
+        sql: "select at, ts, workspace, json_extract(data, '$.trigger') as trigger, json_extract(data, '$.preTokens') as pre_tokens,
        json_extract(data, '$.postTokens') as post_tokens
 from events
 where type = 'compaction'
@@ -147,13 +149,13 @@ order by ts desc",
     },
     Report {
         name: "usage",
-        answers: "tokens by day (UTC), project and model",
-        sql: "select substr(ts, 1, 10) as day, project, model, sum(in_tok) as in_tok, sum(out_tok) as out_tok,
+        answers: "tokens by day (UTC), workspace and model",
+        sql: "select substr(ts, 1, 10) as day, workspace, model, sum(in_tok) as in_tok, sum(out_tok) as out_tok,
        sum(cache_write) as cache_write, sum(cache_read) as cache_read
 from turns
-where kind = 'assistant' and ts is not null
-group by day, project, model
-order by day desc, out_tok desc, project, model",
+where turn_kind = 'assistant' and ts is not null
+group by day, workspace, model
+order by day desc, out_tok desc, workspace, model",
     },
     Report {
         name: "hooks",
@@ -188,48 +190,46 @@ order by blocked desc, errors desc, runs desc, hook, event",
     },
 ];
 
-/// The views, the conventions, the functions and six worked queries.
+/// The views, the conventions, the functions and worked queries.
 pub const SCHEMA: &str = r#"Views (scope flags narrow every one; copied turns are left out unless --copies)
-sessions   sid id provider project cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows child_calls child_failed child_in_tok child_out_tok swarms in_tok out_tok cache_write cache_read read_chars forked_from versions error
-turns      sid n id at ts provider project kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
-prompts    sid n at ts provider project kind source after_interrupt text chars reply_to last_call
-replies    sid n at ts provider project trigger turns calls failed out_tok duration_ms closing
-calls      sid n k at ts provider project tool op summary input input_chars program programs path is_error tool_failed exit_code rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
-questions  sid n k q at ts provider project header question options answer rejected wait_ms
-events     sid n at ts provider project type data
+sessions   sid id provider workspace repos kind space label cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows child_calls child_failed child_in_tok child_out_tok swarms in_tok out_tok cache_write cache_read read_chars forked_from versions error
+turns      sid n id at ts provider workspace repos kind space turn_kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
+prompts    sid n at ts provider workspace repos kind space turn_kind source after_interrupt text chars reply_to last_call
+replies    sid n at ts provider workspace repos kind space trigger turns calls failed out_tok duration_ms closing
+calls      sid n k at ts provider workspace repos kind space tool op summary input input_chars program programs path is_error tool_failed exit_code rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
+questions  sid n k q at ts provider workspace repos kind space header question options answer rejected wait_ms
+events     sid n at ts provider workspace repos kind space type data
 commands   calls where op = 'shell', plus command
 failures   calls where is_error = 1 and rejected = 0
-children   sid addr provider project child kind parent workflow call_at name role model state turns calls failed in_tok out_tok cache_write cache_read duration_ms
-workflows  sid addr project wf call_at name status summary model phases agents calls tokens duration_ms error result_head
-swarms     sid addr provider project swarm_id title goal members posts inherited
-board      sid addr at seq ts project kind agent mentions text
+children   sid addr provider workspace repos kind space child child_kind parent workflow call_at name role model state turns calls failed in_tok out_tok cache_write cache_read duration_ms
+workflows  sid addr workspace repos kind space wf call_at name status summary model phases agents calls tokens duration_ms error result_head
+swarms     sid addr provider workspace repos kind space swarm_id title goal members posts inherited
+board      sid addr at seq ts workspace repos kind space post_kind agent mentions text
 
 Conventions
-- Join on (sid, n), and (sid, n, k) for one call; k numbers a call within turn #n.
-- at is what `ccm session show` takes: `ccm session show 59a0dc6a 654b9adc.1`.
-- ts is UTC ISO-8601 and compares as text: ts >= ago('14d').
-- *_tok are tokens the API reported, *_chars are characters; tok(chars) estimates tokens.
-- provider: claude, agy or codex. tool is the CLI's name for it (Bash, run_command); op is shared: shell read edit write ask agent workflow swarm message.
-- Flags are 0 or 1. NULL means unrecorded. is_error includes tool_failed (provider error) or nonzero shell exit_code. Pipelines can mask failures (report silent).
-- input, programs, options, versions, meta and data are JSON: json_extract(input, '$.file_path').
-- Text is capped: input strings at 500 characters, a failed result's first 1,200 and last 600, any other result's first 300; `show` has the rest.
-- turns.kind: user command bash assistant task recap error system summary interrupt. prompts.kind: user command bash.
-- turns.interrupted: the user stopped the agent there (an interrupt turn, an agy turn with a canceled step).
-- events.type: turn_duration stop_hook hook compaction refusal pr_link plan_exit edited_file.
-- agy has no cache_write, version, compaction trigger (NULL) or events but turn_duration and compaction. Its skill is the …/skills/<name>/SKILL.md its reply read, even to inspect it.
-- children (kind: subagent teammate workflow_agent swarm_worker), workflows, swarms, board: what a session started (addr opens in `ccm session`; turns via `ccm session find <s> '<regex>' --tree`). call_at: `#n.k` (`ccm session show <sid> n.k`), `#n` for a forked skill, `#p.k` in its run, or empty when no call names it. children: turns = prompts + replies; model ran else alias; state from record else done/unfinished; failed = non-rejected errors. workflows: agents = record count; status 'no run record' when unrecorded. swarms: inherited = 1 skips board/worker rows.
-- A reply is the assistant's turns from one trigger (a prompt or a task notice) to the next; turns.reply_n is that trigger's n.
+- workspace is the current name or outside folder. sessions.label adds the single counted repo for types grouped by repo. repos lists linked names separated by commas. kind and space are registry keys.
+- Join on (sid,n), plus k for a call. Use at with ccm session show.
+- UTC ISO-8601 ts compares as text. *_tok are reported tokens, *_chars are characters. tok(chars) estimates tokens.
+- provider is claude, agy or codex. op normalizes tool names across providers.
+- Flags are 0/1, NULL unrecorded. is_error includes tool_failed and nonzero shell exits. See report silent for pipelines.
+- JSON columns include input, programs, options, versions, meta and data. Input strings stop at 500 characters. Results retain 300 characters or the first 1,200 and last 600 on failure. Use show for the rest.
+- turn_kind in turns includes user command bash assistant task recap error system summary interrupt. prompts keeps user command bash. interrupted marks a stopped turn. reply_n is its trigger.
+- children.child_kind is subagent, teammate, workflow_agent or swarm_worker. Open addr with ccm session. call_at uses #n.k for `ccm session show <sid> n.k`, `#n` for a forked skill, `#p.k` in its run, empty when no call names it. board.post_kind describes the post.
 
 Functions
 x REGEXP 'pattern' (case-insensitive) · regexp_substr(text, 'pattern') (first match or group) · one_line(text, n) · tok(chars) · ago('14d') · percentile(value, 0..100)
 
 Examples
+select workspace, max(ended) from sessions group by workspace
+select sid, repos from sessions where instr(','||repos||',', ',app,') > 0
+select kind, count(*) from sessions group by kind
+select space, count(*) from calls group by space
 select provider, program, count(*) n, sum(is_error) failed from commands group by 1, 2 order by failed desc limit 10
 select signature, count(*) n, min(at) example from failures where tool like 'mcp__%' group by 1 order by n desc limit 10
 select at, one_line(text, 100) from prompts where after_interrupt and ts >= ago('7d') order by ts
 select skill, sum(calls) calls, sum(failed) failed from turns where skill is not null group by 1 order by 2 desc
 select p.at, one_line(p.text, 80), r.duration_ms / 60000 min from prompts p join replies r using (sid, n) order by r.duration_ms desc limit 10
-select kind, model, count(*) n, sum(failed) failed, sum(out_tok) out_tok from children group by 1, 2 order by out_tok desc
+select child_kind, model, count(*) n, sum(failed) failed, sum(out_tok) out_tok from children group by 1, 2 order by out_tok desc
 
 Saved queries to adapt: ccm sessions report, and ccm sessions report <name> --sql
 "#;

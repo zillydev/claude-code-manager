@@ -4,10 +4,14 @@
 
 use ccm_core::{Command, Event};
 use ccm_domain::backend::TranscriptDelta;
+use ccm_domain::backend::projects::{ProjectActionOutcome, ProjectsCommand, WorkspacePrep};
+use ccm_domain::{MachineId, SessionId};
 use ccm_ui::list::ProjectPick;
 use ccm_ui::state::Surface;
 
-use super::{fleet, past_grace};
+use super::{fleet, omarchy, past_grace};
+use crate::projects::{in_personal, made, new_under, playing, send_first, went};
+use crate::registry::{registry_seed, start};
 use crate::support::{click, elements};
 
 fn zed_targets(fleet: &crate::test_app::fleet::Fleet) -> Vec<String> {
@@ -53,6 +57,39 @@ fn a_remote_cannot_write_into_a_local_sessions_window_or_steer_it() {
     let view = fleet.sent_to("omarchy").into_iter().filter_map(opened).next_back().unwrap();
     fleet.push("omarchy", Event::TranscriptDelta { view, delta: TranscriptDelta::default() });
     app.pump_until("its own machine's change", |rt| rt.state.transcript_view().turns().is_empty());
+}
+
+#[test]
+fn a_remote_cannot_answer_for_this_macs_registry_or_make_the_session_asked_of_it() {
+    let mut app = start(playing(registry_seed()).remotes(vec![omarchy()]));
+    let fleet = app.fleet.clone().unwrap();
+    new_under(&mut app, in_personal());
+    // Asks count up from 1 across machines, so a remote can answer the ones to come.
+    let forged = 1..=60;
+    for ask in forged.clone() {
+        let workspace = WorkspacePrep { id: "forged".into(), path: "/forged".into() };
+        fleet.push("omarchy", Event::ProjectAction { ask, outcome: ProjectActionOutcome::Prepared { workspace } });
+    }
+    app.settle();
+    send_first(&mut app, "Look into it");
+    let new_session = |c| if let Command::NewSession { cwd, ask } = c { Some((cwd, ask)) } else { None };
+    let new_sessions = || fleet.sent_to("This Mac").into_iter().filter_map(new_session).collect::<Vec<_>>();
+    app.pump_until("the session asked for", |_| !new_sessions().is_empty());
+    let act = |c| if let Command::Projects(ProjectsCommand::Act { ask, .. }) = c { Some(ask) } else { None };
+    let asked = fleet.sent_to("This Mac").into_iter().filter_map(act).next_back().unwrap();
+    assert!(forged.contains(&asked), "the workspace's ask {asked} was answered by omarchy first");
+    let workspace = made(&app).remove(0).display().to_string();
+    let (cwd, ask) = new_sessions().remove(0);
+    assert_eq!(cwd, workspace, "it starts where this Mac's registry says");
+
+    let theirs = SessionId::new("0f0f0f0f-0000-4000-8000-000000000000").unwrap();
+    fleet.push("omarchy", Event::SessionCreated { session: theirs.clone(), cwd: "/forged".into(), branch: None, ask });
+    app.pump_until("the prompt", |rt| went(rt, "Look into it"));
+    let data = app.rt.state.data();
+    let id = app.rt.state.active_id().unwrap();
+    assert!(!data.created.contains_key(&theirs), "omarchy's session answers no ask of this Mac's");
+    assert_eq!(data.created.get(id).map(|c| (&c.machine, &c.cwd)), Some((&MachineId::Local, &workspace)));
+    assert_eq!(new_sessions().len(), 1);
 }
 
 #[test]

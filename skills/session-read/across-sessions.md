@@ -6,12 +6,14 @@
 
 Discovery, reports, SQL and packing share these scope flags.
 
-- `--project <text>`: cwd contains `<text>` (case-insensitive; repo name matches worktrees).
+- Combine `--repo <repo>`, `--workspace <ref>`, `--kind <kind>` and `--space <space>`. Active and archived workspaces match using current links and labels, including sessions started under a former path. A repo name covers every space unless narrowed. Only `--repo` also finds sessions outside workspaces, by whole folder component matching a repo name or alias without regard to case.
+- Check `ccm workspace ls <text>` or `ccm workspace ls --repo <repo>` for existing work. Use `ccm workspace get <ref>` for the folder and running session IDs. A linked repo describes workspace scope. To see actual edits use `ccm session files <id>`.
+- SQL views expose `workspace`, `repos` (comma-separated), `kind` (workspace type) and `space`. Outside workspaces, `workspace` is the folder name. Use `turn_kind` for turns and prompts, `child_kind` for children and `post_kind` for board posts.
 - `--since <when>` / `--until <when>`: age (`7d`, `36h`) or local date/datetime (`2026-11-23`, `2026-11-23T14:30`; bare `--until` is end-of-day).
 - `--provider claude|agy|codex`, `--session <id>` (repeatable), `--copies` (include fork/resume duplicates).
 - `--session-file <file>` adds full IDs from `list --ids` or `find --ids`, one per line. `--exclude-session <id>` drops a session by prefix. Exclude the current session when a search might pick up your own investigation.
 
-Start with `ccm sessions list --project <text> --since 30d --budget 1500` (`--sort recent|size|failed|prompts`). Every header reports scope totals, a `children: N agents, M workflow runs` line (agents = subagents, teammates, workflow agents and swarm workers) and load failures — mention caveats that affect the answer. For load failures, run `ccm sessions cache --errors` or `ccm sessions cache --rebuild`.
+Start with `ccm sessions list --repo <repo> --since 30d --budget 1500` (`--sort recent|size|failed|prompts`). Every header reports scope totals, a `children: N agents, M workflow runs` line (agents = subagents, teammates, workflow agents and swarm workers) and load failures — mention caveats that affect the answer. For load failures, run `ccm sessions cache --errors` or `ccm sessions cache --rebuild`.
 
 ## Pick by question
 
@@ -21,16 +23,16 @@ Start with `ccm sessions list --project <text> --since 30d --budget 1500` (`--so
 | Counts and rankings | `report` lists saved queries. Use `report <name> --sql` for the SQL. `report delegation` covers agents. `report failures --tree` separates parent and child failures. Other call and turn reports cover parents. |
 | Shell failures and timing | `report commands --program git --by provider` groups primary programs such as git status and git diff. Check exits, timed and compound counts before interpreting percentiles. Times measure the entire shell call. |
 | Custom breakdown | `schema commands replies` lists just those views. `schema` gives all views and examples. Use `sql "<SELECT …>"` for read-only queries with a 10-second limit. |
-| Recover a conversation | `find '<regex>' --conversation --context 1 --sort recent --budget 1500` searches prose and ranks user hits first. Add `--role user` to match only prompts. Ordinary `find` also searches calls and results. `--max N` controls hit lines per document, `--count` hides hits and `--by project\|day` groups totals. |
+| Recover a conversation | `find '<regex>' --conversation --context 1 --sort recent --budget 1500` searches prose and ranks user hits first. Add `--role user` to match only prompts. Ordinary `find` also searches calls and results. `--max N` controls hit lines per document, `--count` hides hits and `--by workspace\|day` groups totals. |
 | Compare sessions | Save `find '<regex>' --conversation --ids -o <selection>`, then use `compare --session-file <selection> --jsonl`. Reuse the file with reports, SQL, prompts or pack. Selections identify parents even for child matches. |
-| What sessions started (subagents, workflows, swarms) | `sql` over `children` (one row per agent; filter on `kind`), `workflows` (one per run), `swarms`, and `board` (one per post), plus `sessions` rollups (`child_calls`, `child_failed`, `child_in_tok`, `child_out_tok`, `swarms`) — run `schema` for column semantics. Use `find '<regex>' --tree` for child turns. Both tree commands read whole owned children of the selected parents, including child turns outside the parent time window. |
+| What sessions started (subagents, workflows, swarms) | `sql` over `children` (one row per agent; filter on `child_kind`), `workflows` (one per run), `swarms`, and `board` (one per post), plus `sessions` rollups (`child_calls`, `child_failed`, `child_in_tok`, `child_out_tok`, `swarms`) — run `schema` for column semantics. Use `find '<regex>' --tree` for child turns. Both tree commands read whole owned children of the selected parents, including child turns outside the parent time window. |
 | User asks, corrections, decisions | `prompts` — oldest first, under the preceding reply tail (`--context N` default 300, `0` for none; `--full` avoids 600-char cap; `--after-interrupt`; `--grep '<regex>'`). |
 
 Use these queries to check delegated work and timing coverage.
 
 ```sql
 select provider, count(*) calls, count(duration_ms) timed, percentile(duration_ms,95) p95_ms from commands group by provider
-select kind, model, count(*) n, sum(failed) failed, sum(out_tok) out_tok from children group by 1, 2 order by out_tok desc
+select child_kind, model, count(*) n, sum(failed) failed, sum(out_tok) out_tok from children group by 1, 2 order by out_tok desc
 select addr, name, status, agents, tokens, duration_ms / 60000 min from workflows where status != 'completed' order by tokens desc
 ```
 
@@ -56,6 +58,6 @@ Read the cheapest view that can answer:
 2. Tell the user the view, chunk count, and tokens before dispatching. Past 8 chunks, narrow scope or raise `--target`; never drop chunks silently.
 3. Give each chunk to one reader (subagent on a lighter model, or a workflow): read whole and write JSONL with `addr` (`<sid> #n` or `<sid> <turn id>`), `quote` (exact user words), and question fields.
 4. Verify the reader files together with `ccm sessions check --dir <reader-files> --json --verified <new-file>`. Use a separate directory containing only reader JSONL files, and put the new file outside it. The export includes exact matches and unique corrections, including child and board addresses. Review ambiguous, missing or invalid lines with `check <file>`. Only `--fix` edits the inputs.
-5. Merge surviving lines. Sessions are independent: nothing supersedes another, and repeated findings are counts. Report session counts and projects from checked lines or `sql`, citing addresses.
+5. Merge surviving lines. Sessions are independent: nothing supersedes another, and repeated findings are counts. Report session counts and workspaces from checked lines or `sql`, citing addresses.
 
 For a **retro**, start with `retro`, follow up on the sections affecting the answer and inspect `report failures --tree` and unfinished workflows when there is delegated work. Prefer a check, lint or test, then a hook, script, CLI improvement, skill or note, with instruction prose last. Read existing rules, hooks, skills, and checks first — a broken existing rule means the mechanism is too weak, not missing. Report proposals with evidence and edit no harness files yourself.

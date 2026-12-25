@@ -33,19 +33,20 @@ pub(super) struct PendingPop {
 }
 
 impl State {
-    /// The active composer's stash key (matching its draft key).
-    pub fn stash_key(&self) -> Option<&str> {
-        self.chat.key.as_deref()
+    /// The active composer's stash key: its draft key, but one for every start screen on a target, so what one window
+    /// stashed is there for the next.
+    pub fn stash_key(&self) -> Option<String> {
+        self.chat.lazy.as_ref().map(|l| l.target.key_at(0)).or_else(|| self.chat.key.clone())
     }
 
     /// The stashed prompts for the active session/folder, newest first.
     pub fn stashes(&self) -> Vec<StashEntry> {
         let Some(key) = self.stash_key() else { return Vec::new() };
-        self.shared.composer_doc().stashes(key).to_vec()
+        self.shared.composer_doc().stashes(&key).to_vec()
     }
 
     pub fn stash_count(&self) -> usize {
-        self.stash_key().map_or(0, |key| self.shared.composer_doc().stashes(key).len())
+        self.stash_key().map_or(0, |key| self.shared.composer_doc().stashes(&key).len())
     }
 
     /// Cached attachment blob state on the active session's machine.
@@ -98,7 +99,7 @@ impl State {
         if self.chat_provider().is_none() || self.chat.draft.is_secure() || !self.box_has_content() {
             return false;
         }
-        let Some(key) = self.chat.key.clone() else { return false };
+        let Some(key) = self.stash_key() else { return false };
         if let Some(text) = self.stash_refusal() {
             self.chat.line = Some(Line { text, send_anyway: false });
             return true;
@@ -220,7 +221,7 @@ impl State {
     /// Restores entry `id` into the composer once its attachment blobs are in (`advance_pending_pop`): text and
     /// images land together, any active draft is swapped onto the stack, and only then does `id` leave it.
     pub fn pop_stash(&mut self, id: &str) {
-        let Some(key) = self.chat.key.clone() else { return };
+        let Some(key) = self.stash_key() else { return };
         self.chat.stash = None;
         self.chat.stash_hint = None;
         let Some(entry) = self.stashes().into_iter().find(|e| e.id == id) else {
@@ -236,7 +237,7 @@ impl State {
 
     /// Drops entry `id` from the active stash stack, keeping the popover open on its neighbor if any remain.
     pub fn drop_stash(&mut self, id: &str) {
-        let Some(key) = self.chat.key.clone() else { return };
+        let Some(key) = self.stash_key() else { return };
         let before = self.stashes();
         let removed_idx = before.iter().position(|e| e.id == id);
         self.shared.compose(ComposerCommand::RemoveStash { key, id: id.to_owned() });
@@ -250,7 +251,7 @@ impl State {
 
     /// Drops every stashed prompt for the active session/folder and closes the popover.
     pub fn clear_stashes(&mut self) {
-        let Some(key) = self.chat.key.clone() else { return };
+        let Some(key) = self.stash_key() else { return };
         self.shared.compose(ComposerCommand::ClearStashes { key });
         self.chat.stash = None;
         self.chat.stash_hint = None;
@@ -314,7 +315,7 @@ impl State {
     /// is restored and the entry stays.
     fn advance_pending_pop(&mut self) {
         let Some(pending) = self.chat.pending_stash.clone() else { return };
-        let here = self.chat.key.as_deref() == Some(pending.key.as_str()) && !self.chat.draft.is_secure();
+        let here = self.stash_key().as_deref() == Some(pending.key.as_str()) && !self.chat.draft.is_secure();
         let Some(entry) = here.then(|| self.stashes().into_iter().find(|e| e.id == pending.id)).flatten() else {
             self.chat.pending_stash = None;
             return;

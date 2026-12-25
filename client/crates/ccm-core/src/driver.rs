@@ -27,6 +27,9 @@ pub type Sink = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 pub struct DriverSpec {
     pub session: SessionId,
     pub cwd: PathBuf,
+    /// `cwd` is where the session's folder moved, which Codex must be told: it resumes a thread in the folder it recorded.
+    #[serde(default)]
+    pub moved: bool,
     /// Resume the session's existing file (`--resume` / `session/resume`) rather than start it fresh.
     pub resume: bool,
     /// The CLI binary (`claude`, `agy`, or a scripted stand-in in tests).

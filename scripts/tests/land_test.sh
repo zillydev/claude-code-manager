@@ -469,6 +469,110 @@ a_failed_push_keeps_landed_commit_and_skips_installs() {
   echo "ok a_failed_push_keeps_landed_commit_and_skips_installs"
 }
 
+# The fixture's repo moved to <space>/repos/<id> with $BR open in a workspace, and a `ccm` that lands as the real one does.
+space_fixture() {
+  fixture
+  git -C "$REPO" worktree remove "$WT"
+  mkdir -p "$ROOT/space/repos" "$ROOT/space/w/one"
+  mv "$REPO" "$ROOT/space/repos/019b3f2a-7c41-7000-8000-000000000001"
+  REPO="$ROOT/space/repos/019b3f2a-7c41-7000-8000-000000000001"
+  WT="$ROOT/space/w/one/worktrees/app"
+  git -C "$REPO" worktree add -q "$WT" "$BR"
+  # The app installer in the repo logs through its own path, which the move does not change.
+  cat >"$ROOT/bin/ccm" <<EOF
+#!/bin/sh
+set -e
+printf '%s|ccm %s\n' "\$(pwd -P)" "\$*" >>"$LOG"
+[ "\$1 \$2" = "repo land" ] || exit 0
+[ -z "\${STUB_LAND_FAILS:-}" ] || { echo "ccm says no" >&2; exit 1; }
+branch=\$(git -C "worktrees/\$3" symbolic-ref --short HEAD)
+if [ ! -e "\$(pwd -P).land.json" ]; then
+  git -C "$REPO" merge --squash -q "\$branch" >/dev/null
+  git -C "$REPO" commit -q -m "\$5"
+  git -C "$REPO" push -q origin main
+  printf '{\n  "dir": "%s",\n  "branch": "%s"\n}' "\$3" "\$branch" >"\$(pwd -P).land.json"
+fi
+[ -z "\${STUB_LAND_STOPS:-}" ] || { echo "ccm stopped" >&2; exit 1; }
+rm "\$(pwd -P).land.json"
+git -C "$REPO" worktree remove "\$(pwd -P)/worktrees/\$3"
+git -C "$REPO" branch -q -D "\$branch"
+EOF
+  chmod +x "$ROOT/bin/ccm"
+}
+
+a_space_lands_through_ccm_and_installs_the_whole_batch() {
+  space_fixture
+  local base work="$ROOT/space/w/one"
+  base="$(git -C "$REPO" rev-parse HEAD)"
+  mkdir -p "$WT/crates/cli/src"
+  echo changed >"$WT/crates/cli/src/main.rs"
+  commit "$WT" "touch cli"
+  land_in "$REPO" "$BR" "Land cli" --todo ab12 --no-ship
+  [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
+  [[ "$(cat "$LOG")" == "$work|ccm repo land app -m Land cli"$'\n'"$REPO|ccm todo done ab12" ]] || fail "calls: $(cat "$LOG")"
+  [[ "$OUT" == *"installs deferred with --no-ship"* ]] || fail "no deferral note: $OUT"
+  [[ "$(git -C "$REPO" rev-parse refs/land/ship-base)" == "$base" ]] || fail "lost where the batch began"
+
+  : >"$LOG"
+  git -C "$REPO" worktree add -q -b fix/ui "$WT" main
+  mkdir -p "$WT/client/crates/ccm-ui/src"
+  echo changed >"$WT/client/crates/ccm-ui/src/lib.rs"
+  commit "$WT" "touch ui"
+  STUB_INSTALL_FAILS=1 land_in "$REPO" fix/ui "Land ui"
+  [[ "$RC" == 1 ]] || fail "a failed install exited $RC: $OUT"
+  git -C "$REPO" rev-parse -q --verify refs/land/ship-base >/dev/null || fail "a failed install is forgotten"
+
+  : >"$LOG"
+  git -C "$REPO" worktree add -q -b fix/doc "$WT" main
+  echo doc >"$WT/doc.txt"
+  commit "$WT" "touch docs"
+  land_in "$REPO" fix/doc "Land doc"
+  [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
+  [[ "$(cat "$LOG")" == "$work|ccm repo land app -m Land doc"$'\n'"$REPO|install-app allow=1 skip_teardown=1"$'\n'"$REPO|cargo install --path $REPO/crates/cli --locked" ]] ||
+    fail "the batch's installs did not run: $(cat "$LOG")"
+  [[ "$(git -C "$REPO" rev-parse refs/land/ship-base)" == "$(git -C "$REPO" rev-parse HEAD)" ]] || fail "the installs are not recorded"
+
+  # One landed by ccm alone since then, and one that stopped after origin took it.
+  : >"$LOG"
+  mkdir -p "$REPO/crates/cli/src"
+  echo again >"$REPO/crates/cli/src/main.rs"
+  commit "$REPO" "landed by ccm alone"
+  git -C "$REPO" push -q origin main
+  git -C "$REPO" worktree add -q -b fix/last "$WT" main
+  echo more >>"$WT/doc.txt"
+  commit "$WT" "touch docs again"
+  STUB_LAND_STOPS=1 land_in "$REPO" fix/last "Land last" --todo cd34
+  [[ "$RC" == 1 && "$OUT" == *"run this again"* ]] || fail "exit $RC: $OUT"
+  : >"$LOG"
+  land_in "$REPO" fix/last "Land last" --todo cd34
+  [[ "$RC" == 0 ]] || fail "exit $RC on the retry: $OUT"
+  [[ "$(cat "$LOG")" == "$work|ccm repo land app -m Land last"$'\n'"$REPO|ccm todo done cd34"$'\n'"$REPO|cargo install --path $REPO/crates/cli --locked" ]] ||
+    fail "the retry did not finish the landing: $(cat "$LOG")"
+  [[ "$(git -C "$REPO" log --format=%s | grep -c '^Land last$')" == 1 ]] || fail "landed twice"
+  no_lock
+  echo "ok a_space_lands_through_ccm_and_installs_the_whole_batch"
+}
+
+a_space_refuses_what_ccm_or_origin_would() {
+  space_fixture
+  refuses 1 "$REPO" fix/other "Land it"
+  [[ "$OUT" == *"no workspace"* ]] || fail "refused for another reason: $OUT"
+  echo stray >"$WT/stray.txt"
+  refuses 1 "$REPO" "$BR" "Land it"
+  rm "$WT/stray.txt"
+  STUB_LAND_FAILS=1 land_in "$REPO" "$BR" "Land it"
+  [[ "$RC" == 1 && "$OUT" == *"ccm says no"* && "$OUT" == *"ccm repo land app"* ]] || fail "exit $RC: $OUT"
+  : >"$LOG"
+  # Another Mac pushed since the gates ran, which only origin knows.
+  git clone -q -b main "$ROOT/origin.git" "$ROOT/elsewhere"
+  git -C "$ROOT/elsewhere" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "elsewhere"
+  git -C "$ROOT/elsewhere" push -q origin main
+  refuses 1 "$REPO" "$BR" "Land it"
+  [[ "$OUT" == *"main has moved on origin"* ]] || fail "refused for another reason: $OUT"
+  no_lock
+  echo "ok a_space_refuses_what_ccm_or_origin_would"
+}
+
 # Every crate `ccm` compiles from this repo lies under land.sh's CCM_SOURCES, so a new path dep cannot skip the rebuild.
 ccm_sources_cover_the_cli_path_dependencies() {
   local repo tree dirs dir s covered missing=""
@@ -512,6 +616,8 @@ tests=(
   a_land_touching_unrelated_files_skips_installs
   no_ship_defers_and_final_land_ships_whole_batch
   a_failed_push_keeps_landed_commit_and_skips_installs
+  a_space_lands_through_ccm_and_installs_the_whole_batch
+  a_space_refuses_what_ccm_or_origin_would
   ccm_sources_cover_the_cli_path_dependencies
   bad_arguments_print_usage
 )

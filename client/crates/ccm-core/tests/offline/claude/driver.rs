@@ -27,6 +27,7 @@ pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
     DriverSpec {
         session: SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap_or_else(|e| panic!("{e}")),
         cwd: work,
+        moved: false,
         resume: false,
         program: PathBuf::from(replay()),
         program_args: vec![claude_trace("turn-reply")],
@@ -398,6 +399,7 @@ fn the_factory_starts_claude_only() {
     let spec = DriverSpec {
         session: SessionId::new("s1").unwrap_or_else(|e| panic!("{e}")),
         cwd: PathBuf::from("/"),
+        moved: false,
         resume: false,
         program: PathBuf::from("/nonexistent/claude"),
         program_args: Vec::new(),

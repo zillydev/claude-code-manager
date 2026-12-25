@@ -247,6 +247,7 @@ impl Launch {
             session: session.clone(),
             cwd: cwd.to_path_buf(),
             resume: false,
+            moved: false,
             program: cli.program.clone(),
             program_args: cli.args.clone(),
             env,

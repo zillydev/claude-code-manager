@@ -296,7 +296,7 @@ impl SessionChat {
         }
     }
 
-    fn say(&mut self, line: String) {
+    pub(in crate::state) fn say(&mut self, line: String) {
         self.line = Some((self.rev, line));
     }
 
@@ -322,6 +322,8 @@ impl SessionChat {
         self.asked.insert(prompt.clone(), window.clone());
         if away {
             self.away.insert(prompt.clone());
+        } else {
+            self.away.remove(prompt);
         }
         true
     }

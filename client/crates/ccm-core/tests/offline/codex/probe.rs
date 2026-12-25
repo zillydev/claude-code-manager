@@ -16,6 +16,7 @@ fn spec(dir: &std::path::Path, program: std::path::PathBuf) -> DriverSpec {
     DriverSpec {
         session: crate::sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10"),
         cwd: dir.to_path_buf(),
+        moved: false,
         resume: false,
         program,
         program_args: Vec::new(),

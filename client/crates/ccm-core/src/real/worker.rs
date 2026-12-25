@@ -116,6 +116,7 @@ impl Shared {
                 Err(error) => self.failed("meta", error.to_string()),
             },
             Command::Composer(composer) => self.apply_composer(composer),
+            Command::Projects(projects) => self.projects_command(projects),
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),
             Command::Fork { session, at_message, ask } => self.fork(&session, &at_message, ask),
             Command::RegenerateTitle { session, ask, automatic } => {

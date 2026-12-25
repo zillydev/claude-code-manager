@@ -77,6 +77,7 @@ mod tests {
             id: SessionId::new("s").unwrap(),
             machine: MachineId::Local,
             title: String::new(),
+            has_generated_title: false,
             project: String::new(),
             state: SessionState::Idle,
             provider: Provider::Claude,

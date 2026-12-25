@@ -140,9 +140,9 @@ impl Title {
 
     /// Claude's answer: a title ends the asking, and so does the last of `TRIES` answers without one. `null` means the
     /// description was too short to name, so the next turn's prompt is asked with; a refusal keeps it for a retry.
-    pub(super) fn answered(&mut self, title: Option<&str>, refused: bool) {
+    pub(super) fn answered(&mut self, titled: bool, refused: bool) {
         self.asking = false;
-        if title.is_some_and(|t| !t.trim().is_empty()) || self.tries >= TRIES {
+        if titled || self.tries >= TRIES {
             self.wanted = false;
             self.description = None;
             self.prompts.clear();

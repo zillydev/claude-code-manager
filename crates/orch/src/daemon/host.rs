@@ -275,6 +275,9 @@ fn facts(event: ChatEvent) -> Vec<Fact> {
         | ChatEvent::RequestSettled {
             request, ok: true, ..
         } => vec![Fact::CardGone { request }],
+        ChatEvent::RequestSettled {
+            request, ok: false, ..
+        } => vec![Fact::AnswerFailed { request }],
         ChatEvent::AsyncNote { text, questions } => vec![Fact::Note { text, questions }],
         ChatEvent::Activity { activity } => vec![
             Fact::Background(activity.background),
@@ -337,6 +340,20 @@ mod tests {
             [Fact::Exit { why, .. }] => why.clone(),
             other => panic!("one Exit fact, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_answer_that_failed_reopens_its_card_and_one_that_went_through_closes_it() {
+        let settled = |ok| {
+            facts(ChatEvent::RequestSettled {
+                request: "q".into(),
+                ok,
+                error: None,
+            })
+        };
+        let request = || "q".to_owned();
+        assert_eq!(settled(true), [Fact::CardGone { request: request() }]);
+        assert_eq!(settled(false), [Fact::AnswerFailed { request: request() }]);
     }
 
     #[test]

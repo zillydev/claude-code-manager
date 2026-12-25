@@ -889,16 +889,23 @@ fn older_desktop(rig: &Rig) -> std::os::unix::net::UnixStream {
     let ServerFrame::Welcome(welcome) = framing::read(&mut s).unwrap() else {
         panic!("no Welcome")
     };
-    assert!(
-        welcome.capabilities.iter().any(|c| c == USAGE),
-        "the daemon offers usage"
-    );
-    framing::write(&mut s, &ClientFrame::Attach(Attach::default())).unwrap();
+    for offered in [USAGE, PROJECTS] {
+        assert!(
+            welcome.capabilities.iter().any(|c| c == offered),
+            "the daemon offers {offered}"
+        );
+    }
+    let attach = Attach {
+        local_preferences: true,
+        ..Attach::default()
+    };
+    framing::write(&mut s, &ClientFrame::Attach(attach)).unwrap();
     s
 }
 
 #[test]
-fn usage_reaches_only_a_desktop_that_declared_it() {
+fn usage_and_projects_reach_only_a_desktop_that_declared_them() {
+    use claude_code_manager_core::registry::{RegistryStore, testkit};
     let rig = Rig::start();
     let mut older = older_desktop(&rig);
     let mut ui = Ui::open(&rig, None);
@@ -914,13 +921,35 @@ fn usage_reaches_only_a_desktop_that_declared_it() {
             }
         )
     });
+    let attach = Attach {
+        local_preferences: true,
+        ..Attach::default()
+    };
+    let socket = LocalSocketTransport(rig.socket());
+    ui.backend = DaemonBackend::connect(&socket, "bundled".into(), attach).unwrap();
+    let (tx, wake) = mpsc::channel();
+    ui.backend.add_waker(Arc::new(move || {
+        tx.send(()).ok();
+    }));
+    ui.wake = wake;
+    ui.until(|e| matches!(e, Event::Projects(doc) if doc.spaces.is_empty()));
+    testkit::space(
+        &RegistryStore::new(&rig.cfg.config_dir),
+        "dev",
+        rig.dir.path(),
+    )
+    .unwrap();
+    ui.backend.send(Command::Projects(
+        ccm_domain::backend::ProjectsCommand::Load,
+    ));
+    ui.until(|e| matches!(e, Event::Projects(doc) if doc.spaces.len() == 1));
     // Everything the daemon sent the older desktop before its barrier's answer is in by then.
     framing::write(&mut older, &ClientFrame::Barrier { op_id: 7 }).unwrap();
     loop {
         match framing::read::<ServerFrame>(&mut older).unwrap() {
             ServerFrame::Ack { op_id: 7 } => break,
             ServerFrame::Event { event, .. } => assert!(
-                !matches!(event.0, Event::Usage { .. }),
+                !matches!(event.0, Event::Usage { .. } | Event::Projects(_)),
                 "an older desktop heard {:?}",
                 event.0
             ),

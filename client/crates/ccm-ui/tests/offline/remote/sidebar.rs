@@ -88,8 +88,7 @@ fn the_name_box_matches_a_machines_name() {
 #[test]
 fn the_open_badge_counts_only_the_hosts_of_machines_that_answer() {
     let mut app = fleet().start();
-    app.settle();
-    assert_eq!(app.rt.state.open_badge().map(|(n, _)| n), Some("3".to_owned()), "build-box's last-known host counts in its grace");
+    app.until_heard("build-box's last-known host counted in its grace", |rt| rt.state.open_badge().is_some_and(|(n, _)| n == "3"));
     past_grace(&mut app);
     assert_eq!(app.rt.state.open_badge().map(|(n, _)| n), Some("2".to_owned()));
     let machines: Vec<String> = app.rt.state.open_hosts().iter().map(|h| app.rt.state.data().label_of(&h.machine)).collect();

@@ -109,7 +109,12 @@ impl Machine {
             .or_else(|| snap.settings.effort.clone());
         s.background = snap.activity.background;
         s.waiting = hello.waiting;
-        s.cards.clone_from(&snap.requests);
+        // The host lists a card until its answer settles.
+        (s.answered, s.cards) = snap
+            .requests
+            .iter()
+            .cloned()
+            .partition(|card| hello.answering.as_ref() == Some(&card.id));
         s.step.clone_from(&snap.activity.label);
         s.closing = hello.phase == HostPhase::Closing;
         s.last_wire = u64::try_from(hello.last_wire_ms).unwrap_or(now).min(now);
@@ -127,7 +132,8 @@ impl Machine {
         } else {
             Outcome::Done
         };
-        let state = if hello.state == SessionState::AwaitingInput {
+        let answered = s.cards.is_empty() && hello.answering.is_some();
+        let state = if hello.state == SessionState::AwaitingInput && !answered {
             State::AwaitingInput
         } else if hello.phase == HostPhase::Starting && s.state == State::Starting {
             State::Starting

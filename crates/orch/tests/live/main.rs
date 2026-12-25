@@ -9,6 +9,7 @@
 #[rustfmt::skip]
 #[path = "../../../../client/crates/ccm-core/tests/shared/live_sandbox.rs"]
 mod live_sandbox;
+mod guidance;
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -49,7 +50,11 @@ impl Live {
             .tempdir_in("/tmp")
             .unwrap();
         let mut cfg = OrchConfig::in_dir(&sandbox.root.join("orch"));
-        cfg.shim_exe = Some(std::env::var_os("CCM_SHIM_TEST_EXE").expect("run through scripts/orch-live.sh").into());
+        cfg.shim_exe = Some(
+            std::env::var_os("CCM_SHIM_TEST_EXE")
+                .expect("run through scripts/orch-live.sh")
+                .into(),
+        );
         cfg.runtime_dir = run.path().join("run");
         cfg.claude_root.clone_from(&sandbox.claude);
         cfg.claude_config_dir = Some(sandbox.claude.clone());
@@ -222,7 +227,7 @@ fn lifecycle(provider: Provider) {
         provider,
         cwd: cwd.clone(),
         prompt: "Reply with only the word ready.".into(),
-        model: None,
+        model: (provider == Provider::Agy).then(|| "gemini-4-carbon-low".into()),
         effort: None,
         parent: None,
     });
@@ -328,5 +333,27 @@ fn agy_session_lifecycle() {
 fn codex_session_lifecycle() {
     tally(Provider::Codex, "orch_codex_session_lifecycle", || {
         lifecycle(Provider::Codex)
+    });
+}
+
+#[test]
+#[ignore = "real CLI turns through scripts/orch-live.sh"]
+fn claude_workspace_guidance() {
+    tally(Provider::Claude, "claude_workspace_guidance", || {
+        guidance::verify(Provider::Claude)
+    });
+}
+#[test]
+#[ignore = "real CLI turns through scripts/orch-live.sh"]
+fn codex_workspace_guidance() {
+    tally(Provider::Codex, "codex_workspace_guidance", || {
+        guidance::verify(Provider::Codex)
+    });
+}
+#[test]
+#[ignore = "real CLI turns through scripts/orch-live.sh"]
+fn agy_workspace_guidance() {
+    tally(Provider::Agy, "agy_workspace_guidance", || {
+        guidance::verify(Provider::Agy)
     });
 }

@@ -5,6 +5,7 @@ use ccm_domain::Provider;
 use rune::{Align, Cursor, Direction, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use rune_kit::ScrollBar;
 
+use crate::list::registry::Label;
 use crate::state::{State, keys};
 use crate::tokens::glyphs::{self, CLOSE, Status};
 use crate::tokens::{SHORT_TEXT_CHARS, Theme, Tone, bars, radii, size};
@@ -24,6 +25,21 @@ pub(super) fn glyph(i: &'static Icon, edge: f32) -> El {
 pub(super) fn tool(key: &str, label: &str, i: &'static Icon, t: &Theme) -> El {
     button(row().key(key).label(label).size(size::TOOL, size::TOOL).center().radius(radii::CONTROL).hover_fill(t.p.hover))
         .child(glyph(i, size::TOOL_ICON).color(t.p.muted))
+}
+
+/// A small bordered button in `tone` (an inline card's and a banner's); the one ↵ takes among several is `lit`, its
+/// edge in the accent.
+pub(super) fn choice(key: &str, label: &str, tone: Tone, lit: bool, t: &Theme) -> El {
+    let edge = match tone {
+        _ if lit => t.p.accent,
+        Tone::Danger => t.p.danger,
+        _ => t.p.border,
+    };
+    button(row().key(key).label(label).h(size::TOOL).px(t.space.sm).center().radius(radii::CONTROL))
+        .preserve_focus_on_press(true)
+        .border(size::BORDER, edge)
+        .hover_fill(t.p.hover)
+        .child(text(label.to_owned()).font(t.font.control).color(t.p.tone(tone)))
 }
 
 /// A labelled text button: bordered, its text dim.
@@ -87,6 +103,22 @@ pub(super) fn chip(name: &str, stored: &str, t: &Theme) -> El {
 pub(super) fn giving_way(says: El, name: &str, t: &Theme) -> El {
     if short(name) { says } else { says.truncate().min_w(t.min_text_w()) }
 }
+
+/// A project's label in `font` and `tone`, keyed `key`: its prefix gives way before its name, which is italic while the
+/// project is untitled.
+pub(super) fn project_label(label: &Label, key: &str, font: TextStyle, tone: Tone, t: &Theme) -> El {
+    let ink = t.p.tone(tone);
+    let name = if label.untitled { text(label.name.clone()).font(font.italic()) } else { text(label.name.clone()).font(font) };
+    let name = giving_way(name, &label.name, t).key(key.to_owned()).color(ink);
+    let Some(prefix) = &label.prefix else { return name };
+    // The dot rides in the prefix: alone it draws narrower than a glyph.
+    let before = giving_way(text(format!("{prefix} ·")).font(font), prefix, t).key(format!("{key}-prefix")).color(ink);
+    let before = if short(prefix) { before } else { before.shrink_by(PREFIX_GIVES_WAY) };
+    row().key(format!("{key}-label")).shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(before).child(name)
+}
+
+/// A label's prefix shrinks this many times faster than the name after it.
+pub(super) const PREFIX_GIVES_WAY: f32 = 1000.0;
 
 /// A project named at the end of a group's header, beside the session's name it gives way to.
 pub(super) fn side_project(project: &str, t: &Theme) -> El {

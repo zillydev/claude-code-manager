@@ -23,9 +23,18 @@ const DEFAULT_BUDGET: usize = 6000;
 /// Which sessions and what span of time a command reads.
 #[derive(Args, Debug, Clone, Default)]
 pub struct ScopeArgs {
-    /// Sessions started in a directory whose path contains this, whatever its case.
-    #[arg(long, value_name = "TEXT")]
-    project: Option<String>,
+    /// Linked workspaces and legacy sessions under a folder with this repo name.
+    #[arg(long)]
+    repo: Option<String>,
+    /// One workspace by ID, path, name or alias.
+    #[arg(long)]
+    workspace: Option<String>,
+    /// Workspaces of this type.
+    #[arg(long)]
+    kind: Option<String>,
+    /// Workspaces registered in this space.
+    #[arg(long)]
+    space: Option<String>,
     /// Only the sessions one CLI recorded: claude (Claude Code), agy (Antigravity CLI) or codex (Codex CLI).
     #[arg(long, value_name = "claude|agy|codex")]
     provider: Option<String>,
@@ -67,7 +76,9 @@ impl ScopeArgs {
             }
         }
         Ok(Scope {
-            project: self.project.clone(),
+            work: claude_code_manager_core::registry::WorkFilter {
+                repo: self.repo.clone(), workspace: self.workspace.clone(), kind: self.kind.clone(), space: self.space.clone(),
+            },
             provider: self.provider.clone(),
             since: self.since.as_deref().map(|s| scope::when(s, false)).transpose()?,
             until: self.until.as_deref().map(|s| scope::when(s, true)).transpose()?,
@@ -81,8 +92,8 @@ impl ScopeArgs {
     fn flags(&self) -> String {
         let mut out = String::new();
         let mut flag = |name: &str, value: &str| out.push_str(&format!(" {name} {}", shell_word(value)));
-        if let Some(p) = &self.project {
-            flag("--project", p);
+        for (name, value) in [("--repo",&self.repo),("--workspace",&self.workspace),("--kind",&self.kind),("--space",&self.space)] {
+            if let Some(v) = value { flag(name,v); }
         }
         if let Some(p) = &self.provider {
             flag("--provider", p);
@@ -109,7 +120,7 @@ impl ScopeArgs {
     }
 
     fn json(&self, scope: &Scope) -> serde_json::Value {
-        json!({ "project": self.project, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies })
+        json!({ "repo": self.repo, "workspace": self.workspace, "kind": self.kind, "space": self.space, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies })
     }
 }
 
@@ -363,7 +374,11 @@ fn table(s: &Sessions, query: &str, t: &TableArgs, out: &OutArgs) -> Result<()> 
 }
 
 pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
-    let open = |scope: &ScopeArgs| Sessions::open(roots, &cache_dir(cache)?, scope.scope()?);
+    let open = |args: &ScopeArgs| {
+        let scope = args.scope()?;
+        let registry = crate::registry::session_registry(scope.work != Default::default())?;
+        Sessions::open_in(roots, &cache_dir(cache)?, scope, &registry)
+    };
     match op {
         SessionsOp::List { scope, out, sort, json, ids, page } => {
             let s = open(scope)?;
@@ -486,9 +501,9 @@ mod tests {
 
     #[test]
     fn a_cut_page_ends_with_the_command_that_continues_it() {
-        let scope = ScopeArgs { project: Some("my app".into()), since: Some("7d".into()), sessions: vec!["59a0dc6a".into()], copies: true, ..Default::default() };
+        let scope = ScopeArgs { repo: Some("my app".into()), since: Some("7d".into()), sessions: vec!["59a0dc6a".into()], copies: true, ..Default::default() };
         let command = format!("ccm sessions list{}", scope.flags());
-        assert_eq!(command, "ccm sessions list --project 'my app' --since 7d --session 59a0dc6a --copies");
+        assert_eq!(command, "ccm sessions list --repo 'my app' --since 7d --session 59a0dc6a --copies");
 
         let out = OutArgs { budget: Some("8".into()), out: None };
         let first = paged("head\n", &entries(5), &Page::default(), &out, "sessions", &command).unwrap();

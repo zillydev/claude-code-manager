@@ -38,7 +38,7 @@ pub(super) fn dialog_for(s: &State, g: &Guard, t: &Theme) -> El {
                 line = line.child(
                     row()
                         .max_w(size::PROJECT_MAX_W)
-                        .child(text(r.project.clone()).key("project").truncate().font(t.font.control).color(t.p.dim)),
+                        .child(text(s.project_name(r)).key("project").truncate().font(t.font.control).color(t.p.dim)),
                 );
             }
             list = list.child(line);

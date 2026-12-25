@@ -33,8 +33,8 @@ pub struct Search {
     /// One line per session, without the hits.
     #[arg(long)]
     count: bool,
-    /// Totals by project or by day instead of the hits.
-    #[arg(long, value_name = "project|day", conflicts_with_all = ["ids", "after", "jsonl", "limit"])]
+    /// Totals by workspace or by day instead of the hits.
+    #[arg(long, value_name = "workspace|day", conflicts_with_all = ["ids", "after", "jsonl", "limit"])]
     by: Option<String>,
     /// Full session IDs, one per line.
     #[arg(long, conflicts_with = "jsonl")]
@@ -91,8 +91,8 @@ impl Search {
         if let Some(by) = by {
             let by_day = match by.as_str() {
                 "day" => true,
-                "project" => false,
-                other => bail!("--by must be project or day, got '{other}'"),
+                "workspace" => false,
+                other => bail!("--by must be workspace or day, got '{other}'"),
             };
             return deliver(&format!("{head}{}", found.totals(by_day, Zone::Local)), out);
         }
@@ -130,7 +130,7 @@ impl Search {
                         })
                     })
                     .collect();
-                e.text = json!({"cursor":e.cursor, "id":d.session.id, "project":d.session.project, "provider":d.session.provider, "matches":d.matches(), "hits":hits}).to_string();
+                e.text = json!({"cursor":e.cursor, "id":d.session.id, "workspace":d.session.label, "provider":d.session.provider, "matches":d.matches(), "hits":hits}).to_string();
             }
         }
         let mut command = format!("ccm sessions find {}{}{narrow}", shell_word(pattern), scope.flags());

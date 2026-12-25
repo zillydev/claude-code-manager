@@ -57,7 +57,7 @@ fn sessions_are_the_rollouts_no_thread_spawned_and_their_agents_are_children() {
         "01a24d64-d5be-70a2-b87d-8118dba6ac9f",
     ].map(text));
     assert!(s.header.text(false).starts_with("6 sessions ·"), "{}", s.header.text(false));
-    let child = rows(&s, "select addr, kind, call_at, name, role, model, state, turns, calls, failed, workflow from children");
+    let child = rows(&s, "select addr, child_kind as kind, call_at, name, role, model, state, turns, calls, failed, workflow from children");
     assert_eq!(child, [vec![
         text("01a24d63/child"), text("subagent"), text("#2.1"), text("child"), Sql::Null, text("gpt-6.2-sol"), text("done"),
         Sql::Integer(2), Sql::Integer(1), Sql::Integer(0), text(""),
@@ -109,7 +109,7 @@ fn a_fork_names_its_parent_and_copies_nothing() {
 fn a_stopped_turn_is_interrupted_with_a_failed_command_and_no_reply_duration() {
     let root = all();
     let s = open(&root, Scope::default());
-    let turns = rows(&s, "select kind, interrupted from turns where sid = '01a24d64' order by n");
+    let turns = rows(&s, "select turn_kind as kind, interrupted from turns where sid = '01a24d64' order by n");
     assert_eq!(turns, [vec![text("user"), Sql::Integer(0)], vec![text("assistant"), Sql::Integer(1)]]);
     let failure = rows(&s, "select tool, op, json_extract(meta, '$.exit_code'), rejected, command from commands where sid = '01a24d64'");
     assert_eq!(failure, [vec![text("exec_command"), text("shell"), Sql::Integer(-1), Sql::Integer(0), text("sleep 90")]]);
@@ -135,7 +135,7 @@ fn calls_carry_their_op_path_and_duration_and_a_turn_its_model_and_effort() {
     let (summary, query): (String, String) = s.conn().query_row(web, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert!(summary.starts_with("Search · "), "{summary}");
     assert_eq!(query, "site:learn.chatgpt.com Codex full access bypass approvals sandbox danger-full-access approval_policy never config");
-    let efforts = rows(&s, "select effort from turns where sid = '01a24b03' and kind = 'assistant' order by n");
+    let efforts = rows(&s, "select effort from turns where sid = '01a24b03' and turn_kind = 'assistant' order by n");
     assert_eq!(efforts, [vec![Sql::Null], vec![text("xhigh")]]);
     let commands = rows(&s, "select program, is_error, duration_ms is not null, signature is not null from commands where sid = '01a24c05' order by k");
     assert_eq!(commands.len(), 4);

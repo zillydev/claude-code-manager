@@ -95,7 +95,9 @@ impl State {
     }
 
     pub(crate) fn can_interrupt_for_queue(&self) -> bool {
-        self.composer_turn() == ComposerTurn::Foreground && self.chat().is_some_and(|c| c.lock.may_close_idle())
+        self.composer_turn() == ComposerTurn::Foreground
+            && self.chat().is_some_and(|c| c.lock.may_close_idle())
+            && self.archived_here().is_none()
     }
 
     /// The first queue row's Send now stops the foreground reply so the queue runs.

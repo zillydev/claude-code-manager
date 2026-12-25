@@ -86,6 +86,11 @@ impl Sandbox {
                 std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
             }
         }
+        let settings = agy_home.join(".gemini/antigravity-cli/settings.json");
+        let mut config: serde_json::Value =
+            if settings.exists() { serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap() } else { serde_json::json!({}) };
+        config["model"] = serde_json::json!("Gemini Carbon (Low)");
+        std::fs::write(settings, serde_json::to_vec(&config).unwrap()).unwrap();
         scratch.check("the sandbox", &root).unwrap_or_else(|e| panic!("{e}"));
         Sandbox { _dir: dir, root, claude, agy_home }
     }

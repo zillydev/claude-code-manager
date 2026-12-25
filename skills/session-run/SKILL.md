@@ -9,6 +9,8 @@ Use `ccm`; if it is missing, tell the user to run `cargo install --git https://g
 
 Workers are ordinary native sessions backed by one shared, auto-started, idle-exiting Unix-socket daemon (`ccm _daemon`). Each works with `session-read` (`ccm session read` / `ccm sessions`) and, where `Claude Code Manager.app` is installed, appears there and opens at `claude-code-manager://session/<id>`.
 
+Before starting new work, use `ccm workspace ls <text>` or `ccm workspace ls --repo <repo>`. If a workspace covers it, tell the user before starting a duplicate. `ccm workspace get <ref>` gives its path and running session IDs. Search its history with `ccm sessions list --workspace <ref>`. Combine `--repo`, `--kind` and `--space` to narrow the search.
+
 ## Control loop
 
 ```bash
@@ -40,8 +42,8 @@ ccm session close "$ID"
 ```bash
 IDS_FILE="$SCRATCH/active.ids"
 : > "$IDS_FILE"
-ID=$(ccm session spawn --provider claude --model opus --effort high --cwd /abs/repo-root --file "$SCRATCH/a.md") && printf '%s # builder-a\n' "$ID" >> "$IDS_FILE" || echo "builder-a failed to spawn" >&2
-ID=$(ccm session spawn --provider codex --model gpt-6.2-sol --effort xhigh --cwd /abs/repo-root --file "$SCRATCH/b.md") && printf '%s # reviewer-b\n' "$ID" >> "$IDS_FILE" || echo "reviewer-b failed to spawn" >&2
+ID=$(ccm session spawn --provider claude --model opus --effort high --cwd /abs/workspace --file "$SCRATCH/a.md") && printf '%s # builder-a\n' "$ID" >> "$IDS_FILE" || echo "builder-a failed to spawn" >&2
+ID=$(ccm session spawn --provider codex --model gpt-6.2-sol --effort xhigh --cwd /abs/workspace --file "$SCRATCH/b.md") && printf '%s # reviewer-b\n' "$ID" >> "$IDS_FILE" || echo "reviewer-b failed to spawn" >&2
 ccm session wait --file "$IDS_FILE" --json
 ```
 
@@ -57,7 +59,7 @@ Check the exit status and inspect `sessions[]` before closing any worker. Defaul
 | `answer <id> <req_id> [picks... \| --text T \| --stdin \| --answers JSON \| --allow \| --deny [--reason R] \| --dismiss]` | Use the exact host-qualified `card.request` from the latest `wait`. Multi-select uses comma-separated picks (`1,3`); multi-question cards take one pick per question in order; `--text`/`--stdin` answer question 1 only; `--answers` takes a JSON object keyed by question text/key. |
 | `stop <id>` | Interrupts the active turn while keeping the session resumable (escalates to host kill after grace if ignored). |
 | `close (<id...> \| - \| --file F)` | Ends warm host(s), freeing RAM and releasing the per-session lock so `Claude Code Manager.app` can attach. Accepts `-` (stdin) or `--file F` (`#` comments ignored, duplicates dropped). Never deletes session files. Never pass `--all` in shared workflows. |
-| `ls [--live] [--limit N]` | Shows the session tree, worker memory and free disk. `--live` keeps only warm hosts, including idle ones, and returns no rows offline. `--limit N` takes the first N matches in state order (questions first, then longest in each state). Zero shows only totals. The footer and JSON `omitted` count matches beyond the limit. Without a limit, all matches appear. Offline listings read the journal. |
+| `ls [--live] [--limit N]` | Shows the session tree with workspace labels or folders, worker memory and free disk. `--live` keeps only warm hosts, including idle ones, and returns no rows offline. `--limit N` takes the first N matches in state order (questions first, then longest in each state). Zero shows only totals. The footer and JSON `omitted` count matches beyond the limit. Without a limit, all matches appear. Offline listings read the journal. |
 | `watch [id...] [--tools-only]` | Streams live tool/step events (and assistant text unless `--tools-only`); stays open across turns until stopped. Never starts the daemon: with none running it exits `1` (`no ccm session daemon runs`). |
 
 Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap parse errors exit `64` on stderr). Use the `read` command from `wait` for the reported exchange. It starts at the saved prompt with `--from <turn>` and falls back to `--tail` if the prompt cannot be located. For just the latest reply use `ccm session read <id> --tail [-o FILE]`. Use `--tail 4` for the last four turns with tool calls. See the `session-read` skill for transcript options.
@@ -76,7 +78,7 @@ Every live verb accepts `--json` (returns JSON error envelopes on exit `1`; clap
 
 - **One milestone per worker:** a queued `send` runs only after the whole running turn ends, and `--now` steers (Codex) or interrupts (Claude) with that one prompt alone; never pre-queue future milestones behind an active turn.
 - **No per-spawn sandbox flag:** `spawn` inherits provider/CCM defaults (no `--readonly` or `--permissions` flag). Read-only intent must be stated explicitly in the worker's brief.
-- **Linked git worktrees (`--cwd`):** `spawn` refuses a `--cwd` (or inherited working directory) inside a linked git worktree so repo rules and hooks load from the main checkout. Pass `--cwd <repo-root>` (recommended) and name the target worktree in the worker's brief, or pass `--allow-worktree` to spawn inside the worktree explicitly.
+- **Workspace folders.** With a registered space, spawn at the active workspace root printed by `ccm workspace get <ref> --path` and name the target worktree in the brief. Outside every space, `--allow-unregistered` permits an unregistered folder. A linked worktree also needs `--allow-worktree`.
 - **Brief passing & full IDs:** Use stdin (`- <<'EOF'`) or `--file` in a temp/scratch dir outside the repo (never write brief files into the git working tree), and pass the full ID printed by `spawn` (Codex UUIDv7 IDs minted close together share their first 8 hex chars). Pass batch ID lists to `wait`/`close` via `-` or `--file` rather than unquoted `$IDS` (zsh does not word-split variables, and `wait`/`close` reject whitespace-containing non-path args). Shell variables do not persist across separate tool calls.
 - **Claude notes:** For `--model`, use a listed alias (`opus`, `fable`) or its resolved ID. At handshake, `spawn` checks Claude's model list, falling back to cached models if Claude lists none. It rejects unlisted models (exit `1`) unless the list is empty. Claude can list a typo as a custom model, so the first turn may still fail (`wait` exits `3`). Under `wait --idle`, Claude may start a follow-up turn shortly after a background command completes—re-`wait` to capture it.
 - **Session locks:** If `send` fails on a lock conflict, the session is warm in `Claude Code Manager.app` or another host; close it there before resuming.

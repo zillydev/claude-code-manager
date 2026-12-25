@@ -164,3 +164,115 @@ fn a_compatible_daemon_can_ignore_the_new_ls_fields() {
     check(&env, &["--live", "--limit", "1"], false, &["warm"], 1);
     daemon.join().unwrap();
 }
+
+#[test]
+fn a_session_of_a_moved_folder_goes_on_in_its_workspace() {
+    use claude_code_manager_core::registry::{testkit, RegistryStore};
+    let env = Env::sandboxed();
+    let store = RegistryStore::new(env.path("config"));
+    testkit::space(&store, "dev", &env.path("space")).unwrap();
+    let (workspace, w) = store.create("dev", "Moved", &[]).unwrap();
+    let old = env.path("old");
+    std::fs::create_dir(&old).unwrap();
+    let cwd = old.canonicalize().unwrap();
+    let (0, Response::Spawned { session, .. }) = env.json(&[
+        "session",
+        "spawn",
+        "--provider",
+        "claude",
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--allow-unregistered",
+        "before",
+    ]) else {
+        panic!("spawn failed")
+    };
+    assert_eq!(env.json(&["session", "wait", &session]).0, 0);
+    assert!(env.run(&["session", "close", &session]).status.success());
+    std::fs::rename(&old, env.path("away")).unwrap();
+    let send = || {
+        let sent = env.run(&["session", "send", &session, "after"]);
+        let waited = env.json(&["session", "wait", &session]).0;
+        (sent.status.success() && waited == 0, sent)
+    };
+    assert!(!send().0, "nothing says where the folder went");
+    let file = env.path("config/registry.json");
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    data["workspaces"][workspace.to_string()]["former_paths"] = serde_json::json!([cwd]);
+    std::fs::write(&file, data.to_string()).unwrap();
+    let (went, sent) = send();
+    assert!(went, "{sent:?}");
+    let [file] = std::fs::read_dir(env.path("claude/projects"))
+        .unwrap()
+        .map(|dir| dir.unwrap().path().join(format!("{session}.jsonl")))
+        .filter(|file| file.is_file())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert!(last.to_string().contains("echo: after"), "{text}");
+    assert_eq!(last["cwd"], w.path.to_str().unwrap());
+}
+
+#[test]
+fn workspace_activity_queries_the_daemon_only_while_it_is_running() {
+    use claude_code_manager_core::registry::{testkit, RegistryStore};
+    let env = Env::sandboxed();
+    let store = RegistryStore::new(env.path("config"));
+    testkit::space(&store, "dev", &env.path("space")).unwrap();
+    let (workspace, w) = store.create("dev", "Current work", &[]).unwrap();
+    let get = || env.run(&["workspace", "get", &workspace.to_string()]);
+    let first = get();
+    assert!(
+        first.status.success() && stdout(&first).contains("Sessions 0"),
+        "{first:?}"
+    );
+    assert!(!env.path("run/daemon.sock").exists());
+    let (0, Response::Spawned { session, .. }) = env.json(&[
+        "session",
+        "spawn",
+        "--provider",
+        "claude",
+        "--cwd",
+        w.path.to_str().unwrap(),
+        "ask",
+    ]) else {
+        panic!("spawn failed")
+    };
+    assert_eq!(env.json(&["session", "wait", &session]).0, 2);
+    let details = stdout(&get());
+    assert!(
+        details.contains(&session) && details.contains("1 running"),
+        "{details}"
+    );
+    let ls = stdout(&env.run(&["workspace", "ls"]));
+    assert!(ls.contains("1 running"), "{ls}");
+    let ls = stdout(&env.run(&["session", "ls"]));
+    assert!(
+        ls.contains("Current work") && !ls.contains(&workspace.to_string()),
+        "{ls}"
+    );
+    let id = workspace.to_string();
+    for args in [
+        &["workspace", "archive", &id][..],
+        &["workspace", "archive", &id, "--force"],
+    ] {
+        let refused = env.run(args);
+        let why = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success() && why.contains(&session),
+            "{refused:?}"
+        );
+    }
+    let load = || store.load().unwrap().workspaces[&workspace].archived_at;
+    assert!(load().is_none());
+    // An agent may archive the workspace it works in, as its last step.
+    let own = env
+        .ccm(&["workspace", "archive", &id])
+        .env("CLAUDE_CODE_SESSION_ID", &session)
+        .output()
+        .unwrap();
+    assert!(own.status.success() && load().is_some(), "{own:?}");
+}

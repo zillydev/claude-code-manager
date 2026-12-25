@@ -23,6 +23,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use claude_code_manager_core::store::paths::Roots;
+use claude_code_manager_core::registry::Registry;
 
 pub use scope::{Header, Scope};
 pub use store::Store;
@@ -37,10 +38,14 @@ pub struct Sessions {
 impl Sessions {
     /// Sync the store under `cache_dir` with the sessions under `roots` and narrow the views to `scope`.
     pub fn open(roots: &Roots, cache_dir: &Path, scope: Scope) -> Result<Sessions> {
+        Self::open_in(roots, cache_dir, scope, &Registry::default())
+    }
+
+    pub fn open_in(roots: &Roots, cache_dir: &Path, scope: Scope, registry: &Registry) -> Result<Sessions> {
         let mut store = Store::open(roots, cache_dir)?;
         store.sync()?;
         sql::register_functions(&store.conn)?;
-        scope::attach(&store.conn, &scope)?;
+        scope::attach(&store.conn, &scope, registry)?;
         let header = scope::header(&store.conn)?;
         Ok(Sessions { store, scope, header })
     }

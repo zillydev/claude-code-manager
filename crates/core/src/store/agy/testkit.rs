@@ -14,7 +14,8 @@ use uuid::Uuid;
 use super::proto::{encode, encode_timestamp, path_to_uri, uri_to_path, Field, Value};
 use super::transcript::system_body;
 use super::{
-    user_text, SessionFiles, CANCELED, CHECKPOINT, DONE, ERROR, GENERIC, PLANNER_RESPONSE, RUNNING, SYSTEM_MESSAGE, USER_INPUT,
+    user_text, SessionFiles, CANCELED, CHECKPOINT, DONE, ERROR, ERROR_MESSAGE, GENERIC, PLANNER_RESPONSE, RUNNING,
+    SYSTEM_MESSAGE, USER_INPUT,
 };
 
 pub fn temp_root(tag: &str) -> PathBuf {
@@ -243,6 +244,11 @@ impl Fixture {
         self.push(SYSTEM_MESSAGE, "SYSTEM_MESSAGE", "SYSTEM", json!({ "content": content }))
     }
 
+    /// An API error as `agy` 1.5.31 leaves it: done, its text in the payload alone and as the exported line's `error`.
+    pub fn api_error(&mut self, text: &str) -> &mut Self {
+        self.push(ERROR_MESSAGE, "ERROR_MESSAGE", "SYSTEM", json!({ "error": text }))
+    }
+
     pub fn checkpoint(&mut self, summary: &str) -> &mut Self {
         let extra = json!({ "content": summary, "input_tokens": 5000, "cache_read_tokens": 0, "output_tokens": 400 });
         self.push(CHECKPOINT, "CHECKPOINT", "SYSTEM", extra)
@@ -292,7 +298,7 @@ impl Fixture {
         let call = step.call.as_ref().map(encode_call);
         let source = match step.step_type {
             USER_INPUT => 4,
-            SYSTEM_MESSAGE | CHECKPOINT => 5,
+            SYSTEM_MESSAGE | CHECKPOINT | ERROR_MESSAGE => 5,
             _ => 2,
         };
         let tokens = |key: &str| step.line.as_ref().and_then(|l| l.get(key)).and_then(Json::as_u64);
@@ -344,6 +350,7 @@ impl Fixture {
             GENERIC => Some((140, encode(&[bytes(2, &with_images(vec![bytes(1, content.as_bytes())], &images, 4))]))),
             SYSTEM_MESSAGE => Some((114, encode(&[bytes(1, system_body(&content).as_bytes())]))),
             CHECKPOINT => Some((30, encode(&[bytes(5, content.as_bytes())]))),
+            ERROR_MESSAGE => Some((24, encode(&[bytes(3, &encode(&[bytes(2, text("error").as_bytes())]))]))),
             _ => None,
         };
         let mut fields = vec![varint(1, step.step_type as u64), varint(4, step.status as u64), bytes(5, metadata)];

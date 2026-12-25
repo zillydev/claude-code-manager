@@ -156,6 +156,7 @@ impl Queue {
             behind: false,
             taken_ms: None,
             steered: false,
+            unanswered: false,
             withdrawing: false,
             announced: false,
         };
@@ -218,7 +219,7 @@ impl Queue {
                     }
                 }
                 // Agy's and Codex's drivers say `Steering` as they send a steer into a running turn, so one still unheard came
-                // after the turn's end: it starts the next turn, and what is queued waits behind it.
+                // after the turn's end, as did one Codex left unanswered: it starts the next turn, ahead of what is queued.
                 if self.caps.provider != Provider::Claude
                     && let Some(crossed) =
                         self.prompts.iter_mut().find(|p| p.behind && p.mode == SendMode::Steer && p.stage == Stage::Sending)
@@ -237,8 +238,16 @@ impl Queue {
     fn stage(&mut self, id: &PromptId, stage: PromptStage, now_ms: u64, out: &mut Vec<QueueEffect>) {
         // The CLI can only speak of a prompt it was given; a held one has not been.
         let Some(at) = self.prompts.iter().position(|p| &p.id == id && p.stage != Stage::Held) else { return };
+        let unanswered = std::mem::take(&mut self.prompts[at].unanswered);
         match stage {
-            PromptStage::Sending => {}
+            // Codex's driver takes back `Steering` as a turn ends whose CLI has not answered the steer: it crossed the end.
+            PromptStage::Sending => {
+                let p = &mut self.prompts[at];
+                if p.stage == Stage::Queued && p.behind && p.mode == SendMode::Steer {
+                    p.stage = Stage::Sending;
+                    p.unanswered = true;
+                }
+            }
             // A steer is the turn's for good: a `Queued` heard after it (a host's late word) never puts it back.
             PromptStage::Queued | PromptStage::Steering if self.prompts[at].steered => {}
             PromptStage::Queued | PromptStage::Steering => {
@@ -255,8 +264,11 @@ impl Queue {
                     p.behind |= self.running;
                 }
                 // Codex refused the steer for its turn (a review, a compaction) and queued it instead.
-                if stage == PromptStage::Queued && p.behind && p.mode == SendMode::Steer {
+                // One that crossed a turn's end, so was never taken as it was sent, can meet another turn and wait behind it.
+                let requeued = p.behind || unanswered || (self.running && p.taken_ms.is_none());
+                if stage == PromptStage::Queued && requeued && p.mode == SendMode::Steer {
                     p.mode = SendMode::Queue;
+                    p.behind = true;
                 }
             }
             PromptStage::Started | PromptStage::Steered => {
@@ -350,8 +362,10 @@ impl Queue {
         // until the stopped turn ends.
         let urgent = urgent || self.prompts.iter().any(|p| p.stage == Stage::Held && p.mode == SendMode::Interrupt);
         out.push(QueueEffect::Interrupt { for_prompts: self.turn[from..].to_vec(), cancel_steers, hold_queue: urgent });
-        // Agy's `wait-for-prompt`: the turn is over only when its prompt RPC replies.
-        self.cancelling = urgent || self.caps.provider == Provider::Agy;
+        // Agy's `wait-for-prompt`: the turn is over only when its prompt RPC replies. Codex's driver only lets go of a steer
+        // left unanswered, whose turn's end would never come; one sent since starts a turn.
+        let ends = self.running || self.prompts.iter().any(|p| !p.unanswered && (starts_turn(p) || self.unread_steer(p)));
+        self.cancelling = (urgent && ends) || self.caps.provider == Provider::Agy;
     }
 
     /// Writes held prompts as far as the CLI can take them now: an Interrupt's first, as soon as the stopped turn ended

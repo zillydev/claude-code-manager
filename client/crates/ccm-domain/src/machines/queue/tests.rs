@@ -386,6 +386,69 @@ fn a_steer_that_crosses_the_turns_end_starts_the_next_turn_ahead_of_what_is_queu
     }
 }
 
+/// `queue-stale` (lines 71–75): `turn/steer` out, `turn/completed` in, then the refusal and the steer's own `turn/start`.
+#[test]
+fn a_steer_codex_left_unanswered_at_the_turns_end_keeps_its_place_ahead_of_what_is_queued() {
+    for fate in [PromptStage::Started, PromptStage::Completed, PromptStage::Cancelled] {
+        let mut q = running(Capabilities { queues: false, ..Capabilities::codex() });
+        submit(&mut q, "queued");
+        send(&mut q, "steer", SendMode::Steer);
+        stage(&mut q, "steer", PromptStage::Steering);
+        stage(&mut q, "steer", PromptStage::Sending);
+        assert_eq!(event(&mut q, turn_ended()), [], "queued waits for Codex's answer");
+        stage(&mut q, "a", PromptStage::Completed);
+        assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), []);
+        assert!(q.turn_active(), "Stop reaches the turn on its way");
+        let after = stage(&mut q, "steer", fate);
+        let next = write("queued", Placement::Turn);
+        match fate {
+            PromptStage::Started => assert_eq!(event(&mut q, turn_ended()), [next]),
+            PromptStage::Completed => assert_eq!(after, [next], "the ended turn took it"),
+            _ => assert_eq!(after, [returned(&["steer"]), next], "dropped with the ended turn"),
+        }
+    }
+}
+
+/// Codex drains its queue before it refuses the steer, so the row's turn runs with the Interrupt's prompt still held.
+#[test]
+fn stop_works_after_an_interrupt_that_met_an_unanswered_steer_and_a_queued_row() {
+    let mut q = running(Capabilities::codex());
+    submit(&mut q, "row");
+    stage(&mut q, "row", PromptStage::Queued);
+    send(&mut q, "steer", SendMode::Steer);
+    stage(&mut q, "steer", PromptStage::Steering);
+    stage(&mut q, "steer", PromptStage::Sending);
+    event(&mut q, turn_ended());
+    stage(&mut q, "a", PromptStage::Completed);
+    event(&mut q, ChatEvent::Run { run: RunState::Idle });
+    send(&mut q, "now", SendMode::Interrupt);
+    assert!(!q.cancelling(), "no turn runs whose end would come");
+    stage(&mut q, "row", PromptStage::Started);
+    stage(&mut q, "steer", PromptStage::Cancelled);
+    assert_eq!(q.apply(QueueInput::Stop, 2), [interrupt(&["row"], false, true)]);
+    assert_eq!(event(&mut q, turn_ended()), [write("now", Placement::Turn)]);
+}
+
+#[test]
+fn an_unanswered_steer_codex_queues_after_all_is_a_queued_row() {
+    let mut q = running(Capabilities::codex());
+    send(&mut q, "steer", SendMode::Steer);
+    stage(&mut q, "steer", PromptStage::Steering);
+    stage(&mut q, "steer", PromptStage::Sending);
+    event(&mut q, turn_ended());
+    stage(&mut q, "a", PromptStage::Completed);
+    event(&mut q, ChatEvent::Run { run: RunState::Idle });
+    let mut idle = q.clone();
+    event(&mut q, ChatEvent::Run { run: RunState::Running });
+    stage(&mut q, "steer", PromptStage::Queued);
+    assert_eq!(q.withdrawable(), vec![id("steer")]);
+    send(&mut q, "now", SendMode::Interrupt);
+    assert_eq!(event(&mut q, turn_ended()), [write("now", Placement::Turn)], "it waits for no row on Codex's paused queue");
+
+    stage(&mut idle, "steer", PromptStage::Queued);
+    assert_eq!(send(&mut idle, "now", SendMode::Interrupt), [write("now", Placement::Turn)], "nothing runs to wait for");
+}
+
 #[test]
 fn a_steer_that_crosses_into_the_turn_codex_drained_from_its_queue_is_that_turns() {
     let mut q = running(Capabilities::codex());

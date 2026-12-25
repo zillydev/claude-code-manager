@@ -4,6 +4,9 @@ use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId};
 use std::io::{self, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
 
+/// Bounds every wait for the other side: only a stuck one reaches it, however busy the machine.
+const NEVER: Duration = Duration::from_secs(30);
+
 fn accept(listener: &UnixListener, id: u64) -> io::Result<UnixStream> {
     accept_offering(listener, id, Vec::new()).map(|(s, _)| s)
 }
@@ -11,7 +14,7 @@ fn accept(listener: &UnixListener, id: u64) -> io::Result<UnixStream> {
 /// A daemon's side of one handshake, its `Welcome` offering `capabilities`; the socket and the desktop's `Attach`.
 fn accept_offering(listener: &UnixListener, id: u64, capabilities: Vec<String>) -> io::Result<(UnixStream, Attach)> {
     let (mut s, _) = listener.accept()?;
-    s.set_read_timeout(Some(Duration::from_secs(6)))?;
+    s.set_read_timeout(Some(NEVER))?;
     let mut prefix = [0; 8];
     s.read_exact(&mut prefix)?;
     assert_eq!(&prefix, framing::PREFACE);
@@ -88,7 +91,7 @@ fn eof_replays_only_subscriptions_and_returns_an_unacknowledged_prompt() -> Resu
         session: id,
         command: ChatCommand::Send { prompt: PromptId("one".into()), text: "once".into(), images: vec![], mode: Default::default() },
     });
-    assert!(timing::poll_until(Duration::from_secs(6), || backend.welcome().client_id == 2));
+    assert!(timing::poll_until(NEVER, || backend.welcome().client_id == 2));
     backend.ping()?;
     let events = backend.drain();
     assert!(events.iter().any(|e| matches!(e, Event::Reattached { epoch_changed: false })));
@@ -128,7 +131,7 @@ fn unanswered_image_reads_survive_eof_and_offline_bursts_are_paced_by_results() 
             }
         }
         drop(first);
-        paused.recv_timeout(Duration::from_secs(5)).map_err(io::Error::other)?;
+        paused.recv_timeout(NEVER).map_err(io::Error::other)?;
         let mut second = accept(&listener, 2)?;
         let mut held = Vec::new();
         let mut sent = 0;
@@ -171,8 +174,8 @@ fn unanswered_image_reads_survive_eof_and_offline_bursts_are_paced_by_results() 
     backend.send(Command::ReadImage { path: "shared".into() });
     backend.send(Command::ReadAttachment { path: "shared".into() });
     backend.send(Command::ReadImage { path: "missing".into() });
-    let connected = |id| timing::poll_until(Duration::from_secs(5), || backend.welcome().client_id == id);
-    assert!(timing::poll_until(Duration::from_secs(5), || backend.generation().is_none()));
+    let connected = |id| timing::poll_until(NEVER, || backend.welcome().client_id == id);
+    assert!(timing::poll_until(NEVER, || backend.generation().is_none()));
     for i in 0..BURST {
         backend.send(Command::ReadImage { path: format!("offline-{i}") });
     }
@@ -360,4 +363,226 @@ fn a_daemon_without_media_snapshots_gets_downgraded_read_image() -> Result<(), S
         }
     }
     Ok(())
+}
+
+fn rename(ask: u64) -> Command {
+    use ccm_domain::backend::ProjectAction;
+    let action = ProjectAction::Rename { workspace: "id".into(), name: "Name".into() };
+    Command::Projects(ProjectsCommand::Act { ask, action })
+}
+
+/// The asks `events` refuse, in order.
+fn refused(events: &[Event]) -> Vec<u64> {
+    use ccm_domain::backend::ProjectActionOutcome;
+    let of = |e: &Event| match e {
+        Event::ProjectAction { ask, outcome: ProjectActionOutcome::Failed { .. } } => Some(*ask),
+        _ => None,
+    };
+    events.iter().filter_map(of).collect()
+}
+
+#[test]
+fn a_project_action_with_no_answer_to_come_is_refused_under_its_ask() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let runtime = dir.path().join("run");
+    crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+    let path = runtime.join("test.sock");
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let (mut first, attach) = accept_offering(&listener, 1, vec![PROJECTS.into()])?;
+        assert!(attach.capabilities.iter().any(|c| c == PROJECTS));
+        let mut asked = || -> io::Result<u64> {
+            match framing::read(&mut first)? {
+                ClientFrame::Command { op_id, command } if matches!(command.0, Command::Projects(_)) => Ok(op_id),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (_, failing, _) = (asked()?, asked()?, asked()?);
+        let done = Event::ProjectAction { ask: 1, outcome: ccm_domain::backend::ProjectActionOutcome::Done };
+        framing::write(&mut first, &ServerFrame::Event { operation: None, event: Box::new(WireEvent(done)) })?;
+        framing::write(&mut first, &ServerFrame::Error { op_id: Some(failing), message: "too large".into() })?;
+        drop(first);
+        // This daemon is an older one: a project command would end its connection.
+        let mut second = accept(&listener, 2)?;
+        loop {
+            match framing::read(&mut second)? {
+                ClientFrame::Ping(nonce) => framing::write(&mut second, &ServerFrame::Pong(nonce))?,
+                ClientFrame::Detach => return framing::write(&mut second, &ServerFrame::Detached),
+                other => panic!("an older daemon was sent {other:?}"),
+            }
+        }
+    });
+    let attach = Attach { local_preferences: true, ..Default::default() };
+    let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), attach)?;
+    (1..=3).for_each(|ask| backend.send(rename(ask)));
+    assert!(timing::poll_until(NEVER, || backend.welcome().client_id == 2));
+    backend.ping()?;
+    let events = backend.drain();
+    assert_eq!(refused(&events), [2, 3], "the answered one is settled: {events:?}");
+    assert!(!events.iter().any(|e| matches!(e, Event::Failed { .. })), "each says so once: {events:?}");
+
+    backend.send(Command::Projects(ProjectsCommand::Load));
+    backend.send(rename(4));
+    backend.ping()?;
+    let events = backend.drain();
+    assert_eq!((refused(&events), events.len()), (vec![4], 1), "{events:?}");
+    backend.detach();
+    server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_new_session_is_asked_for_again_until_it_is_answered() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let runtime = dir.path().join("run");
+    crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+    let path = runtime.join("test.sock");
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let (received, answered) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        // The first connection drops with the ask in hand, the second once its answer has arrived.
+        for id in 1..=2 {
+            let mut socket = accept(&listener, id)?;
+            let ask = loop {
+                match framing::read(&mut socket)? {
+                    ClientFrame::Command { command, .. } => match command.0 {
+                        Command::NewSession { cwd, ask } => break (cwd, ask),
+                        other => panic!("unexpected {other:?}"),
+                    },
+                    ClientFrame::Ping(nonce) => framing::write(&mut socket, &ServerFrame::Pong(nonce))?,
+                    other => panic!("unexpected {other:?}"),
+                }
+            };
+            assert_eq!(ask, ("/work".to_owned(), 7));
+            if id == 2 {
+                let session = SessionId::new("made").map_err(io::Error::other)?;
+                let event = Event::SessionCreated { session, cwd: ask.0, branch: None, ask: ask.1 };
+                framing::write(&mut socket, &ServerFrame::Event { operation: None, event: Box::new(WireEvent(event)) })?;
+                answered.recv().map_err(io::Error::other)?;
+            }
+        }
+        let mut third = accept(&listener, 3)?;
+        loop {
+            match framing::read(&mut third)? {
+                ClientFrame::Ping(nonce) => framing::write(&mut third, &ServerFrame::Pong(nonce))?,
+                ClientFrame::Detach => return framing::write(&mut third, &ServerFrame::Detached),
+                other => panic!("an answered ask went out again: {other:?}"),
+            }
+        }
+    });
+    let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+    backend.send(Command::NewSession { cwd: "/work".into(), ask: 7 });
+    let made = || backend.drain().into_iter().filter(|e| matches!(e, Event::SessionCreated { ask: 7, .. })).count();
+    assert!(timing::poll_until(NEVER, || made() == 1));
+    received.send(()).map_err(|e| e.to_string())?;
+    assert!(timing::poll_until(NEVER, || backend.welcome().client_id == 3));
+    backend.ping()?;
+    assert_eq!(made(), 0);
+    backend.detach();
+    server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_new_session_no_daemon_will_answer_says_so() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let runtime = dir.path().join("run");
+    crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+    let path = runtime.join("test.sock");
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let mut first = accept(&listener, 1)?;
+        let _: ClientFrame = framing::read(&mut first)?;
+        drop(first);
+        // Another protocol's daemon took the socket over.
+        let (mut second, _) = listener.accept()?;
+        let mut prefix = [0; 8];
+        second.read_exact(&mut prefix)?;
+        let _: ClientFrame = framing::read(&mut second)?;
+        framing::write(&mut second, &ServerFrame::Error { op_id: None, message: "other protocol".into() })
+    });
+    let ask = |ask| Command::NewSession { cwd: "/work".into(), ask };
+    let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+    backend.send(ask(1));
+    assert!(timing::poll_until(NEVER, || lock(&backend.shared.state).refused));
+    let failed = |events: Vec<Event>| events.iter().filter(|e| matches!(e, Event::Failed { .. })).count();
+    assert_eq!(failed(backend.drain()), 1, "the ask under way");
+    backend.send(ask(2));
+    assert_eq!(failed(backend.drain()), 1, "and one made since");
+    server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_new_session_asked_for_while_disconnected_waits_for_the_connection() {
+    let ask = || ClientFrame::Command { op_id: 1, command: Box::new(WireCommand(Command::NewSession { cwd: "/work".into(), ask: 7 })) };
+    let offline = unconnected(MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() }, 4);
+    offline.shared.queue(ask());
+    assert!(offline.drain().is_empty());
+    let again = lock(&offline.shared.state).replay.commands(&[]);
+    assert!(matches!(again.as_slice(), [Command::NewSession { cwd, ask: 7 }] if cwd == "/work"), "{again:?}");
+    lock(&offline.shared.state).ended = true;
+    offline.shared.queue(ask());
+    assert!(matches!(offline.drain().as_slice(), [Event::Failed { .. }]), "no connection is coming");
+}
+
+#[test]
+fn a_project_action_sent_while_disconnected_is_refused_at_once() {
+    let offline = unconnected(MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() }, 4);
+    offline.shared.queue(ClientFrame::Command { op_id: 1, command: Box::new(WireCommand(rename(9))) });
+    let events = offline.drain();
+    assert_eq!((refused(&events), events.len()), (vec![9], 1), "{events:?}");
+}
+
+/// A fork under ask 5 and a title under ask 6, both of session `s`.
+fn asks() -> Result<[Command; 2], String> {
+    let session = SessionId::new("s").map_err(|e| format!("{e:?}"))?;
+    Ok([
+        Command::Fork { session: session.clone(), at_message: "m".into(), ask: 5 },
+        Command::RegenerateTitle { session, ask: 6, automatic: false },
+    ])
+}
+
+/// Whether `events` are exactly the fork's and the title's refusals.
+fn both_refused(events: &[Event]) -> bool {
+    matches!(
+        events,
+        [Event::Forked { ask: 5, made: Err(_), .. }, Event::TitleRegenerated { ask: 6, title: Err(_), .. }]
+            | [Event::TitleRegenerated { ask: 6, title: Err(_), .. }, Event::Forked { ask: 5, made: Err(_), .. }]
+    )
+}
+
+#[test]
+fn a_fork_or_title_with_no_answer_to_come_is_refused_under_its_ask() -> Result<(), String> {
+    let offline = unconnected(MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() }, 4);
+    asks()?.into_iter().for_each(|command| offline.send(command));
+    let events = offline.drain();
+    assert!(both_refused(&events), "asked while disconnected: {events:?}");
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let runtime = dir.path().join("run");
+    crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+    let path = runtime.join("test.sock");
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let mut first = accept(&listener, 1)?;
+        for _ in 0..2 {
+            assert!(matches!(framing::read(&mut first)?, ClientFrame::Command { .. }));
+        }
+        drop(first);
+        let mut second = accept(&listener, 2)?;
+        loop {
+            match framing::read(&mut second)? {
+                ClientFrame::Ping(nonce) => framing::write(&mut second, &ServerFrame::Pong(nonce))?,
+                ClientFrame::Detach => return framing::write(&mut second, &ServerFrame::Detached),
+                other => panic!("neither goes out twice: {other:?}"),
+            }
+        }
+    });
+    let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+    asks()?.into_iter().for_each(|command| backend.send(command));
+    assert!(timing::poll_until(NEVER, || backend.welcome().client_id == 2));
+    backend.ping()?;
+    let events: Vec<Event> =
+        backend.drain().into_iter().filter(|e| matches!(e, Event::Forked { .. } | Event::TitleRegenerated { .. })).collect();
+    assert!(both_refused(&events), "the connection died before an answer: {events:?}");
+    backend.detach();
+    server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
 }

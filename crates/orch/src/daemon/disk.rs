@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use ccm_domain::session::Provider;
-use claude_code_manager_core::session::reader::{Kind, address};
+use claude_code_manager_core::session::reader::address;
 use claude_code_manager_core::store::{self, paths::Roots};
 
 use crate::config::OrchConfig;
@@ -53,11 +53,7 @@ pub fn find(roots: &Roots, id: &str) -> Result<Found, String> {
 /// The turn number of `session`'s last prompt, where `ccm session read <id> --from <turn>` shows its latest exchange.
 pub fn last_prompt_turn(roots: &Roots, session: &str) -> Option<usize> {
     let doc = address::open(roots, session).ok()?.doc;
-    doc.turns
-        .iter()
-        .rev()
-        .find(|t| t.kind == Kind::User)
-        .map(|t| t.n)
+    doc.last_prompt().map(|i| doc.turns[i].n)
 }
 
 /// Free bytes on the volume holding `dir`.

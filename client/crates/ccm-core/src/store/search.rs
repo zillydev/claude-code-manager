@@ -5,8 +5,10 @@ mod request;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ccm_domain::backend::find::{FindHit, FindPage};
+use ccm_domain::backend::projects::ProjectsDoc;
 use ccm_domain::find::query::in_window;
 use ccm_domain::{Provider, SessionId, SessionRow};
 use claude_code_manager_core::store::{MessageFilters, MessageHit, SearchFile, search_messages};
@@ -42,8 +44,9 @@ pub struct SearchRequest {
 /// Which sessions a find looks in; every set field must hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// A case-insensitive substring of the project label.
+    /// What the session's project goes by in `registry` (`ProjectsDoc::named`).
     pub project: Option<String>,
+    pub registry: Arc<ProjectsDoc>,
     pub provider: Option<Provider>,
     /// A session id prefix, or a case-insensitive substring of its title or its name in `names`.
     pub session: Option<String>,
@@ -68,7 +71,7 @@ impl Selection {
         let has = |haystack: &str, needle: &str| haystack.to_lowercase().contains(&needle.to_lowercase());
         let named = |s: &str| self.names.get(&row.id).is_some_and(|n| has(n, s));
         let session = |s: &String| row.id.as_str().to_lowercase().starts_with(&s.to_lowercase()) || has(&row.title, s) || named(s);
-        self.project.as_ref().is_none_or(|p| has(&row.project, p))
+        self.project.as_ref().is_none_or(|p| self.registry.named(row, p))
             && self.provider.is_none_or(|p| p == row.provider)
             && self.session.as_ref().is_none_or(session)
             && self.tagged.as_ref().is_none_or(|t| t.contains(&row.id))

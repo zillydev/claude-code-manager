@@ -12,6 +12,8 @@ name = "ccm"
 path = "src/main.rs"
 
 [dependencies]
+uuid = "1"
+chrono = "0.4"
 claude-code-manager-core = { path = "../core" }
 claude-code-manager-query = { path = "../query" }
 # The `ccm session` live verbs' daemon and client; its one edge into client/ is ccm-core and ccm-domain, Rune-free.

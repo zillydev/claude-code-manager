@@ -23,6 +23,7 @@ fn spec(dir: &Path, program: PathBuf) -> DriverSpec {
     DriverSpec {
         session: crate::sid("usage"),
         cwd: dir.to_path_buf(),
+        moved: false,
         resume: false,
         program,
         program_args: Vec::new(),

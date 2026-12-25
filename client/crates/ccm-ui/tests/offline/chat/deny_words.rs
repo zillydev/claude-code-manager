@@ -19,8 +19,11 @@ fn card_text(rt: &Runtime<State>) -> String {
     elements(rt).texts_under("chat-card").join("\n")
 }
 
+/// What `cli` was sent past its handshakes: the app also asks it for its models, in a run of its own that logs here too.
 fn stdin(app: &TestApp, cli: &str) -> String {
-    std::fs::read_to_string(app.config.path().join(format!("cli/stdin-{cli}.log"))).unwrap_or_default()
+    let log = std::fs::read_to_string(app.config.path().join(format!("cli/stdin-{cli}.log"))).unwrap_or_default();
+    let handshake = |line: &str| ["initialize", "initialized", "model/list"].iter().any(|m| line.contains(&format!("\"method\":\"{m}\"")));
+    log.lines().filter(|line| !handshake(line)).collect::<Vec<_>>().join("\n")
 }
 
 /// Backspace until the box is empty.

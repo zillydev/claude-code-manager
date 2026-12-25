@@ -16,8 +16,8 @@ use crate::store::Provider;
 /// The columns [`encode`] fills and [`decode`] reads, in that order.
 pub(super) const COLUMNS: &str = "path, projects, size, mtime_ns, project_label, cwd, git_branch, title, latest_prompt, \
      last_event_ns, awaiting_input, total_tokens, forked_from, forked_from_message, fork_boundary, fork_label, head, \
-     uuids, tools, derived, model, effort";
-pub(super) const COLUMN_COUNT: usize = 22;
+     uuids, tools, derived, model, effort, generated_title";
+pub(super) const COLUMN_COUNT: usize = 23;
 
 /// Nanoseconds from the epoch, negative before it; `None` when that does not fit an `i64`.
 pub(super) fn to_ns(t: SystemTime) -> Option<i64> {
@@ -129,6 +129,7 @@ pub(super) fn encode(path: &Path, f: &CachedFile) -> Option<[Value; COLUMN_COUNT
         cwd,
         git_branch,
         title,
+        has_generated_title,
         latest_prompt,
         mtime: _,
         last_event_at,
@@ -174,6 +175,7 @@ pub(super) fn encode(path: &Path, f: &CachedFile) -> Option<[Value; COLUMN_COUNT
         f.uuids.derived.as_ref().map_or(Value::Null, |d| Value::Blob(derived_blob(d))),
         text(model),
         text(effort),
+        Value::Integer(i64::from(*has_generated_title)),
     ])
 }
 
@@ -210,6 +212,7 @@ fn entry(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<Option<Cached
         cwd: row.get(5)?,
         git_branch: row.get(6)?,
         title: row.get(7)?,
+        has_generated_title: row.get::<_, i64>(22)? != 0,
         latest_prompt: row.get(8)?,
         mtime,
         last_event_at: row.get::<_, Option<i64>>(9)?.map(from_ns),

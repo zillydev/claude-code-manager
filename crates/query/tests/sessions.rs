@@ -44,13 +44,13 @@ fn the_rows_stored_from_the_fixture_are_pinned_to_the_store_version() {
 fn turns_calls_and_replies_of_the_fixture() {
     let root = corpus();
     let s = root.open(with_copies());
-    insta::assert_snapshot!(q(&s, "select sid, project, title, turns, copied, prompts, calls, failed, compactions, in_tok, out_tok, forked_from from sessions order by sid"), @r"
-        sid       project  title                                                 turns  copied  prompts  calls  failed  compactions  in_tok  out_tok  forked_from
-        aaaaaaaa  app      run the whole suite first, then ask me how to commit  7      0       3        6      2       0            70      700
-        bbbbbbbb  app      merge                                                 4      2       2        5      1       0            60      600      aaaaaaaa
-        cccccccc  site     merge                                                 13     0       5        3      1       1            70      700
+    insta::assert_snapshot!(q(&s, "select sid, workspace, title, turns, copied, prompts, calls, failed, compactions, in_tok, out_tok, forked_from from sessions order by sid"), @r"
+        sid       workspace  title                                                 turns  copied  prompts  calls  failed  compactions  in_tok  out_tok  forked_from
+        aaaaaaaa  app        run the whole suite first, then ask me how to commit  7      0       3        6      2       0            70      700
+        bbbbbbbb  app        merge                                                 4      2       2        5      1       0            60      600      aaaaaaaa
+        cccccccc  site       merge                                                 13     0       5        3      1       1            70      700
         ");
-    insta::assert_snapshot!(q(&s, "select at, substr(ts, 12, 5) hm, kind, one_line(text, 34) text, copy, reply_n, skill, calls, failed, out_tok from turns order by sid, n"), @r#"
+    insta::assert_snapshot!(q(&s, "select at, substr(ts, 12, 5) hm, turn_kind as kind, one_line(text, 34) text, copy, reply_n, skill, calls, failed, out_tok from turns order by sid, n"), @r#"
         at                 hm     kind       text                                 copy  reply_n  skill  calls  failed  out_tok
         aaaaaaaa a1a1a1a1  10:01  user       fix the failing test                 0                     0      0
         aaaaaaaa b1b1b1b1  10:02  assistant  Looking at the test first. The op…   0     1               3      1       300
@@ -108,7 +108,7 @@ fn turns_calls_and_replies_of_the_fixture() {
         cccccccc 61616161  task     1      0      0       100      30000        Two links are broken; fixed both.
         cccccccc a3a3a3a3  prompt   1      1      0       200                   Nothing left to merge.
         ");
-    insta::assert_snapshot!(q(&s, "select at, kind, source, after_interrupt, one_line(text, 30) text, one_line(reply_to, 30) reply_to, last_call from prompts order by sid, n"), @r#"
+    insta::assert_snapshot!(q(&s, "select at, turn_kind as kind, source, after_interrupt, one_line(text, 30) text, one_line(reply_to, 30) reply_to, last_call from prompts order by sid, n"), @r#"
         at                 kind  source  after_interrupt  text                            reply_to                        last_call
         aaaaaaaa a1a1a1a1  user  typed   0                fix the failing test
         aaaaaaaa a2a2a2a2  user  typed   0                thanks, now commit it           Fixed: `add` subtracted inste…  Edit /work/app/src/lib.rs
@@ -181,7 +181,7 @@ fn an_unstamped_fork_comes_after_the_file_created_first() {
 
     let s = root.open(with_copies());
     assert_eq!(
-        q(&s, "select sid, n, kind, text, copy from turns order by sid, n"),
+        q(&s, "select sid, n, turn_kind as kind, text, copy from turns order by sid, n"),
         "sid       n  kind       text     copy\n\
          00000000  1  user       first    1\n\
          00000000  2  assistant  one      1\n\
@@ -200,8 +200,8 @@ fn calls_are_the_assistants_and_a_reply_ends_at_the_next_prompt_or_task_notice()
     let root = corpus();
     let s = root.all();
     assert_eq!(one(&s, "select count(*) from calls where tool in ('!', 'task')"), 0);
-    assert_eq!(q(&s, "select kind, text from prompts where kind = 'bash'"), "kind  text\nbash  ls dist\n");
-    assert_eq!(one(&s, "select count(*) from turns where kind = 'task' and text like '%2 broken links'"), 1);
+    assert_eq!(q(&s, "select turn_kind as kind, text from prompts where turn_kind = 'bash'"), "kind  text\nbash  ls dist\n");
+    assert_eq!(one(&s, "select count(*) from turns where turn_kind = 'task' and text like '%2 broken links'"), 1);
     // In C: the prompt, the queued prompt and the task notice each start a reply; the bash command has none.
     assert_eq!(
         q(&s, "select n, trigger, turns, closing from replies where sid = 'cccccccc' order by n"),
@@ -214,7 +214,7 @@ fn calls_are_the_assistants_and_a_reply_ends_at_the_next_prompt_or_task_notice()
          11  prompt   1      Nothing left to merge.\n"
     );
     assert_eq!(one(&s, "select compactions from sessions where sid = 'cccccccc'"), 1);
-    assert_eq!(one(&s, "select count(*) from turns where sid = 'cccccccc' and kind = 'recap'"), 1);
+    assert_eq!(one(&s, "select count(*) from turns where sid = 'cccccccc' and turn_kind = 'recap'"), 1);
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn a_half_written_last_line_is_read_once_it_is_whole() {
     assert_eq!(one(&root.all(), "select count(*) from turns"), 2);
     std::fs::write(&path, &whole).unwrap();
     let s = root.all();
-    assert_eq!(q(&s, "select n, text from turns where kind = 'user'"), "n  text\n1  first\n3  second\n");
+    assert_eq!(q(&s, "select n, text from turns where turn_kind = 'user'"), "n  text\n1  first\n3  second\n");
 }
 
 #[test]
@@ -362,9 +362,9 @@ fn every_report_runs_on_the_fixture() {
     let s = root.all();
     let run = |name: &str| q(&s, report::find(name).unwrap().sql);
     insta::assert_snapshot!(run("activity"), @r"
-        project  week      sessions  prompts  calls  failed  out_tok  cache_read
-        site     2026-W09  1         5        3      1       700      7000
-        app      2026-W08  2         4        8      2       1000     10000
+        workspace  week      sessions  prompts  calls  failed  out_tok  cache_read
+        site       2026-W09  1         5        3      1       700      7000
+        app        2026-W08  2         4        8      2       1000     10000
         ");
     insta::assert_snapshot!(run("failures"), @r"
         what        signature                                                            n  sessions  last_seen   examples
@@ -373,18 +373,18 @@ fn every_report_runs_on_the_fixture() {
         git status  PreToolUse:Bash hook error: [pythonN /…]: blocked: use the worktree  1  1         2026-03-05  cccccccc b1b1b1b1.1
         ");
     insta::assert_snapshot!(run("stops"), @r"
-        at                   ts                        project  stop       running                                     reason                     typed_next
-        cccccccc 92929292    2026-03-05T09:22:00.500Z  site     interrupt  Bash sleep 600
-        aaaaaaaa b5b5b5b5.1  2026-03-01T10:12:00.250Z  app      declined   Bash git -C /work/app commit -am 'fix add'  run the whole suite first  run the whole suite first, then ask me how to commit
+        at                   ts                        workspace  stop       running                                     reason                     typed_next
+        cccccccc 92929292    2026-03-05T09:22:00.500Z  site       interrupt  Bash sleep 600
+        aaaaaaaa b5b5b5b5.1  2026-03-01T10:12:00.250Z  app        declined   Bash git -C /work/app commit -am 'fix add'  run the whole suite first  run the whole suite first, then ask me how to commit
         ");
     insta::assert_snapshot!(run("repeats"), @r"
         n  sessions  last_typed  prompt
         4  2         2026-03-05  merge
         ");
     insta::assert_snapshot!(run("questions"), @r"
-        at                   ts                        project  header  question      answer       wait_min
-        aaaaaaaa b6b6b6b6.2  2026-03-01T10:18:00.250Z  app      Commit  Commit now?   Yes          1
-        aaaaaaaa b6b6b6b6.2  2026-03-01T10:18:00.250Z  app      Scope   Which files?  Only lib.rs  1
+        at                   ts                        workspace  header  question      answer       wait_min
+        aaaaaaaa b6b6b6b6.2  2026-03-01T10:18:00.250Z  app        Commit  Commit now?   Yes          1
+        aaaaaaaa b6b6b6b6.2  2026-03-01T10:18:00.250Z  app        Scope   Which files?  Only lib.rs  1
         ");
     insta::assert_snapshot!(run("skills"), @r"
         skill  replies  sessions  calls  failed  fail_pct  out_tok
@@ -402,17 +402,17 @@ fn every_report_runs_on_the_fixture() {
         sleep            1
         ");
     insta::assert_snapshot!(run("rereads"), @r"
-        sid       project  reads  result_tok  path                 first_read
-        bbbbbbbb  app      2      3           /work/app/README.md  bbbbbbbb e1e1e1e1.1
+        sid       workspace  reads  result_tok  path                 first_read
+        bbbbbbbb  app        2      3           /work/app/README.md  bbbbbbbb e1e1e1e1.1
         ");
     insta::assert_snapshot!(run("compactions"), @r"
-        at                 ts                        project  trigger  pre_tokens  post_tokens
-        cccccccc b5b5b5b5  2026-03-05T09:14:00.500Z  site     auto     956000      30000
+        at                 ts                        workspace  trigger  pre_tokens  post_tokens
+        cccccccc b5b5b5b5  2026-03-05T09:14:00.500Z  site       auto     956000      30000
         ");
     insta::assert_snapshot!(run("usage"), @r"
-        day         project  model        in_tok  out_tok  cache_write  cache_read
-        2026-03-05  site     claude-test  70      700      35           7000
-        2026-03-01  app      claude-test  100     1000     50           10000
+        day         workspace  model        in_tok  out_tok  cache_write  cache_read
+        2026-03-05  site       claude-test  70      700      35           7000
+        2026-03-01  app        claude-test  100     1000     50           10000
         ");
     insta::assert_snapshot!(run("hooks"), @r"
         hook                     event                 blocked  errors  runs  last_seen   example
@@ -424,7 +424,23 @@ fn every_report_runs_on_the_fixture() {
     for r in report::REPORTS {
         sql::query(s.conn(), r.sql, sql::TIME_LIMIT).unwrap();
     }
+    for sql_text in report::SCHEMA.lines().filter(|line| line.starts_with("select ")) {
+        sql::query(s.conn(), sql_text, sql::TIME_LIMIT).unwrap_or_else(|e| panic!("{sql_text}: {e}"));
+    }
     assert!(report::SCHEMA.chars().count() / 4 < 1200, "the schema is meant to cost under 1,200 tokens");
+}
+
+#[test]
+fn rereads_names_the_earliest_read_whatever_its_turns_id_sorts_as() {
+    let read = |id| [(id, "Read", json!({ "file_path": "/work/app/README.md" }))];
+    let mut l = Lines::new("/work/app");
+    l.user("a1", "read it").assistant("f1", "msg_1", "", &read("t1")).result("c1", "t1", "# app", false);
+    l.user("a2", "again").assistant("0b", "msg_2", "", &read("t2")).result("c2", "t2", "# app", false);
+    let root = Root::new();
+    root.write(A, &l);
+    let table = q(&root.all(), report::find("rereads").unwrap().sql);
+    let first = table.lines().nth(1).unwrap().split_whitespace().rev().take(2).collect::<Vec<_>>();
+    assert_eq!(first, ["f1f1f1f1.1", "aaaaaaaa"], "{table}");
 }
 
 #[test]
@@ -501,10 +517,10 @@ fn list_prompts_and_find_print_the_fixture() {
     let listed: String = entries.iter().map(|e| e.text.as_str()).collect();
     insta::assert_snapshot!(format!("{}{columns}{listed}", s.header.text(false)), @r"
         3 sessions · 9 prompts · 11 calls, 3 failed · 1 holds copied turns
-        sid       provider  last active  prompts  calls  failed  read        title
-        cccccccc  claude    03-05 09:22        5      3       1  ~272 tok    merge
-        bbbbbbbb  claude    03-01 11:25        1      2       0  ~149 tok    merge
-        aaaaaaaa  claude    03-01 10:16        3      6       2  ~288 tok    run the whole suite first, then ask me how to commit
+        sid       provider  last active  prompts  calls  failed  read        workspace  title
+        cccccccc  claude    03-05 09:22        5      3       1  ~272 tok    site  merge
+        bbbbbbbb  claude    03-01 11:25        1      2       0  ~149 tok    app  merge
+        aaaaaaaa  claude    03-01 10:16        3      6       2  ~288 tok    app  run the whole suite first, then ask me how to commit
         ");
     let by_failed: Vec<String> = list::rows(s.conn(), list::Sort::Failed).unwrap().into_iter().map(|r| r.sid).collect();
     assert_eq!(by_failed, ["aaaaaaaa", "cccccccc", "bbbbbbbb"]);
@@ -943,7 +959,7 @@ proptest! {
 
     #[test]
     fn a_scope_returns_the_unscoped_rows_that_fall_inside_it(
-        project in prop_oneof![Just(None), Just(Some("APP")), Just(Some("site")), Just(Some("/work")), Just(Some("nowhere"))],
+        repo in prop_oneof![Just(None), Just(Some("APP")), Just(Some("site")), Just(Some("work"))],
         since in prop_oneof![Just(None), Just(Some("2026-03-01T10:05:00.000Z")), Just(Some("2026-03-01T11:00:00.000Z")), Just(Some("2026-03-05T09:10:00.000Z"))],
         until in prop_oneof![Just(None), Just(Some("2026-03-01T10:15:00.250Z")), Just(Some("2026-03-05T09:07:00.500Z")), Just(Some("2026-02-01T00:00:00.000Z"))],
         only in prop_oneof![Just(vec![]), Just(vec!["aaaaaaaa"]), Just(vec!["bbbb", "cccccccc-0000"])],
@@ -953,7 +969,7 @@ proptest! {
         let root = mixed_corpus();
         let everything = root.open(with_copies());
         let scope = Scope {
-            project: project.map(str::to_string),
+            work: claude_code_manager_core::registry::WorkFilter {repo: repo.map(str::to_string),..Default::default()},
             provider: provider.map(str::to_string),
             since: since.map(str::to_string),
             until: until.map(str::to_string),
@@ -973,7 +989,7 @@ proptest! {
         let provider_of: std::collections::HashMap<String, String> =
             rows(&everything, "select sid, provider from sessions").into_iter().map(|r| (text(&r[0]), text(&r[1]))).collect();
         let passes = |sid: &str, cwd: &str| {
-            project.is_none_or(|p| cwd.to_lowercase().contains(&p.to_lowercase()))
+            repo.is_none_or(|p| cwd.split('/').any(|part|part.eq_ignore_ascii_case(p)))
                 && (only.is_empty() || only.iter().any(|o| format!("{sid}-0000").starts_with(o)))
                 && provider.is_none_or(|p| provider_of[sid] == p)
         };

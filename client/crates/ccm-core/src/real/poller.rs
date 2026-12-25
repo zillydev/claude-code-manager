@@ -1,8 +1,9 @@
 //! The poller: probes which sessions were written lately and what outside processes holding Agy sessions do,
-//! re-discovers when the roots' signature moves, sends the list with each session's state laid over it (its host's,
-//! else core's verdict on the probe), follows a new session's view once its file is listed, and publishes the status
-//! file when Settings ask for it. It wakes every `RealConfig::poll_interval` and at once when a host's state changes
-//! or a window shows another session or takes focus; it never sleeps.
+//! re-discovers when the roots' signature moves, reads the project registry again when its file does, sends the list
+//! with each session's state laid over it (its host's, else core's verdict on the probe), follows a new session's view
+//! once its file is listed, and publishes the status file when Settings ask for it. It wakes every
+//! `RealConfig::poll_interval` and at once when a host's state changes or a window shows another session or takes
+//! focus; it never sleeps.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -98,7 +99,9 @@ impl Shared {
         for client in self.attached() {
             client.follow_listed();
         }
-        self.publish(&self.rows());
+        let rows = self.rows();
+        self.name_workspaces(&rows, &self.sync_projects());
+        self.publish(&rows);
     }
 
     /// Reads the sessions that could be running (see `store::ACTIVITY_SECS`) and every Agy session an outside process

@@ -56,6 +56,14 @@ impl State {
         }
     }
 
+    /// Whichever of the dock's popovers is open closes.
+    pub(in crate::state) fn close_dock_menus(&mut self) {
+        self.close_slash();
+        self.close_model_menu();
+        self.close_tasks();
+        self.close_stash();
+    }
+
     pub fn close_slash(&mut self) -> bool {
         self.chat.slash.take().is_some()
     }

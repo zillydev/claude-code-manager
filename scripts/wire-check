@@ -127,6 +127,8 @@ def resolve_consumers():
             missing.append((name, cwd, build_argv, match))
     if not missing:
         return errors
+    for _, cwd, _, _ in missing:
+        subprocess.run([os.path.join(CHECKOUT, "scripts", "own-target.sh"), cwd], check=True)
     specs = [(build_argv, {"cwd": cwd, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE})
              for _, cwd, build_argv, _ in missing]
     for (name, _, _, match), (code, out, err) in zip(missing, CHILDREN.run_many(specs)):

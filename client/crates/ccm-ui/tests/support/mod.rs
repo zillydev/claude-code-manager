@@ -67,6 +67,8 @@ pub struct TestApp {
     pub ids: Ids,
     /// The Manager's own folder.
     pub config: ConfigDir,
+    /// What Open in Zed was asked to open.
+    pub opener: Arc<RecordingOpener>,
     clock: Arc<AtomicI64>,
     holds: BTreeMap<String, PathBuf>,
     /// The writers keeping replays at their holds, by hold.
@@ -384,6 +386,7 @@ impl Seed {
                 (dir, caches.open_cache)
             })
             .unzip();
+        let opener = Arc::new(RecordingOpener::new());
         let backend = RealBackend::new(RealConfig {
             claude_root: root.join("claude"),
             claude_config_dir: Some(root.join("claude")),
@@ -396,7 +399,7 @@ impl Seed {
             claude_binary: Some(cli.join("claude")),
             home: Some(root.clone()),
             login_env: Arc::new(LoginEnv::fixed(login)),
-            opener: Arc::new(RecordingOpener::new()),
+            opener: opener.clone(),
             dev_build: false,
             local_offset: Arc::new(|_| 0),
             clock: {
@@ -450,6 +453,7 @@ impl Seed {
             root,
             ids,
             config,
+            opener,
             clock,
             holds,
             holding: BTreeMap::new(),
@@ -684,6 +688,18 @@ impl TestApp {
     /// Lets the replay at hold `name` go on.
     pub fn release(&mut self, name: &str) {
         assert!(self.holding.remove(name).is_some(), "hold {name:?} is not held");
+    }
+
+    /// Frames as the backend's events arrive until `done` holds, the clocks standing still: for what a timer would undo.
+    pub fn until_heard(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+        let deadline = Instant::now() + NEVER;
+        loop {
+            self.settle();
+            if done(&self.rt) {
+                return;
+            }
+            assert!(self.wait(deadline), "no {what} within {NEVER:?}");
+        }
     }
 
     /// Checks `done` after every frame. After `QUIET` without a backend event, all windows step to the earliest wake

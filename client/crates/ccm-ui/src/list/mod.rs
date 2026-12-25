@@ -6,6 +6,7 @@ pub mod filter;
 pub mod lineage;
 pub mod paths;
 pub mod projects;
+pub mod registry;
 pub mod tags;
 pub mod tier;
 pub mod time;

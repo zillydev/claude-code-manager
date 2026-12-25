@@ -40,7 +40,7 @@ pub(super) fn sort_bar(s: &State, t: &Theme) -> El {
 pub(super) fn footer(s: &State, t: &Theme) -> El {
     let n = s.selection().len();
     let line = if n == 0 {
-        let says = format!("{}/{} sessions", s.visible_len(), s.rows().len());
+        let says = format!("{}/{} sessions", s.visible_len(), s.listed_len());
         row()
             .key("list-count")
             .w_full()

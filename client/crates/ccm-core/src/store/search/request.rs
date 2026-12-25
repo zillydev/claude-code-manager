@@ -49,7 +49,15 @@ pub fn search_request(
         before: q.before,
         tool: q.tool,
         has_link: q.has_link,
-        select: Selection { project: q.project, provider: q.provider, session: q.session, names, tagged, bookmarks },
+        select: Selection {
+            project: q.project,
+            provider: q.provider,
+            session: q.session,
+            names,
+            tagged,
+            bookmarks,
+            ..Selection::default()
+        },
     }))
 }
 

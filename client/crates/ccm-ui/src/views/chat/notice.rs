@@ -1,5 +1,5 @@
-//! The notices over the box (an offline machine's first, with Retry): unboxed lines in their tone, wrapping, each followed by its buttons (the first action
-//! filled, the rest bordered); under a failure's words, what the CLI said, dim, its whole text on hover, the buttons
+//! The notices over the box (an offline machine's first, with Retry, then an archived workspace's, with Unarchive):
+//! unboxed lines in their tone, wrapping, each followed by its buttons (the first action filled, the rest bordered); under a failure's words, what the CLI said, dim, its whole text on hover, the buttons
 //! centred beside both. The line under a refused send or key sits here too.
 
 use rune::{El, Tx, col, row, text};
@@ -10,23 +10,35 @@ use crate::state::catalog::Link;
 use crate::tokens::{Theme, Tone, radii, size};
 use crate::views::parts::button;
 
-/// The failure or exit notice, then the line, each only while there is one.
+/// The failure or exit notice, or a new workspace's banner, then the line, each only while there is one.
 pub(super) fn notices(s: &State, t: &Theme) -> Option<El> {
     let offline = (s.active_link() == Link::Offline).then(|| s.unreached_machine()).flatten().map(|m| {
         let says = format!("{m} is offline. Your draft is kept, and its agents may still be running.");
         let retry = secondary("machine-retry", "Retry", Some("Reconnect now"), t).on_press(State::retry_machine);
         notice_line("machine-offline", &says, Tone::Muted, None, t).children([retry])
     });
-    let notice = offline.or_else(|| s.chat_notice().map(|n| failure(&n, t)));
+    let notice = offline.or_else(|| archived(s, t)).or_else(|| s.chat_notice().map(|n| failure(&n, t)));
     let line = s.chat.line.as_ref().map(|l| {
         let anyway = l.send_anyway.then(|| secondary("line-send-anyway", "Send anyway", None, t).on_press(State::send_anyway));
         let dismiss = secondary("line-dismiss", "Dismiss", None, t).on_press(State::dismiss_line);
         notice_line("chat-line", &l.text, Tone::Warning, None, t).children(anyway).child(dismiss)
     });
-    if notice.is_none() && line.is_none() {
+    let lazy = super::lazy::banner(s, t);
+    if notice.is_none() && line.is_none() && lazy.is_none() {
         return None;
     }
-    Some(col().key("chat-notices").w_full().gap(t.space.xs).children(notice).children(line))
+    Some(col().key("chat-notices").w_full().gap(t.space.xs).children(notice).children(lazy).children(line))
+}
+
+/// Why the box sends nothing in an archived workspace, and the way on: Unarchive, or how far it is.
+fn archived(s: &State, t: &Theme) -> Option<El> {
+    let id = s.archived_here()?.id.clone();
+    let line = |says: &str| notice_line("workspace-archived", says, Tone::Warning, None, t);
+    if let Some(moving) = s.moving(&id) {
+        return Some(line(&moving));
+    }
+    let back = secondary("workspace-unarchive", "Unarchive", None, t).on_press(move |s: &mut State| s.unarchive_project(&id));
+    Some(line("This workspace is archived. Unarchive it to continue. Your draft is kept.").child(back))
 }
 
 fn failure(n: &Notice, t: &Theme) -> El {

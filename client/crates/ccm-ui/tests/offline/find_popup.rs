@@ -60,6 +60,25 @@ fn each_operator_family_suggests_its_values_at_the_caret() {
 }
 
 #[test]
+fn in_offers_workspaces_and_repos_by_name_and_never_a_folder_s_id() {
+    let mut app = crate::registry::start(crate::registry::registry_seed());
+    cmd(&mut app.rt, '3');
+    let rt = &mut app.rt;
+    for (typed, want) in [
+        ("in:uuid", &["UUID Projects"][..]),
+        ("in:claude", &["claude-manager"]),
+        ("in:new", &["New case", "New spike"]),
+        ("in:rune-b", &["rune-bench"]),
+        ("in:k", &["Checkout timeout", "New spike", "Proj Backlog", "Proj KB Audit", "Shared Hooks", "kb", "workbench"]),
+        ("in:019b", &[]),
+    ] {
+        clear(rt);
+        type_text(rt, typed);
+        assert_eq!(offered(rt), want, "after {typed:?}");
+    }
+}
+
+#[test]
 fn arrows_tab_and_return_take_a_suggestion_without_running_the_query() {
     let mut app = inbox();
     let rt = &mut app.rt;

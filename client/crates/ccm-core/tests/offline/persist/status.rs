@@ -18,6 +18,7 @@ fn row(id: &str, last_event_ms: Option<i64>, awaiting_input: bool) -> SessionRow
         id: sid(id),
         machine: Default::default(),
         title: format!("title {id}"),
+        has_generated_title: false,
         project: "proj".to_owned(),
         state: SessionState::Idle,
         provider: Provider::Claude,

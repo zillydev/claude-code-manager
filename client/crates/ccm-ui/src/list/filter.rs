@@ -4,11 +4,13 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-use ccm_domain::backend::MetaDoc;
+use ccm_domain::backend::projects::Place;
+use ccm_domain::backend::{MetaDoc, ProjectsDoc};
 use ccm_domain::{MachineId, Provider, SessionId, SessionRow};
 use rune::TextEdit;
 
 use super::projects::ProjectPick;
+use super::registry::row_label;
 use super::time::TimeWindow;
 use crate::state::display_name;
 
@@ -49,14 +51,26 @@ impl Filters {
         self.window = None;
     }
 
-    /// Whether `row` shows, `now_ms` being the time the time filter counts back from; the name box also matches the
+    /// Whether `row`, whose folder stands at `place`, shows: never a hidden one. `now_ms` is the time the time filter counts back from; the name box also matches the
     /// name of the `machine` it runs on, while remotes are configured.
-    pub fn admits(&self, row: &SessionRow, meta: &MetaDoc, machine: Option<&str>, now_ms: i64) -> bool {
+    pub fn admits(
+        &self,
+        row: &SessionRow,
+        place: Place<'_>,
+        meta: &MetaDoc,
+        projects: &ProjectsDoc,
+        machine: Option<&str>,
+        now_ms: i64,
+    ) -> bool {
+        if place == Place::Hidden {
+            return false;
+        }
         let own = meta.sessions.get(row.id.as_str());
         let words = self.text.text.trim().to_lowercase();
         let named = words.is_empty() || {
             let (name, prompt) = display_name(row, own);
-            [Some(name.as_str()), Some(row.project.as_str()), Some(row.title.as_str()), prompt.as_deref(), machine]
+            let project = row_label(projects, place, row, None).text();
+            [Some(name.as_str()), Some(project.as_str()), Some(row.title.as_str()), prompt.as_deref(), machine]
                 .into_iter()
                 .flatten()
                 .any(|field| field.to_lowercase().contains(&words))
@@ -66,7 +80,7 @@ impl Filters {
         let tagged = self.tags.is_empty() || own.is_some_and(|m| m.tags.iter().any(picked));
         named
             && tagged
-            && self.project.as_ref().is_none_or(|p| p.admits(row))
+            && self.project.as_ref().is_none_or(|p| p.admits(row, place, projects))
             && self.provider.is_none_or(|p| p == row.provider)
             && self.machine.as_ref().is_none_or(|m| *m == row.machine)
             && self.window.is_none_or(|w| w.admits(last_turn_ms(row), now_ms))
@@ -92,7 +106,7 @@ impl Column {
 
     pub fn label(self) -> &'static str {
         match self {
-            Column::Project => "Project",
+            Column::Project => "Work",
             Column::Title => "Title",
             Column::Updated => "Updated",
             Column::Tokens => "Tokens",
@@ -129,12 +143,12 @@ impl Sort {
         if column == self.column { Sort { descending: !self.descending, ..self } } else { Sort { column, descending: true } }
     }
 
-    /// Orders `at` (indices into `rows`, newest first) by this sort; the sort is stable either way, so ties stay newest
+    /// Orders `at` (indices into `rows`, newest first) by this sort, `project` naming a row's project; the sort is stable either way, so ties stay newest
     /// first.
-    pub fn order(self, at: &mut [usize], rows: &[SessionRow], meta: &MetaDoc) {
+    pub fn order(self, at: &mut [usize], rows: &[SessionRow], meta: &MetaDoc, project: impl Fn(&SessionRow) -> String) {
         let row = |i: &usize| rows.get(*i);
         let name = |i: &usize| row(i).map(|r| display_name(r, meta.sessions.get(r.id.as_str())).0.to_lowercase()).unwrap_or_default();
-        let project = |i: &usize| row(i).map(|r| r.project.to_lowercase()).unwrap_or_default();
+        let project = |i: &usize| row(i).map(|r| project(r).to_lowercase()).unwrap_or_default();
         let updated = |i: &usize| row(i).map_or(i64::MIN, last_turn_ms);
         let tokens = |i: &usize| row(i).map_or(0, |r| r.total_tokens);
         match (self.column, self.descending) {

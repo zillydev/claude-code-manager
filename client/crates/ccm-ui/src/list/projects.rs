@@ -5,120 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ccm_domain::{MachineId, SessionRow};
+use ccm_domain::SessionRow;
+use ccm_domain::backend::projects::ProjectsDoc;
+pub use ccm_domain::pick::{Folder, Places, ProjectPick};
 
-use super::paths::{abbreviate, expand};
-
-/// A folder on a machine.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Folder {
-    pub machine: MachineId,
-    pub path: String,
-}
-
-impl Folder {
-    pub fn local(path: impl Into<String>) -> Folder {
-        Folder { machine: MachineId::Local, path: path.into() }
-    }
-
-    /// The folder `row` ran in, if any.
-    pub fn of(row: &SessionRow) -> Option<Folder> {
-        let path = row.cwd.as_deref().filter(|c| !c.is_empty())?;
-        Some(Folder { machine: row.machine.clone(), path: path.to_owned() })
-    }
-}
-
-/// Each machine's home folder and each remote's name, for showing and reading folders.
-#[derive(Clone, Debug, Default)]
-pub struct Places {
-    pub homes: BTreeMap<MachineId, String>,
-    /// Remotes only: This Mac is never named.
-    pub labels: BTreeMap<MachineId, String>,
-}
-
-impl Places {
-    /// This Mac alone, at `home`.
-    pub fn local(home: Option<&str>) -> Places {
-        Places { homes: home.map(|h| (MachineId::Local, h.to_owned())).into_iter().collect(), labels: BTreeMap::new() }
-    }
-
-    pub fn home(&self, machine: &MachineId) -> Option<&str> {
-        self.homes.get(machine).map(String::as_str)
-    }
-
-    /// `folder` as the user reads it: `~` for its machine's home, and a remote's name after it.
-    pub fn show(&self, folder: &Folder) -> String {
-        let path = abbreviate(&folder.path, self.home(&folder.machine));
-        match self.labels.get(&folder.machine) {
-            Some(label) => format!("{path} · {label}"),
-            None => path,
-        }
-    }
-}
-
-/// What the project filter names: every folder of a project name, on any machine, or one folder.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ProjectPick {
-    Name(String),
-    Dir(Folder),
-}
-
-impl ProjectPick {
-    /// Settings' `ui.defaultProject`: `name:<label>`, `dir:<folder>` or a remote's `dir@<machine>:<folder>` (a leading
-    /// `~` expanded against that machine's home); anything else, or a machine not yet known, is none.
-    pub fn parse(setting: &str, places: &Places) -> Option<ProjectPick> {
-        let (machine, value) = match setting.strip_prefix("dir@") {
-            // A label may hold `:` itself, so the longest known label that the setting starts with names the machine.
-            Some(rest) => {
-                let mut labels: Vec<(&MachineId, &String)> = places.labels.iter().collect();
-                labels.sort_by_key(|(_, l)| std::cmp::Reverse(l.len()));
-                let (id, value) =
-                    labels.into_iter().find_map(|(id, l)| Some((id.clone(), rest.strip_prefix(l.as_str())?.strip_prefix(':')?)))?;
-                (Some(id), value)
-            }
-            None => match setting.split_once(':')? {
-                ("name", value) => (None, value),
-                ("dir", value) => (Some(MachineId::Local), value),
-                _ => return None,
-            },
-        };
-        let value = value.trim();
-        if value.is_empty() {
-            return None;
-        }
-        let Some(machine) = machine else { return Some(ProjectPick::Name(value.to_owned())) };
-        let path = expand(value, places.home(&machine));
-        Some(ProjectPick::Dir(Folder { machine, path }))
-    }
-
-    /// The `ui.defaultProject` value `parse` reads back.
-    pub fn setting(&self, places: &Places) -> String {
-        match self {
-            ProjectPick::Name(name) => format!("name:{name}"),
-            ProjectPick::Dir(Folder { machine, path }) => match places.labels.get(machine) {
-                Some(label) => format!("dir@{label}:{path}"),
-                None => format!("dir:{path}"),
-            },
-        }
-    }
-
-    pub fn admits(&self, row: &SessionRow) -> bool {
-        match self {
-            ProjectPick::Name(name) => row.project == *name,
-            ProjectPick::Dir(dir) => row.machine == dir.machine && row.cwd.as_deref() == Some(dir.path.as_str()),
-        }
-    }
-
-    /// The one folder this pick names among `rows`, if exactly one.
-    pub fn folder(&self, rows: &[SessionRow]) -> Option<Folder> {
-        if let ProjectPick::Dir(dir) = self {
-            return Some(dir.clone());
-        }
-        let mut folders = rows.iter().filter(|r| self.admits(r)).filter_map(Folder::of);
-        let first = folders.next()?;
-        folders.all(|f| f == first).then_some(first)
-    }
-}
+use super::paths::abbreviate;
+use super::registry::{BETWEEN, Project, capitalized};
 
 /// A project name and every folder its sessions ran in, sorted, This Mac's first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,14 +67,15 @@ pub fn offered(all: &[ProjectGroup], mut narrowed: Vec<ProjectGroup>, selected: 
     let holds = |g: &ProjectGroup| match pick {
         ProjectPick::Name(name) => g.name == *name,
         ProjectPick::Dir(dir) => g.cwds.contains(dir),
+        ProjectPick::Space(_) | ProjectPick::Project(_) | ProjectPick::Other { .. } => false,
     };
     if narrowed.iter().any(holds) {
         return narrowed;
     }
     let Some(from) = all.iter().find(|g| holds(g)) else { return narrowed };
     let kept = match pick {
-        ProjectPick::Name(_) => from.cwds.clone(),
         ProjectPick::Dir(dir) => vec![dir.clone()],
+        _ => from.cwds.clone(),
     };
     match narrowed.iter_mut().find(|g| g.name == from.name) {
         Some(g) => {
@@ -250,9 +143,16 @@ fn pin(mut rows: Vec<ProjectChoice>, selected: Option<&ProjectPick>) -> Vec<Proj
 }
 
 /// What the selector's button says for `pick`: its name, and a split project's name beside the folder.
-pub fn pick_label(pick: &ProjectPick, groups: &[ProjectGroup], places: &Places) -> String {
+pub fn pick_label(pick: &ProjectPick, groups: &[ProjectGroup], places: &Places, projects: &ProjectsDoc) -> String {
     match pick {
         ProjectPick::Name(name) => name.clone(),
+        ProjectPick::Space(space) => capitalized(space),
+        ProjectPick::Project(id) => {
+            let unknown = if projects.error.is_some() { "Registry unreadable" } else { "Unknown workspace" };
+            Project::find(projects, id).map_or_else(|| unknown.to_owned(), |p| p.name().name)
+        }
+        ProjectPick::Other { space: None } => "Other".to_owned(),
+        ProjectPick::Other { space: Some(space) } => format!("Other{BETWEEN}{}", capitalized(space)),
         ProjectPick::Dir(dir) => match groups.iter().find(|g| g.cwds.contains(dir)) {
             Some(g) if g.split() => format!("{} · {}", g.name, places.show(dir)),
             _ => places.show(dir),

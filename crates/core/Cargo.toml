@@ -7,13 +7,17 @@ license = "MIT"
 repository = "https://github.com/zillydev/claude-code-manager"
 
 [dependencies]
+tempfile = "3"
+pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 notify = "7"
-uuid = { version = "1", features = ["serde", "v4", "v5"] }
+uuid = { version = "1", features = ["serde", "v4", "v5", "v7"] }
 dirs = "5"
 anyhow = "1"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde", "preserve_order"] }
 base64 = "0.22"
 regex = "1"
 # bundled: one SQLite everywhere, with FTS5

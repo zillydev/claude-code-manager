@@ -147,10 +147,64 @@ fn a_steer_codex_cannot_take_waits_on_the_queue_and_a_stale_one_starts_its_turn(
 
     open.send("p3", Placement::Steer);
     open.hear("turn/completed", json!({"threadId": THREAD, "turn": {"id": TURN, "status": "completed"}}));
+    let at = |wanted: &dyn Fn(&ChatEvent) -> bool| open.events.iter().position(wanted);
+    let unanswered = at(&|e| *e == staged("p3", PromptStage::Sending));
+    assert!(unanswered.is_some() && unanswered < at(&|e| matches!(e, ChatEvent::TurnEnded { .. })), "p3 is not the ended turn's");
+    assert_eq!(at(&|e| *e == staged("p2", PromptStage::Sending)), None, "Codex answered p2");
     refuse_with(&mut open, "turn/steer", -32600, "no active turn to steer", Value::Null);
     let start = last(&open, "turn/start");
     assert_eq!(start["params"]["clientUserMessageId"], json!("p3"), "the turn ended: p3 starts its own");
     assert!(open.events.contains(&staged("p3", PromptStage::Started)));
+}
+
+#[test]
+fn a_stop_either_side_of_the_turns_end_keeps_an_unanswered_steer_from_starting_one() {
+    for (hold_queue, before) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut open = Open::new(spec());
+        open.running();
+        open.send("p2", Placement::Steer);
+        if before {
+            open.input(stop(hold_queue));
+        }
+        open.hear("turn/completed", completed(TURN, "completed"));
+        if !before {
+            open.input(stop(hold_queue));
+        }
+        let starts = count(&open, "turn/start");
+        refuse_with(&mut open, "turn/steer", -32600, "no active turn to steer", Value::Null);
+        assert_eq!(count(&open, "turn/start"), starts, "p2 starts no turn");
+        assert!(open.events.contains(&staged("p2", PromptStage::Cancelled)), "p2 goes back to the box");
+    }
+}
+
+#[test]
+fn a_stop_before_the_turn_is_named_gives_its_waiting_steer_back() {
+    let mut open = Open::new(spec());
+    open.prompt("p1");
+    open.send("p2", Placement::Steer);
+    open.input(stop(false));
+    assert!(open.events.contains(&staged("p2", PromptStage::Cancelled)));
+    open.reply("turn/start", json!({"turn": {"id": TURN}}));
+    assert_eq!((count(&open, "turn/interrupt"), count(&open, "turn/steer")), (1, 0));
+}
+
+#[test]
+fn two_steers_unanswered_at_the_turns_end_both_run_the_second_in_the_firsts_turn() {
+    let mut open = Open::new(spec());
+    refuse_with(&mut open, "thread/queue/list", -32601, "unknown method thread/queue/list", Value::Null);
+    open.running();
+    open.send("p2", Placement::Steer);
+    open.send("p3", Placement::Steer);
+    open.hear("turn/completed", completed(TURN, "completed"));
+    let first = open.written.iter().find(|l| l["method"] == "turn/steer").unwrap_or_else(|| panic!("no steer"))["id"].clone();
+    let out = open.t.on_line(&json!({"id": first, "error": {"code": -32600, "message": "no active turn to steer"}}).to_string(), 0);
+    open.keep(out);
+    assert_eq!(last(&open, "turn/start")["params"]["clientUserMessageId"], json!("p2"));
+    refuse_with(&mut open, "turn/steer", -32600, "no active turn to steer", Value::Null);
+    assert_eq!(open.events.last(), Some(&staged("p3", PromptStage::Steering)), "p3 joins p2's turn");
+    open.reply("turn/start", json!({"turn": {"id": NEXT}}));
+    let steer = last(&open, "turn/steer");
+    assert_eq!((&steer["params"]["expectedTurnId"], &steer["params"]["clientUserMessageId"]), (&json!(NEXT), &json!("p3")));
 }
 
 #[test]
@@ -386,7 +440,7 @@ mod traces {
 
     #[test]
     fn each_queued_prompt_is_taken_or_given_back_once_as_codex_said() {
-        use PromptStage::{Cancelled, Completed, Queued, Started, Steered, Steering};
+        use PromptStage::{Cancelled, Completed, Queued, Sending, Started, Steered, Steering};
         let run = |name: &str| replay(&format!("queue-{name}-0.175.0")).events;
         let drain = run("drain");
         assert_eq!(stages(&drain, P2), [Queued, Started, Completed], "drained into a turn of its own");
@@ -396,7 +450,7 @@ mod traces {
         let steered = vec![Steering, Steered, Completed];
         assert_eq!((stages(&steer, P2), stages(&steer, P3)), (steered.clone(), steered));
         assert_eq!(ended(&steer), [false], "one turn took all three");
-        assert_eq!(stages(&run("stale"), P2), [Steering, Started, Completed], "the turn had ended: it started its own");
+        assert_eq!(stages(&run("stale"), P2), [Steering, Sending, Started, Completed], "the turn had ended: it started its own");
         let stop = run("stop");
         assert_eq!(stages(&stop, P2), [Queued, Started, Completed]);
         assert_eq!(ended(&stop), [true, false], "the stop paused the queue; the client started it");

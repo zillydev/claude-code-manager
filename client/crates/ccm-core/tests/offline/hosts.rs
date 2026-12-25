@@ -215,6 +215,7 @@ pub fn row(id: &SessionId, provider: Provider, cwd: &Path) -> SessionRow {
         id: id.clone(),
         machine: Default::default(),
         title: String::new(),
+        has_generated_title: false,
         project: String::new(),
         state: SessionState::Idle,
         provider,

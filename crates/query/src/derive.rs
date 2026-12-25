@@ -70,7 +70,7 @@ fn takes_value(tool: &str, flag: &str) -> bool {
 }
 
 /// The pieces of a command line between `&&`, `||`, `;`, `|` and newlines, outside quotes,
-/// `$(…)`, backticks and heredoc bodies.
+/// `$(…)`, backticks, comments and heredoc bodies.
 fn pieces(cmd: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -84,6 +84,7 @@ fn pieces(cmd: &str) -> Vec<String> {
         li += 1;
         let chars: Vec<char> = line.chars().collect();
         let mut i = 0usize;
+        let mut comment = false;
         while i < chars.len() {
             let c = chars[i];
             let next = chars.get(i + 1).copied();
@@ -100,6 +101,10 @@ fn pieces(cmd: &str) -> Vec<String> {
             } else if backtick {
                 backtick = c != '`';
                 cur.push(c);
+            } else if c == '#' && (i == 0 || chars[i - 1].is_whitespace() || matches!(chars[i - 1], ';' | '|' | '&' | '(')) {
+                // A comment runs to the end of its line: a quote or a trailing backslash in it means nothing.
+                comment = true;
+                break;
             } else if c == '\'' {
                 single = true;
                 cur.push(c);
@@ -113,14 +118,7 @@ fn pieces(cmd: &str) -> Vec<String> {
                 depth += 1;
                 cur.push_str("$(");
                 i += 1;
-            } else if depth > 0 {
-                match c {
-                    '(' => depth += 1,
-                    ')' => depth -= 1,
-                    _ => {}
-                }
-                cur.push(c);
-            } else if c == '<' && next == Some('<') && chars.get(i + 2) != Some(&'<') {
+            } else if c == '<' && next == Some('<') && chars.get(i + 2) != Some(&'<') && (i == 0 || chars[i - 1] != '<') {
                 let mut j = i + 2;
                 let strip = chars.get(j) == Some(&'-');
                 if strip {
@@ -134,13 +132,23 @@ fn pieces(cmd: &str) -> Vec<String> {
                     j += 1;
                 }
                 let word: String = chars[start..j].iter().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect();
-                if word.is_empty() {
-                    cur.push(c);
+                // Inside `$(…)` a `<<` can also be `$((x << y))`'s shift, whose operand is not written like a heredoc's word.
+                let heredoc = depth == 0 || chars[start..j].iter().any(|c| matches!(c, '\'' | '"')) || word.starts_with(char::is_uppercase);
+                if word.is_empty() || !heredoc {
+                    cur.push_str("<<");
+                    i += 2;
                 } else {
                     heredocs.push((word, strip));
                     i = j;
-                    continue;
                 }
+                continue;
+            } else if depth > 0 {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                cur.push(c);
             } else if (c == '&' && next == Some('&')) || (c == '|' && next == Some('|')) {
                 out.push(std::mem::take(&mut cur));
                 i += 1;
@@ -151,8 +159,20 @@ fn pieces(cmd: &str) -> Vec<String> {
             }
             i += 1;
         }
-        let continued = line.ends_with('\\') && !single;
-        if single || double || backtick || depth > 0 || continued {
+        let continued = line.ends_with('\\') && !single && !comment;
+        let open = single || double || backtick || continued;
+        if !open {
+            for (word, strip) in heredocs.drain(..) {
+                while li < lines.len() {
+                    let body = lines[li];
+                    li += 1;
+                    if (if strip { body.trim_start_matches('\t') } else { body }) == word {
+                        break;
+                    }
+                }
+            }
+        }
+        if open || depth > 0 {
             if continued {
                 cur.pop();
             }
@@ -160,15 +180,6 @@ fn pieces(cmd: &str) -> Vec<String> {
             continue;
         }
         out.push(std::mem::take(&mut cur));
-        for (word, strip) in heredocs.drain(..) {
-            while li < lines.len() {
-                let body = lines[li];
-                li += 1;
-                if (if strip { body.trim_start_matches('\t') } else { body }) == word {
-                    break;
-                }
-            }
-        }
     }
     out.push(cur);
     out.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
@@ -243,9 +254,6 @@ fn base_name(word: &str) -> &str {
 /// The name of the program one piece runs, or `None` for a loop header, a closing keyword or a bare assignment.
 fn piece_program(piece: &str) -> Option<String> {
     let piece = piece.trim_start_matches(|c: char| matches!(c, '(' | '{' | '&') || c.is_whitespace());
-    if piece.starts_with('#') {
-        return None;
-    }
     let all = words(piece);
     let mut w: &[String] = &all;
     loop {
@@ -453,6 +461,12 @@ mod tests {
             ("scripts/ui --guided shot /tmp/a.png", &["ui shot"], "ui shot"),
             ("if grep -q x f; then echo yes; else echo no; fi", &["grep", "echo", "echo"], "grep"),
             ("# just a comment\nls \\\n  -la", &["ls"], "ls"),
+            ("# Let's run the tests\ncargo test", &["cargo test"], "cargo test"),
+            ("cd app # it's \"here\" \\\nmake test", &["cd", "make test"], "make test"),
+            ("X=$(\n  # don't count this )\n  git rev-parse HEAD\n)\nmake lint", &["make lint"], "make lint"),
+            ("M=$(cat <<'EOF'\nfix (#12), it's\nEOF\n)\ngit commit -m \"$M\"", &["git commit"], "git commit"),
+            ("N=$((1 << 3)); cat <<< word; ls\npwd", &["cat", "ls", "pwd"], "cat"),
+            ("echo \"# isn't a comment\"; curl x.dev/#it; echo ${#A}; ls", &["echo", "curl", "echo", "ls"], "curl"),
             ("while ! curl -sf localhost; do sleep 1; done", &["sleep"], "sleep"),
             ("git", &["git"], "git"),
             ("nohup timeout -k 5 30 ./run.sh > out.log 2>&1 &", &["run.sh"], "run.sh"),

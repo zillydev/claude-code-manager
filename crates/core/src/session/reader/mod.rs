@@ -340,6 +340,16 @@ impl Doc {
         self.turns.iter().filter(|t| matches!(t.kind, Kind::Assistant | Kind::Phase)).flat_map(|t| t.calls())
     }
 
+    /// Where the latest exchange starts, as an index into `turns`: the last prompt, or the last slash command that was
+    /// replied to (one the CLI answers itself, like `/model`, holds that output and starts none).
+    pub fn last_prompt(&self) -> Option<usize> {
+        let mut replied = false;
+        self.turns.iter().rposition(|t| {
+            replied |= t.kind == Kind::Assistant;
+            t.kind == Kind::User || (t.kind == Kind::Command && replied && t.parts.len() == 1)
+        })
+    }
+
     /// Resolve `<turn>` or `<turn>.<k>`, where `<turn>` is an ordinal (up to 6 digits) or a prefix of any uuid in the turn.
     pub fn resolve(&self, s: &str) -> Result<Addr> {
         let s = s.trim();
@@ -842,6 +852,26 @@ mod tests {
         l.under("ff").user("a3", "<local-command-stdout>orphan</local-command-stdout>").user("a4", "next");
         let doc = l.doc();
         assert_eq!(doc.turns.iter().map(|t| (t.kind, t.prose())).collect::<Vec<_>>(), vec![(Kind::User, "next".to_string())]);
+    }
+
+    #[test]
+    fn the_latest_exchange_starts_at_a_prompt_or_a_command_that_was_replied_to() {
+        let command = |name: &str| format!("<command-name>/{name}</command-name>\n<command-message>{name}</command-message>\n<command-args></command-args>");
+        let mut l = Lines::new();
+        l.user("a1", "fix it").assistant("b1", "fixed", &[]);
+        assert_eq!(l.doc().last_prompt(), Some(0));
+        l.user("a2", &command("review")).assistant("b2", "looks right", &[]);
+        let doc = l.doc();
+        assert_eq!((doc.turns[2].kind, doc.last_prompt()), (Kind::Command, Some(2)));
+        l.user("a3", &command("model")).user("a4", "<local-command-stdout>Set model</local-command-stdout>");
+        let doc = l.doc();
+        assert_eq!((doc.turns.last().unwrap().kind, doc.last_prompt()), (Kind::Command, Some(2)), "no reply follows /model");
+        l.assistant("b3", "still reviewing", &[]);
+        assert_eq!(l.doc().last_prompt(), Some(2), "a reply that goes on past /model is not an answer to it");
+        l.user("a5", "and now?");
+        let doc = l.doc();
+        assert_eq!(doc.last_prompt(), Some(doc.turns.len() - 1), "a prompt still waiting for its reply");
+        assert_eq!(Lines::new().doc().last_prompt(), None);
     }
 
     #[test]

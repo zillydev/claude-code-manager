@@ -127,7 +127,7 @@ fn card(s: &State, h: &OpenHost, by_machine: bool, t: &Theme) -> El {
     // The separator rides in the window's text: on its own, a caption "·" draws narrower than one glyph.
     let mut whose = String::new();
     if let Some(r) = listed {
-        let project = name_text(r.project.clone(), "project", t.font.caption).color(t.p.muted);
+        let project = name_text(s.project_name(r), "project", t.font.caption).color(t.p.muted);
         facts = facts.child(mono_provider(r.provider, Tone::Muted, t)).child(project);
         whose.push_str("· ");
     }

@@ -41,8 +41,8 @@ pub(super) fn behavior(s: &State, t: &Theme) -> El {
     let c = s.config();
     let places = s.data().places();
     let project = ProjectPick::parse(&c.ui.default_project, &places);
-    let shown = project.as_ref().map_or_else(|| "None".to_owned(), |p| pick_label(p, &groups(s.rows()), &places));
-    let label = "Default project on launch";
+    let shown = project.as_ref().map_or_else(|| "None".to_owned(), |p| pick_label(p, &groups(s.rows()), &places, &s.data().projects));
+    let label = "Default work on launch";
     let project = picker(label, shown, Menu::DefaultProject, project.is_some(), t);
     let label_provider = "Default provider on launch";
     let provider = picker(

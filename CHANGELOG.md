@@ -8,12 +8,27 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Find existing work.** Search sessions by repo, workspace, type and space. Workspace listings show linked repos, current activity and the last session time. Renames and new links apply to history immediately, and migrated folders keep their sessions. In the app's Find, `in:` takes a workspace's or repo's name or alias. The session cache rebuilds once for the new schema.
+
+- **Start a workspace from a type defined by its space.** Use `ccm workspace create --kind <kind>` to choose a starting template, or omit it to use the space’s default. Filter with `ls --kind` and switch in place with `set-kind`. Each type can supply agent guidance and require a completed section in `AGENTS.md` before archiving.
+
+- **Guard workspace edits and diagnose refusals.** `ccm space sync` installs pre-tool checks and refreshes Antigravity’s always-on repo rules. Use `ccm hook log` to see refusals and `ccm space doctor` to find stale guidance, missing hooks and other setup problems.
+
+- **Sync workspace guidance and search a shared knowledge base.** `ccm space sync` delivers a space’s rules and skills to Claude Code, Codex and Antigravity. `ccm kb search` and `show` read committed notes, `audit` flags stale or oversized notes, and `land` validates and publishes edits.
+
+- **Browse and start work by workspace and repo in the app.** The project selector has a section for each type of work your harness defines, such as features and cases, with features grouped by repo. **+ New** makes a workspace when you send the first prompt, with the repo you chose open on its own branch, and a chip on the start screen switches its type. **Change type** in a row's ⋯ moves a workspace to another type. The send finishes even if you leave the screen or close the window, and a failure keeps your draft. Two windows starting work in the same place each keep their own prompt. Repos with no workspace fold into one row. Archive from a row's ⋯ removes the workspace's checkouts after checking for unsaved work, open todos and any section its type needs filled in, and **Undo** brings it back.
+
+- **Work with repos inside a workspace.** Use `ccm repo ls` to browse, `read` for a snapshot, `add` for a worktree and `land` to squash and push your own changes. Workspace archive checks for unsaved work and remembers branches for restore.
+
+- **Create permanent workspaces with `ccm workspace create`.** Register a space with `ccm space add` to start workspaces from its harness template. Renames and archives keep the folder and session history in place. Open workspace todos block archiving unless you pass `--force`.
+
 - **Toggle Codex Fast mode (`priority` service tier) from the model picker.** For Codex models advertising the `priority` tier, the ⌥P model picker shows a **Fast** checkbox below the effort strip (hotkey `F`) with each model's speed/usage note, appends `· fast` to the model chip when active, updates live sessions via `thread/settings/update` and `turn/start`, saves with `⌘↵`, and restores from `turn_context.service_tier` when reopening a rollout.
 - **Draft icon on sidebar session rows.** Unselected sessions with an unsent composer draft show an amber compose icon beside the timestamp on the row's top line (dimmed when a remote machine is offline), staying hidden on the currently open session, persisting across session switches and windows, ignoring whitespace-only input and masked secret prompts, and clearing when sent, cleared, or stashed.
 - **Codex generated images and 0.179 spend-limit errors render in transcripts.** Codex `imageGeneration` items appear as `image_generation` tool calls with their revised prompt, saved or inline image preview, and quota failure details, and Codex 0.179 budget/spend-limit and flex-capacity errors map to rate-limit and overloaded notices.
 - **Distinct status indicators for waiting, unread, running, and background work.** Sessions running only background tasks or waiting on background subagents report a distinct `background` state with a teal dot in the sidebar and Open tab, separate from active foreground `running` turns (green), and only become `unread` once nothing is running. `session-status.json` publishes `waiting` (when a permission or question card awaits you, even after viewing), `unread`, `running`, `background`, and `idle` so external tools like `kuukan` can display matching indicators.
 - **Referenced transcript images stay viewable after files are deleted or overwritten.** Local image paths named in assistant replies are archived per turn and block into a content-addressed store under `<config>/media/` (deduplicated on disk, capped at 512 MiB LRU, and pruned when sessions are deleted). Each reply pins the bytes on disk when that turn settled—captured as tailed turns land, when background hosted turns finish, and opportunistically on first transcript open—so before/after screenshots written to the same path stay distinct across turns and survive worktree cleanup or `/tmp` purges. When an original file has been deleted or modified, a subtle `archived` or `snapshot` note appears beneath the thumbnail, in the Markdown path chip, and in the lightbox dimensions pill, and clicking an inline link to a deleted local image opens its archived snapshot in the lightbox.
-- **Choose a default provider filter on launch.** Settings → Behavior now offers **Default provider on launch** (All providers, Claude Code, Antigravity (agy), or Codex) right below Default project on launch. New windows open filtered to that provider while update relaunches preserve each window's restored filters and new sessions keep their own per-folder / `⌘↵` default provider.
+- **The app says what it lists.** The filter's **All projects** is **All spaces** (**All folders** on a Mac with no spaces), the list's **Project** column is **Work**, and the setting is **Default work on launch**. Your saved default stays as it was.
+- **Choose a default provider filter on launch.** Settings → Behavior now offers **Default provider on launch** (All providers, Claude Code, Antigravity (agy), or Codex) right below **Default work on launch**. New windows open filtered to that provider while update relaunches preserve each window's restored filters and new sessions keep their own per-folder / `⌘↵` default provider.
 - **See timestamps on every assistant message within long multi-message turns.** When an assistant turn runs across multiple steps, each subsequent assistant text message (and any tool or thinking step where the clock advances to a new minute) now shows its own dim timestamp above it, while the first message continues to use the turn header. Works across Claude Code, Antigravity CLI, and Codex CLI sessions, including while streaming.
 - **See how many tokens each tool call added to the context window.** Every settled tool call header shows its context-window growth as an inline bordered chip in tabular figures right after the summary (`+4.2k`, or `~6.8k` when proportionally split across parallel calls in the same step or estimated before the next request), while shell file-change badges stay right-aligned. Chips stay dim below `1k`, muted under `10k`, and pick up an amber tint from `10k` and a red tint from `20k` so unexpectedly large outputs stand out immediately. Works across Claude Code, Antigravity CLI, and Codex CLI sessions.
 - **See your plan limits from the sidebar.** The Sessions footer now has a **Usage** button beside the session count. Hover it for a popover listing each installed CLI's plan and limits as `% used` bars: Claude Code's 5-hour and weekly limits (including a model's own weekly limit), Antigravity's Gemini weekly quota, and Codex's windows. Each bar says when it resets. A weekly limit that is counting down to its reset also has a small tick on its bar at how far through its 7-day window you are, with **Now: day N of 7** under it, so you can see whether you're using it faster than the week is passing. Bars turn amber from 75% and red from 90%, and the Usage button shows a dot in the worst colour so you notice before you hit a limit. The popover stays open while you move onto it and closes when you leave both, or on Esc. Limits load when the app starts and refresh on hover once they are five minutes old. Cached bars and plan labels stay visible while ⟳ spins, and Codex's limits also update live as its sessions run. A CLI that isn't installed is left out; one that can't say (for example, signed out) shows why with **Retry**, and ⟳ refreshes them all. A limit whose reset time has passed reads **Reset passed** and is fetched again on the next hover. While an older `ccm` daemon still runs on this Mac, the popover says an update is pending instead of asking it.
@@ -54,6 +69,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **`ccm session wait` right after `ccm session answer` waits for the turn.** It no longer reports the question you just answered. If the CLI does not take the answer, the question comes back.
 - **`ccm session wait` and `watch` survive a daemon restart they start in the middle of.** When the session daemon hands over to a newer build just as the command connects, the command asks the new daemon instead of exiting with "the daemon closed the connection without answering", and never starts a daemon of its own that would make the restart fail.
 - **Tab keeps the focused thumbnail or button in clear view.** Moving through a transcript with Tab or ⇧Tab stops each control clear of the pane's edges and its bottom fade, with its focus ring whole.
 - **A failed usage refresh keeps your last known limits.** When a CLI times out or cannot reach its server, the Usage popover keeps that provider's bars and plan, and says under them how old they are and why the refresh failed, with **Retry**. Signing out still clears them.
@@ -70,6 +86,60 @@ What changed in each release, written for people using the app. Build-time detai
 - **Your drafts, prompts and replies are closed to other accounts on the computer.** The app's config folder and the daemon's journal can now be read by your account alone, and folders from earlier versions are closed the next time the app or daemon starts.
 - **Reading a session can't change your terminal.** `ccm session` and `ccm sessions` drop the control codes a prompt, reply or title may hold, such as ones that set the clipboard or the window title, when they print to a terminal. Output to a pipe or a file is unchanged.
 - **A remote machine reaches only its own sessions' windows.** What a machine sends for a transcript is shown only in a view of one of its sessions, and it can't switch your windows to another session or change how machines are listed.
+- **Keep archived work closed.** Starting a session in a former workspace folder requires unarchiving it first, even with both folder overrides. In the app, an archived workspace's sessions stay readable, and the message box offers **Unarchive** before one goes on.
+- **What you ask of a machine that is away no longer waits forever.** Regenerate title and Fork say they could not run, a queued prompt can be edited or withdrawn again once the machine is back, and bookmark previews load when it reconnects.
+- **A missing CLI's message fits how `ccm` was started.** When the app started the session daemon, it points to your login profile or Settings → Sessions, instead of the shell that started `ccm`.
+- **An Antigravity turn that ended in an API error shows the error.** Reopening the session draws it, and the session reads as waiting for you. Attempts Antigravity retried on its own stay out of the transcript.
+- **Antigravity sessions no longer lag one step behind.** A session read while Antigravity was still saving is read again once the save is visible.
+- **Session reports count the commands after a shell comment with an apostrophe**, and `rereads` names the earliest read. The first query after updating rebuilds the report cache.
+- **`ccm session read --tail` prints only the latest reply after a slash command**, and `wait` suggests reading from that command.
+
+- **Reject `ccm sessions list --repo /`.** Repo filters match folder names and skip path separators.
+
+- **Match session folders across case changes.** The app and CLI ignore ASCII letter case for current and former workspace paths. Two workspaces cannot claim the same path under different spellings.
+
+- **Recover interrupted workspace guidance.** Session start can finish a partial delivery even if the rules changed again. Locally modified files stay in place.
+
+- **Recover a missing repo registration.** Doctor distinguishes an unregistered checkout from broken Git metadata and explains how to preserve local work before reopening the repo.
+
+- **Keep unrelated Codex sessions usable.** If the guard script is missing, a separate root check still blocks calls inside spaces.
+
+- **Check guidance across shell permission masks.** Doctor compares content and executability without flagging differences in ordinary access permissions.
+
+- **Pick the right worktree.** Edit refusals and duplicate adds point to the current checkout or list open copies with their branches.
+
+- **Recover a missing guard from the terminal.** Generated guard scripts return the client's own refusal with recovery instructions, including when ccm is missing or times out.
+
+- **Find the writable checkout.** Edit refusals and duplicate repo adds point to the existing worktree in this workspace.
+
+- **Read repos that share a name and commit.** A replacement repo gets its own snapshot path, preserving the original checkout.
+
+- **Follow the right repo after a rename.** Read-only snapshot refusals identify the repo from Git and its registry entry even if another repo takes the old name.
+
+- **Know when Codex guards are active.** Space setup and sync explain hook approval, doctor checks Codex's trust status, and adding or removing spaces preserves approval.
+
+- **Give post-merge installs ten minutes.** If an install times out after the main copy advances, landing prints the command to rerun the hook.
+
+- **Keep space roots separate.** `space add` refuses overlapping folders, including paths through symlinks.
+
+- **Find the workspace after landing from a checkout.** If the shell's current folder disappears, ccm points back to the workspace root when it can identify it.
+
+- **Run agent help and version probes from any folder.** The guard recognizes probe flags through subcommands up to `--`.
+
+- **Check Git writes with global options.** The guard follows directory changes even when Git options precede them.
+
+- **Avoid acting on a partial alias.** Only unique workspace names accept shorthand. Misses suggest nearby names and aliases, including for todo targets.
+
+- **See what happened after landing.** Repo and kb land return the published commit even when guidance delivery fails. Hook diagnostics and delivery warnings appear on stderr or in JSON.
+
+- **Resume interrupted guidance delivery.** Sync repairs stale ownership records when the installed files match the expected output exactly.
+
+- **Protect sensitive filenames across spaces.** Codex checks every registered list even outside spaces. Agent launch restrictions and the missing-guard fallback apply only to Codex sessions inside a space.
+
+- **Keep notes committed in a merge.** `ccm kb land` stops before rebasing a branch with merge commits and prints the recovery command.
+
+- **Find and update notes in existing knowledge bases.** Search includes notes with missing or invalid frontmatter. Landing checks the notes you change and links you break elsewhere. Audit and doctor report older issues, and those warnings alone let doctor pass. Omit the `env` list in `kb.toml` to accept free-text environments.
+
 - **Bookmark and Find markers sit in the right place before scrolling the entire chat.** Unmeasured transcript rows now estimate their height from actual theme typography, reading width, Markdown blocks (code fences, headings, tables, Mermaid diagrams, wrapped paragraphs), images, and open/closed tool cards across all appearance modes, shared with Rune's virtual list and live streaming tail rows; Find's overview ruler also updates live as rows measure while scrolling without rebuilding the view.
 - **Image preview mouse-wheel zoom scales smoothly.** Scrolling with a mouse wheel (or ⌘+scroll) in the image lightbox steps in gentle increments and caps per-event wheel deltas so macOS scroll acceleration and multi-line mouse settings stay controllable instead of jumping between minimum and maximum zoom.
 - **Antigravity usage refresh stays faster and keeps the plan tier name.** Antigravity's `agy acp` tier lookup runs concurrently with `agy usage --json` (gated on `agy login --status` so signed-out accounts never open a browser) with a 10 s timeout instead of timing out sequentially at 3 s, cutting refresh time by 3–6 s and preventing transient tier timeouts from clearing the plan name.
@@ -157,6 +227,8 @@ What changed in each release, written for people using the app. Build-time detai
 - **A very large `--budget` or `--target` means no limit.** A token count too large to hold, such as `--budget 18446744073709551615`, prints everything `--budget none` prints instead of crashing `ccm session` and `ccm sessions`, and `--target` plans a single chunk. A fractional count such as `0.1` budgets one token, and `nan` and `inf` are refused.
 
 **Removed**
+
+- **`ccm sessions` no longer has a project.** The `--project` filter and the `project` column in every SQL view are gone, and using either is an error. `find --by project` is now `find --by workspace`, and JSON rows have no `project` key. Filter with `--repo`, `--workspace`, `--kind` or `--space`, and select or group by the `workspace`, `repos`, `kind` and `space` columns. Outside a workspace, `workspace` is the folder's name. **Check saved SQL that uses `kind`:** in `turns`, `prompts`, `children` and `board` it is now the workspace's type, so `where kind = 'user'` matches nothing instead of failing. What it held is in `turn_kind`, `child_kind` and `post_kind`.
 
 - **Settings → Sessions no longer offers "Keep what chat sessions send and receive".** Nothing ever kept anything when it was on, so the checkbox is gone; the Tauri app's leftover `captureChats`, `chatPaneEnabled` and `defaultTab` settings are dropped from `config.json` the next time Settings saves.
 

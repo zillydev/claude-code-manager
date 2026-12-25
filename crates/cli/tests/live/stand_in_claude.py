@@ -15,7 +15,10 @@ flag = "--resume" if "--resume" in sys.argv else "--session-id"
 session = sys.argv[sys.argv.index(flag) + 1]
 cwd = os.getcwd()
 project = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
-transcript = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / project / (session + ".jsonl")
+projects = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects"
+transcript = projects / project / (session + ".jsonl")
+# A resumed session keeps its file, whatever folder it is resumed in.
+transcript = next(projects.glob(f"*/{session}.jsonl"), transcript)
 transcript.parent.mkdir(parents=True, exist_ok=True)
 
 

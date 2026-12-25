@@ -19,10 +19,10 @@ fn items(rt: &rune::Runtime<ccm_ui::State>) -> Vec<MenuItem> {
     rt.state.menu_items(menu)
 }
 
-/// "All projects", then each listed project's name once, by name.
+/// "All folders", then each listed project's name once, by name.
 fn names(app: &TestApp) -> Vec<String> {
     let projects: BTreeSet<String> = app.rt.state.rows().iter().map(|r| r.project.clone()).collect();
-    std::iter::once("All projects".to_owned()).chain(projects).collect()
+    std::iter::once("All folders".to_owned()).chain(projects).collect()
 }
 
 /// The folder `name` under the layout's `work/`.
@@ -50,7 +50,7 @@ fn the_project_selector_filters_as_you_type_and_works_from_the_keyboard() {
     assert!(rt.state.visible().all(|r| r.project == "docs-site"));
     assert_eq!(elements(rt).text("project-label"), Some("docs-site"));
     click(rt, "filter-project");
-    assert_eq!(labels(rt)[..2], ["docs-site".to_owned(), "All projects".to_owned()], "the pick pinned on top");
+    assert_eq!(labels(rt)[..2], ["docs-site".to_owned(), "All folders".to_owned()], "the pick pinned on top");
     press(rt, Key::Down, Mods::default());
     press(rt, Key::Enter, Mods::default());
     assert_eq!(rt.state.filters.project, None);
@@ -94,7 +94,7 @@ fn a_project_with_one_folder_lists_its_name_alone_with_the_folder_as_its_tooltip
     let at = labels(rt).iter().position(|l| l == "core").unwrap_or_else(|| panic!("no core"));
     let help = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help);
     assert_eq!(help(&item_key(at)), Some(core), "core's folder");
-    assert_eq!(help("menu-item-0"), None, "All projects names no folder");
+    assert_eq!(help("menu-item-0"), None, "All folders names no folder");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn the_pick_pinned_on_top_is_ruled_off_from_the_rest() {
     let docs = menu_item(rt, "docs-site");
     click(rt, &docs);
     click(rt, "filter-project");
-    assert_eq!(labels(rt)[..2], ["docs-site".to_owned(), "All projects".to_owned()]);
+    assert_eq!(labels(rt)[..2], ["docs-site".to_owned(), "All folders".to_owned()]);
     assert!(items(rt)[1].divider);
     let (top, rule, next) = (rect(rt, "menu-item-0"), rect(rt, "menu-rule-1"), rect(rt, "menu-item-1"));
     assert!(top[1] + top[3] <= rule[1] && rule[1] + rule[3] <= next[1], "the rule between them: {top:?} {rule:?} {next:?}");
@@ -117,7 +117,7 @@ fn the_pick_pinned_on_top_is_ruled_off_from_the_rest() {
     let item = menu_item(rt, &srv);
     click(rt, &item);
     click(rt, "filter-project");
-    assert_eq!(labels(rt)[..2], [srv.clone(), "All projects".to_owned()]);
+    assert_eq!(labels(rt)[..2], [srv.clone(), "All folders".to_owned()]);
     assert_eq!(items(rt)[0].section, None, "the pinned folder leaves its section");
     assert!(elements(rt).has("menu-rule-1"));
     let at = labels(rt).iter().position(|l| *l == core).unwrap_or_else(|| panic!("no {core}"));
@@ -184,7 +184,11 @@ fn the_default_project_from_settings_filters_a_new_window() {
         let app = tall(inbox().settings(move |c| c.ui.default_project = default));
         let rt = &app.rt;
         assert_eq!(rt.state.filters.project.as_ref(), Some(&pick), "{setting}");
-        assert!(rt.state.visible().all(|r| pick.admits(r)) && rt.state.visible_len() > 0, "{setting}");
+        assert!(
+            rt.state.visible().all(|r| pick.admits(r, ccm_domain::backend::projects::Place::Stray, &Default::default()))
+                && rt.state.visible_len() > 0,
+            "{setting}"
+        );
         assert!(elements(rt).has("open-in-zed"), "{setting} names one folder");
     }
 }
@@ -224,7 +228,7 @@ fn while_the_provider_narrows_the_project_menu_lists_its_projects_and_the_pick()
     let rt = &mut app.rt;
     pick_provider(rt, "Antigravity (agy)");
     click(rt, "filter-project");
-    assert_eq!(labels(rt), ["All projects".to_owned(), agy_project], "only the Agy session's project");
+    assert_eq!(labels(rt), ["All folders".to_owned(), agy_project], "only the Agy session's project");
     escape(rt);
     pick_provider(rt, "All providers");
     click(rt, "filter-project");

@@ -169,11 +169,18 @@ impl Step<'_> {
     /// Starts generation `host`'s driver; its events come back through `Inner::on_driver`.
     fn start(&mut self, session: &SessionId, host: u64) -> Result<(), String> {
         let s = self.st.sessions.get_mut(session).ok_or_else(|| "the session went away".to_string())?;
+        if !s.cwd.is_dir()
+            && let Some(cwd) = (self.inner.stores.moved_to)(&s.cwd)?
+        {
+            s.cwd = cwd;
+            s.moved = true;
+        }
         if let Some(scratch) = &self.st.launch.confine {
             scratch.check("the working folder", &s.cwd)?;
         }
         let minted = self.st.minted.contains_key(session);
         let mut spec = self.st.launch.spec(s.provider, session, &s.cwd, &s.wants, minted)?;
+        spec.moved = s.moved;
         let provider = s.provider;
         spec.returned = self.inner.stores.returned.given_back(session).unwrap_or_else(|err| {
             eprintln!("ccm-core: reading the prompts handed back for {session}: {err}");

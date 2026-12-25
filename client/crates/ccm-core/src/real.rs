@@ -18,6 +18,7 @@ pub mod live_log;
 mod media;
 mod poller;
 mod programs;
+mod projects;
 pub mod scratch;
 mod shared;
 mod usage;

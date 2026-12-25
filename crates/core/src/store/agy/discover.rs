@@ -15,20 +15,21 @@ use uuid::Uuid;
 
 use super::payload::read_missing;
 use super::{
-    agy_step_uuid, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
+    agy_step_uuid, annotation_title, api_error_progress, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
     read_meta, split_model_effort, stat,
     summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, StepLine, SummaryRow,
 };
 use crate::session::summary::{truncate_title, SessionSummary};
+use crate::store::watcher::DbStamp;
 use crate::store::{par, paths, ActivitySample, External, Found, Provider};
 
 const FACT_WORKERS: usize = 4;
 
-/// The files a running session writes, as last seen: the key its cached [`Facts`] are valid for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The files a running session writes, as last seen: the key its cached [`Facts`] are valid for. The database counts by
+/// what a reader can see of it, since its WAL's own time moves before the commit is readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct FileSig {
-    db: Stat,
-    wal: Stat,
+    db: DbStamp,
     transcript: Stat,
     annotation: Stat,
 }
@@ -36,8 +37,7 @@ struct FileSig {
 impl FileSig {
     fn of(files: &SessionFiles) -> FileSig {
         FileSig {
-            db: stat(&files.db),
-            wal: stat(&files.wal()),
+            db: DbStamp::of(&files.db),
             transcript: stat(&files.transcript()),
             annotation: stat(&files.annotation()),
         }
@@ -46,16 +46,7 @@ impl FileSig {
     /// When the session last changed. `agy` writes through the WAL, so the database file alone
     /// stays old for as long as a session runs.
     fn mtime(&self) -> SystemTime {
-        [self.db, self.wal, self.transcript].into_iter().flatten().map(|(t, _)| t).max().unwrap_or(SystemTime::UNIX_EPOCH)
-    }
-}
-
-impl Hash for FileSig {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        for s in [self.db, self.wal, self.transcript, self.annotation] {
-            let since = s.and_then(|(t, _)| t.duration_since(SystemTime::UNIX_EPOCH).ok());
-            (since.map(|d| (d.as_secs(), d.subsec_nanos())), s.map(|(_, len)| len)).hash(state);
-        }
+        self.db.mtime().max(self.transcript.map(|(t, _)| t)).unwrap_or(SystemTime::UNIX_EPOCH)
     }
 }
 
@@ -74,6 +65,8 @@ struct Facts {
     tools: HashMap<String, usize>,
     /// The first prompt typed after the fork point.
     fork_label: Option<String>,
+    /// A `/rename` named it, which the summaries database does not tell from a generated title.
+    renamed: bool,
     /// Why the database could not be read.
     warning: Option<String>,
     /// Neither the database nor an export could be read: there is nothing to list.
@@ -101,6 +94,8 @@ struct Slim<'a> {
     cache_read_tokens: u64,
     #[serde(default, deserialize_with = "lenient_each")]
     tool_calls: Vec<SlimCall>,
+    #[serde(default, deserialize_with = "lenient")]
+    error: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -121,12 +116,13 @@ impl From<StepLine> for Slim<'_> {
             input_tokens: l.input_tokens,
             cache_read_tokens: l.cache_read_tokens,
             tool_calls: l.tool_calls.into_iter().map(|c| SlimCall { name: c.name }).collect(),
+            error: l.error,
         }
     }
 }
 
 fn load_facts(files: &SessionFiles) -> Facts {
-    let mut facts = Facts::default();
+    let mut facts = Facts { renamed: annotation_title(&files.annotation()).is_some(), ..Facts::default() };
     let export = std::fs::read(files.transcript()).ok();
     let mut lines: Vec<Slim<'_>> = Vec::new();
     super::for_each_line(export.as_deref().unwrap_or_default(), |line| lines.push(line));
@@ -184,7 +180,10 @@ fn load_facts(files: &SessionFiles) -> Facts {
         if kind != StepKind::Checkpoint {
             exported = Some(LastStep {
                 kind,
-                progress: Progress::of_line(&line.status),
+                progress: match kind {
+                    StepKind::ApiError => api_error_progress(line.error.as_deref()),
+                    _ => Progress::of_line(&line.status),
+                },
                 tools: line.tool_calls.iter().map(|c| c.name.clone()).collect(),
                 at: line.created_at,
             });
@@ -248,6 +247,7 @@ fn summary_of(
         cwd,
         git_branch: facts.meta.git_branch.clone(),
         title: truncate_title(pick_title(name, facts.latest_prompt.as_deref())),
+        has_generated_title: !facts.renamed && row.is_some_and(|r| !r.title.trim().is_empty()),
         latest_prompt: facts.latest_prompt.clone().map(truncate_title),
         mtime,
         last_event_at: facts.last_event_at,
@@ -377,6 +377,7 @@ pub(crate) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<ActivitySample
 #[cfg(test)]
 mod tests {
     use super::super::testkit::*;
+    use super::super::{DONE, RUNNING};
     use super::*;
     use serde_json::json;
     use std::time::Duration;
@@ -596,6 +597,11 @@ mod tests {
         assert_eq!(heading(fork_of_fork), pair("Backend Gaps", "a question two forks down"), "through an untitled fork");
         assert_eq!(heading(renamed), pair("Its Own Name", "a renamed fork's question"), "its own /rename wins");
         assert_eq!(heading(unnamed_fork), pair("nor my parent", "nor my parent"), "no name up the chain: its prompt");
+        let generated = |found: &Found| -> Vec<Uuid> { found.sessions.iter().filter(|s| s.has_generated_title).map(|s| s.id).collect() };
+        assert_eq!(generated(&found), [titled], "never a prompt, an inherited name or a rename");
+        // A `/rename` sets the summary row too, so its annotation is what tells the two apart.
+        std::fs::write(root.join("annotations").join(format!("{titled}.pbtxt")), "title:\"Backend Gaps\"\n").unwrap();
+        assert!(generated(&discover(&root).unwrap()).is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -748,6 +754,26 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &again));
         assert_eq!(again.latest_prompt.as_deref(), Some("second prompt"));
         assert_eq!(by_id(&discover(&root).unwrap(), id).title, "second prompt");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_commit_that_leaves_the_wals_size_and_time_alone_is_read_again() {
+        let root = temp_root("discover-wal-index");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("go").planner("reply", &[]);
+        let files = s.write();
+        let writer = rusqlite::Connection::open(&files.db).unwrap();
+        let set = |status: i64| format!("UPDATE steps SET status = {status} WHERE idx = 1");
+        writer.execute_batch(&format!("PRAGMA journal_mode = WAL; {}; PRAGMA wal_checkpoint(RESTART);", set(RUNNING))).unwrap();
+        assert!(!facts(&files, FileSig::of(&files)).awaiting_input, "still replying");
+        let stats = || (stat(&files.db), stat(&files.wal()));
+        let before = stats();
+        writer.execute(&set(DONE), []).unwrap();
+        std::fs::File::options().write(true).open(files.wal()).unwrap().set_modified(before.1.unwrap().0).unwrap();
+        assert_eq!(stats(), before, "only the WAL index tells the commit apart");
+        assert!(facts(&files, FileSig::of(&files)).awaiting_input);
+        drop(writer);
         std::fs::remove_dir_all(&root).ok();
     }
 

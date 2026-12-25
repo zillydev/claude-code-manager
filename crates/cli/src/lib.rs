@@ -8,8 +8,12 @@ mod term;
 mod daemon;
 mod live;
 mod machines;
+mod output;
+mod registry;
 mod roots;
 mod sessions;
+mod todo;
+#[cfg(test)]
 use roots::roots_from;
 use term::deliver;
 
@@ -56,6 +60,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Manage todos across spaces, repositories and workspaces.
+    #[command(subcommand)]
+    Todo(todo::Op),
+    #[command(flatten)]
+    Registry(registry::Command),
     /// Read a session without loading its file (sizes, outline, text, search, chunk plans), or run live ones: spawn,
     /// send, wait, answer, stop, close, ls, watch.
     Session {
@@ -65,7 +74,7 @@ enum Command {
     /// Ask across sessions: list them, search them, read what the user typed, count with SQL or a saved report.
     Sessions {
         #[command(subcommand)]
-        op: sessions::SessionsOp,
+        op: Box<sessions::SessionsOp>,
     },
     /// Inspect the daemon or manage its Linux user service.
     Daemon {
@@ -532,7 +541,7 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
 /// The latest turn's reply: the text of every assistant turn after the last prompt.
 fn last_reply(doc: &Doc) -> Option<String> {
     use claude_code_manager_core::session::reader::Kind;
-    let after = doc.turns.iter().rposition(|t| t.kind == Kind::User).map_or(0, |i| i + 1);
+    let after = doc.last_prompt().map_or(0, |i| i + 1);
     let texts: Vec<String> = doc.turns[after..].iter().filter(|t| t.kind == Kind::Assistant).map(|t| t.prose()).filter(|p| !p.trim().is_empty()).collect();
     (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
@@ -545,17 +554,19 @@ pub fn main() -> ExitCode {
     })
 }
 
-/// A command line it cannot read exits 2 as clap's do, but 64 for a live verb, whose 2 means a session awaits input.
+/// Usage errors exit 2 except for live verbs, where 2 means awaiting input and 64 signals misuse.
 fn run() -> Result<ExitCode> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(err) if err.use_stderr() && live_verb(std::env::args()) => {
+        Err(err) if err.use_stderr() && live::is_live_verb(std::env::args()) => {
             err.print().ok();
             return Ok(ExitCode::from(64));
         }
         Err(err) => err.exit(),
     };
     match &cli.command {
+        Some(Command::Todo(op)) => return todo::run(op),
+        Some(Command::Registry(op)) => return op.run(&cli),
         Some(Command::Machine { op }) => return machines::run(op),
         Some(Command::Shim) => {
             claude_code_manager_orch::serve_shim(std::io::stdin().lock())?;
@@ -568,7 +579,7 @@ fn run() -> Result<ExitCode> {
         Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op, &cli.root_flags()),
         _ => {}
     }
-    let roots = roots_from(Roots { claude: cli.root, agy: cli.agy_root, codex: cli.codex_root }, |var| std::env::var_os(var))
+    let roots = cli.session_roots()
         .context("cannot resolve session roots against the current directory")?;
     if roots.is_empty() {
         bail!("could not locate ~/.claude, ~/.gemini/antigravity-cli or ~/.codex (HOME unset?)");
@@ -577,21 +588,13 @@ fn run() -> Result<ExitCode> {
     match &cli.command {
         Some(Command::Session { op }) => session(&roots, op)?,
         Some(Command::Sessions { op }) => sessions::run(&roots, cli.cache_dir.as_deref(), op)?,
-        Some(Command::Daemon { .. } | Command::Serve { .. } | Command::Shim | Command::Attach { .. } | Command::Bridge | Command::Machine { .. }) => {}
+        Some(Command::Todo(_) | Command::Registry(_) | Command::Daemon { .. } | Command::Serve { .. } | Command::Shim | Command::Attach { .. } | Command::Bridge | Command::Machine { .. }) => {}
         None => {
-            // Bare invocation. There is no interactive mode here — the desktop app is
-            // the interface — so show what this binary can do instead of doing nothing.
             Cli::command().print_help()?;
             println!();
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// Whether `args` run a live verb (`ccm session <verb>`), whatever flags come before it.
-fn live_verb(args: impl Iterator<Item = String>) -> bool {
-    let args: Vec<String> = args.collect();
-    args.windows(2).any(|w| w[0] == "session" && live::VERBS.contains(&w[1].as_str()))
 }
 
 #[cfg(test)]

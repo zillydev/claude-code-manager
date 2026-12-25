@@ -1,0 +1,359 @@
+mod activity;
+mod hook;
+use hook::Hook;
+mod kb;
+mod repo;
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Subcommand};
+use claude_code_manager_core::{
+    registry::{ArchiveResult, Edit, RegistryStore, Space, Workspace},
+    store::paths,
+};
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Search, inspect and land knowledge base notes.
+    Kb(kb::Kb),
+    /// Check tool calls, provide session context and inspect refusals.
+    #[command(subcommand)]
+    Hook(Hook),
+    /// Browse a space's catalog and work with repos.
+    Repo(repo::Repos),
+    /// Register or forget local spaces.
+    Space(Spaces),
+    /// Create, find and manage workspaces.
+    Workspace(Workspaces),
+}
+
+pub(crate) fn session_registry(
+    required: bool,
+) -> Result<claude_code_manager_core::registry::Registry> {
+    match RegistryStore::new(paths::default_config_dir()).load() {
+        Ok(reg) => Ok(reg),
+        Err(e) if required => Err(e.context("cannot filter sessions without a readable registry")),
+        Err(e) => {
+            eprintln!("Warning: cannot read registry, using folder names: {e:#}");
+            Ok(Default::default())
+        }
+    }
+}
+
+impl Command {
+    pub(super) fn run(&self, cli: &crate::Cli) -> Result<ExitCode> {
+        let mut store = RegistryStore::new(paths::default_config_dir());
+        let home = std::env::var_os("CODEX_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|d| PathBuf::from(d).join(".codex")));
+        if let Some(home) = home {
+            store = store.with_codex_home(home);
+        }
+        let (result, json) = match self {
+            Self::Kb(args) => (args.execute(&store), args.json),
+            Self::Hook(op) => return op.run(&store),
+            Self::Space(args) => {
+                let result = args.execute(&store);
+                if matches!(args.op, SpaceOp::Add { .. } | SpaceOp::Sync { .. }) && result.is_ok() {
+                    if let Some(notice) = store.codex_notice() {
+                        eprintln!("{notice}");
+                    }
+                }
+                (result, args.json)
+            }
+            Self::Workspace(args) => (args.execute(&store, cli), args.json),
+            Self::Repo(args) => (args.execute(&store), args.json),
+        };
+        crate::output::print(result, json)
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct Spaces {
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    op: SpaceOp,
+}
+
+#[derive(Debug, Subcommand)]
+enum SpaceOp {
+    /// Clone the harness and its optional knowledge base.
+    Add {
+        space: String,
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        harness: String,
+    },
+    Ls,
+    /// Refresh generated files for one space or all registered spaces.
+    Sync {
+        space: Option<String>,
+    },
+    /// Check registered folders, guidance, hooks and knowledge base without syncing.
+    Doctor {
+        space: Option<String>,
+    },
+    /// Forget a space, leaving all folders in place.
+    Rm {
+        space: String,
+        /// Also forget its archived workspaces, which cannot be restored afterwards.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct Workspaces {
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    op: Op,
+}
+
+#[derive(Debug, Subcommand)]
+enum Op {
+    /// Create from the space's template and print the path.
+    Create {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        space: Option<String>,
+        #[arg(long, default_value = "")]
+        name: String,
+        #[arg(long)]
+        alias: Vec<String>,
+    },
+    Ls {
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        text: Option<String>,
+        #[arg(long)]
+        space: Option<String>,
+        #[arg(long)]
+        archived: bool,
+    },
+    Get {
+        reference: Option<String>,
+        #[arg(long)]
+        path: bool,
+    },
+    /// Switch templates in place and print the new rules path, if present.
+    SetKind {
+        kind: String,
+        reference: Option<String>,
+    },
+    Rename {
+        reference: String,
+        name: String,
+    },
+    #[command(subcommand)]
+    Alias(Alias),
+    Archive {
+        reference: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    Unarchive {
+        reference: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum Alias {
+    Add(Names),
+    Rm(Names),
+}
+
+#[derive(Debug, Args)]
+struct Names {
+    reference: String,
+    #[arg(required = true)]
+    alias: Vec<String>,
+}
+
+fn rows(items: impl Iterator<Item = Result<String>>, json: bool) -> Result<String> {
+    let items = items.collect::<Result<Vec<_>>>()?;
+    Ok(if json {
+        format!("[{}]", items.join(","))
+    } else {
+        items.join("\n")
+    })
+}
+
+impl Spaces {
+    fn execute(&self, store: &RegistryStore) -> Result<String> {
+        let row = |name: &str, s: &Space| -> Result<String> {
+            if self.json {
+                let mut view = serde_json::to_value(s)?;
+                view["name"] = Value::String(name.into());
+                Ok(view.to_string())
+            } else {
+                Ok(format!("{name}\t{}", s.root.display()))
+            }
+        };
+        match &self.op {
+            SpaceOp::Add {
+                space,
+                root,
+                harness,
+            } => row(space, &store.add_space(space, root, harness)?),
+            SpaceOp::Doctor { space } => {
+                let report = store.doctor(space.as_deref())?;
+                if self.json {
+                    Ok(serde_json::to_string(&report)?)
+                } else {
+                    Ok(report.join("\n"))
+                }
+            }
+            SpaceOp::Sync { space } => {
+                let count = store.sync(space.as_deref())?;
+                Ok(if self.json {
+                    serde_json::json!({"synced":count}).to_string()
+                } else {
+                    format!("Synced {count} workspaces")
+                })
+            }
+            SpaceOp::Rm { space, force } => row(space, &store.remove_space(space, *force)?),
+            SpaceOp::Ls => rows(
+                store.load()?.spaces.iter().map(|(name, s)| row(name, s)),
+                self.json,
+            ),
+        }
+    }
+}
+
+fn row(id: impl ToString, w: &Workspace, json: bool) -> Result<String> {
+    let id = id.to_string();
+    if json {
+        let mut view = serde_json::to_value(w)?;
+        view["id"] = Value::String(id);
+        return Ok(view.to_string());
+    }
+    let status = if w.archived_at.is_some() {
+        "archived"
+    } else {
+        "active"
+    };
+    Ok(format!(
+        "{id}\t{}\t{status}\t{}\t{}\t{}\t{}",
+        w.space,
+        w.kind,
+        w.name,
+        w.aliases.join(", "),
+        w.path.display()
+    ))
+}
+
+impl Workspaces {
+    fn execute(&self, store: &RegistryStore, cli: &crate::Cli) -> Result<String> {
+        let reg = store.load()?;
+        let resolve = |r: Option<&str>| reg.resolve(Path::new("."), r);
+        let json = self.json;
+        let edit = |r: &str, edit: Edit<'_>| {
+            let id = resolve(Some(r))?;
+            row(id, &store.edit(id, edit)?, json)
+        };
+        match &self.op {
+            Op::Create {
+                space,
+                name,
+                alias,
+                kind,
+            } => {
+                let space = match space {
+                    Some(s) => s,
+                    None => reg
+                        .space_at(&std::env::current_dir()?.canonicalize()?)
+                        .context("outside every space, specify --space <space>")?,
+                };
+                let (id, w) = store.create_kind(space, name, alias, kind.as_deref())?;
+                if json {
+                    row(id, &w, true)
+                } else {
+                    Ok(w.path.display().to_string())
+                }
+            }
+            Op::Ls { .. } => self.activity(cli, &reg, None),
+            Op::Get { reference, path } => {
+                let id = resolve(reference.as_deref())?;
+                let w = &reg.workspaces[&id];
+                if !path {
+                    return self.activity(cli, &reg, Some(id));
+                }
+                if json {
+                    Ok(serde_json::to_string(&w.path)?)
+                } else {
+                    Ok(w.path.display().to_string())
+                }
+            }
+            Op::SetKind { kind, reference } => {
+                let id = resolve(reference.as_deref())?;
+                let (w, rules) = store.set_kind(id, kind)?;
+                if json {
+                    let mut view = serde_json::to_value(w)?;
+                    view["id"] = serde_json::json!(id);
+                    view["rules"] = serde_json::json!(rules);
+                    Ok(view.to_string())
+                } else {
+                    Ok(rules.map(|p| p.display().to_string()).unwrap_or_default())
+                }
+            }
+            Op::Rename { reference, name } => edit(reference, Edit::Rename(name)),
+            Op::Alias(Alias::Add(a)) => edit(&a.reference, Edit::AddAliases(&a.alias)),
+            Op::Alias(Alias::Rm(a)) => edit(&a.reference, Edit::RemoveAliases(&a.alias)),
+            Op::Archive { reference, force } => {
+                let id = resolve(reference.as_deref())?;
+                activity::check_idle(&reg, id)?;
+                match store.archive(id, *force)? {
+                    ArchiveResult::Archived(_, w) => row(id, &w, json),
+                    ArchiveResult::MissingSection { path, section } => {
+                        bail!("## {section} is empty or missing in {}. Fill it before archiving or use --force.",path.display())
+                    }
+                    ArchiveResult::Unsafe(blockers) => {
+                        let lines = blockers
+                            .into_iter()
+                            .map(|b| format!("{} ({}): {}", b.repo, b.folder.display(), b.reason))
+                            .collect::<Vec<_>>();
+                        bail!(
+                            "unsafe checkouts prevent archiving {id}:\n{}",
+                            lines.join("\n")
+                        )
+                    }
+                    ArchiveResult::Blocked(todos) => {
+                        let lines = todos
+                            .into_iter()
+                            .map(|t| format!("[{}] {}", t.id, t.title))
+                            .collect::<Vec<_>>();
+                        let list = lines.join("\n");
+                        bail!("open todos prevent archiving {id}. Use ccm todo move, ccm todo done or --force:\n{list}")
+                    }
+                }
+            }
+            Op::Unarchive { reference } => {
+                let id = resolve(Some(reference))?;
+                let restored = store.unarchive(id)?;
+                let output = row(id, &restored.workspace, json)?;
+                if restored.warnings.is_empty() {
+                    return Ok(output);
+                }
+                if json {
+                    let mut value: Value = serde_json::from_str(&output)?;
+                    value["warnings"] = serde_json::to_value(restored.warnings)?;
+                    Ok(value.to_string())
+                } else {
+                    eprintln!("{}", restored.warnings.join("\n"));
+                    Ok(output)
+                }
+            }
+        }
+    }
+}

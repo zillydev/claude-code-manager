@@ -157,6 +157,14 @@ impl Shared {
             if !catalog.chat_of(session).is_some_and(|c| c.withdrawable().contains(prompt)) {
                 return false;
             }
+            let machine = catalog.machine_of(session);
+            if !catalog.connected(&machine) {
+                let line = format!("{} is not connected. The prompt is still in its queue.", catalog.label_of(&machine));
+                catalog.chat_mut(session).say(line);
+                drop(catalog);
+                self.wake_all(None);
+                return false;
+            }
             catalog.chat_mut(session).claim(prompt, window, away);
         }
         self.send_chat(session, window, ChatCommand::Withdraw { prompt: prompt.clone() }, Ran::Known(None));

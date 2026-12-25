@@ -34,6 +34,8 @@ exec /bin/mv "$@"
 EOF
 cat >"$TMP/bin/cargo" <<EOF
 #!/usr/bin/env bash
+# own-target.sh asks where each workspace builds: nowhere in the real checkout.
+if [[ "\$1" == metadata ]]; then echo "{\"target_directory\": \"$TMP/target/\${PWD##*/}\", \"packages\": []}"; exit; fi
 echo "\$1 BUNDLE_DIR=\${BUNDLE_DIR-unset}" >>"$TMP/cargo.log"
 exit 99
 EOF

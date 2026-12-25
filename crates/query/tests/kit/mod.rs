@@ -446,7 +446,7 @@ pub fn one(s: &Sessions, query: &str) -> i64 {
 /// Every stored row, by session id, without what differs from one machine or run to the next.
 pub fn dump(conn: &Connection) -> String {
     let mut out = String::new();
-    let sessions = "select id, dir, cwd, project, branch, title, started, ended, turns, prompts, calls, failed, compactions, abandoned,
+    let sessions = "select id, dir, cwd, branch, title, started, ended, turns, prompts, calls, failed, compactions, abandoned,
                     subagents, workflows, in_tok, out_tok, cache_write, cache_read, read_chars, stamp, versions, error
                     from s_sessions order by id";
     let child = |table: &str, order: &str| format!("select s.id, t.* from {table} t join s_sessions s on s.key = t.session order by s.id, {order}");

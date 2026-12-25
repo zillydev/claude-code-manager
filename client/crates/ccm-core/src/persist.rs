@@ -19,6 +19,7 @@ mod stash;
 mod status;
 mod zed;
 
+use claude_code_manager_core::store::paths;
 use std::path::{Path, PathBuf};
 
 pub use composer::{ComposerStore, StoredComposer};
@@ -47,20 +48,15 @@ impl ConfigDir {
     /// The first non-empty of `$CLAUDE_CODE_MANAGER_CONFIG_DIR`, `$XDG_CONFIG_HOME/claude-code-manager` and
     /// `$HOME/.config/claude-code-manager` (`./.config/…` with no `HOME`). `env` looks a variable up, so tests pass a map.
     pub fn resolve(env: impl Fn(&str) -> Option<String>) -> ConfigDir {
-        let set = |key: &str| env(key).filter(|v| !v.is_empty());
-        if let Some(dir) = set("CLAUDE_CODE_MANAGER_CONFIG_DIR") {
-            return ConfigDir::new(dir);
-        }
-        if let Some(xdg) = set("XDG_CONFIG_HOME") {
-            return ConfigDir::new(PathBuf::from(xdg).join("claude-code-manager"));
-        }
-        let home = env("HOME").unwrap_or_else(|| ".".to_owned());
-        ConfigDir::new(PathBuf::from(home).join(".config").join("claude-code-manager"))
+        ConfigDir(paths::config_dir_from(env))
     }
 
-    /// `resolve` over this process's environment; only the app's startup calls it.
     pub fn from_process_env() -> ConfigDir {
-        ConfigDir::resolve(|key| std::env::var(key).ok())
+        ConfigDir(paths::default_config_dir())
+    }
+
+    pub fn registry_json(&self) -> PathBuf {
+        paths::registry_json(self.path())
     }
 
     /// The directory itself.

@@ -96,6 +96,8 @@ grep -q '\.on_quit(state::on_quit)' "$CLIENT/crates/ccm-ui/src/lib.rs" ||
 grep -q '^    s\.shutdown();$' <<<"$(sed -n '/^pub fn on_quit(/,/^}/p' "$CLIENT/crates/ccm-ui/src/state/hooks.rs")" ||
   fail "state::on_quit must call s.shutdown(), after the last window flush"
 
+"$CLIENT/../scripts/own-target.sh" "$CLIENT"
+"$CLIENT/../scripts/own-target.sh" "$CLIENT/.."
 cd "$CLIENT"
 if [[ "${CCM_SKIP_TEARDOWN:-}" != 1 ]]; then
   set +e

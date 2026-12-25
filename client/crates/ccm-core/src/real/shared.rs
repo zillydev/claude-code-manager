@@ -20,10 +20,10 @@ use super::catalog::Catalog;
 use super::client::Shared;
 use super::config::RealConfig;
 use super::engine::HostBatch;
-use super::executable::Search;
 use super::media::MediaJob;
 use super::poller::Status;
 use super::programs::{Programs, RealFactory, STORE_ROOTS, scrubbed};
+use super::projects::{self, Projects};
 use super::watch::{HostWatch, Wake};
 use super::zone::OffsetAt;
 use std::sync::Weak;
@@ -44,6 +44,7 @@ pub(super) struct Runtime {
     pub(super) composer_keys: Mutex<std::collections::BTreeMap<String, String>>,
     pub(super) returned: ReturnedStore,
     pub(super) pending: PendingStore,
+    pub(super) projects: Projects,
     pub(super) settings: ConfigStore,
     /// The settings last loaded or saved.
     pub(super) config: Mutex<Config>,
@@ -84,7 +85,7 @@ impl Shared {
         let outbox = Arc::new(Outbox::default());
         outbox.add_waker(wake.clone());
         let watch = Arc::new(HostWatch::new(poller, Arc::clone(&cfg.clock)));
-        let programs = programs(&cfg, if owner == APP_OWNER { Search::APP } else { Search::CLI });
+        let programs = programs(&cfg);
         let returned = ReturnedStore::new(cfg.config_dir.returned_json());
         let pending = PendingStore::new(cfg.config_dir.pending_json());
         let stores = HostStores {
@@ -92,6 +93,7 @@ impl Shared {
             pending: Arc::new(pending.clone()),
             infos: Arc::new(InfoStore::with_fallback(cfg.config_dir.chat_info_json(), cfg.config_dir.rune_chat_info_json())),
             branch_of: Arc::new(branch_of),
+            moved_to: projects::moved_to(&cfg.config_dir),
             clock: Arc::clone(&cfg.clock),
         };
         let factory = factory.unwrap_or_else(|| Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) }));
@@ -117,6 +119,7 @@ impl Shared {
             composer: ComposerStore::new(cfg.config_dir.composer_json()),
             returned,
             pending,
+            projects: Projects::new(&cfg.config_dir),
             settings: ConfigStore::new(cfg.config_dir.config_json()),
             config: Mutex::new(Config::default()),
             programs,
@@ -204,15 +207,14 @@ pub struct HostKit {
 
 /// `cfg`'s factory and launch under `settings` (`config.json`'s `sessions`), taking session locks as `owner`.
 pub fn host_kit(cfg: &RealConfig, settings: &Config, owner: &str) -> HostKit {
-    let programs = programs(cfg, Search::CLI);
+    let programs = programs(cfg);
     let mut launch = launch(cfg, owner);
     configure(&programs, &mut launch, settings);
     HostKit { factory: Arc::new(RealFactory { programs, clock: Arc::clone(&cfg.clock) }), launch }
 }
 
-fn programs(cfg: &RealConfig, search: Search) -> Arc<Programs> {
+fn programs(cfg: &RealConfig) -> Arc<Programs> {
     Arc::new(Programs {
-        search,
         claude: cfg.claude_binary.clone(),
         claude_path: Mutex::default(),
         agy: Mutex::new(String::new()),
@@ -342,5 +344,22 @@ mod tests {
         let locks = kit.launch.locks.unwrap_or_else(|| panic!("a kit takes session locks"));
         assert_eq!((locks.dir, locks.owner.as_str()), (PathBuf::from("/nohome/u/.config/ccm/locks"), "the ccm session daemon"));
         assert_eq!(launch_for(&cfg).locks.map(|l| l.owner), Some(APP_OWNER.to_owned()), "the app's own hosts lock as the app");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_clis_advice_follows_where_the_path_came_from_whoever_owns_the_hosts() {
+        let advice = |login: LoginEnv| {
+            let cfg = RealConfig { login_env: Arc::new(login), ..cfg_with(Some("/nohome/u"), Ok("/nohome/u")) };
+            let programs = programs(&cfg);
+            *lock(&programs.codex) = "/nohome/codex".into();
+            let [_, codex] = programs.found();
+            let ccm_domain::Event::Program { found: Err(why), .. } = codex else { panic!("{codex:?}") };
+            why
+        };
+        let desktop = advice(LoginEnv::probing(|| Some(vec![("PATH".into(), "/nohome/bin".into())])));
+        assert!(desktop.contains("Settings → Sessions"), "a daemon started for the app asks the login shell: {desktop}");
+        let terminal = advice(LoginEnv::with_path(Some("/nohome/bin".into())));
+        assert!(!terminal.contains("Settings"), "one a terminal started keeps that terminal's PATH: {terminal}");
     }
 }

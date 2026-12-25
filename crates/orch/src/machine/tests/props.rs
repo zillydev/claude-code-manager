@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 use super::super::record::Entry;
 use super::super::{Effect, Fact, Input, Outcome};
-use super::{Rig, question, send};
+use super::{Rig, choose, question, send};
 use crate::clock::Clock;
 use crate::protocol::{Request, Response, State, WaitSpec, Wake};
 
@@ -19,6 +19,7 @@ enum Op {
     Send(u8, bool),
     Wait(Vec<u8>, bool, bool, Option<u64>),
     Fact(u8, u8),
+    Answer(u8),
     Stop(u8),
     Close(u8),
     Advance(u64),
@@ -38,6 +39,7 @@ fn op() -> impl Strategy<Value = Op> {
         )
             .prop_map(|(s, a, i, t)| Op::Wait(s, a, i, t)),
         host_fact().prop_map(|(s, f)| Op::Fact(s, f)),
+        (0u8..4).prop_map(Op::Answer),
         (0u8..4).prop_map(Op::Stop),
         (0u8..4).prop_map(Op::Close),
         prop_oneof![Just(0u64), 0u64..120_000, 0u64..2_400_000].prop_map(Op::Advance),
@@ -46,7 +48,19 @@ fn op() -> impl Strategy<Value = Op> {
 }
 
 fn host_fact() -> impl Strategy<Value = (u8, u8)> {
-    (0u8..4, 0u8..=12)
+    (0u8..4, 0u8..=14)
+}
+
+/// Answers the session's head card, when one is open, and names it.
+fn answer_head(r: &mut Rig, session: &str) -> Option<String> {
+    let s = r.m.session(session)?;
+    let request = s.request_id(s.cards.first()?);
+    r.request(Request::Answer {
+        session: session.into(),
+        request: request.clone(),
+        answer: choose(&["1"]),
+    });
+    Some(request)
 }
 
 fn fact(kind: u8) -> Fact {
@@ -86,8 +100,11 @@ fn fact(kind: u8) -> Fact {
             card.detached = true;
             Fact::Card(card)
         }
-        _ => Fact::CardGone {
+        12 => Fact::CardGone {
             request: "detached".into(),
+        },
+        _ => Fact::AnswerFailed {
+            request: if kind == 13 { "q" } else { "detached" }.into(),
         },
     }
 }
@@ -123,6 +140,15 @@ proptest! {
                     Vec::new()
                 }
                 Op::Fact(i, f) => pick(i, &ids).map(|s| r.fact(&s, fact(f))).unwrap_or_default(),
+                Op::Answer(i) => {
+                    if let Some(id) = pick(i, &ids)
+                        && let Some(request) = answer_head(&mut r, &id)
+                    {
+                        let s = r.m.session(&id).unwrap();
+                        prop_assert!(s.cards.iter().all(|c| s.request_id(c) != request), "an answered card still asks");
+                    }
+                    Vec::new()
+                }
                 Op::Stop(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Stop { session: s }); } Vec::new() }
                 Op::Close(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Close { sessions: vec![s], all: false }); } Vec::new() }
                 Op::Advance(ms) => r.advance(ms),
@@ -186,6 +212,7 @@ enum Journaled {
     /// A send, mid-turn with `--now` or not, overriding the model and effort or not.
     Send(u8, bool, bool),
     Fact(u8, u8),
+    Answer(u8),
     Stop(u8),
     Close(u8),
     Advance(u64),
@@ -197,6 +224,7 @@ fn journaled() -> impl Strategy<Value = Journaled> {
         (0u8..4).prop_map(Journaled::Handshake),
         (0u8..4, any::<bool>(), any::<bool>()).prop_map(|(s, n, o)| Journaled::Send(s, n, o)),
         host_fact().prop_map(|(s, f)| Journaled::Fact(s, f)),
+        (0u8..4).prop_map(Journaled::Answer),
         (0u8..4).prop_map(Journaled::Stop),
         (0u8..4).prop_map(Journaled::Close),
         prop_oneof![Just(0u64), 0u64..2_400_000].prop_map(Journaled::Advance),
@@ -232,6 +260,7 @@ proptest! {
                     }
                 }
                 Journaled::Fact(i, f) => { if let Some(s) = pick(i, &ids) { r.fact(&s, fact(f)); } }
+                Journaled::Answer(i) => { if let Some(s) = pick(i, &ids) { answer_head(&mut r, &s); } }
                 Journaled::Stop(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Stop { session: s }); } }
                 Journaled::Close(i) => { if let Some(s) = pick(i, &ids) { r.request(Request::Close { sessions: vec![s], all: false }); } }
                 Journaled::Advance(ms) => { r.advance(ms); }

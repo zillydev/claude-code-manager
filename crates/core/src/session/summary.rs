@@ -20,6 +20,8 @@ pub struct SessionSummary {
     pub git_branch: Option<String>,
     /// What the session is called: its `/rename`, else its CLI's generated title, else its latest prompt.
     pub title: String,
+    /// The CLI generated `title`: never a prompt, nor a rename the CLI's files tell apart.
+    pub has_generated_title: bool,
     pub latest_prompt: Option<String>,
     pub mtime: SystemTime,
     /// Timestamp of the last real conversation turn (see `Event::is_activity_turn`).
@@ -133,7 +135,8 @@ pub fn summarize(
     .unwrap_or(0);
 
     let (model, effort) = ran.map_or((None, None), |(m, e)| (Some(m), e));
-    let heading = Naming::of(events).heading();
+    let naming = Naming::of(events);
+    let heading = naming.heading();
     let (fork_boundary, fork_label) = match boundary {
         Some((at, uuid)) => (uuid, fork_label_of(&events[at + 1..])),
         None => (None, None),
@@ -146,6 +149,7 @@ pub fn summarize(
         cwd,
         git_branch,
         title: truncate_title(heading.title),
+        has_generated_title: naming.generated(),
         latest_prompt: heading.latest_prompt.map(truncate_title),
         mtime,
         last_event_at,
@@ -199,6 +203,11 @@ impl Naming {
                 ev => self.prompt = prompt_of(ev).or(self.prompt.take()),
             }
         }
+    }
+
+    /// Whether `heading`'s title is Claude Code's `ai-title`.
+    pub fn generated(&self) -> bool {
+        self.rename.is_none() && self.ai_title.is_some()
     }
 
     /// Untruncated; a session with nothing to go by is `(untitled)`. `prompt` is already display text: `prompt_text`
@@ -552,6 +561,7 @@ mod tests {
             UNIX_EPOCH,
         );
         assert_eq!(s.title, "custom");
+        assert!(!s.has_generated_title, "the user chose it");
     }
 
     #[test]
@@ -585,6 +595,7 @@ mod tests {
         ];
         let s = summarize(&events, uuid::Uuid::new_v4(), PathBuf::from("/x.jsonl"), "proj".into(), UNIX_EPOCH);
         assert_eq!((s.title.as_str(), s.latest_prompt.as_deref()), ("ai-one", Some("a follow-up")));
+        assert!(s.has_generated_title);
     }
 
     #[test]
@@ -598,6 +609,7 @@ mod tests {
             UNIX_EPOCH,
         );
         assert_eq!(s.title, "last msg");
+        assert!(!s.has_generated_title, "a prompt is no title");
     }
 
     #[test]

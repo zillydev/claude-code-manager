@@ -13,7 +13,7 @@
 //! runs as Codex starts it. A CLI with no `thread/queue/*` says so in `ChatInfo::mid_turn`, and the host holds what is
 //! queued until the turn ends.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use ccm_domain::backend::chat::{ChatEvent, ImageAttachment, PromptId, PromptStage, RunState};
 use serde_json::{Value, json};
@@ -31,11 +31,13 @@ pub(super) struct Row {
     submission: Option<String>,
     /// A withdraw waits for the row's id, or its delete is in flight.
     withdrawing: bool,
+    /// A steer the user stopped before Codex answered it.
+    stopped: bool,
 }
 
 impl Row {
     pub(super) fn new(prompt: PromptId, text: String, images: Vec<ImageAttachment>) -> Row {
-        Row { prompt, text, images, submission: None, withdrawing: false }
+        Row { prompt, text, images, submission: None, withdrawing: false, stopped: false }
     }
 }
 
@@ -233,6 +235,27 @@ impl Translator {
         self.request(out, "turn/steer", params, Pending::Steer(Box::new(row), retried));
     }
 
+    /// The prompts of every `turn/steer` on its way, oldest first.
+    pub(super) fn unanswered_steers(&self) -> impl Iterator<Item = PromptId> {
+        let steers = self.pending.iter().filter_map(|(id, p)| match p {
+            Pending::Steer(row, _) => Some((*id, row.prompt.clone())),
+            _ => None,
+        });
+        steers.collect::<BTreeMap<_, _>>().into_values()
+    }
+
+    /// A Stop reaches the steers Codex has yet to answer: one it refuses goes back to the box and starts no turn, and one
+    /// that waited for the turn's id goes back at once.
+    pub(super) fn stop_unanswered_steers(&mut self, out: &mut Output) {
+        let waiting = self.turn.as_mut().map(|t| std::mem::take(&mut t.waiting)).unwrap_or_default();
+        out.events.extend(waiting.into_iter().map(|row| stage(row.prompt, PromptStage::Cancelled)));
+        for pending in self.pending.values_mut() {
+            if let Pending::Steer(row, _) = pending {
+                row.stopped = true;
+            }
+        }
+    }
+
     /// `turn/steer` answered: Codex holds the prompt as the running turn's pending input, taken once it shows it as a
     /// `userMessage` (already, or later); otherwise it goes where Codex's refusal says.
     pub(super) fn steered(&mut self, out: &mut Output, row: Row, retried: bool, outcome: Result<Value, RpcError>) {
@@ -257,9 +280,12 @@ impl Translator {
             Err(err) => err,
         };
         let Some(thread) = self.thread.clone() else { return };
-        if not_steerable(&err) {
+        if row.stopped {
+            out.events.push(stage(row.prompt, PromptStage::Cancelled));
+        } else if not_steerable(&err) {
             self.requeue(out, &thread, row);
-        } else if stale(&err) && !retried && self.turn.as_ref().is_some_and(|t| t.id.is_some()) {
+        } else if stale(&err) && !retried && self.turn.is_some() {
+            out.events.push(stage(row.prompt.clone(), PromptStage::Steering));
             self.steer(out, row, true);
         } else if stale(&err) && self.turn.is_none() {
             self.start_turn(out, &thread, row.prompt, row.text, &row.images);

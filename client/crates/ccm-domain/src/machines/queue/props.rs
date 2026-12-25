@@ -60,6 +60,10 @@ enum Op {
         interrupted: bool,
         mode: Option<SendMode>,
     },
+    /// Codex's turn ends with every steer it holds still unanswered: each crossed the end.
+    CliEndUnanswered {
+        interrupted: bool,
+    },
     CliIdle,
     /// The CLI runs a turn of its own (Claude's background task's end, a row Codex drains) with no prompt of ours:
     /// running, a stream, `TurnEnded`.
@@ -95,6 +99,10 @@ struct Written {
     place: Placement,
     /// Written after the CLI ended the turn the client still saw running.
     crossed: bool,
+    /// A steer Codex had not answered when its turn ended.
+    unanswered: bool,
+    /// A steer that crossed the last turn's end and is to start the next.
+    late: bool,
 }
 
 impl Written {
@@ -344,8 +352,16 @@ impl Harness {
                 self.stage(w.id, PromptStage::Cancelled);
             }
             Op::CliQueue(n) if !self.agy => {
-                let Some(i) = self.pick(n, |w| w.wire == Wire::Sent) else { return };
+                // A steer past its turn's end is on Codex's queue once it met another turn, or a turn that took none.
+                let (running, queues) = (self.running, self.queues);
+                let past = |w: &Written| w.unanswered || w.late;
+                let requeues = |w: &Written| queues && (running || w.unanswered);
+                let Some(i) = self.pick(n, |w| w.wire == Wire::Sent && (requeues(w) || !past(w))) else { return };
                 self.written[i].wire = Wire::Queued;
+                if past(&self.written[i]) {
+                    self.written[i].unanswered = false;
+                    self.written[i].place = Placement::Queue;
+                }
                 let said = if self.written[i].place == Placement::Steer { PromptStage::Steering } else { PromptStage::Queued };
                 self.stage(self.written[i].id.clone(), said);
             }
@@ -397,6 +413,16 @@ impl Harness {
                 match mode {
                     Some(mode) => self.step(&Op::Submit { blank: false, mode }),
                     None => self.step(&Op::CliWaitingTasks),
+                }
+                self.end_turn(interrupted);
+            }
+            Op::CliEndUnanswered { interrupted } if self.codex && self.running => {
+                self.hear_steering();
+                while let Some(i) = self.pick(0, |w| w.place == Placement::Steer && w.wire != Wire::Started && !w.crossed) {
+                    self.written[i].crossed = true;
+                    self.written[i].unanswered = true;
+                    self.written[i].wire = Wire::Sent;
+                    self.stage(self.written[i].id.clone(), PromptStage::Sending);
                 }
                 self.end_turn(interrupted);
             }
@@ -468,6 +494,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::CliStream),
         2 => any::<bool>().prop_map(|interrupted| Op::CliEnd { interrupted }),
         1 => (any::<bool>(), prop::option::of(mode())).prop_map(|(interrupted, mode)| Op::CliEndCrossed { interrupted, mode }),
+        1 => any::<bool>().prop_map(|interrupted| Op::CliEndUnanswered { interrupted }),
         1 => Just(Op::CliIdle),
         1 => Just(Op::CliOwnTurn),
         2 => Just(Op::CliOpen),

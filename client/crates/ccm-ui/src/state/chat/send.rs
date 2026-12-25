@@ -3,6 +3,7 @@
 //! notice's actions.
 
 use ccm_core::hosts::new_prompt_id;
+use ccm_domain::SessionId;
 use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, SendMode};
 use ccm_domain::machines::queue::{Direction, history_entries, recall_step, session_prompts};
 
@@ -44,7 +45,8 @@ impl State {
             self.open_model_menu();
             return None;
         }
-        if !self.box_has_content() {
+        // The notice over the box says so and offers the workspace back.
+        if !self.box_has_content() || self.starts_in_archived(mode) {
             return None;
         }
         if !anyway && let Verdict::Refuse(refusal) = verdict(&text, self.chat_commands().as_ref(), provider) {
@@ -52,11 +54,18 @@ impl State {
             return None;
         }
         let images = self.chat.attachments.iter().map(|a| &a.image);
-        if !ccm_core::transport::framing::prompt_fits(self.active.as_ref()?, self.key.to_string(), &text, mode, images) {
+        // A new workspace's session has no id yet; every id is as long as this one.
+        let unborn = SessionId::new("00000000-0000-0000-0000-000000000000").ok()?;
+        let session = self.active.as_ref().or(self.chat.lazy.as_ref().map(|_| &unborn))?;
+        if !ccm_core::transport::framing::prompt_fits(session, self.key.to_string(), &text, mode, images) {
             self.chat.line = Some(Line {
                 text: "Message exceeds 32 MiB after encoding. Shorten the text or remove an image.".into(),
                 send_anyway: false,
             });
+            return None;
+        }
+        if self.chat.lazy.is_some() {
+            self.lazy_send();
             return None;
         }
         let images = std::mem::take(&mut self.chat.attachments).into_iter().map(|a| a.image).collect();
@@ -138,8 +147,18 @@ impl State {
     /// An image's bytes pasted or read from a dropped file: attached, or the line says why not.
     pub fn attach(&mut self, name: Option<String>, bytes: &[u8]) {
         match attachment(bytes) {
-            Ok(image) => self.attach_image(name, bytes.len(), image),
+            Ok(image) => {
+                self.attach_image(name, bytes.len(), image);
+                self.lazy_edited();
+            }
             Err(why) => self.chat.line = Some(Line { text: refusal_line(why, name.as_deref()), send_anyway: false }),
+        }
+    }
+
+    /// The user changed the box on a start screen.
+    pub(super) fn lazy_edited(&mut self) {
+        if let Some(screen) = &mut self.chat.lazy {
+            screen.edited = true;
         }
     }
 
@@ -183,11 +202,15 @@ impl State {
     pub fn remove_attachment(&mut self, at: usize) {
         if at < self.chat.attachments.len() {
             self.chat.attachments.remove(at);
+            self.lazy_edited();
         }
     }
 
     /// A failure notice's Retry: the turn goes again as `continue`, the draft left alone and the box focused.
     pub fn retry(&mut self) {
+        if self.archived_here().is_some() {
+            return;
+        }
         self.send_prompt(RETRY_PROMPT.to_owned(), Vec::new(), SendMode::Queue);
         self.chat.draft.focused = true;
     }

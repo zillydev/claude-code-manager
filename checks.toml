@@ -272,3 +272,17 @@ Start the program right after the opening quote (`python3 -I -c 'import sys`) an
 An indented program runs on Python 3.14, which strips common indentation from -c code, but stops with
 IndentationError on 3.13, which CI pins, and older. Starting at the quote rules that shape out on one line.
 """
+
+[[rule]]
+id = "rust-space-settings"
+pattern = '''(?i)"(?:personal|acme)"|git@github\.com:[a-z0-9-]+/'''
+include = ["crates/*/src/**/*.rs", "client/crates/ccm-core/src/**/*.rs", "client/crates/ccm-domain/src/**/*.rs"]
+exclude = ["**/tests.rs", "**/tests/**", "**/testkit.rs", "**/*_tests.rs"]
+message = "Read space names from registry.json and accounts and clone owners from the harness's space.toml."
+
+[[rule]]
+id = "sessions-scope-flag"
+pattern = '''\bccm\s+sessions\b[^\n]*?(?<![\w-])--project(?![\w-])'''
+raw = true
+include = ["**/README.md", "FEATURES.md", "skills/**"]
+message = "Use --repo, --workspace, --kind or --space to scope ccm sessions."

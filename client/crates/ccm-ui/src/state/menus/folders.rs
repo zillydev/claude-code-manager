@@ -20,14 +20,15 @@ impl State {
         let home = places.home(&MachineId::Local);
         let typed = self.menu.query.text.trim();
         let path = (typed.starts_with('/') || typed.starts_with('~')).then(|| absolute(typed, home)).flatten();
-        let mut items: Vec<MenuItem> = path
-            .map(|p| MenuItem::new(Pick::Folder(Folder::local(p.clone())), format!("Start in {}", abbreviate(&p, home)), false))
-            .into_iter()
-            .collect();
+        let mut items: Vec<MenuItem> = path.map(|p| start_in(&p, home)).into_iter().collect();
         let projects = if self.filters.project.is_none() { self.project_folders(query, &places) } else { Vec::new() };
         let recent_section = (!projects.is_empty()).then(|| RECENT.to_owned());
         let scope = self.filters.project.as_ref();
-        let rows = self.data.rows.iter().filter(|r| scope.is_none_or(|p| p.admits(r)) && !self.offline(&r.machine));
+        let rows = self
+            .data
+            .rows
+            .iter()
+            .filter(|r| scope.is_none_or(|p| p.admits(r, self.place_of(r), &self.data.projects)) && !self.offline(&r.machine));
         let recent = recent(rows, query, &places).into_iter().map(|f| {
             let shown = abbreviate(&f.path, places.home(&f.machine));
             MenuItem {
@@ -40,8 +41,14 @@ impl State {
         });
         items.extend(name_this_mac(recent.collect(), &places));
         items.extend(projects);
-        let remotes = self.data.has_remotes();
-        items.push(MenuItem::new(Pick::OtherFolder, "Other folder…", false).detail(remotes.then(|| THIS_MAC.to_owned())));
+        items.extend(self.elsewhere());
+        items
+    }
+
+    /// The ways to a folder the menu does not list: This Mac's dialog and each remote's browser.
+    pub(super) fn elsewhere(&self) -> Vec<MenuItem> {
+        let dialog = MenuItem::new(Pick::OtherFolder, "Other folder…", false);
+        let mut items = vec![dialog.detail(self.data.has_remotes().then(|| THIS_MAC.to_owned()))];
         for m in self.data.remotes() {
             let offline = m.id.as_ref().is_none_or(|id| self.offline(id));
             let item = MenuItem::new(m.id.clone().map_or(Pick::Note, Pick::Browse), format!("Browse {}…", m.label), false);
@@ -70,6 +77,11 @@ impl State {
         }
         name_this_mac(items, places)
     }
+}
+
+/// A typed path's row.
+pub(super) fn start_in(path: &str, home: Option<&str>) -> MenuItem {
+    MenuItem::new(Pick::Folder(Folder::local(path)), format!("Start in {}", abbreviate(path, home)), false)
 }
 
 /// The newest `RECENT_FOLDERS` distinct folders of `rows` whose path, as shown, holds `query` (lowercase).

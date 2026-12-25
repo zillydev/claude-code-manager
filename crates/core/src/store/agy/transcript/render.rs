@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::super::{
     agy_step_uuid, conversation_name_on_disk, pick_title, split_model_effort, strip_step_timestamps, summaries, tool_name,
-    typed_prompt, user_text, Media, Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
+    typed_prompt, user_text, will_retry, Media, Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
 };
 use super::system::{notices, spawned_conversation, system_body, task_failed, task_step};
 use super::{load, read_manifests, Loaded, Pairing, StepView, CANCELED_TEXT};
@@ -353,7 +353,7 @@ fn render_steps(
         planner_steps: Vec::new(),
     };
 
-    for step in &steps {
+    for (at, step) in steps.iter().enumerate() {
         b.step = step.idx;
         let timestamp = step.timestamp();
         match (step.kind(), step.line) {
@@ -503,6 +503,21 @@ fn render_steps(
                             result: notice.body.to_string(),
                         }
                     );
+                }
+            }
+            (StepKind::ApiError, line) => {
+                let error = line.and_then(|l| l.error.as_ref()).or_else(|| step.db.and_then(|d| d.error.as_ref()));
+                let next = steps.get(at + 1);
+                let prompt = next.filter(|n| n.kind() == StepKind::UserInput).map(|n| n.line.map_or("", |l| user_text(&l.content)));
+                // An attempt tried again is not how the turn ended: by agy, unless a prompt came before any answer, or by
+                // the app, which answers a 404 with `continue` and until then says itself that it retries.
+                let retried = |e: &str| match prompt {
+                    _ if will_retry(e) => prompt.is_none(),
+                    Some(said) => e.starts_with("NOT_FOUND") && said.trim() == "continue",
+                    None => e.starts_with("NOT_FOUND") && next.is_none() && generating == Generating::Leave,
+                };
+                if let Some(error) = error.filter(|e| !retried(e)) {
+                    b.api_error(timestamp, error.clone());
                 }
             }
             (StepKind::Checkpoint, Some(line)) => b.checkpoint(timestamp, &line.content),
@@ -890,6 +905,41 @@ mod tests {
         assert_eq!(errors, vec!["model overloaded", CANCELED_TEXT, CANCELED_TEXT]);
         let RenderedTurn::Assistant { blocks, .. } = &r.turns[6] else { panic!() };
         assert!(matches!(&blocks[1], RenderedBlock::Text { text } if text == CANCELED_TEXT), "what was said before the cancel is kept");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn an_api_error_that_ended_a_turn_is_drawn_and_a_retried_one_is_not() {
+        let root = temp_root("api-errors");
+        let retried = "API error (attempt 1): request failed: 503";
+        let last = "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted";
+        for exported in [true, false] {
+            let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+            s.user("go").api_error(retried).api_error(retried).planner("recovered", &[]);
+            s.user("again").api_error(retried).user("never mind").api_error(last);
+            let files = s.write();
+            if !exported {
+                std::fs::remove_file(files.transcript()).unwrap();
+            }
+            let r = render(&load(&files.db).unwrap(), "app".into(), true);
+            assert_eq!(shape(&r), ["user", "assistant", "user", "error", "user", "error"], "exported: {exported}");
+            let errors: Vec<&str> =
+                r.turns.iter().filter_map(|t| if let RenderedTurn::ApiError { text, .. } = t { Some(text.as_str()) } else { None }).collect();
+            assert_eq!(errors, [retried, last]);
+        }
+
+        let missing = "NOT_FOUND (code 404): Requested entity was not found.";
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("go").api_error(missing);
+        let loaded = load(&s.write().db).unwrap();
+        let drawn = |generating| shape(&render_steps(&loaded, String::new(), true, generating).0);
+        assert_eq!(drawn(Generating::Draw), ["user", "error"]);
+        assert_eq!(drawn(Generating::Leave), ["user"], "the live app may be about to retry it");
+        s.user("continue").planner("recovered", &[]);
+        assert_eq!(shape(&rendered(&mut s)), ["user", "user", "assistant"], "the app's own retry");
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("go").api_error(missing).user("what happened?");
+        assert_eq!(shape(&rendered(&mut s)), ["user", "error", "user"]);
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -216,6 +216,9 @@ fn encode_filters(filters: &RelaunchFilters) -> Value {
     if let Some(project) = &filters.project {
         let encoded = match project {
             ProjectPick::Name(name) => json!({"name": name}),
+            ProjectPick::Space(space) => json!({"space": space}),
+            ProjectPick::Project(id) => json!({"id": id}),
+            ProjectPick::Other { space } => json!({"other": space.as_deref().unwrap_or_default()}),
             ProjectPick::Dir(Folder { machine: MachineId::Local, path }) => json!({"dir": path}),
             ProjectPick::Dir(Folder { machine: MachineId::Remote(id), path }) => json!({"dir": path, "machine": id}),
         };
@@ -257,6 +260,15 @@ fn decode_filters(value: &Value) -> Option<RelaunchFilters> {
     let project = obj.get("project").and_then(Value::as_object).and_then(|p| {
         if let Some(name) = p.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             return Some(ProjectPick::Name(name.to_owned()));
+        }
+        if let Some(space) = p.get("space").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return Some(ProjectPick::Space(space.to_owned()));
+        }
+        if let Some(id) = p.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return Some(ProjectPick::Project(id.to_owned()));
+        }
+        if let Some(space) = p.get("other").and_then(Value::as_str) {
+            return Some(ProjectPick::Other { space: Some(space.to_owned()).filter(|s| !s.is_empty()) });
         }
         let path = p.get("dir").and_then(Value::as_str).filter(|s| !s.is_empty())?;
         let machine = match p.get("machine").and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -407,6 +419,20 @@ mod tests {
         ];
         for bad in bad {
             assert_eq!(relaunch_session(&args(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn every_project_filter_survives_a_relaunch() {
+        for pick in [
+            ProjectPick::Space("personal".into()),
+            ProjectPick::Project("019a-b".into()),
+            ProjectPick::Other { space: None },
+            ProjectPick::Other { space: Some("acme".into()) },
+            ProjectPick::Name("inbox".into()),
+        ] {
+            let filters = RelaunchFilters { project: Some(pick), ..RelaunchFilters::default() };
+            assert_eq!(decode_filters(&encode_filters(&filters)), Some(filters));
         }
     }
 

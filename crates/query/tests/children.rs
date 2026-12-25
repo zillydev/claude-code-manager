@@ -41,7 +41,7 @@ fn each_child_conversation_is_a_row_with_the_call_that_started_it_and_its_stats(
     let root = family_corpus();
     let s = root.all();
     assert_eq!(
-        q(&s, "select addr, kind, parent, workflow, call_at, name, role, model, state, turns, calls, failed, in_tok, out_tok, duration_ms from children where sid = 'eeeeeeee' order by addr"),
+        q(&s, "select addr, child_kind as kind, parent, workflow, call_at, name, role, model, state, turns, calls, failed, in_tok, out_tok, duration_ms from children where sid = 'eeeeeeee' order by addr"),
         "\
 addr                     kind            parent       workflow     call_at  name            role               model            state       turns  calls  failed  in_tok  out_tok  duration_ms
 eeeeeeee/a0000000        workflow_agent  wf_c9ba42b7  wf_c9ba42b7  #1.2     review:style                       claude-opus-5-5  failed             25                              239721
@@ -54,7 +54,7 @@ eeeeeeee/companion-main  teammate                                           comp
          an agent with no record is done or unfinished as its transcript ends"
     );
     assert_eq!(
-        q(&s, "select addr, kind, call_at, role, model, state, turns, calls, failed, in_tok, out_tok, cache_write, cache_read from children where sid = '0a572bd7' order by addr"),
+        q(&s, "select addr, child_kind as kind, call_at, role, model, state, turns, calls, failed, in_tok, out_tok, cache_write, cache_read from children where sid = '0a572bd7' order by addr"),
         "\
 addr                        kind          call_at  role                 model          state   turns  calls  failed  in_tok  out_tok  cache_write  cache_read
 0a572bd7/5c873c79           subagent      #2.1     System Cartographer  gemini-4-neon  ALIVE   1      0      0       1000    50                    200
@@ -108,7 +108,7 @@ a9d23263/board  KB Audit  Audit the KB  2        2      1
 "
     );
     assert_eq!(
-        q(&s, "select at, ts, kind, agent, mentions, text from board"),
+        q(&s, "select at, ts, post_kind as kind, agent, mentions, text from board"),
         "\
 at                ts                        kind   agent              mentions           text
 0a572bd7/board 1  2026-03-02T11:07:51.000Z  brief  coordinator        stage2-integrator  @stage2-integrator go; @stage2-integrator report
@@ -175,7 +175,7 @@ fn an_agent_id_naming_two_transcripts_is_two_rows_each_with_its_own_address_and_
     put(&dir.join(format!("agent-{REVIEW}.meta.json")), &serde_json::json!({"agentType": "general-purpose", "toolUseId": "t1"}).to_string());
     let s = root.all();
     assert_eq!(
-        q(&s, "select addr, kind, call_at, calls from children where child like '%a6563289%' order by kind"),
+        q(&s, "select addr, child_kind as kind, call_at, calls from children where child like '%a6563289%' order by child_kind"),
         "\
 addr                           kind            call_at  calls
 eeeeeeee/a6563289              subagent        #2.1     1
@@ -213,7 +213,7 @@ fn each_call_at_opens_with_ccm_session_show_where_the_schema_says() {
         let opened = address::open(&root.roots(), &doc).unwrap();
         assert!(opened.doc.resolve(at).unwrap().call.is_some(), "`ccm session show {doc} {at}` opens a call");
     }
-    assert_eq!(one(&s, "select count(*) from children where parent != '' and kind != 'workflow_agent' and call_at != ''"), 0);
+    assert_eq!(one(&s, "select count(*) from children where parent != '' and child_kind != 'workflow_agent' and call_at != ''"), 0);
     let schema = claude_code_manager_query::report::SCHEMA;
     for form in ["`ccm session show <sid> n.k`", "`#n` for a forked skill", "`#p.k` in its run", "empty when no call names it"] {
         assert!(schema.contains(form), "the schema says what call_at holds: {form}");

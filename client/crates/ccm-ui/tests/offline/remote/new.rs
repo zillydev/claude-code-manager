@@ -27,7 +27,7 @@ fn recent_merges_the_machines_that_answer_and_an_offline_ones_projects_cannot_be
     assert_eq!(recent[0], ("~/my/Dev/claude-manager".into(), Some("omarchy".into()), true), "{recent:?}");
     assert_eq!(recent[1], ("~/my/Dev/beeper-clone".into(), Some("omarchy".into()), true));
     assert!(recent.iter().all(|(_, detail, _)| detail.as_deref() != Some("build-box")), "an offline machine has no recent folder");
-    let projects = said(&items, Some("Projects"));
+    let projects = said(&items, Some("Folders"));
     assert!(projects.contains(&("dotfiles".into(), Some("build-box · offline".into()), false)), "{projects:?}");
     let managers: Vec<_> = projects.iter().filter(|(l, ..)| l == "claude-manager").collect();
     assert_eq!(managers.len(), 2, "one name across machines lists each machine's folder");

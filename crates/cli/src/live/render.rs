@@ -193,6 +193,8 @@ pub fn state_text(state: State) -> &'static str {
 
 /// `ls`: a question first, children under their parent, then the footer.
 fn table(listing: &Listing) -> String {
+    let reg = crate::registry::session_registry(false).unwrap_or_default();
+    let index = reg.session_index();
     let ids: BTreeSet<&str> = listing
         .sessions
         .iter()
@@ -209,7 +211,7 @@ fn table(listing: &Listing) -> String {
         .iter()
         .filter(|r| r.parent.as_deref().is_none_or(|p| !ids.contains(p)));
     for row in roots {
-        rows(&mut out, row, &listing.sessions, 0);
+        rows(&mut out, row, &listing.sessions, 0, &index);
     }
     let disk = listing
         .free_disk_bytes
@@ -234,7 +236,13 @@ fn table(listing: &Listing) -> String {
     out
 }
 
-fn rows(out: &mut String, row: &Row, all: &[Row], depth: usize) {
+fn rows(
+    out: &mut String,
+    row: &Row,
+    all: &[Row],
+    depth: usize,
+    index: &claude_code_manager_core::registry::SessionIndex<'_>,
+) {
     let indent = if depth == 0 {
         String::new()
     } else {
@@ -245,10 +253,12 @@ fn rows(out: &mut String, row: &Row, all: &[Row], depth: usize) {
         .flatten()
         .collect::<Vec<_>>()
         .join("/");
-    let cwd = match &row.branch {
-        Some(branch) => format!("{} ({branch})", short_path(&row.cwd)),
-        None => short_path(&row.cwd),
-    };
+    let mut cwd = index
+        .owner(std::path::Path::new(&row.cwd))
+        .map_or_else(|| short_path(&row.cwd), |id| index.work[&id].label.clone());
+    if let Some(branch) = &row.branch {
+        let _ = write!(cwd, " ({branch})");
+    }
     let rss = row.rss_bytes.map(bytes).unwrap_or_else(|| "-".into());
     let _ = writeln!(
         out,
@@ -267,7 +277,7 @@ fn rows(out: &mut String, row: &Row, all: &[Row], depth: usize) {
         .iter()
         .filter(|r| r.parent.as_deref() == Some(row.session.as_str()) && depth < 8)
     {
-        rows(out, child, all, depth + 1);
+        rows(out, child, all, depth + 1, index);
     }
 }
 

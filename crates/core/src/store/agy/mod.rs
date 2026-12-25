@@ -4,6 +4,7 @@
 pub mod delete;
 pub mod discover;
 pub mod fork;
+mod last_step;
 pub mod line;
 pub mod payload;
 pub mod presence;
@@ -13,6 +14,8 @@ pub mod swarm;
 pub mod tasks;
 pub mod transcript;
 pub use discover::cli_sessions;
+pub use last_step::{last_step, LastStep};
+use last_step::{api_error_of, api_error_progress, will_retry};
 pub use summary_db::{summaries, ChildRow, Summaries, SummaryRow};
 pub(crate) use line::{for_each_line, lenient, lenient_each};
 pub use line::{Media, StepLine, ToolCallLine};
@@ -28,11 +31,12 @@ use uuid::Uuid;
 use self::payload::error_of;
 use self::proto::Message;
 use super::paths;
-use crate::session::event::USER_BLOCKING_TOOLS;
 
 /// `steps.step_type` values of `agy` 1.5.15.
 pub const USER_INPUT: i64 = 14;
 pub const PLANNER_RESPONSE: i64 = 15;
+/// An API error `agy` hit: an attempt it retries, or the one that ended the turn (`will_retry`).
+pub const ERROR_MESSAGE: i64 = 17;
 pub const CHECKPOINT: i64 = 23;
 pub const BROWSER_SUBAGENT: i64 = 85;
 pub const SYSTEM_MESSAGE: i64 = 101;
@@ -167,6 +171,7 @@ pub enum StepKind {
     Planner,
     SystemMessage,
     Checkpoint,
+    ApiError,
     /// `GENERIC`, and the tool-specific types (`INVOKE_SUBAGENT`, `BROWSER_SUBAGENT`) that
     /// answer a planner's call the same way.
     ToolResult,
@@ -179,6 +184,7 @@ impl StepKind {
             "PLANNER_RESPONSE" => StepKind::Planner,
             "SYSTEM_MESSAGE" => StepKind::SystemMessage,
             "CHECKPOINT" => StepKind::Checkpoint,
+            "ERROR_MESSAGE" => StepKind::ApiError,
             _ => StepKind::ToolResult,
         }
     }
@@ -189,6 +195,7 @@ impl StepKind {
             PLANNER_RESPONSE => StepKind::Planner,
             SYSTEM_MESSAGE => StepKind::SystemMessage,
             CHECKPOINT => StepKind::Checkpoint,
+            ERROR_MESSAGE => StepKind::ApiError,
             _ => StepKind::ToolResult,
         }
     }
@@ -275,7 +282,7 @@ fn call_of(m: &Message<'_>) -> Option<DbCall> {
 }
 
 const STEP_COLUMNS: &str =
-    "idx, step_type, status, metadata, error_details, CASE WHEN step_type = 15 THEN step_payload END";
+    "idx, step_type, status, metadata, error_details, CASE WHEN step_type IN (15, 17) THEN step_payload END";
 
 fn step_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, DbStep)> {
     let idx: i64 = row.get(0)?;
@@ -283,10 +290,10 @@ fn step_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, DbStep)> {
     let error_details: Option<Vec<u8>> = row.get(4)?;
     let payload: Option<Vec<u8>> = row.get(5)?;
     let meta = metadata.as_deref().and_then(Message::parse);
-    let error = error_details.as_deref().and_then(error_of);
+    let payload = payload.as_deref().and_then(Message::parse);
+    let error = error_details.as_deref().and_then(error_of).or_else(|| payload.as_ref().and_then(api_error_of));
     let calls = payload
-        .as_deref()
-        .and_then(Message::parse)
+        .as_ref()
         .and_then(|m| m.message(20))
         .map(|planner| planner.messages(7).filter_map(|c| call_of(&c)).collect())
         .unwrap_or_default();
@@ -320,13 +327,6 @@ pub fn read_steps(conn: &Connection) -> rusqlite::Result<BTreeMap<u64, DbStep>> 
         }
     }
     Ok(out)
-}
-
-/// The newest steps, newest first: enough to find the last one that is part of the conversation.
-fn read_last_steps(conn: &Connection) -> rusqlite::Result<Vec<DbStep>> {
-    let mut stmt = conn.prepare(&format!("SELECT {STEP_COLUMNS} FROM steps ORDER BY idx DESC LIMIT 8"))?;
-    let rows = stmt.query_map([], step_of)?;
-    rows.map(|r| r.map(|(_, step)| step)).collect()
 }
 
 /// What a session's database says about itself, apart from its steps.
@@ -398,49 +398,6 @@ pub fn read_cwd(db: &Path) -> Option<String> {
 /// The tool a planner calls to start a subagent. `agy` 1.5.16 answers it with a plain `GENERIC` step, which names
 /// the new conversation (`"conversationId"`).
 pub const SPAWN_TOOL: &str = "invoke_subagent";
-
-/// The newest step of the conversation, reduced to what decides whose move it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LastStep {
-    pub kind: StepKind,
-    pub progress: Progress,
-    /// A planner's calls, or the one call a tool result answers.
-    pub tools: Vec<String>,
-    pub at: Option<DateTime<Utc>>,
-}
-
-impl LastStep {
-    /// Whether this step, being the newest, leaves the move with the user: a reply with nothing
-    /// left to run, a question put to them, or anything they canceled.
-    pub fn hands_turn_to_user(&self) -> bool {
-        let asks_user = || self.tools.iter().any(|t| USER_BLOCKING_TOOLS.contains(&tool_name(t)));
-        match (self.kind, self.progress) {
-            (_, Progress::Canceled) => true,
-            (StepKind::Planner, Progress::Error) => true,
-            (StepKind::Planner, Progress::Done) => self.tools.is_empty() || asks_user(),
-            (StepKind::ToolResult, Progress::Pending) => asks_user(),
-            _ => false,
-        }
-    }
-
-    fn of_db(step: &DbStep) -> LastStep {
-        let tools = match step.kind() {
-            StepKind::Planner => step.calls.iter().map(|c| c.name.clone()).collect(),
-            _ => step.call.iter().map(|c| c.name.clone()).collect(),
-        };
-        LastStep {
-            kind: step.kind(),
-            progress: Progress::of_db(step.status),
-            tools,
-            at: step.completed_at.or(step.created_at),
-        }
-    }
-}
-
-/// The database's newest conversation step. A checkpoint is bookkeeping, not a move.
-pub fn last_step(conn: &Connection) -> rusqlite::Result<Option<LastStep>> {
-    Ok(read_last_steps(conn)?.iter().find(|s| s.kind() != StepKind::Checkpoint).map(LastStep::of_db))
-}
 
 /// A tool's name as the rest of the app knows it: `agy` prefixes some with their API namespace.
 pub fn tool_name(name: &str) -> &str {
@@ -809,6 +766,16 @@ mod tests {
         assert!(last.hands_turn_to_user());
         // The fixture finishes each step two seconds after creating it.
         assert_eq!(last.at, Some(s.created_at(1) + chrono::Duration::seconds(2)));
+
+        for (error, ended) in [
+            ("RESOURCE_EXHAUSTED (code 429): Resource has been exhausted", true),
+            ("API error (attempt 2): request failed: 503", false),
+        ] {
+            let mut failed = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+            failed.user("go").api_error(error);
+            let last = last_step(&open_db_ro(&failed.write().db).unwrap()).unwrap().unwrap();
+            assert_eq!((last.kind, last.hands_turn_to_user()), (StepKind::ApiError, ended), "{error}");
+        }
 
         let mut empty = Fixture::new(&root, Uuid::new_v4(), "/work/app");
         assert_eq!(last_step(&open_db_ro(&empty.write().db).unwrap()).unwrap(), None);

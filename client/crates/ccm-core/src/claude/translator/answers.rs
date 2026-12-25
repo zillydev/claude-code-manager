@@ -119,8 +119,12 @@ impl Translator {
             (Own::SetUltracode, Some(reason)) => out.push(refused("set ultracode", reason)),
             (Own::SetMode(_), Some(reason)) => out.push(refused("set mode", reason)),
             (Own::StopTask, Some(reason)) => out.push(refused(STOP_TASK, reason)),
-            // Never shown: the session goes by its prompt until a later turn's ask names it.
-            (Own::Title, refusal) => self.title.answered(str_at(body, "title"), refusal.is_some()),
+            // A refusal is never shown: the session goes by its prompt until a later turn's ask names it.
+            (Own::Title, refusal) => {
+                let title = str_at(body, "title").map(str::trim).filter(|t| !t.is_empty() && refusal.is_none());
+                self.title.answered(title.is_some(), refusal.is_some());
+                out.extend(title.map(|name| ChatEvent::Named { name: name.to_owned() }));
+            }
             _ => {}
         }
     }

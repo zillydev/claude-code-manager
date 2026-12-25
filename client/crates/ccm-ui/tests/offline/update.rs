@@ -578,5 +578,7 @@ fn a_restored_sibling_windows_launch_focus_does_not_mark_its_open_unread_session
         !app.rt.state.data().unread(app.rt.state.data().row(&unread_id).unwrap_or_else(|| panic!("row"))),
         "real user focus on the sibling window marks its open session read"
     );
-    assert!(app.backend.viewed().get(&unread_id).copied() > viewed_before, "real user focus advances daemon viewed.json");
+    // The backend's worker writes it once it takes the focus from its queue.
+    let advanced = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.backend.viewed().get(&unread_id).copied() > viewed_before);
+    assert!(advanced, "real user focus advances daemon viewed.json");
 }

@@ -65,7 +65,7 @@ claim_holds_its_own_lane() {
   fixture
   echo '{"model": "Gemini 4 Neon (High)", "trustedWorkspaces": ["/w"]}' >"$ROOT/settings.json"
   "$LANE" claim --pid $$ 2>/dev/null || fail "claim"
-  python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d == {"model": "Gemini 3.8 Flash (Low)", "trustedWorkspaces": ["/w"]}, d' \
+  python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d == {"model": "Gemini Carbon (Low)", "trustedWorkspaces": ["/w"]}, d' \
     "$ROOT/settings.json" || fail "settings"
   [[ "$(sed -n 1p "$HOME/.config/claude-code-manager/agents/agy-holder")" == "$CHECKOUT" ]] || fail "holder"
   [[ ! -e "$HOME/.config/claude-code-manager/agents/holder" ]] || fail "took the claude lane's holder"

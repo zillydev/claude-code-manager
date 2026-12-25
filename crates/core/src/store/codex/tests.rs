@@ -493,3 +493,17 @@ fn codex_turn_context_service_tier_sets_assistant_fast_flag() {
         .collect();
     assert_eq!(fasts, [Some(true), Some(false)]);
 }
+
+#[test]
+fn only_a_thread_named_in_the_index_lists_a_generated_title() {
+    let root = testkit::Root::of(&["commands", "mixed"]);
+    let generated = || -> Vec<bool> {
+        let found = super::discover::discover(&root.dir).unwrap();
+        let named = titles(&root.dir);
+        assert!(found.sessions.iter().all(|s| s.has_generated_title == named.contains_key(&s.id.to_string())));
+        found.sessions.iter().map(|s| s.has_generated_title).collect()
+    };
+    assert!(generated().contains(&true));
+    std::fs::write(root.dir.join("session_index.jsonl"), "").unwrap();
+    assert!(!generated().contains(&true), "a first prompt is no title");
+}

@@ -2,6 +2,9 @@
 //! another (which turn is a copy, where a fork came from, the short ids) is worked out here and never stored.
 
 use std::collections::HashMap;
+use std::path::Path;
+use claude_code_manager_core::registry::{Registry, WorkFilter};
+use claude_code_manager_core::store::paths::label_from_cwd;
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
@@ -16,8 +19,7 @@ use crate::rows::iso;
 /// The sessions and the span of time a command reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scope {
-    /// Keep sessions whose `cwd` contains this, whatever its case.
-    pub project: Option<String>,
+    pub work: WorkFilter,
     /// Keep the sessions one CLI recorded: `claude`, `agy` or `codex`.
     pub provider: Option<String>,
     /// UTC timestamps, as the views print them. Turns, calls and events are kept by their own.
@@ -81,6 +83,7 @@ fn quote(s: &str) -> String {
 struct Stored {
     key: i64,
     id: String,
+    cwd: Option<String>,
     birth_ns: i64,
     stamp: Option<String>,
 }
@@ -125,14 +128,17 @@ const VIEWS: &[&str] = &[
 
 /// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`, `commands`,
 /// `failures`, `children`, `workflows`, `swarms` and `board` on `conn`, narrowed to `scope`.
-pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
+pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<()> {
     let mut stored: Vec<Stored> = Vec::new();
     {
-        let mut q = conn.prepare("select key, id, birth_ns, stamp from s_sessions")?;
-        for row in q.query_map([], |r| Ok(Stored { key: r.get(0)?, id: r.get(1)?, birth_ns: r.get(2)?, stamp: r.get(3)? }))? {
+        let mut q = conn.prepare("select key, id, birth_ns, stamp, cwd from s_sessions")?;
+        for row in q.query_map([], |r| Ok(Stored { key: r.get(0)?, id: r.get(1)?, birth_ns: r.get(2)?, stamp: r.get(3)?, cwd: r.get(4)? }))? {
             stored.push(row?);
         }
     }
+    let index = registry.session_index();
+    let outside = stored.iter().filter_map(|s|s.cwd.as_deref().map(Path::new)).filter(|p| index.owner(p).is_none());
+    let selection = registry.select_work(&scope.work, Path::new("."), outside)?;
     let by_key: HashMap<i64, &Stored> = stored.iter().map(|s| (s.key, s)).collect();
     let sids = short_ids(&stored.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
 
@@ -162,7 +168,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
     conn.execute_batch(
         "drop table if exists temp.x_copy; drop table if exists temp.x_sessions;
          create temp table x_copy(session int, n int, primary key(session, n)) without rowid;
-         create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, in_scope int not null default 0);
+         create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, workspace text, repos text, kind text, space text, label text, in_scope int not null);
          create index temp.x_sessions_sid on x_sessions(sid);
          begin;",
     )?;
@@ -211,7 +217,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
 
     {
         let by_id: HashMap<&str, &Stored> = stored.iter().map(|s| (s.id.as_str(), s)).collect();
-        let mut insert = conn.prepare("insert into x_sessions(session, sid, forked_from, copied) values (?, ?, ?, ?)")?;
+        let mut insert = conn.prepare("insert into x_sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")?;
         for s in &stored {
             // The stamp names the session it was forked from; without one, the owner of its first copied turn.
             let from = match &s.stamp {
@@ -219,7 +225,14 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
                 Some(id) => Some(by_id.get(id.as_str()).map_or_else(|| short_id(id, stored.iter().map(|s| s.id.as_str())), |p| sids[&p.id].clone())),
                 None => first_copy.get(&s.key).and_then(|(_, owner)| by_key.get(owner)).map(|p| sids[&p.id].clone()),
             };
-            insert.execute(params![s.key, sids[&s.id], from, copied.get(&s.key).copied().unwrap_or(0)])?;
+            let folder = s.cwd.as_deref().map(Path::new);
+            let owner = folder.and_then(|p| index.owner(p));
+            let keep = owner.map_or_else(||selection.outside(folder), |id| selection.workspaces.contains(&id));
+            let work = owner.map(|id| &index.work[&id]);
+            let name = work.map(|w|w.name.clone()).or_else(||s.cwd.as_deref().map(label_from_cwd));
+            let label = work.map(|w|w.label.as_str()).or(name.as_deref());
+            insert.execute(params![s.key, sids[&s.id], from, copied.get(&s.key).copied().unwrap_or(0),
+                name, work.map(|w|w.repos.join(",")),work.map(|w|&w.workspace.kind),work.map(|w|&w.workspace.space),label,keep])?;
         }
     }
 
@@ -234,19 +247,12 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
         sql
     };
     let not_copy = if scope.copies { "" } else { " and cp.n is null" };
-    if let Some(project) = &scope.project {
-        let text = quote(&project.to_lowercase());
-        let encoded = quote(&claude_code_manager_core::store::paths::encode_project_dir(&project.to_lowercase()));
-        filters.push_str(&format!(
-            " and (instr(lower(coalesce(s.cwd, '')), {text}) > 0 or (s.cwd is null and instr(lower(s.dir), {encoded}) > 0))"
-        ));
-    }
     if let Some(provider) = &scope.provider {
         filters.push_str(&format!(" and s.provider = {}", quote(provider)));
     }
     let turn_at = "x.sid || ' ' || case when t.id = '' then t.n else t.id end";
     let sql = format!(
-        "update x_sessions set in_scope = 1 where session in (
+        "update x_sessions set in_scope = 0 where in_scope and session not in (
            select s.key from s_sessions s where 1 {filters} and (s.error is not null or exists (
              select 1 from s_turns t left join x_copy cp on cp.session = t.session and cp.n = t.n
              where t.session = s.key {turn_window} {not_copy})));
@@ -259,7 +265,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {turn_window};
 
          create temp view sessions as
-         select x.sid, s.id, s.provider, s.project, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
+         select x.sid, s.id, s.provider, x.workspace, x.repos, x.kind, x.space, x.label, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
                 s.failed, s.compactions, s.abandoned, s.subagents, s.workflows, {rollup} s.in_tok, s.out_tok, s.cache_write,
                 s.cache_read, s.read_chars, x.forked_from, s.versions, s.error
          from x_sessions x cross join s_sessions s on s.key = x.session
@@ -269,7 +275,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope;
 
          create temp view turns as
-         select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.provider, s.project, t.kind, t.text, t.chars, (cp.n is not null) as copy,
+         select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.kind, x.space, t.kind as turn_kind, t.text, t.chars, (cp.n is not null) as copy,
                 t.reply_n, t.model, t.effort, t.skill, t.version, t.interrupted, t.calls, t.failed, t.in_tok, t.out_tok, t.cache_write,
                 t.cache_read
          from x_sessions x cross join s_turns t on t.session = x.session
@@ -278,7 +284,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {turn_window} {not_copy};
 
          create temp view prompts as
-         select x.sid, t.n, {turn_at} as at, t.ts, s.provider, s.project, t.kind, t.source, t.after_interrupt, t.text, t.chars,
+         select x.sid, t.n, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.kind, x.space, t.kind as turn_kind, t.source, t.after_interrupt, t.text, t.chars,
                 (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = t.session and a.n = t.prev_a) as reply_to,
                 (select c.tool || ' ' || c.summary from s_calls c where c.session = t.session and c.n = t.lc_n and c.k = t.lc_k) as last_call
          from x_sessions x cross join s_turns t on t.session = x.session
@@ -287,7 +293,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope and t.kind in ('user', 'command', 'bash') {turn_window} {not_copy};
 
          create temp view replies as
-         select x.sid, r.n, {turn_at} as at, t.ts, s.provider, s.project, r.trigger, r.turns, r.calls, r.failed, r.out_tok, r.duration_ms,
+         select x.sid, r.n, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.kind, x.space, r.trigger, r.turns, r.calls, r.failed, r.out_tok, r.duration_ms,
                 (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = r.session and a.n = r.closing_n) as closing
          from x_sessions x cross join s_replies r on r.session = x.session
          join s_turns t on t.session = r.session and t.n = r.n
@@ -296,7 +302,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {turn_window} {not_copy};
 
          create temp view calls as
-         select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.provider, s.project, c.tool, c.op, c.summary, c.input, c.input_chars,
+         select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.provider, x.workspace, x.repos, x.kind, x.space, c.tool, c.op, c.summary, c.input, c.input_chars,
                 c.program, c.programs, c.path, c.is_error, c.tool_failed, c.exit_code, c.rejected, c.signature, c.result_head, c.result_tail,
                 c.result_chars, c.result_lines, c.duration_ms, c.meta, t.skill, t.model
          from x_sessions x cross join s_calls c on c.session = x.session
@@ -306,7 +312,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {call_window} {not_copy};
 
          create temp view questions as
-         select x.sid, q.n, q.k, q.q, {turn_at} || '.' || q.k as at, q.ts, s.provider, s.project, q.header, q.question, q.options,
+         select x.sid, q.n, q.k, q.q, {turn_at} || '.' || q.k as at, q.ts, s.provider, x.workspace, x.repos, x.kind, x.space, q.header, q.question, q.options,
                 q.answer, q.rejected, q.wait_ms
          from x_sessions x cross join s_questions q on q.session = x.session
          join s_turns t on t.session = q.session and t.n = q.n
@@ -315,7 +321,7 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {question_window} {not_copy};
 
          create temp view events as
-         select x.sid, e.n, case when t.n is null then null else {turn_at} end as at, e.ts, s.provider, s.project, e.type, e.data
+         select x.sid, e.n, case when t.n is null then null else {turn_at} end as at, e.ts, s.provider, x.workspace, x.repos, x.kind, x.space, e.type, e.data
          from x_sessions x cross join s_events e on e.session = x.session
          join s_sessions s on s.key = e.session
          left join s_turns t on t.session = e.session and t.n = e.n
@@ -323,21 +329,21 @@ pub fn attach(conn: &Connection, scope: &Scope) -> Result<()> {
          where x.in_scope {event_window} {not_copy};
 
          create temp view children as
-         select x.sid, x.sid || '/' || c.child as addr, s.provider, s.project, c.child, c.kind, c.parent, c.workflow, c.call_at, c.name,
+         select x.sid, x.sid || '/' || c.child as addr, s.provider, x.workspace, x.repos, x.kind, x.space, c.child, c.kind as child_kind, c.parent, c.workflow, c.call_at, c.name,
                 c.role, c.model, c.state, c.turns, c.calls, c.failed, c.in_tok, c.out_tok, c.cache_write, c.cache_read, c.duration_ms
          from x_sessions x cross join s_children c on c.session = x.session join s_sessions s on s.key = c.session where x.in_scope;
 
          create temp view workflows as
-         select x.sid, x.sid || '/' || w.wf as addr, s.project, w.wf, w.call_at, w.name, w.status, w.summary, w.model, w.phases, w.agents,
+         select x.sid, x.sid || '/' || w.wf as addr, x.workspace, x.repos, x.kind, x.space, w.wf, w.call_at, w.name, w.status, w.summary, w.model, w.phases, w.agents,
                 w.calls, w.tokens, w.duration_ms, w.error, w.result_head
          from x_sessions x cross join s_workflows w on w.session = x.session join s_sessions s on s.key = w.session where x.in_scope;
 
          create temp view swarms as
-         select x.sid, x.sid || '/board' as addr, s.provider, s.project, w.swarm_id, w.title, w.goal, w.members, w.posts, w.inherited
+         select x.sid, x.sid || '/board' as addr, s.provider, x.workspace, x.repos, x.kind, x.space, w.swarm_id, w.title, w.goal, w.members, w.posts, w.inherited
          from x_sessions x cross join s_swarms w on w.session = x.session join s_sessions s on s.key = w.session where x.in_scope;
 
          create temp view board as
-         select x.sid, x.sid || '/board' as addr, x.sid || '/board ' || b.seq as at, b.seq, b.ts, s.project, b.kind, b.agent, b.mentions,
+         select x.sid, x.sid || '/board' as addr, x.sid || '/board ' || b.seq as at, b.seq, b.ts, x.workspace, x.repos, x.kind, x.space, b.kind as post_kind, b.agent, b.mentions,
                 b.text
          from x_sessions x cross join s_board b on b.session = x.session join s_sessions s on s.key = b.session
          where x.in_scope {board_window};
@@ -452,17 +458,17 @@ pub struct InScope {
     pub sid: String,
     pub provider: String,
     pub path: String,
-    pub project: Option<String>,
+    pub label: Option<String>,
 }
 
 /// The sessions in scope that loaded, oldest first.
 pub fn sessions_in_scope(conn: &Connection) -> Result<Vec<InScope>> {
     let mut q = conn.prepare(
-        "select x.session, x.sid, s.provider, s.path, s.project, s.id from x_sessions x join s_sessions s on s.key = x.session
+        "select x.session, x.sid, s.provider, s.path, x.label, s.id from x_sessions x join s_sessions s on s.key = x.session
          where x.in_scope and s.error is null order by s.started, x.sid",
     )?;
     let rows = q.query_map([], |r| {
-        Ok(InScope { id: r.get(5)?, key: r.get(0)?, sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, project: r.get(4)? })
+        Ok(InScope { id: r.get(5)?, key: r.get(0)?, sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, label: r.get(4)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -501,7 +507,7 @@ mod tests {
 
     #[test]
     fn a_fork_comes_after_the_session_its_stamp_names_whatever_the_clock_says() {
-        let s = |id: &str, birth_ns: i64, stamp: Option<&str>| Stored { key: 0, id: id.into(), birth_ns, stamp: stamp.map(str::to_string) };
+        let s = |id: &str, birth_ns: i64, stamp: Option<&str>| Stored { key: 0, cwd: None, id: id.into(), birth_ns, stamp: stamp.map(str::to_string) };
         let parent = s("bbbb", 20, None);
         let fork = s("aaaa", 10, Some("bbbb"));
         assert!(before(&parent, &fork) && !before(&fork, &parent));

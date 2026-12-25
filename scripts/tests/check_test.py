@@ -176,6 +176,22 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
+    def test_session_scope_examples_use_current_flags(self) -> None:
+        self.use_repo_rule("sessions-scope-flag")
+        offenders = {
+            "README.md": "ccm sessions list --project example",
+            "crates/cli/README.md": "ccm sessions retro --project=example",
+            "FEATURES.md": "Scope `ccm sessions` with `--project`.",
+            "skills/example/SKILL.md": "# ccm sessions find sample --project example",
+        }
+        for path, line in offenders.items():
+            self.write(path, line)
+        self.assert_hits(self.run_check(), *(f"{path}:1" for path in offenders), "Use --repo")
+        for path, line in offenders.items():
+            self.write(path, line.replace("--project", "--repo") + "\ngcloud --project example\n")
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_a_git_install_names_the_cli_package(self) -> None:
         self.use_repo_rule("cargo-install-git-names-the-cli")
         url = "https://github.com/zillydev/claude-code-manager"

@@ -21,6 +21,8 @@ pub enum Action {
     ToggleSidebar,
     /// ⌘,: opens Settings, or closes it.
     Settings,
+    /// ⌘P: opens the project selector, or closes it.
+    ProjectPicker,
     /// ⌘N.
     NewWindow,
     /// ⌘.: stops the window's running turn.
@@ -39,7 +41,7 @@ pub enum Action {
 
 /// The ⌘ chord's character: the typed Latin letter, digit or punctuation, else the layout's base character, as
 /// Rune's own `Chord` matching does, so ⌘B still works on a Cyrillic layout.
-fn chord(ev: &KeyEvent, key_base: Option<char>) -> Option<char> {
+pub(super) fn chord(ev: &KeyEvent, key_base: Option<char>) -> Option<char> {
     if !ev.mods.cmd || ev.mods.alt {
         return None;
     }
@@ -60,6 +62,7 @@ pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
         ('4', false) => Action::Tab(Tab::Open),
         ('b', false) => Action::ToggleSidebar,
         (',', false) => Action::Settings,
+        ('p', false) => Action::ProjectPicker,
         ('n', false) => Action::NewWindow,
         ('.', false) => Action::Stop,
         ('f', false) => Action::FindInSession,
@@ -109,6 +112,7 @@ impl State {
             }
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::Settings => self.toggle_settings(),
+            Action::ProjectPicker => return self.toggle_project_picker(),
             Action::NewWindow => {
                 self.open_window();
             }

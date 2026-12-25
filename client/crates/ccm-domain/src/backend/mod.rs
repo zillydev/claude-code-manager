@@ -9,6 +9,7 @@ pub mod machine;
 pub use machine::*;
 pub mod meta;
 pub mod preview;
+pub mod projects;
 pub mod request;
 pub mod settings;
 pub mod shim;
@@ -26,6 +27,7 @@ pub use composer::{ComposerCommand, ComposerDoc, StashAttachment, StashEntry};
 pub use find::{FindHit, FindPage};
 pub use meta::{MetaCommand, MetaDoc};
 pub use preview::MessagePreview;
+pub use projects::{ProjectAction, ProjectActionOutcome, ProjectsCommand, ProjectsDoc};
 pub use request::{RequestAnswer, RequestCard};
 pub use settings::Config;
 pub use status::StatusDoc;
@@ -97,6 +99,9 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     Meta(MetaCommand),
     /// Drafts and model picks (`<config>/composer.json`); answered, like every write, by `Event::Composer`.
     Composer(ComposerCommand),
+    /// Read or change This Mac's project registry. Only a daemon that offers `wire::PROJECTS` takes it, and only from the
+    /// desktop on its own machine.
+    Projects(ProjectsCommand),
     /// One-line previews of `messages` (message uuids) in `session`; answered by `Event::MessagePreviews` in the order
     /// asked, leaving out a message the file does not hold.
     MessagePreviews {
@@ -258,6 +263,13 @@ backend_message!(Event, "Event", EventCodec, "event", {
     Composer {
         rev: u64,
         doc: ComposerDoc,
+    },
+    /// The project registry as last read, whenever it changes, from this app or another process.
+    Projects(ProjectsDoc),
+    /// The answer to a `ProjectsCommand::Act`, to the connection that asked.
+    ProjectAction {
+        ask: u64,
+        outcome: ProjectActionOutcome,
     },
     MessagePreviews {
         session: SessionId,

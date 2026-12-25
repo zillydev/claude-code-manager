@@ -22,6 +22,10 @@ for file in scripts/bundle-app.sh scripts/cargo_facts.py assets/AppIcon.icns cra
   mkdir -p "$(dirname "$CLIENT/$file")"
   cp "$REAL/$file" "$CLIENT/$file"
 done
+# Its own test is scripts/tests/own_target_test.sh; here it only has to run for both workspaces before any build.
+mkdir -p "$TMP/scripts"
+printf '#!/bin/sh\necho "own $(cd "$1" && pwd -P)" >>"%s/own.log"\n[ ! -e "%s/cargo.log" ] || echo "after cargo" >>"%s/own.log"\n' "$TMP" "$TMP" "$TMP" >"$TMP/scripts/own-target.sh"
+chmod +x "$TMP/scripts/own-target.sh"
 git -C "$CLIENT" init -q
 git -C "$CLIENT" add -A
 git -C "$CLIENT" -c user.name=t -c user.email=t@example.invalid commit -qm fixture
@@ -107,6 +111,7 @@ cmp -s "$app/Contents/MacOS/ClaudeCodeManager" "$BIN" || fail "the executable is
 [[ "$(cat "$TMP/ran.log")" == $'--snap /dev/null\n--tree /dev/null\n--script /dev/null' ]] ||
   fail "the binary wasn't asked for each headless run: $(cat "$TMP/ran.log")"
 [[ "$(cat "$TMP/cargo.log")" == $'test\nbuild\nbuild' ]] || fail "the teardown tests didn't run before the build: $(cat "$TMP/cargo.log")"
+[[ "$(cat "$TMP/own.log")" == "own $CLIENT"$'\n'"own $TMP" ]] || fail "both target dirs weren't checked before cargo ran: $(cat "$TMP/own.log")"
 grep -Fq "build|$CLIENT|" "$TMP/cargo-calls.log" || fail "ccm-app did not build from client/: $(cat "$TMP/cargo-calls.log")"
 grep -Fq "build|$TMP|" "$TMP/cargo-calls.log" || fail "ccm did not build from the repo root: $(cat "$TMP/cargo-calls.log")"
 grep -qF "open it with: open '$app'" "$TMP/out" || fail "the bundle doesn't name its launch command: $(cat "$TMP/out")"

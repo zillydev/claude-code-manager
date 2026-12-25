@@ -3,6 +3,7 @@ mod claude;
 mod claude_discover;
 pub mod codex;
 pub mod discover_cache;
+pub(crate) mod json_file;
 pub mod lineage;
 pub(crate) mod par;
 pub mod paths;

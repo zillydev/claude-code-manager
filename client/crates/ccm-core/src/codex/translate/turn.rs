@@ -180,6 +180,8 @@ impl Translator {
         };
         self.drop_turn_asks(out);
         self.end_stream(out);
+        // No longer the turn's: Codex's answer to it, still to come, says whether it ran, was dropped or starts a turn.
+        out.events.extend(self.unanswered_steers().map(|p| stage(p, PromptStage::Sending)));
         out.events.push(ChatEvent::TurnEnded { ok, interrupted, local: false, text: turn.answer.clone() });
         // Codex wrote each prompt as its turn began, a stopped or failed turn's too.
         out.events.extend(turn.ids().into_iter().map(|p| stage(p, PromptStage::Completed)));

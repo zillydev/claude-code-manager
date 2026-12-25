@@ -39,6 +39,34 @@ pub fn claude_root_from(config_dir: Option<OsString>, home: Option<PathBuf>) -> 
     Ok(root_override(config_dir)?.or_else(|| home.map(|h| h.join(".claude"))))
 }
 
+pub const CONFIG_DIR_VAR: &str = "CLAUDE_CODE_MANAGER_CONFIG_DIR";
+
+pub fn config_dir_from(env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    let set = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = set(CONFIG_DIR_VAR) {
+        return dir;
+    }
+    set("XDG_CONFIG_HOME")
+        .unwrap_or_else(|| set("HOME").unwrap_or_else(|| ".".into()).join(".config"))
+        .join("claude-code-manager")
+}
+
+pub fn default_config_dir() -> PathBuf {
+    config_dir_from(|key| std::env::var(key).ok())
+}
+
+pub fn registry_json(config_dir: &Path) -> PathBuf {
+    config_dir.join("registry.json")
+}
+
+pub fn todos_json(config_dir: &Path) -> PathBuf {
+    config_dir.join("todos.json")
+}
+
+pub fn todo_attachments_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("todo-attachments")
+}
+
 /// Names the directory ccm keeps its caches in, overriding the OS cache dir.
 pub const CACHE_DIR_VAR: &str = "CLAUDE_CODE_MANAGER_CACHE_DIR";
 

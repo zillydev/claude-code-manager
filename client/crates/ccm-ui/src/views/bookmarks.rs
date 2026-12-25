@@ -46,16 +46,13 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
 
 /// The session's name, then its mark, project and bookmark count, over its bookmarks' cards.
 fn group(s: &State, r: &SessionRow, marks: &[String], t: &Theme) -> El {
+    let project = s.project_name(r);
     let side = row()
         .gap(t.space.xs)
         .center_y()
         .child(mono_provider(r.provider, Tone::Muted, t))
         .child(
-            giving_way(text(r.project.clone()), &r.project, t)
-                .key("project")
-                .max_w(size::PROJECT_MAX_W)
-                .font(t.font.control)
-                .color(t.p.muted),
+            giving_way(text(project.clone()), &project, t).key("project").max_w(size::PROJECT_MAX_W).font(t.font.control).color(t.p.muted),
         )
         .child(text(format!("· {}", marks.len())).key("count").font(t.font.control).color(t.p.muted));
     let header = row()
@@ -76,6 +73,10 @@ fn card(s: &State, r: &SessionRow, message: &str, t: &Theme) -> El {
         }
         Some(Preview::Missing) => ("Message", String::new(), "This message is no longer in the session.".to_owned(), t.p.muted),
         Some(Preview::Failed) => ("Message", String::new(), "Could not load this message.".to_owned(), t.p.danger),
+        None if !s.data().connected(&r.machine) => {
+            let says = format!("{} is not connected.", s.data().label_of(&r.machine));
+            ("Message", String::new(), says, t.p.muted)
+        }
         Some(Preview::Asked) | None => ("Message", String::new(), "Loading…".to_owned(), t.p.muted),
     };
     let opened = s.scroll_target() == Some((&r.id, message));

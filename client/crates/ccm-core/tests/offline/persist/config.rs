@@ -8,13 +8,19 @@ use std::path::PathBuf;
 use ccm_core::persist::{ConfigDir, ConfigStore};
 use ccm_domain::Provider;
 use ccm_domain::backend::settings::Config;
+use claude_code_manager_core::store::paths;
 use serde_json::json;
 
 use super::{make_unreadable, names_in, read, restore, temp, write};
 
 fn resolve(vars: &[(&str, &str)]) -> PathBuf {
     let env: BTreeMap<String, String> = vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-    ConfigDir::resolve(|key| env.get(key).cloned()).path().to_path_buf()
+    let var = |key: &str| env.get(key).cloned();
+    let dir = ConfigDir::resolve(var);
+    assert_eq!(dir.path(), paths::config_dir_from(var));
+    assert_eq!(dir.registry_json(), paths::registry_json(&paths::config_dir_from(var)));
+    assert_eq!(dir.registry_json(), dir.path().join("registry.json"));
+    dir.path().to_path_buf()
 }
 
 #[test]
@@ -26,6 +32,7 @@ fn the_config_dir_resolves_from_the_first_non_empty_variable() {
         PathBuf::from("/home/me/.config/claude-code-manager")
     });
     assert_eq!(resolve(&[]), PathBuf::from("./.config/claude-code-manager"));
+    assert_eq!(resolve(&[("HOME", "")]), PathBuf::from("./.config/claude-code-manager"));
     let dir = ConfigDir::new("/c");
     assert_eq!(dir.status_json(true), PathBuf::from("/c/session-status.dev.json"));
     assert_eq!(dir.status_json(false), PathBuf::from("/c/session-status.json"));

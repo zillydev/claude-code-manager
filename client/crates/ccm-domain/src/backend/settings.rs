@@ -95,7 +95,7 @@ pub struct UiConfig {
     pub reading_column: String,
     pub sidebar_width: u32,
     pub sidebar_collapsed: bool,
-    /// `""`, `name:<label>` or `dir:<cwd>`.
+    /// `""` or a `ProjectPick::setting`.
     pub default_project: String,
     #[serde(deserialize_with = "known_or_none")]
     pub default_provider: Option<Provider>,

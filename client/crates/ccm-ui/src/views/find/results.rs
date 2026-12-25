@@ -103,8 +103,12 @@ fn session_header(s: &State, hit: &FindHit, t: &Theme) -> El {
         let chips = meta.tags.iter().map(|tag| chip(tag, data.tag_color(tag), t));
         title = title.child(row().key("tags").w_full().flex_wrap().gap(t.space.xs).children(chips));
     }
-    let side =
-        row().self_start().gap(t.space.xs).center_y().child(mono_provider(r.provider, Tone::Muted, t)).child(side_project(&r.project, t));
+    let side = row()
+        .self_start()
+        .gap(t.space.xs)
+        .center_y()
+        .child(mono_provider(r.provider, Tone::Muted, t))
+        .child(side_project(&s.project_name(r), t));
     header.child(hash).child(title).child(side)
 }
 

@@ -25,6 +25,10 @@ pub(super) fn roots_from(
 }
 
 impl Cli {
+    pub(super) fn session_roots(&self) -> std::io::Result<Roots> {
+        roots_from(Roots { claude: self.root.clone(), agy: self.agy_root.clone(), codex: self.codex_root.clone() }, |var| std::env::var_os(var))
+    }
+
     /// The reader's root flags given, each with the variable that names that root for a live daemon.
     pub(super) fn root_flags(&self) -> Vec<RootFlag> {
         [

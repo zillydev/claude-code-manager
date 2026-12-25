@@ -261,3 +261,15 @@ fn moving_the_highlight_past_the_panels_foot_scrolls_the_row_into_view() {
     );
     app.release("task");
 }
+
+#[test]
+fn the_project_selector_s_shortcut_closes_the_panel() {
+    let mut app = tasks_shown(three_tasks(), "task", BEFORE_TASK_ENDS, 3);
+    opt_j(&mut app.rt);
+    app.settle();
+    assert!(app.rt.state.chat.tasks.is_some());
+    crate::support::cmd(&mut app.rt, 'p');
+    app.settle();
+    assert!(app.rt.state.chat.tasks.is_none() && !elements(&app.rt).has("tasks-panel"));
+    assert_eq!(app.rt.state.open_menu_kind(), Some(ccm_ui::state::Menu::Project));
+}

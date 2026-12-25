@@ -6,12 +6,13 @@
 //! keep the field focused.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
-use rune::{Direction, El, Side, Tx, col, el, row, text};
+use rune::{Align, Direction, El, Side, Span, Tx, col, el, row, text};
 
-use super::super::parts::{boxed, button, field, glyph, hairline, hard_scrolling, input, menu_surface};
+use super::super::parts::{boxed, button, dot, field, glyph, hairline, hard_scrolling, input, menu_surface};
+use super::picker;
 use crate::state::menus::{FILTER_ROW, header_at, item_key, on_menu_key, rule_at};
 use crate::state::{Menu, MenuItem, Pick, State};
-use crate::tokens::glyphs::{CHECK, FOLDER};
+use crate::tokens::glyphs::{CHECK, FOLDER, PLUS};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, ems, radii, size};
 
@@ -19,6 +20,9 @@ use crate::tokens::{Theme, ems, radii, size};
 const DETAIL_GIVES_WAY: f32 = 1000.0;
 
 pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
+    if menu == Menu::Project && s.has_registry() {
+        return picker::picker(s, t);
+    }
     let items = s.menu_items(menu);
     let mut rows = Vec::with_capacity(items.len());
     for (at, item) in items.iter().enumerate() {
@@ -35,7 +39,9 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     let anchor = if menu.spans_row() { FILTER_ROW } else { menu.anchor() };
     let surface = col().key("menu").role("menu").label(menu.label()).anchored_fit(anchor, Side::Bottom, menu.align(), size::MENU_GAP);
     // The mode menu is a fixed `w-64`, its descriptions wrapping under the names.
-    let surface = if menu.spans_row() {
+    let surface = if menu == Menu::NewSession && s.has_registry() {
+        surface.w(size::MENU_MAX_W)
+    } else if menu.spans_row() {
         surface.w(filter_row_w(s, t))
     } else if menu == Menu::Mode {
         surface.w(t.em(ems::MODE_MENU))
@@ -46,7 +52,11 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     if menu == Menu::Browse {
         surface = surface.child(path_field(s, t));
     } else if let Some(placeholder) = menu.search() {
-        surface = surface.child(search(s, placeholder, t));
+        let placeholder = if menu == Menu::NewSession && s.has_registry() { NEW_PLACEHOLDER } else { placeholder };
+        surface = surface.child(search(s, placeholder, t.space.xs + t.space.xxs, t));
+    }
+    if matches!(menu, Menu::Project | Menu::NewSession | Menu::DefaultProject) {
+        surface = surface.children(unread_registry(s, t));
     }
     if items.is_empty() {
         let empty = text("Nothing matches").key("menu-empty").font(t.font.detail).color(t.p.muted);
@@ -55,6 +65,9 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     surface = surface.child(list);
     if menu == Menu::Browse {
         surface = surface.child(hairline(t)).child(browse_hints(s, t));
+    }
+    if menu == Menu::NewSession && s.has_registry() {
+        surface = surface.child(hairline(t)).child(new_hints(t));
     }
     if menu == Menu::Tags {
         let on = s.menu.show_archived;
@@ -79,6 +92,47 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     surface
 }
 
+/// "+ New"'s field over a registry.
+const NEW_PLACEHOLDER: &str = "Start in a workspace, repo or folder…";
+
+/// Why the menu lists folders though a registry exists: its file cannot be read.
+fn unread_registry(s: &State, t: &Theme) -> Option<El> {
+    registry_error(s, "registry-error", "Can’t read registry.json, so this lists folders. The file is left as it is.", t)
+}
+
+/// Why the list is empty under a filter only the registry can answer: its file cannot be read.
+pub(super) fn unread_filter(s: &State, t: &Theme) -> Option<El> {
+    s.filters.project.as_ref().filter(|p| p.needs_registry())?;
+    let says = "Can’t read registry.json, so this filter finds nothing. The list comes back once the file can be read.";
+    registry_error(s, "registry-filter-error", says, t)
+}
+
+/// `says` over why the registry's file cannot be read, while it cannot.
+fn registry_error(s: &State, key: &str, says: &str, t: &Theme) -> Option<El> {
+    let error = s.data().projects.error.as_ref()?;
+    let line = |part: &str, says: &str, ink| {
+        text(says.to_owned()).key(format!("{key}-{part}")).w_full().wrap_anywhere().font(t.font.caption).color(ink)
+    };
+    let lines = col().key(key).role("status").w_full().px(t.space.md).py(t.space.sm).gap(t.space.xxs);
+    let lines = lines.child(line("says", says, t.p.warning)).child(line("why", error, t.p.muted));
+    Some(col().w_full().child(lines).child(hairline(t)))
+}
+
+/// What "+ New"'s keys do, under its list.
+fn new_hints(t: &Theme) -> El {
+    let keys = key_hints("new-hint-keys", &[("↵", "start"), ("↑↓", "move"), ("esc", "close")], t);
+    col().key("new-hints").w_full().px(t.space.md).py(t.space.xs + t.space.xxs).child(keys)
+}
+
+/// A popover's keys, each in the text colour with what it does muted after it; a line too narrow wraps between hints.
+pub(super) fn key_hints(key: &str, hints: &[(&str, &str)], t: &Theme) -> El {
+    let hints = hints.iter().enumerate().map(|(at, (name, does))| {
+        let says = text(format!("{name} {does}")).spans([Span::new(0, name.len()).color(t.p.text)]);
+        says.key(format!("hint-{at}")).font(t.font.caption).color(t.p.muted)
+    });
+    row().key(key).w_full().flex_wrap().gap(t.space.sm).children(hints)
+}
+
 /// The filter row's width: the sidebar's, less the filter bar's padding either side.
 fn filter_row_w(s: &State, t: &Theme) -> f32 {
     points(s.sidebar.width()) - 2.0 * t.space.sm
@@ -86,7 +140,7 @@ fn filter_row_w(s: &State, t: &Theme) -> f32 {
 
 /// A section's name over its rows, ruled off from the rows above (`mt-1 border-t px-3 pt-1.5 pb-0.5 text-[10px]`); the
 /// first row's needs no rule, as the search field's or the surface's edge sits right above it.
-fn section_head(at: usize, name: &str, t: &Theme) -> El {
+pub(super) fn section_head(at: usize, name: &str, t: &Theme) -> El {
     let name = text(name.to_uppercase()).key("section-name").truncate().font(t.font.section).color(t.p.muted);
     let head = row().w_full().px(t.space.md).pt(t.space.xs + t.space.xxs).pb(t.space.xxs).child(name);
     let section = col().key(format!("menu-section-{at}")).w_full();
@@ -125,23 +179,26 @@ fn browse_hints(s: &State, t: &Theme) -> El {
 }
 
 /// The query field over the items, ruled off from them.
-fn search(s: &State, placeholder: &str, t: &Theme) -> El {
+pub(super) fn search(s: &State, placeholder: &str, inset: f32, t: &Theme) -> El {
     let input = field(&s.menu.query, t.font.control, "menu-query", placeholder, placeholder, t)
         .w_full()
         .on_edit(|s: &mut State| &mut s.menu.query)
         .on_input_change(|s: &mut State, _tx: &mut Tx| s.menu_query_changed())
         .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused));
-    let inset = t.space.xs + t.space.xxs;
     col().w_full().child(col().w_full().px(inset).pb(inset).child(input)).child(hairline(t))
 }
 
 fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme) -> El {
-    let plain = matches!(item.pick, Pick::Folder(_) | Pick::OtherFolder | Pick::Browse(_) | Pick::Enter(_) | Pick::Note);
+    let plain = matches!(item.pick, Pick::Folder(_) | Pick::Lazy(_) | Pick::OtherFolder | Pick::Browse(_) | Pick::Enter(_) | Pick::Note);
     let role = if plain { "menuitem" } else { "menuitemcheckbox" };
     let pick = item.pick.clone();
     let line = row().key(item_key(at)).label(item.label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).gap(t.space.sm);
     let line = if menu == Menu::Mode { line } else { line.center_y() };
-    let lead = if matches!(item.pick, Pick::Enter(_)) { glyph(&FOLDER, size::META_ICON).color(t.p.muted) } else { check(item.checked, t) };
+    let lead = match item.pick {
+        Pick::Enter(_) => glyph(&FOLDER, size::META_ICON).color(t.p.muted),
+        Pick::Lazy(_) => glyph(&PLUS, size::META_ICON).color(t.p.muted),
+        _ => check(item.checked, t),
+    };
     // An offline machine's row stays readable in muted ink and takes no press.
     let mut line = if item.enabled {
         button(line).hover_fill(t.p.hover).on_press(move |s: &mut State, tx: &mut Tx| s.pick(menu, pick.clone(), tx))
@@ -160,26 +217,42 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
     if let Some(stored) = &item.tag_color {
         line = line.child(el().key("swatch").size(size::SWATCH, size::SWATCH).radius(radii::PILL).fill(t.p.tag(stored, &item.label)));
     }
-    let label = text(item.label.clone()).key("label").dir(Direction::Auto).shrink().truncate().font(t.font.detail).color(ink);
+    let font = if item.untitled { t.font.detail.italic() } else { t.font.detail };
+    let label = text(item.label.clone()).key("label").dir(Direction::Auto).shrink().truncate().font(font).color(ink);
     let label = if echo { label.help_when_truncated(item.label.clone()) } else { label };
     if menu == Menu::Mode {
         let detail = item.detail.clone().unwrap_or_default();
         let detail = text(detail).key("detail").wrap().w_full().font(t.font.caption).color(t.p.muted_on(highlighted));
         line = line.child(col().grow(size::FILL).min_w(size::ZERO).child(label).child(detail));
     } else {
-        line = line.child(label);
+        let before = item.prefix.as_ref().map(|prefix| {
+            let says = text(format!("{prefix} ·")).key("label-prefix").shrink_by(DETAIL_GIVES_WAY).min_w(t.min_text_w()).truncate();
+            says.font(t.font.detail).color(t.p.muted_on(highlighted))
+        });
+        line = match before {
+            Some(before) => line.child(row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(before).child(label)),
+            None => line.child(label),
+        };
     }
     if let Some(detail) = item.detail.as_ref().filter(|_| menu != Menu::Mode) {
         // The browser's Start row names its machine in the accent, with the Return that takes it.
         let starts = menu == Menu::Browse && matches!(item.pick, Pick::Folder(_)) && highlighted;
         let (says, ink) = if starts { (format!("{detail} ↵"), t.p.accent) } else { (detail.clone(), t.p.muted_on(highlighted)) };
-        let says = text(says).key("detail").shrink_by(DETAIL_GIVES_WAY).min_w(t.min_text_w()).truncate().font(t.font.caption).color(ink);
+        let says = text(says).key("detail").font(t.font.caption).color(ink);
+        // A status is a workspace's, whose detail is a time: short enough to stay whole, its dot right beside it.
+        let says = match item.status {
+            Some(status) => {
+                let times = row().key("times").gap(t.space.xs + t.space.xxs).center_y();
+                times.child(dot(status, size::ROW_DOT, t)).child(says)
+            }
+            None => says.align(Align::End).shrink_by(DETAIL_GIVES_WAY).min_w(t.min_text_w()).truncate(),
+        };
         line = line.child(el().grow(size::FILL)).child(says);
     }
     if highlighted { line.fill(t.p.highlight) } else { line }
 }
 
 /// A picked item's check, or an empty slot as wide.
-fn check(on: bool, t: &Theme) -> El {
+pub(super) fn check(on: bool, t: &Theme) -> El {
     if on { glyph(&CHECK, size::META_ICON).color(t.p.accent) } else { el().size(size::META_ICON, size::META_ICON) }
 }

@@ -92,7 +92,7 @@ impl Machine {
                 session,
                 request,
                 answer,
-            } => self.answer(conn, &session, &request, answer, out),
+            } => self.answer(conn, &session, &request, answer, now, out),
             Request::Stop { session } => self.stop(conn, &session, now, out),
             Request::Close { sessions, all } => self.close(conn, sessions, all, out),
             Request::Ls(_) => reply(out, conn, Response::error("ls is answered by the daemon")),
@@ -174,6 +174,9 @@ impl Machine {
                                 request: s.request_id(card),
                             },
                         });
+                        let mut said = Vec::new();
+                        s.answer(request, now, &mut said);
+                        self.said(&id, said, out);
                     }
                 }
                 ChatCommand::Stop => {
@@ -182,7 +185,7 @@ impl Machine {
                 }
                 ChatCommand::SetModel { model } => s.model.clone_from(model),
                 ChatCommand::SetEffort { effort } => s.effort.clone_from(effort),
-                ChatCommand::Close { force } if *force || s.cards.is_empty() => {
+                ChatCommand::Close { force } if *force || !s.holds_card() => {
                     s.closing = s.warm()
                 }
                 _ => {}
@@ -297,10 +300,11 @@ impl Machine {
         session: &str,
         request: &str,
         answer: AnswerSpec,
+        now: Millis,
         out: &mut Vec<Effect>,
     ) {
         let id = self.current(session).to_owned();
-        let Some(s) = self.sessions.get(&id) else {
+        let Some(s) = self.sessions.get_mut(&id) else {
             return reply(out, conn, unknown(session));
         };
         let Some(head) = s.cards.first() else {
@@ -318,9 +322,13 @@ impl Machine {
                         request: request.to_owned(),
                     },
                 });
+                let card = card.id.clone();
+                let mut said = Vec::new();
+                s.answer(&card, now, &mut said);
+                self.said(&id, said, out);
                 out.push(Effect::Host(HostCmd::Answer {
                     session: id.clone(),
-                    request: card.id.clone(),
+                    request: card,
                     answer,
                 }));
                 reply(

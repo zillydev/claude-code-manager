@@ -28,8 +28,12 @@ pub enum Fact {
         message: String,
     },
     Card(RequestCard),
-    /// The card was answered, withdrawn or settled.
+    /// The CLI took the card's answer, or withdrew the card.
     CardGone {
+        request: String,
+    },
+    /// The card's answer never went through: it asks again.
+    AnswerFailed {
         request: String,
     },
     Note {
@@ -97,9 +101,13 @@ pub struct Session {
     pub started: Millis,
     pub outcome: Outcome,
     pub failure: Option<String>,
-    /// Every card the CLI is parked on, oldest first: a subagent's ask can open beside the main one.
+    /// Every card the CLI is parked on, oldest first after any whose answer failed: a subagent's ask can open beside
+    /// the main one.
     #[serde(skip)]
     pub cards: Vec<RequestCard>,
+    /// Cards whose answer the host has not settled yet: they ask nothing, unless it fails.
+    #[serde(skip)]
+    pub(super) answered: Vec<RequestCard>,
     /// This turn's async notes, repeated in its final report.
     pub notes: Vec<Note>,
     pub background: u32,
@@ -139,6 +147,7 @@ impl Session {
             outcome: Outcome::None,
             failure: None,
             cards: Vec::new(),
+            answered: Vec::new(),
             notes: Vec::new(),
             background: 0,
             waiting: 0,
@@ -231,6 +240,9 @@ impl Session {
             } => self.turn_ended(ok, interrupted, text, now, said),
             Fact::Failure { message } => self.failure = Some(message),
             Fact::Card(card) => {
+                if self.answered.iter().any(|c| c.id == card.id) {
+                    return;
+                }
                 said.push((WatchKind::Card, card_line(&card)));
                 if !self.cards.iter().any(|c| c.id == card.id) {
                     self.cards.push(card);
@@ -238,13 +250,16 @@ impl Session {
                 self.set(State::AwaitingInput, now, said);
             }
             Fact::CardGone { request } => {
+                self.answered.retain(|c| c.id != request);
                 self.cards.retain(|c| c.id != request);
-                if self.cards.is_empty() && self.state == State::AwaitingInput {
-                    // Agy can cancel the card on interrupt without clearing its detached work count.
-                    if self.stop_deadline.is_some() && self.outcome != Outcome::None {
-                        self.background = 0;
-                    }
-                    self.set(self.turn_state(), now, said);
+                self.card_left(now, said);
+            }
+            Fact::AnswerFailed { request } => {
+                if let Some(at) = self.answered.iter().position(|c| c.id == request) {
+                    let card = self.answered.remove(at);
+                    said.push((WatchKind::Card, card_line(&card)));
+                    self.cards.insert(0, card);
+                    self.set(State::AwaitingInput, now, said);
                 }
             }
             Fact::Note { text, questions } => {
@@ -275,6 +290,31 @@ impl Session {
         }
     }
 
+    /// An answer to the card with the CLI's own id `request` is on its way: it asks nothing from here on, so a `wait`
+    /// right after an `answer` never reports it.
+    pub(super) fn answer(&mut self, request: &str, now: Millis, said: &mut Vec<Said>) {
+        if let Some(at) = self.cards.iter().position(|c| c.id == request) {
+            self.answered.push(self.cards.remove(at));
+            self.last_wire = now;
+            self.card_left(now, said);
+        }
+    }
+
+    /// Whether a card is open or its answer still on its way, which keeps the host from an idle close.
+    pub(super) fn holds_card(&self) -> bool {
+        !self.cards.is_empty() || !self.answered.is_empty()
+    }
+
+    fn card_left(&mut self, now: Millis, said: &mut Vec<Said>) {
+        if self.cards.is_empty() && self.state == State::AwaitingInput {
+            // Agy can cancel the card on interrupt without clearing its detached work count.
+            if self.stop_deadline.is_some() && self.outcome != Outcome::None {
+                self.background = 0;
+            }
+            self.set(self.turn_state(), now, said);
+        }
+    }
+
     fn turn_ended(
         &mut self,
         ok: bool,
@@ -287,6 +327,7 @@ impl Session {
             said.push((WatchKind::Reply, text));
         }
         self.cards.retain(|card| card.detached);
+        self.answered.retain(|card| card.detached);
         self.open_tool = None;
         self.step = None;
         self.quiet_alerted = None;
@@ -340,6 +381,7 @@ impl Session {
         self.pgid = None;
         let was = self.state;
         self.cards.clear();
+        self.answered.clear();
         (self.background, self.step, self.open_tool, self.closing) = (0, None, None, false);
         let mut why = why.unwrap_or_else(|| "the CLI exited".to_owned());
         // Only an open turn can contribute a pending failure to the exit reason.

@@ -18,9 +18,12 @@ pub const USAGE: &str = "usage";
 /// A daemon that archives and serves per-turn transcript images (`ReadTurnImage` / `TurnImageRead`).
 pub const MEDIA_SNAPSHOTS: &str = "media_snapshots";
 
+/// A daemon that takes `Command::Projects`, or a desktop that decodes `Event::Projects` and `Event::ProjectAction`.
+pub const PROJECTS: &str = "projects";
+
 /// What this desktop decodes beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
-    vec![USAGE.into(), MEDIA_SNAPSHOTS.into()]
+    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into()]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

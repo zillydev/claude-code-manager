@@ -43,6 +43,8 @@ if [[ "$target" != "$own" ]]; then
 fi
 
 "$CLIENT/scripts/check-structure.sh"
+"$CLIENT/../scripts/own-target.sh" "$CLIENT"
+"$CLIENT/../scripts/own-target.sh" "$CLIENT/.."
 cd "$CLIENT"
 # The filters go to the test harness, which takes several (cargo's own TESTNAME takes one).
 args=()

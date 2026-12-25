@@ -11,6 +11,7 @@ use super::super::{agy_step_uuid, open_db_ro, stat, tool_name, user_text, Sessio
 use super::{load, render};
 use crate::session::display::tool_input_summary;
 use crate::store::turn_find::{self, hit, Said};
+use crate::store::watcher::DbStamp;
 use crate::store::{BranchSnippet, Hits, MessageFilters, MessagePreview, SearchFile, ToolPreview};
 
 /// Global find over one session's export, a line at a time, and over the steps it lacks, rebuilt from the database
@@ -39,10 +40,10 @@ pub(crate) fn search_lines(sf: &SearchFile, f: &MessageFilters, query_lower: &st
 /// The steps a session's export lacks, rebuilt from its database. Global find asks for every session on each query,
 /// so they are read again only when the database, its WAL or the export changed.
 fn missing_steps(files: &SessionFiles, in_export: &BTreeSet<u64>) -> Arc<Vec<StepLine>> {
-    type Cache = HashMap<PathBuf, ([Stat; 3], Arc<Vec<StepLine>>)>;
+    type Cache = HashMap<PathBuf, ((DbStamp, Stat), Arc<Vec<StepLine>>)>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let sig = [stat(&files.db), stat(&files.wal()), stat(&files.transcript())];
+    let sig = (DbStamp::of(&files.db), stat(&files.transcript()));
     let cached = cache.lock().ok().and_then(|c| c.get(&files.db).filter(|(s, _)| *s == sig).map(|(_, l)| l.clone()));
     if let Some(lines) = cached {
         return lines;

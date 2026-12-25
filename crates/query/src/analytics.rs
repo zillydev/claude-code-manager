@@ -40,7 +40,7 @@ impl Aggregate<Sample, Option<f64>> for Percentile {
 
 pub const COMPARE: &str = "with t as (
   select sid, group_concat(distinct model) models, group_concat(distinct effort) efforts,
-         sum(kind in ('user','command','bash')) prompts, sum(calls) calls, sum(failed) failed,
+         sum(turn_kind in ('user','command','bash')) prompts, sum(calls) calls, sum(failed) failed,
          sum(interrupted) stops, sum(out_tok) out_tok, sum(in_tok) in_tok, max(ts) last
   from turns group by sid
 ), r as (
@@ -58,10 +58,10 @@ select s.sid, s.provider, t.models, t.efforts, t.prompts, coalesce(r.replies,0) 
 from sessions s join t using(sid) left join r using(sid) left join e using(sid)
 order by t.last desc, s.sid";
 
-pub const DELEGATION: &str = "select kind, count(*) agents, sum(calls) calls, sum(failed) failed,
+pub const DELEGATION: &str = "select child_kind, count(*) agents, sum(calls) calls, sum(failed) failed,
  sum(out_tok) out_tok, max(calls) largest, min(addr) filter(where calls=peak) example
-from (select *, max(calls) over (partition by kind) peak from children)
-group by kind order by calls desc, kind";
+from (select *, max(calls) over (partition by child_kind) peak from children)
+group by child_kind order by calls desc, child_kind";
 
 pub const SLOW: &str = "select at, round(duration_ms/60000.0,2) minutes, calls, failed, closing
 from replies where duration_ms is not null order by duration_ms desc, at";

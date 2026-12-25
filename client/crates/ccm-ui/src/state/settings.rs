@@ -195,6 +195,9 @@ impl State {
         Some(match menu {
             Menu::DefaultProject => {
                 let selected = ProjectPick::parse(&c.ui.default_project, &self.data.places());
+                if self.has_registry() {
+                    return Some(self.default_project_items(selected.as_ref(), query));
+                }
                 self.project_items(&self.data.rows, selected.as_ref(), query, "None", Pick::DefaultProject)
             }
             Menu::DefaultProvider => provider_items(c.ui.default_provider, Pick::DefaultProvider),

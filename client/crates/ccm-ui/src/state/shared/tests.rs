@@ -228,6 +228,32 @@ fn a_title_answered_after_a_delete_is_sent_and_before_it_is_answered_writes_no_a
 }
 
 #[test]
+fn a_queued_prompt_is_not_asked_back_of_a_machine_that_is_away() {
+    use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, PromptId, PromptStage};
+    use ccm_domain::{Event, MachineId, SessionId, SessionKey, WindowKey};
+
+    let dir = temp();
+    let shared = shared_on(dir.path());
+    let session = SessionId::new("bbbbbbbb-0000-4000-8000-00000000000c").unwrap_or_else(|e| panic!("{e}"));
+    let prompt = PromptId("p1".into());
+    let Some(window) = WindowKey::parse("main#1") else { panic!("a key") };
+    super::lock(&shared.catalog).locate(&SessionKey { machine: MachineId::Remote("box".into()), id: session.clone() });
+    super::lock(&shared.catalog).chat_mut(&session).live.sent(prompt.clone(), "later".into(), Vec::new(), true);
+    let queued = [
+        ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Queued },
+        ChatEvent::Withdrawable { prompts: vec![prompt.clone()], waiting: 1 },
+    ];
+    let said = queued.into_iter().zip(1..).map(|(event, seq)| Event::Chat(ChatEnvelope { session: session.clone(), host: 0, seq, event }));
+    shared.fold(said.collect());
+
+    assert!(!shared.take_back(&session, &window, &prompt, true));
+    let catalog = super::lock(&shared.catalog);
+    let chat = catalog.chat_of(&session).unwrap_or_else(|| panic!("folded"));
+    assert_eq!(chat.withdrawable(), [prompt], "its row stays live for when the machine is back");
+    assert!(chat.line.as_ref().is_some_and(|(_, line)| line.contains("is not connected")), "{:?}", chat.line);
+}
+
+#[test]
 fn quit_runs_once_after_every_mounted_window_flushes() {
     let dir = temp();
     let shared = shared_on(dir.path());

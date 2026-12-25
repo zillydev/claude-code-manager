@@ -149,11 +149,11 @@ ccm session show <session-id> 8fa93966.4   # one tool call's whole input and res
 `ccm sessions` queries Claude Code, Antigravity CLI and Codex CLI sessions together. It keeps turns, tool calls and harness events in a local SQLite cache, reads changed sessions and counts copied fork or resume turns once.
 
 ```bash
-ccm sessions list --project my-repo --since 30d    # the sessions in scope: last active, prompts, calls, failures
+ccm sessions list --repo my-repo --since 30d       # the sessions in scope: last active, prompts, calls, failures
 ccm sessions report failures                       # failed calls by tool or program and error, with addresses to open
 ccm sessions find 'force-push' --since 90d         # the same search as `session find`, over every session in scope
 ccm sessions find 'force-push' --conversation --context 1 --sort recent --budget 1500
-ccm sessions retro --project my-repo --since 14d --budget 1500
+ccm sessions retro --repo my-repo --since 14d --budget 1500
 ccm sessions report commands --program git --by provider
 ccm sessions prompts --after-interrupt             # what you typed after stopping the agent
 ccm sessions sql "select provider, program, count(*) n from commands group by 1, 2 order by n desc limit 10"

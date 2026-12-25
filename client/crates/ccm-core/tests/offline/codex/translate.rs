@@ -123,6 +123,12 @@ fn a_resumed_thread_keeps_its_id_and_asks_with_the_user_s_permissions() {
 }
 
 #[test]
+fn a_thread_whose_folder_moved_is_resumed_in_the_new_one() {
+    let open = Open::new(DriverSpec { session: sid(THREAD), resume: true, moved: true, cwd: "/moved".into(), ..spec() });
+    assert_eq!(sent(&open.written, "thread/resume")["params"]["cwd"], json!("/moved"));
+}
+
+#[test]
 fn a_prompt_sent_before_the_thread_opens_goes_once_it_and_the_models_are_in() {
     let mut t = Translator::new(spec());
     let mut written = lines(&t.start());

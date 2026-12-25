@@ -7,22 +7,14 @@ use ccm_domain::SessionState::Running;
 use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, StashEntry, session_key};
 use ccm_domain::machines::focus::escape::{KeyFocus, TurnActivity};
 use ccm_ui::State;
-use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
+use rune::{Key, Mods, PhysicalKeyCode, Runtime};
 
 use super::images::{attached, paste};
 use super::{HOSTED, box_text, hosting, on_wire, sent, show};
-use crate::support::{BEFORE_RESULT, CMD, INTERRUPT, Replay, Seed, click, cmd, elements, escape, press, settle, type_text};
+use crate::support::{BEFORE_RESULT, CMD, INTERRUPT, Replay, Seed, click, cmd, elements, escape, key_down, press, settle, type_text};
 
 fn cmd_s(rt: &mut Runtime<State>) {
     cmd(rt, 's');
-}
-
-/// `key` pressed at `code`, as a native host delivers it: a fresh press, or one of a held key's auto-repeats.
-fn key_down(rt: &mut Runtime<State>, code: PhysicalKeyCode, key: Key, repeat: bool) {
-    let mods = Mods::default();
-    let input = PhysicalInput::Key { key: code, mods, pressed: true, repeat, text: None, consumed_mods: Mods::default() };
-    rt.physical_key_input(input, KeyEvent { key, mods }, None);
-    rt.frame(0.0);
 }
 
 /// Each of `drafts` stashed in turn, the box left empty.

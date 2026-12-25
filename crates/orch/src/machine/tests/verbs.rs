@@ -277,34 +277,130 @@ fn an_answer_reaches_the_open_card_and_a_stale_or_unparked_one_is_refused() {
     );
     assert_eq!(r.state(&s), State::Running);
 
-    r.fact(&s, Fact::Card(permission("p1")));
-    for (spec, option) in [
-        (AnswerSpec::Allow, "allow"),
+    for (id, spec, option) in [
+        ("p1", AnswerSpec::Allow, "allow"),
         (
+            "p2",
             AnswerSpec::Deny {
                 reason: Some("no".into()),
             },
             "deny",
         ),
-        (choose(&["2"]), "deny"),
+        ("p3", choose(&["2"]), "deny"),
     ] {
+        r.fact(&s, Fact::Card(permission(id)));
         let conn = r.request(Request::Answer {
             session: s.clone(),
-            request: "0-p1".into(),
+            request: format!("0-{id}"),
             answer: spec,
         });
         assert_eq!(r.replies(conn).len(), 1);
-        assert!(r.effects.iter().any(|e| matches!(e, Effect::Host(HostCmd::Answer { answer: RequestAnswer::Permit { option: o, .. }, .. }) if o == option)));
+        assert!(r.effects.iter().any(|e| matches!(e, Effect::Host(HostCmd::Answer { request, answer: RequestAnswer::Permit { option: o, .. }, .. }) if request == id && o == option)));
     }
+    r.fact(&s, Fact::Card(permission("p4")));
     let bad = r.request(Request::Answer {
         session: s.clone(),
-        request: "0-p1".into(),
+        request: "0-p4".into(),
         answer: AnswerSpec::Text { text: "x".into() },
     });
+    assert!(
+        matches!(r.replies(bad).as_slice(), [Response::Error { message, .. }] if !message.contains("stale"))
+    );
+    assert_eq!(
+        r.state(&s),
+        State::AwaitingInput,
+        "a refused answer leaves its card open"
+    );
+}
+
+#[test]
+fn a_wait_right_after_an_answer_waits_for_the_turn_and_not_on_the_answered_card() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    r.fact(&s, Fact::Card(question("q")));
+    answer(&mut r, &s, "0-q");
+    let w = r.wait(&[&s], |_| {});
+    assert_eq!(r.report(w), None, "the CLI has yet to confirm the answer");
+    assert_eq!(r.state(&s), State::Running);
+    let again = r.request(Request::Answer {
+        session: s.clone(),
+        request: "0-q".into(),
+        answer: choose(&["1"]),
+    });
+    assert!(
+        matches!(r.replies(again).as_slice(), [Response::Error { message, .. }] if message.contains("stale"))
+    );
+    r.fact(&s, Fact::Card(question("q")));
+    r.fact(
+        &s,
+        Fact::CardGone {
+            request: "q".into(),
+        },
+    );
+    assert_eq!(r.report(w), None);
+    end_turn(&mut r, &s);
+    assert_eq!(r.report(w).map(|w| w.code), Some(code::DONE));
+}
+
+#[test]
+fn an_answer_the_cli_did_not_take_opens_its_card_again() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::Claude, None);
+    let failed = |id: &str| Fact::AnswerFailed { request: id.into() };
+    r.fact(&s, Fact::Card(question("q1")));
+    r.fact(&s, Fact::Card(question("q2")));
+    answer(&mut r, &s, "0-q1");
+    answer(&mut r, &s, "0-q2");
+    let w = r.wait(&[&s], |_| {});
+    r.fact(&s, failed("q2"));
+    let report = r.report(w).unwrap();
+    assert_eq!(
+        (
+            report.code,
+            report.sessions[0].card.as_ref().map(|c| c.request.as_str())
+        ),
+        (code::INPUT, Some("0-q2"))
+    );
+    answer(&mut r, &s, "0-q2");
+
+    r.fact(
+        &s,
+        Fact::CardGone {
+            request: "q2".into(),
+        },
+    );
+    r.fact(&s, failed("q2"));
+    assert_eq!(r.state(&s), State::Running, "a withdrawn card stays gone");
+    end_turn(&mut r, &s);
+    r.fact(&s, failed("q1"));
+    assert_eq!(
+        r.state(&s),
+        State::Idle,
+        "a turn's card does not outlive the turn"
+    );
+}
+
+fn answer(r: &mut Rig, s: &str, request: &str) {
+    let conn = r.request(Request::Answer {
+        session: s.into(),
+        request: request.into(),
+        answer: choose(&["1"]),
+    });
     assert!(matches!(
-        r.replies(bad).as_slice(),
-        [Response::Error { .. }]
+        r.replies(conn).as_slice(),
+        [Response::Answered { .. }]
     ));
+}
+
+fn end_turn(r: &mut Rig, s: &str) {
+    r.fact(
+        s,
+        Fact::TurnEnded {
+            ok: true,
+            interrupted: false,
+            text: None,
+        },
+    );
 }
 
 #[test]

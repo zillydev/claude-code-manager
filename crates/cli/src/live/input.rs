@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
+use claude_code_manager_core::registry::RegistryStore;
 use claude_code_manager_orch::protocol::AnswerSpec;
 
 /// A prompt: the argument, `-` to read stdin, or `--file`.
@@ -147,8 +148,49 @@ pub fn linked_worktree(cwd: &Path) -> Option<Option<PathBuf>> {
     Some(main_root)
 }
 
-/// Refuses spawning inside a linked git worktree unless `--allow-worktree` was passed.
-pub fn check_spawn_cwd(cwd: &Path, allow_worktree: bool) -> Result<()> {
+/// Check the canonical cwd before reading a prompt or contacting the daemon.
+pub fn check_spawn_cwd(
+    cwd: &Path,
+    config_dir: &Path,
+    allow_worktree: bool,
+    allow_unregistered: bool,
+) -> Result<()> {
+    let store = RegistryStore::new(config_dir);
+    let registry = store.load()?;
+    if !registry.spaces.is_empty() {
+        if let Some(id) = registry.session_index().owner(cwd) {
+            let w = &registry.workspaces[&id];
+            if w.archived_at.is_some() {
+                bail!(
+                    "{} is archived. Run ccm workspace unarchive {id} then use --cwd {}",
+                    cwd.display(),
+                    w.path.display()
+                );
+            }
+        }
+        if let Some((id, w)) = registry.containing(cwd) {
+            if w.path != cwd {
+                bail!(
+                    "{} is a workspace subdirectory. Use --cwd {}",
+                    cwd.display(),
+                    w.path.display()
+                );
+            }
+            return store.refresh_repo_rules(id, w);
+        }
+        if let Some(space) = registry.space_at(cwd) {
+            bail!(
+                "{} is inside space {space}. Use --cwd with an active workspace root or run ccm workspace create --space {space}",
+                cwd.display()
+            );
+        }
+        if !allow_unregistered {
+            bail!(
+                "{} is unregistered. Use a registered workspace or pass --allow-unregistered",
+                cwd.display()
+            );
+        }
+    }
     if allow_worktree {
         return Ok(());
     }
@@ -197,18 +239,23 @@ const OWN_SESSION_VARS: [&str; 4] = [
     "CODEX_THREAD_ID",
 ];
 
+/// The IDs the caller's own session goes by, the likeliest first.
+pub fn own_sessions(var: impl Fn(&str) -> Option<String>) -> impl Iterator<Item = String> {
+    OWN_SESSION_VARS
+        .iter()
+        .filter_map(move |k| var(k))
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
 /// What a spawn nests under: `--parent`, else the caller's own session from the first nonblank variable.
 pub fn spawn_parent(
     explicit: Option<&str>,
     var: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    explicit.map(str::to_owned).or_else(|| {
-        OWN_SESSION_VARS
-            .iter()
-            .filter_map(|k| var(k))
-            .map(|v| v.trim().to_owned())
-            .find(|v| !v.is_empty())
-    })
+    explicit
+        .map(str::to_owned)
+        .or_else(|| own_sessions(var).next())
 }
 
 /// How `ccm session answer` was told to answer.
@@ -395,7 +442,7 @@ mod tests {
         let plain = root.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         assert_eq!(linked_worktree(&plain), None);
-        assert!(check_spawn_cwd(&plain, false).is_ok());
+        assert!(check_spawn_cwd(&plain, &root, false, false).is_ok());
 
         let repo = root.join("repo");
         let sub = repo.join("crates/cli");
@@ -413,14 +460,16 @@ mod tests {
         assert_eq!(linked_worktree(&wt), Some(Some(repo.clone())));
         assert_eq!(linked_worktree(&wt_sub), Some(Some(repo.clone())));
 
-        let err = check_spawn_cwd(&wt_sub, false).unwrap_err().to_string();
+        let err = check_spawn_cwd(&wt_sub, &root, false, false)
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains(&wt_sub.display().to_string())
                 && err.contains(&format!("--cwd {}", repo.display()))
                 && err.contains("--allow-worktree"),
             "{err}"
         );
-        assert!(check_spawn_cwd(&wt_sub, true).is_ok());
+        assert!(check_spawn_cwd(&wt_sub, &root, true, false).is_ok());
 
         // Submodule (.git file without commondir) must not be refused.
         let submod = repo.join("vendor/sub");
@@ -432,7 +481,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(linked_worktree(&submod), None);
-        assert!(check_spawn_cwd(&submod, false).is_ok());
+        assert!(check_spawn_cwd(&submod, &root, false, false).is_ok());
 
         // Bare repo linked worktree has no non-bare main checkout root.
         let bare = root.join("proj.git");
@@ -446,8 +495,10 @@ mod tests {
         .unwrap();
         std::fs::write(bare.join("worktrees/w1/commondir"), "../..\n").unwrap();
         assert_eq!(linked_worktree(&bare_wt), Some(None));
-        let err = check_spawn_cwd(&bare_wt, false).unwrap_err().to_string();
+        let err = check_spawn_cwd(&bare_wt, &root, false, false)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("--allow-worktree"), "{err}");
-        assert!(check_spawn_cwd(&bare_wt, true).is_ok());
+        assert!(check_spawn_cwd(&bare_wt, &root, true, false).is_ok());
     }
 }

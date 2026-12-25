@@ -103,7 +103,7 @@ fn render(doc: &Doc, session: &InScope, own: &[Slice], view: View, zone: view::Z
         "══ {} · {} · {} · {} → {} · {} prompt{}\n",
         session.sid,
         session.provider,
-        session.project.as_deref().unwrap_or("-"),
+        session.label.as_deref().unwrap_or("-"),
         day(stamps().min()).unwrap_or_default(),
         day(stamps().max()).unwrap_or_default(),
         prompts,

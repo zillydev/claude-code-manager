@@ -13,7 +13,7 @@ use ccm_domain::lineage::parent_of;
 use ccm_domain::{MachineId, SessionRow};
 use rune::{El, Tx, col, el, row, text};
 
-use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_provider, name_text};
+use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_provider, name_text, project_label};
 use super::editors::rename_field;
 use crate::list::filter::last_turn_ms;
 use crate::list::time::ago;
@@ -93,8 +93,8 @@ fn renaming_row(s: &State, r: &SessionRow, name: String, status: Status, (open, 
     }
 }
 
-/// The status gutter (`pl-4`: the dot `left-1.5` in it, the check `left-0.5`), the provider's mark and the project in
-/// the accent (muted while its machine is offline), a remote's quiet `· <machine>` that gives way first, an unsent
+/// The status gutter (`pl-4`: the dot `left-1.5` in it, the check `left-0.5`), the provider's mark and the project's
+/// whole label in the accent (muted while its machine is offline), a remote's quiet `· <machine>` that gives way first, an unsent
 /// draft mark when present on an unselected row, and the time since the last turn.
 fn head(s: &State, r: &SessionRow, status: Status, (open, picked): (bool, bool), t: &Theme) -> El {
     let offline = s.offline(&r.machine);
@@ -102,11 +102,10 @@ fn head(s: &State, r: &SessionRow, status: Status, (open, picked): (bool, bool),
     let remote = r.machine != MachineId::Local;
     // Beside a caption the project's floor would leave a gap after a short name; the caption gives way first anyway.
     let project = if remote {
-        text(r.project.clone()).shrink().truncate().min_w(size::ZERO)
+        text(r.project.clone()).shrink().truncate().min_w(size::ZERO).key("project").font(t.font.control_strong).color(ink)
     } else {
-        giving_way(text(r.project.clone()), &r.project, t)
+        project_label(&s.project_label(r), "project", t.font.control_strong, tone, t)
     };
-    let project = project.key("project").font(t.font.control_strong).color(ink);
     let machine = remote.then(|| {
         let says = format!("· {}", s.data().label_of(&r.machine));
         text(says).key("machine").font(t.font.caption).color(t.p.muted).shrink_by(MACHINE_GIVES_WAY).min_w(size::ZERO).truncate()

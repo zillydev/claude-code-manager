@@ -162,14 +162,12 @@ impl State {
     /// `change` made to the shown session: its pick stored (a start screen's under its tab, sent at the first send),
     /// and the session's host told, or core, which keeps it for the next start while no host runs.
     fn change_model(&mut self, change: &Change) {
-        let (Some(id), Some(key)) = (self.active.clone(), self.pick_key()) else { return };
+        let Some(key) = self.pick_key() else { return };
         let (rows, shown) = self.model_rows();
         let ticked = self.model_ticked(&rows, &shown);
         let Some(made) = live(change, &rows, ticked, &shown, self.shared.now_ms()) else { return };
         self.shared.compose(ComposerCommand::SetPick { key, pick: Some(made.pick.clone()) });
-        if self.start_tab().is_some() {
-            return;
-        }
+        let Some(id) = self.active.clone().filter(|_| self.start_tab().is_none()) else { return };
         if self.chat().is_some_and(|c| c.hosted()) {
             self.shared.chosen(&id, made.pick);
         }

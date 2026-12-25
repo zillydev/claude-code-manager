@@ -147,6 +147,9 @@ pub struct SessionRow {
     /// What the CLI calls it: its rename, else its generated title, else its latest typed prompt (`naming`).
     /// The user's alias lives in session meta and wins over this in views.
     pub title: String,
+    /// The CLI generated `title`: it is no prompt, nor a rename the CLI's files tell apart.
+    #[serde(default)]
+    pub has_generated_title: bool,
     /// The project's short label (the last part of its working directory).
     pub project: String,
     pub state: SessionState,
@@ -202,6 +205,16 @@ mod tests {
         }
         assert!(SessionId::new("a".repeat(MAX_ID_LEN)).is_ok());
         assert!(SessionId::new("a".repeat(MAX_ID_LEN + 1)).is_err());
+    }
+
+    #[test]
+    fn a_row_from_an_older_daemon_claims_no_generated_title() {
+        let row = crate::appearance::testkit::row("s1", LineageRefs::default());
+        let mut json = serde_json::to_value(SessionRow { has_generated_title: true, ..row }).unwrap_or_else(|e| panic!("{e}"));
+        let read = |json: &serde_json::Value| serde_json::from_value::<SessionRow>(json.clone()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(read(&json).has_generated_title);
+        json.as_object_mut().unwrap_or_else(|| panic!("a row is an object")).remove("has_generated_title");
+        assert!(!read(&json).has_generated_title);
     }
 
     #[test]

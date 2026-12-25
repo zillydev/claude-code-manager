@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::meta::{MetaDoc, SessionMeta, TagDef};
 use ccm_ui::State;
-use rune::{Color, Cursor, Key, KeyEvent, Mods, PhysicalInput, Runtime};
+use rune::{Color, Cursor, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 
 pub use crate::test_app::{Ids, Replay, SCALE, Seed, TestApp, messages};
 
@@ -350,6 +350,14 @@ fn press_found(rt: &mut Runtime<State>, found: Option<rune::ElementInfo>, label:
 
 pub fn press(rt: &mut Runtime<State>, key: Key, mods: Mods) {
     rt.key(KeyEvent { key, mods });
+    rt.frame(0.0);
+}
+
+/// `key` pressed at `code`, as a native host delivers it: a fresh press, or one of a held key's auto-repeats.
+pub fn key_down(rt: &mut Runtime<State>, code: PhysicalKeyCode, key: Key, repeat: bool) {
+    let mods = Mods::default();
+    let input = PhysicalInput::Key { key: code, mods, pressed: true, repeat, text: None, consumed_mods: Mods::default() };
+    rt.physical_key_input(input, KeyEvent { key, mods }, None);
     rt.frame(0.0);
 }
 

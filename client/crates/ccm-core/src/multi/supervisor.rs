@@ -3,7 +3,7 @@ mod link;
 mod retry;
 use super::{
     ConnectError, Timing, TransportConnector,
-    replay::{ImageKey, Pending, Replay},
+    replay::{Ask, ImageKey, Pending, Replay},
 };
 use crate::transport::{Connection, Transport, framing};
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 };
 use ccm_domain::{
     CloseDecision, SessionId,
-    backend::{SessionActivity, chat::PromptId, wire::*},
+    backend::{ProjectsCommand, SessionActivity, chat::PromptId, wire::*},
     close_decision,
 };
 use ccm_domain::{MachineConfig, MachineErrorKind, MachineId, MachineSnapshot, MachineStatus};
@@ -66,8 +66,12 @@ struct State {
     documents: documents::Documents,
     sends: BTreeMap<u64, Pending>,
     replies: BTreeMap<u64, Option<Result<(), String>>>,
+    /// The asks out by operation: one with no answer left to come is refused, never dropped.
+    asks: BTreeMap<u64, Ask>,
     quitting: bool,
     ended: bool,
+    /// The other end is no daemon this app can use, so nothing tries to reconnect.
+    refused: bool,
 }
 
 impl State {
@@ -81,6 +85,9 @@ impl State {
 
     fn failed(&mut self, what: &str, error: String) {
         self.events.push((None, Event::Failed { what: what.into(), error }));
+    }
+    fn refuse(&mut self, command: &ProjectsCommand, why: &str) {
+        self.events.push((None, command.refusal(why)));
     }
     fn restore(&mut self, pending: Pending, reason: &str) {
         self.events.extend(pending.returned(reason).map(|e| (None, e)));
@@ -112,7 +119,8 @@ impl ConnectionSupervisor {
                     s.events.retain(|(_, e)| {
                         matches!(
                             e,
-                            Event::ImageRead { .. }
+                            Event::SessionCreated { .. }
+                                | Event::ImageRead { .. }
                                 | Event::TurnImageRead { .. }
                                 | Event::AttachmentRead { .. }
                                 | Event::StashBlobRead { .. }
@@ -137,12 +145,15 @@ impl ConnectionSupervisor {
                         for pending in s.sends.values_mut().filter(|p| p.session == *from) {
                             pending.session.clone_from(to);
                         }
+                        s.asks.values_mut().for_each(|ask| ask.rekey(from, to));
                     }
                     Event::Deleted { sessions, .. } => {
                         s.replay.deleted(sessions);
                     }
+                    Event::SessionCreated { ask, .. } => s.replay.created(*ask),
                     _ => {}
                 }
+                s.asks.retain(|_, ask| !ask.answered_by(&event.0));
                 s.events.push((operation, event.0));
             }
             ServerFrame::Viewed(viewed) => {
@@ -169,8 +180,12 @@ impl ConnectionSupervisor {
                         *slot = Some(Err(message.clone()));
                     }
                 }
-                let what = op_id.map_or("daemon", |id| s.documents.failed(id));
-                s.failed(what, message);
+                if let Some(ask) = op_id.and_then(|id| s.asks.remove(&id)) {
+                    s.events.push((None, ask.refusal(&message)));
+                } else {
+                    let what = op_id.map_or("daemon", |id| s.documents.failed(id));
+                    s.failed(what, message);
+                }
             }
         }
         self.changed.notify_all();
@@ -189,6 +204,9 @@ impl ConnectionSupervisor {
         s.replay.interrupted();
         for slot in s.replies.values_mut().filter(|v| v.is_none()) {
             *slot = Some(Err(why.clone()));
+        }
+        for (_, ask) in std::mem::take(&mut s.asks) {
+            s.events.push((None, ask.refusal("The connection was lost before an answer. The change may have been made.")));
         }
         for (_, pending) in std::mem::take(&mut s.sends) {
             s.restore(pending, "Delivery is uncertain. Check the transcript before sending again.");
@@ -237,11 +255,19 @@ impl ConnectionSupervisor {
             if let Some(pending) = Pending::from(&command.0) {
                 s.sends.insert(*op_id, pending);
             }
+            if s.link.is_some()
+                && !s.quitting
+                && let Some(ask) = Ask::from(&command.0)
+            {
+                s.asks.insert(*op_id, ask);
+            }
         }
         if s.quitting && !matches!(frame, ClientFrame::Detach) || s.link.is_none() {
             if let ClientFrame::Command { op_id, command } = frame {
                 if let Some(pending) = s.sends.remove(&op_id) {
                     s.restore(pending, "Disconnected. Send again after reconnecting.");
+                } else if let Some(ask) = Ask::from(&command.0).filter(|_| !s.quitting) {
+                    s.events.push((None, ask.refusal("disconnected")));
                 } else if !s.quitting {
                     match command.0 {
                         Command::WindowOpened { .. }
@@ -254,9 +280,12 @@ impl ConnectionSupervisor {
                         | Command::OpenTranscript { .. }
                         | Command::CloseTranscript { .. }
                         | Command::LoadSessions => {}
+                        // It is asked again on reconnect, if one is still to come.
+                        Command::NewSession { .. } if !s.ended && !s.refused => {}
                         Command::ListDirs { path } => {
                             s.events.push((None, Event::DirListing { path, listing: Err("disconnected".into()) }))
                         }
+                        Command::Projects(command) => s.refuse(&command, "disconnected"),
                         _ => s.failed("daemon", "disconnected".into()),
                     }
                 }
@@ -330,6 +359,18 @@ impl DaemonBackend {
         let op_id = self.shared.id();
         // An older daemon cannot decode it and would drop the connection.
         if matches!(command, Command::RefreshUsage { .. }) && !self.offers(USAGE) {
+            return op_id;
+        }
+        if let Command::Projects(projects) = &command
+            && !self.offers(PROJECTS)
+        {
+            if matches!(projects, ProjectsCommand::Act { .. }) {
+                let mut s = lock(&self.shared.state);
+                s.refuse(projects, "The ccm daemon is older than this app. Restart it to change projects.");
+                let wakers = s.wakers.clone();
+                drop(s);
+                notify(wakers);
+            }
             return op_id;
         }
         let key = match command {

@@ -92,6 +92,25 @@ fn connection_failures_never_reach_the_failure_banner() {
 }
 
 #[test]
+fn a_remotes_bookmark_previews_are_asked_when_it_is_back_and_never_wait_on_a_dead_connection() {
+    let mut data = Data::default();
+    let gone = || MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() };
+    status(&mut data, gone());
+    data.absorb(on(&omarchy(), Event::Sessions(vec![row("linux")])));
+    let mut doc = MetaDoc::default();
+    doc.sessions.entry("linux".into()).or_default().bookmarks = vec!["m1".into()];
+    data.absorb(on(&omarchy(), Event::Meta { rev: 1, doc }));
+    assert!(data.ask_previews(true).is_empty(), "nothing is asked of a machine that is away");
+    assert_eq!(data.preview(&sid("linux"), "m1"), None);
+    let asks = [(sid("linux"), vec!["m1".to_owned()])];
+    status(&mut data, connected());
+    assert_eq!(data.ask_previews(false), asks, "it is back");
+    status(&mut data, gone());
+    status(&mut data, connected());
+    assert_eq!(data.ask_previews(false), asks, "the first ask died with its connection");
+}
+
+#[test]
 fn tags_merge_by_name_in_this_macs_colour_and_a_remote_registers_one_it_lacks_in_that_colour() {
     let mut data = Data::default();
     status(&mut data, connected());

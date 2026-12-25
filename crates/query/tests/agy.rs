@@ -125,8 +125,8 @@ fn the_same_conversation_gives_the_same_rows_whichever_cli_recorded_it() {
     let (claude, agy) = (one_provider(&root, "claude"), one_provider(&root, "agy"));
     // tool, input, ids, cache_write, version, skill and meta are the columns allowed to differ.
     let same = [
-        "select n, kind, interrupted from turns order by n",
-        "select n, kind, text, after_interrupt from prompts order by n",
+        "select n, turn_kind as kind, interrupted from turns order by n",
+        "select n, turn_kind as kind, text, after_interrupt from prompts order by n",
         "select n, trigger, turns, calls, failed from replies order by n",
         "select n, k, op, is_error, rejected, program, programs, path from calls order by n, k",
         "select n, k, q, question, options, answer, rejected from questions order by n, k, q",
@@ -136,7 +136,7 @@ fn the_same_conversation_gives_the_same_rows_whichever_cli_recorded_it() {
     for query in same {
         assert_eq!(rows(&agy, query), rows(&claude, query), "{query}");
     }
-    insta::assert_snapshot!(q(&agy, "select n, kind, interrupted, reply_n, model, effort, calls, failed, in_tok, out_tok, cache_write, cache_read from turns order by n"), @r"
+    insta::assert_snapshot!(q(&agy, "select n, turn_kind as kind, interrupted, reply_n, model, effort, calls, failed, in_tok, out_tok, cache_write, cache_read from turns order by n"), @r"
         n   kind       interrupted  reply_n  model          effort  calls  failed  in_tok  out_tok  cache_write  cache_read
         1   user       0                                            0      0
         2   assistant  0            1        gemini-4-neon  high    3      1       4016    200                   800
@@ -149,9 +149,9 @@ fn the_same_conversation_gives_the_same_rows_whichever_cli_recorded_it() {
         9   user       0                                            0      0
         10  assistant  0            9        gemini-4-neon  high    0      0       1019    50                    200
         ");
-    insta::assert_snapshot!(q(&agy, "select sid, provider, project, turns, prompts, in_tok, out_tok, cache_write, cache_read, versions from sessions"), @r"
-        sid         provider  project  turns  prompts  in_tok  out_tok  cache_write  cache_read  versions
-        aaaaaaaa-1  agy       app      10     5        13077   800                   1600        []
+    insta::assert_snapshot!(q(&agy, "select sid, provider, workspace, turns, prompts, in_tok, out_tok, cache_write, cache_read, versions from sessions"), @r"
+        sid         provider  workspace  turns  prompts  in_tok  out_tok  cache_write  cache_read  versions
+        aaaaaaaa-1  agy       app        10     5        13077   800                   1600        []
         ");
     insta::assert_snapshot!(q(&agy, "select at, op, tool, program, duration_ms, meta from calls order by n, k"), @r"
         at                     op     tool                  program     duration_ms  meta
@@ -259,7 +259,7 @@ fn the_same_notice_in_the_same_second_is_no_copy() {
     }
     let s = root.all();
     assert_eq!(one(&s, "select count(*) from turns where copy"), 0);
-    assert_eq!(one(&s, "select count(*) from turns where kind = 'system'"), 2);
+    assert_eq!(one(&s, "select count(*) from turns where turn_kind = 'system'"), 2);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn only_cli_sessions_are_rows_and_a_subagent_counts_toward_its_spawner() {
     assert!(s.header.text(false).contains("children: 1 agent, 0 workflow runs in the children and workflows views"), "{}", s.header.text(false));
     let short = &child.to_string()[..8];
     assert_eq!(
-        q(&s, "select addr, kind, parent, call_at, turns, calls, failed, out_tok from children"),
+        q(&s, "select addr, child_kind as kind, parent, call_at, turns, calls, failed, out_tok from children"),
         format!("addr               kind      parent  call_at  turns  calls  failed  out_tok\naaaaaaaa/{short}  subagent                   2      0      0       50\n"),
         "the subagent's row is read from its own database"
     );
@@ -418,7 +418,7 @@ fn what_agy_writes_for_declines_background_work_hooks_and_injected_prompts() {
         aaaaaaaa f1938fe6.1  shell  0         0         {"isAsync":true}
         aaaaaaaa f1938fe6.2  agent  0         0         {"agentId":"b907a51f-4665-4103-8df3-f26cca27ea10"}
 "#);
-    insta::assert_snapshot!(q(&s, "select n, kind, interrupted from turns where kind <> 'assistant' or interrupted order by n"), @r"
+    insta::assert_snapshot!(q(&s, "select n, turn_kind as kind, interrupted from turns where turn_kind <> 'assistant' or interrupted order by n"), @r"
         n   kind       interrupted
         1   system     0
         2   user       0

@@ -74,6 +74,7 @@ pub(super) fn spec() -> DriverSpec {
     DriverSpec {
         session: sid("minted-by-the-client"),
         cwd: PathBuf::from("/sandbox/workspace"),
+        moved: false,
         resume: false,
         program: PathBuf::from("codex"),
         program_args: Vec::new(),

@@ -528,3 +528,61 @@ fn duplicate_stored_pins_open_one_connection_and_one_search_source() {
         "newest first on this desktop's clock"
     );
 }
+
+#[test]
+fn project_commands_reach_only_this_macs_registry_whatever_machine_they_name() {
+    use ccm_domain::backend::{ProjectAction, ProjectActionOutcome, ProjectsCommand};
+    use claude_code_manager_core::registry::{RegistryStore, testkit};
+    let (local, remote) = pair();
+    let store = |rig: &Rig| RegistryStore::new(&rig.cfg.config_dir);
+    for (rig, space) in [(&local, "mac"), (&remote, "linux")] {
+        testkit::space(&store(rig), space, rig.dir.path()).unwrap();
+    }
+    let untouched = fs::read(remote.cfg.config_dir.join("registry.json")).unwrap();
+    let mut app = Desktop::new(&local, sockets(&remote));
+    app.until(
+        &MachineId::Local,
+        |e| matches!(e, Event::Projects(doc) if doc.spaces.len() == 1 && doc.spaces[0].name == "mac"),
+    );
+    let id = app.online();
+    for (ask, machine) in [(1, &MachineId::Local), (2, &id)] {
+        let action = ProjectAction::CreateWorkspace {
+            kind: None,
+            repo: None,
+            space: "mac".into(),
+        };
+        app.backend.send_to(
+            machine,
+            Command::Projects(ProjectsCommand::Act { ask, action }),
+        );
+        let answer = app.until(
+            &MachineId::Local,
+            |e| matches!(e, Event::ProjectAction { ask: a, .. } if *a == ask),
+        );
+        assert!(
+            matches!(
+                answer,
+                Event::ProjectAction {
+                    outcome: ProjectActionOutcome::Prepared { .. },
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+    }
+    app.until(
+        &MachineId::Local,
+        |e| matches!(e, Event::Projects(doc) if doc.workspaces.len() == 2),
+    );
+    assert_eq!(store(&local).load().unwrap().workspaces.len(), 2);
+    assert_eq!(
+        fs::read(remote.cfg.config_dir.join("registry.json")).unwrap(),
+        untouched
+    );
+    app.poll();
+    let leaked = |(m, e): &(MachineId, Event)| *m == id && matches!(e, Event::Projects(_));
+    assert!(
+        !app.events.iter().any(leaked),
+        "the remote keeps its registry"
+    );
+}

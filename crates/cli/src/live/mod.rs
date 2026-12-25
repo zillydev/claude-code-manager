@@ -5,6 +5,8 @@
 
 mod input;
 mod render;
+#[cfg(test)]
+mod spawn_tests;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -16,12 +18,33 @@ use claude_code_manager_orch::protocol::{code, line, LsSpec, Request, Response, 
 use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
 
 use crate::term::for_stdout;
+pub(crate) use input::own_sessions;
 use input::{check_spawn_cwd, duration_ms, session_ids, spawn_parent, AnswerFlags, PromptArgs};
 
 /// The names of the live verbs, for a usage error's exit code.
-pub const VERBS: [&str; 8] = [
+const VERBS: [&str; 8] = [
     "spawn", "send", "wait", "answer", "stop", "close", "ls", "watch",
 ];
+
+/// Whether `args` run a live verb (`ccm session <verb>`), whatever flags come before it.
+pub fn is_live_verb(args: impl Iterator<Item = String>) -> bool {
+    let mut args = args.skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--root" | "--agy-root" | "--codex-root" | "--cache-dir" => {
+                args.next();
+            }
+            "session" => {
+                return args
+                    .next()
+                    .is_some_and(|verb| VERBS.contains(&verb.as_str()))
+            }
+            _ if arg.starts_with('-') => continue,
+            _ => return false,
+        }
+    }
+    false
+}
 
 #[derive(Subcommand, Debug)]
 pub enum LiveOp {
@@ -36,12 +59,15 @@ pub enum LiveOp {
         /// An effort level the model takes.
         #[arg(long)]
         effort: Option<String>,
-        /// The working folder (default: here; refuses a linked git worktree unless --allow-worktree is passed).
+        /// The working folder (default: here). Use the registered workspace root when spaces are configured.
         #[arg(long, value_name = "DIR")]
         cwd: Option<PathBuf>,
-        /// Allow spawning inside a linked git worktree instead of the main checkout.
+        /// Allow a linked git worktree when the working folder is unregistered.
         #[arg(long)]
         allow_worktree: bool,
+        /// Allow an unregistered folder outside spaces.
+        #[arg(long)]
+        allow_unregistered: bool,
         #[command(flatten)]
         prompt: PromptArgs,
         /// The session this one works for (default: the session this command runs in, from `CCM_SESSION_ID`,
@@ -304,7 +330,7 @@ fn serve(op: &LiveOp) -> Result<ExitCode> {
     let cfg = config()?;
     let var = |k: &str| std::env::var(k).ok();
     let json = json(op);
-    let (request, starts) = request(op, &var)?;
+    let (request, starts) = request(op, &cfg, &var)?;
     if let Request::Ls(spec) = request {
         return ls(&cfg, spec, json);
     }
@@ -351,7 +377,11 @@ fn serve(op: &LiveOp) -> Result<ExitCode> {
 
 /// The request `op` makes, and whether it may start a daemon (all but `ls`, and `watch`, which a fresh daemon
 /// would only keep alive until its idle exit).
-fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request, bool)> {
+fn request(
+    op: &LiveOp,
+    cfg: &OrchConfig,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Request, bool)> {
     Ok(match op {
         LiveOp::Spawn {
             provider,
@@ -359,18 +389,19 @@ fn request(op: &LiveOp, var: &dyn Fn(&str) -> Option<String>) -> Result<(Request
             effort,
             cwd,
             allow_worktree,
+            allow_unregistered,
             prompt,
             parent,
             ..
         } => {
             let cwd = match cwd {
                 Some(dir) => dir.clone(),
-                None => std::env::current_dir().context("the current folder")?,
+                None => std::env::current_dir().map_err(|e| crate::output::folder_error(e.into()))?,
             };
             let cwd = cwd
                 .canonicalize()
                 .with_context(|| format!("{} is not a folder", cwd.display()))?;
-            check_spawn_cwd(&cwd, *allow_worktree)?;
+            check_spawn_cwd(&cwd, &cfg.config_dir, *allow_worktree, *allow_unregistered)?;
             let parent = spawn_parent(parent.as_deref(), var);
             let request = Request::Spawn {
                 provider: (*provider).into(),

@@ -2,15 +2,7 @@
 //! `~`, and the folders the newest sessions ran in.
 
 use ccm_domain::SessionRow;
-
-/// `path` with a leading `~` (alone or before `/`) replaced by `home`; unchanged without a home or a leading `~`.
-pub fn expand(path: &str, home: Option<&str>) -> String {
-    let path = path.trim();
-    match (home, path.strip_prefix('~')) {
-        (Some(home), Some(rest)) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", home.trim_end_matches('/')),
-        _ => path.to_owned(),
-    }
-}
+pub use ccm_domain::pick::{abbreviate, expand};
 
 /// `path` expanded (`expand`), when that makes it absolute: a folder a session can start in.
 pub fn absolute(path: &str, home: Option<&str>) -> Option<String> {
@@ -38,15 +30,6 @@ fn encode(component: &str) -> String {
         }
     }
     out
-}
-
-/// `path` with `home` at its start shown as `~`.
-pub fn abbreviate(path: &str, home: Option<&str>) -> String {
-    let Some(home) = home.map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) else { return path.to_owned() };
-    match path.strip_prefix(home) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
-        _ => path.to_owned(),
-    }
 }
 
 /// The newest `limit` distinct folders of `rows` whose path, as shown (`~` for home), holds `query` (lowercase): the

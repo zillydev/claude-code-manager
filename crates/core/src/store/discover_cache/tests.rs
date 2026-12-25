@@ -389,12 +389,12 @@ fn the_schema_is_pinned_to_its_version() {
     let actual = sql::SCHEMA.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     assert_eq!(
         (SCHEMA_VERSION, actual),
-        (4, hash),
+        (5, hash),
         "schema SQL changed: bump SCHEMA_VERSION and update SCHEMA_SQL_HASH in discover_cache/tests.rs"
     );
 }
 
-const SCHEMA_SQL_HASH: u64 = 0x5dfd_199a_2ad8_2216;
+const SCHEMA_SQL_HASH: u64 = 0xedb9_2178_c79d_eace;
 
 /// A bulk delete of transcripts sends thousands of paths through these in one transaction; a table scan each would
 /// stall discovery for seconds.
@@ -511,6 +511,7 @@ proptest! {
         texts in proptest::collection::vec(arb_text(), 10),
         label in ".{0,12}",
         title in ".{0,12}",
+        has_generated_title: bool,
         mtime in arb_time(),
         last_event in proptest::option::of(arb_time()),
         awaiting_input: bool,
@@ -530,6 +531,7 @@ proptest! {
             cwd: texts[0].clone(),
             git_branch: texts[1].clone(),
             title,
+            has_generated_title,
             latest_prompt: texts[2].clone(),
             mtime,
             last_event_at: last_event,

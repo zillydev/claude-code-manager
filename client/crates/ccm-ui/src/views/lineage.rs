@@ -28,7 +28,7 @@ pub(super) fn tree(s: &State, focus: &SessionId, t: &Theme) -> El {
         .child(text("Session lineage").key("lineage-title").font(t.font.item_strong).color(p.text))
         .child(close);
     let nodes = s.lineage_nodes(focus);
-    let list = col().key("lineage-nodes").w_full().children(nodes.iter().map(|n| node(n, focus, t)));
+    let list = col().key("lineage-nodes").w_full().children(nodes.iter().map(|n| node(s, n, focus, t)));
     let body = scrolling(col().key("lineage-scroll").w_full().shrink().min_h(size::ZERO).child(list), t);
     let card = dialog("lineage", "dialog", "Session lineage", LINEAGE_MAX_W, State::close_lineage, t)
         .shrink()
@@ -39,7 +39,7 @@ pub(super) fn tree(s: &State, focus: &SessionId, t: &Theme) -> El {
     scrim("lineage-scrim", room, t).fill(p.scrim_dim)
 }
 
-fn node(n: &Node<'_>, focus: &SessionId, t: &Theme) -> El {
+fn node(s: &State, n: &Node<'_>, focus: &SessionId, t: &Theme) -> El {
     let p = t.p;
     let id = &n.node.session;
     let current = id == focus;
@@ -55,7 +55,7 @@ fn node(n: &Node<'_>, focus: &SessionId, t: &Theme) -> El {
     if let Some(r) = n.row {
         line = line
             .child(mono_provider(r.provider, Tone::Accent, t))
-            .child(text(r.project.clone()).key("project").font(t.font.control).color(p.accent));
+            .child(text(s.project_name(r)).key("project").font(t.font.control).color(p.accent));
     }
     let name = text(n.title.clone()).key("title").shrink().truncate().min_w(t.min_text_w());
     let line = if current {

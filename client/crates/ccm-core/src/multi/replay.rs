@@ -2,7 +2,7 @@
 use ccm_domain::{
     Command, Event, SessionId,
     backend::{
-        ChatCommand, ChatEnvelope, ChatEvent, SessionActivity, TurnImageKey,
+        ChatCommand, ChatEnvelope, ChatEvent, ProjectsCommand, SessionActivity, TitleFailure, TurnImageKey,
         chat::{PromptId, PromptStage, ReturnedPrompt},
         wire::{Attach, CLAIM_HOSTS, ClientFrame, WireCommand},
     },
@@ -25,6 +25,8 @@ pub(super) struct Replay {
     views: BTreeMap<u64, (SessionId, Option<String>)>,
     waiting: BTreeMap<ImageKey, u64>,
     active: BTreeMap<u64, ImageKey>,
+    /// The folders of the `NewSession` asks not answered yet. One asked twice only mints an ID nobody uses.
+    asks: BTreeMap<u64, String>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -155,8 +157,20 @@ impl Replay {
             Command::CloseTranscript { view } => {
                 self.views.remove(view);
             }
+            Command::NewSession { cwd, ask } => {
+                self.asks.insert(*ask, cwd.clone());
+            }
             _ => {}
         }
+    }
+
+    pub(super) fn created(&mut self, ask: u64) {
+        self.asks.remove(&ask);
+    }
+
+    /// Forgets the asks no connection is coming for, and answers how many there were.
+    pub(super) fn give_up_asks(&mut self) -> usize {
+        std::mem::take(&mut self.asks).len()
     }
 
     pub(super) fn activity(&mut self, rows: &[SessionActivity]) {
@@ -232,6 +246,7 @@ impl Replay {
                 out.push(Command::Chat { session: session.clone(), window: String::new(), command });
             }
         }
+        out.extend(self.asks.iter().map(|(&ask, cwd)| Command::NewSession { cwd: cwd.clone(), ask }));
         out
     }
 }
@@ -257,6 +272,49 @@ impl Pending {
         ]
         .into_iter()
         .map(move |event| Event::Chat(ChatEnvelope { session: session.clone(), host: 0, seq: 0, event }))
+    }
+}
+
+/// A numbered request one window waits on, answered by an event under its `ask`: refused when no answer can come.
+pub(super) enum Ask {
+    Project(ProjectsCommand),
+    Fork { from: SessionId, ask: u64 },
+    Title { session: SessionId, ask: u64 },
+}
+
+impl Ask {
+    pub(super) fn from(cmd: &Command) -> Option<Self> {
+        match cmd {
+            Command::Projects(command @ ProjectsCommand::Act { .. }) => Some(Self::Project(command.clone())),
+            Command::Fork { session, ask, .. } => Some(Self::Fork { from: session.clone(), ask: *ask }),
+            Command::RegenerateTitle { session, ask, .. } => Some(Self::Title { session: session.clone(), ask: *ask }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn rekey(&mut self, from: &SessionId, to: &SessionId) {
+        if let Self::Fork { from: id, .. } | Self::Title { session: id, .. } = self
+            && id == from
+        {
+            id.clone_from(to);
+        }
+    }
+
+    pub(super) fn answered_by(&self, event: &Event) -> bool {
+        match (self, event) {
+            (Self::Project(ProjectsCommand::Act { ask, .. }), Event::ProjectAction { ask: got, .. })
+            | (Self::Fork { ask, .. }, Event::Forked { ask: got, .. })
+            | (Self::Title { ask, .. }, Event::TitleRegenerated { ask: got, .. }) => ask == got,
+            _ => false,
+        }
+    }
+
+    pub(super) fn refusal(self, why: &str) -> Event {
+        match self {
+            Self::Project(command) => command.refusal(why),
+            Self::Fork { from, ask } => Event::Forked { from, ask, made: Err(why.to_owned()) },
+            Self::Title { session, ask } => Event::TitleRegenerated { session, ask, title: Err(TitleFailure::Failed(why.to_owned())) },
+        }
     }
 }
 

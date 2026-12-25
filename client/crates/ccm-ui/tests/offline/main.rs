@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod archived_chat;
 mod bookmarks;
 mod chat;
 mod cheatsheet;
@@ -22,13 +23,16 @@ mod motion;
 mod open_tab;
 mod pictures;
 mod project_selector;
+mod projects;
 mod real_fixtures;
+mod registry;
 mod remote;
 mod render;
 mod resize;
 mod retitle;
 mod routing;
 mod row_menu;
+mod selector_edits;
 mod session_filters;
 mod session_modes;
 mod session_new;
@@ -40,6 +44,7 @@ mod settings;
 mod settings_live;
 mod shell;
 mod sidebar_windows;
+mod start_screen;
 mod support;
 #[path = "../support/mod.rs"]
 mod test_app;
@@ -50,3 +55,4 @@ mod transcript_gates;
 mod update;
 mod usage;
 mod windows;
+mod workspace_kinds;

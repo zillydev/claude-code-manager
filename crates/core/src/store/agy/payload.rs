@@ -10,12 +10,9 @@ use serde_json::Value as Json;
 
 use super::proto::Message;
 use super::{
-    Media, Progress, StepLine, ToolCallLine, BROWSER_SUBAGENT, CHECKPOINT, GENERIC, INVOKE_SUBAGENT,
-    PLANNER_RESPONSE, SYSTEM_MESSAGE, USER_INPUT,
+    api_error_of, Media, Progress, StepLine, ToolCallLine, BROWSER_SUBAGENT, CHECKPOINT, ERROR_MESSAGE, GENERIC,
+    INVOKE_SUBAGENT, PLANNER_RESPONSE, SYSTEM_MESSAGE, USER_INPUT,
 };
-
-/// `steps.step_type` of a step reporting an error to the model.
-const ERROR_MESSAGE: i64 = 17;
 
 /// The lines of the steps `exported` has none for, in index order, from rows stored in the encoding read here
 /// (`step_format` 0). Two things an export carries are not in the database as text: the model's id (only its enum)
@@ -142,9 +139,9 @@ fn line_of(step_index: u64, row: &Row<'_>) -> StepLine {
     let meta = row.metadata.and_then(Message::parse);
     let usage = meta.as_ref().and_then(|m| m.message(9));
     let tokens = |number| usage.as_ref().and_then(|u| u.varint(number)).unwrap_or(0);
-    let error = row.error.and_then(error_of);
     let step = row.payload.and_then(Message::parse);
     let step = step.as_ref();
+    let error = row.error.and_then(error_of).or_else(|| step.and_then(api_error_of));
     let content = match row.step_type {
         USER_INPUT => text(step, &[19, 2]),
         PLANNER_RESPONSE => text(step, &[20, 1]),

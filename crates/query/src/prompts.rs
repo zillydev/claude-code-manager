@@ -39,7 +39,7 @@ struct Item {
     at: String,
     ts: Option<String>,
     provider: String,
-    project: Option<String>,
+    label: Option<String>,
     kind: String,
     source: Option<String>,
     after_interrupt: bool,
@@ -51,11 +51,11 @@ struct Item {
 
 fn items(conn: &Connection, o: &Options) -> Result<Vec<Item>> {
     let mut q = conn.prepare(
-        "select p.sid, p.n, null, null, p.at, p.ts, p.project, p.kind, p.source, p.after_interrupt, p.text, p.reply_to, p.last_call, s.started,
+        "select p.sid, p.n, null, null, p.at, p.ts, s.label, p.turn_kind, p.source, p.after_interrupt, p.text, p.reply_to, p.last_call, s.started,
                 p.provider
          from prompts p join sessions s on s.sid = p.sid
          union all
-         select a.sid, a.n, a.k, a.q, a.at, a.ts, a.project, 'answer', null, 0, a.answer, a.question, null, s.started, a.provider
+         select a.sid, a.n, a.k, a.q, a.at, a.ts, s.label, 'answer', null, 0, a.answer, a.question, null, s.started, a.provider
          from questions a join sessions s on s.sid = a.sid where a.answer is not null
          order by 14, 1, 2, 3, 4",
     )?;
@@ -69,7 +69,7 @@ fn items(conn: &Connection, o: &Options) -> Result<Vec<Item>> {
             at: r.get(4)?,
             ts: r.get(5)?,
             provider: r.get(14)?,
-            project: r.get(6)?,
+            label: r.get(6)?,
             kind: r.get(7)?,
             source: r.get(8)?,
             after_interrupt: r.get::<_, Option<bool>>(9)?.unwrap_or(false),
@@ -134,7 +134,7 @@ pub fn listing(conn: &Connection, o: &Options, jsonl: bool) -> Result<(Vec<Entry
             "══ {} · {} · {} · {} → {} · {} prompt{}",
             session[0].sid,
             session[0].provider,
-            session[0].project.as_deref().unwrap_or("-"),
+            session[0].label.as_deref().unwrap_or("-"),
             day(stamps().min()),
             day(stamps().max()),
             session.len() - answers,

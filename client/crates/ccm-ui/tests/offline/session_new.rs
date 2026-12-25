@@ -63,6 +63,21 @@ fn facts(rt: &Runtime<State>) -> Vec<String> {
 }
 
 #[test]
+fn a_new_session_answered_after_another_was_opened_leaves_that_one_open() {
+    let mut app = app();
+    let opened = app.sid("inbox/discovery");
+    let cwd = app.listed("inbox/discovery").cwd.unwrap_or_default();
+    let open = opened.clone();
+    app.rt.update(move |s, _| {
+        s.new_session_on(&ccm_domain::MachineId::Local, &cwd);
+        s.select(&open);
+    });
+    app.pump_until("the late answer", |rt| !rt.state.data().created.is_empty());
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.active_id(), Some(&opened));
+}
+
+#[test]
 fn under_a_project_new_opens_the_start_screen_there_carrying_the_filters_tags() {
     let mut app = app();
     let core = shown(&app.rt, &app.listed("inbox/discovery").cwd.unwrap_or_default());
@@ -162,15 +177,15 @@ fn with_no_project_picked_the_folder_menu_offers_every_project_and_starts_in_its
     projects.sort_by_key(|p| p.to_lowercase());
     projects.dedup();
     folders(&mut app.rt);
-    assert_eq!(in_section(&app.rt, "Projects"), projects, "every project by name");
+    assert_eq!(in_section(&app.rt, "Folders"), projects, "every project by name");
     assert_eq!(elements(&app.rt).text_in("menu-section-0", "section-name"), Some("RECENT"), "under the recent folders");
     let at = in_section(&app.rt, "Recent").len();
-    assert_eq!(elements(&app.rt).text_in(&format!("menu-section-{at}"), "section-name"), Some("PROJECTS"));
+    assert_eq!(elements(&app.rt).text_in(&format!("menu-section-{at}"), "section-name"), Some("FOLDERS"));
     let docs = app.listed("inbox/links").cwd.unwrap_or_default();
     let item = app.rt.state.menu_items(Menu::NewSession).into_iter().find(|i| i.label == "docs-site");
     assert_eq!(item.and_then(|i| i.help), Some(docs), "its folder the tooltip");
     type_text(&mut app.rt, "docs");
-    assert_eq!(in_section(&app.rt, "Projects"), ["docs-site"], "typing narrows the projects by name");
+    assert_eq!(in_section(&app.rt, "Folders"), ["docs-site"], "typing narrows the projects by name");
     let item = menu_item(&app.rt, "docs-site");
     click(&mut app.rt, &item);
     created(&mut app);
@@ -182,14 +197,27 @@ fn a_picked_project_that_names_no_one_folder_lists_only_its_folders_on_its_newes
     let seed = inbox().copy(|root, ids| relocate(root, &ids["inbox/store"], &root.join("srv/core")));
     let mut app = seed.size(TALL).settings(|c| c.ui.default_project = "name:docs-site".into()).start();
     let core = ProjectPick::Name("core".into());
-    let newest = app.rt.state.rows().iter().find(|r| core.admits(r)).and_then(|r| r.cwd.clone()).unwrap_or_default();
+    let newest = app
+        .rt
+        .state
+        .rows()
+        .iter()
+        .find(|r| core.admits(r, ccm_domain::backend::projects::Place::Stray, &Default::default()))
+        .and_then(|r| r.cwd.clone())
+        .unwrap_or_default();
     app.rt.update(|s, _| s.set_project(Some(ProjectPick::Name("core".into()))));
     folders(&mut app.rt);
-    assert!(in_section(&app.rt, "Projects").is_empty());
+    assert!(in_section(&app.rt, "Folders").is_empty());
     let Some(menu) = app.rt.state.open_menu_kind() else { panic!("no menu") };
     let items = app.rt.state.menu_items(menu);
     assert!(items.iter().all(|i| i.section.is_none()), "nor a header over the recent folders");
-    let core_folders = |f: &String| app.rt.state.rows().iter().any(|r| core.admits(r) && r.cwd.as_ref() == Some(f));
+    let core_folders = |f: &String| {
+        app.rt
+            .state
+            .rows()
+            .iter()
+            .any(|r| core.admits(r, ccm_domain::backend::projects::Place::Stray, &Default::default()) && r.cwd.as_ref() == Some(f))
+    };
     let folders: Vec<&String> = items.iter().filter_map(|i| if let Pick::Folder(f) = &i.pick { Some(&f.path) } else { None }).collect();
     assert!(folders.len() > 1 && folders.iter().all(|f| core_folders(f)), "core's folders alone: {folders:?}");
     assert_eq!(highlighted(&app.rt), Some(shown(&app.rt, &newest)), "core's newest, never Settings' default project");

@@ -198,7 +198,7 @@ impl Found {
             "{}  {}  {}  {} → {}   {} in {} turn{}\n",
             s.session.sid,
             s.session.provider,
-            s.session.project.as_deref().unwrap_or("-"),
+            s.session.label.as_deref().unwrap_or("-"),
             day(s.first),
             day(s.last),
             commas(s.matches()),
@@ -225,7 +225,7 @@ impl Found {
             .collect()
     }
 
-    /// Matches and sessions per project, or per day of the turn each match is in.
+    /// Matches and sessions per workspace, or per day of the turn each match is in.
     pub fn totals(&self, by_day: bool, zone: Zone) -> String {
         let mut groups: BTreeMap<String, (usize, BTreeSet<i64>)> = BTreeMap::new();
         for s in &self.sessions {
@@ -233,7 +233,7 @@ impl Found {
                 let key = if by_day {
                     zone.stamp(when.map(crate::rows::iso).as_deref(), "%Y-%m-%d")
                 } else {
-                    s.session.project.clone().unwrap_or_else(|| "-".to_string())
+                    s.session.label.clone().unwrap_or_else(|| "-".to_string())
                 };
                 let group = groups.entry(key).or_default();
                 group.0 += h.count;

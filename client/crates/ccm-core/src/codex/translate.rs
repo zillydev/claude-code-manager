@@ -198,6 +198,9 @@ impl Translator {
                 let method = if self.spec.resume {
                     params["threadId"] = json!(self.spec.session.as_str());
                     params["excludeTurns"] = json!(true);
+                    if self.spec.moved {
+                        params["cwd"] = json!(self.spec.cwd.to_string_lossy());
+                    }
                     "thread/resume"
                 } else {
                     params["cwd"] = json!(self.spec.cwd.to_string_lossy());
@@ -414,6 +417,7 @@ impl Translator {
             }
             DriverInput::Interrupt { hold_queue, .. } => {
                 self.withdraw_asks(&mut out);
+                self.stop_unanswered_steers(&mut out);
                 if let Some(turn) = self.turn.as_mut() {
                     turn.hold_queue = hold_queue;
                 }

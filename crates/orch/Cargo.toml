@@ -18,6 +18,7 @@ serde_json = "1"
 libc = "0.2"
 
 [dev-dependencies]
+claude-code-manager-core = { path = "../core", features = ["testkit"] }
 proptest = "1"
 tempfile = "3"
 

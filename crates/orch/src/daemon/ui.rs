@@ -4,7 +4,7 @@ use crate::{config::OrchConfig, machine::ConnId};
 use ccm_core::real::{EngineClient, HostEngine};
 use ccm_domain::{
     Command, Event, SessionId,
-    backend::{ChatCommand, ChatEvent, ComposerCommand, MetaCommand, wire::*},
+    backend::{ChatCommand, ChatEvent, ComposerCommand, MetaCommand, ProjectsCommand, wire::*},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Shutdown;
@@ -50,6 +50,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             USAGE.into(),
             CLAIM_HOSTS.into(),
             MEDIA_SNAPSHOTS.into(),
+            PROJECTS.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),
@@ -66,7 +67,7 @@ pub struct Peer {
     socket: UnixStream,
     pub home: BTreeSet<SessionId>,
     requests: BTreeMap<(SessionId, String), String>,
-    /// What the desktop declared in its `Attach`: an older one cannot decode `Event::Usage`.
+    /// What the desktop declared in its `Attach`: an older one cannot decode the events they name.
     capabilities: Vec<String>,
 }
 
@@ -98,6 +99,7 @@ impl Peer {
         if attach.local_preferences {
             self.client.use_local_preferences();
         }
+        let projects = attach.local_preferences && self.decodes(PROJECTS);
         self.send(ServerFrame::Viewed(engine.viewed()));
         self.event(Event::Activity(engine.hosts().activity()), None);
         for command in [
@@ -108,9 +110,16 @@ impl Peer {
         ] {
             self.client.send(command);
         }
+        if projects {
+            self.client.send(Command::Projects(ProjectsCommand::Load));
+        }
         for (view, id, branch) in attach.views {
             self.client.restore(view, id, branch);
         }
+    }
+
+    fn decodes(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
     }
 
     pub fn disconnect(&self) {
@@ -176,12 +185,13 @@ impl Peer {
     }
 
     pub fn event(&mut self, mut event: Event, operation: Option<Operation>) {
-        if matches!(event, Event::Usage { .. }) && !self.capabilities.iter().any(|c| c == USAGE) {
-            return;
-        }
-        if matches!(event, Event::TurnImageRead { .. })
-            && !self.capabilities.iter().any(|c| c == MEDIA_SNAPSHOTS)
-        {
+        let needs = match event {
+            Event::Usage { .. } => Some(USAGE),
+            Event::TurnImageRead { .. } => Some(MEDIA_SNAPSHOTS),
+            Event::Projects(_) | Event::ProjectAction { .. } => Some(PROJECTS),
+            _ => None,
+        };
+        if needs.is_some_and(|capability| !self.decodes(capability)) {
             return;
         }
         if !self.client.localize(&mut event) {

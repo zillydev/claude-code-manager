@@ -32,6 +32,8 @@ fn every_command() {
         GlobalFind { query: s(), page: 0 },
         Meta(MetaCommand::Load),
         Composer(ComposerCommand::Load),
+        Projects(ProjectsCommand::Load),
+        Projects(ProjectsCommand::Act { ask: 9, action: ProjectAction::Archive { workspace: s(), force: true } }),
         MessagePreviews { session: id(), messages: vec![] },
         Fork { session: id(), at_message: s(), ask: 3 },
         RegenerateTitle { session: id(), ask: 4, automatic: false },
@@ -95,6 +97,8 @@ fn every_event() {
         FindRefused { errors: vec![] },
         Meta { rev: 1, doc: Default::default() },
         Composer { rev: 2, doc: Default::default() },
+        Projects(Default::default()),
+        ProjectAction { ask: 9, outcome: ProjectActionOutcome::Done },
         MessagePreviews { session: id(), previews: vec![] },
         Forked { from: id(), ask: 1, made: Ok(id()) },
         TitleRegenerated { session: id(), ask: 1, title: Ok(s()) },
@@ -186,5 +190,5 @@ fn frames_and_machine_states() {
 fn an_older_desktops_attach_declares_no_capabilities() {
     let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(older.capabilities, Vec::<String>::new());
-    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS]);
+    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS]);
 }

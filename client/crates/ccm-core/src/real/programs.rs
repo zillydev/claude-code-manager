@@ -46,6 +46,8 @@ pub type Vars = Vec<(String, String)>;
 pub struct LoginEnv {
     probe: Box<dyn Fn() -> Option<Vars> + Send + Sync>,
     found: OnceLock<Vars>,
+    /// Asked of a shell, rather than what the caller already knew.
+    asked: bool,
 }
 
 impl LoginEnv {
@@ -62,12 +64,18 @@ impl LoginEnv {
 
     /// Answers `vars` and runs nothing.
     pub fn fixed(vars: Vars) -> LoginEnv {
-        LoginEnv::probing(move || Some(vars.clone()))
+        LoginEnv { asked: false, ..LoginEnv::probing(move || Some(vars.clone())) }
     }
 
     /// Asks `probe` on first use; `None` is a probe that failed, which reads as an empty environment.
     pub fn probing(probe: impl Fn() -> Option<Vars> + Send + Sync + 'static) -> LoginEnv {
-        LoginEnv { probe: Box::new(probe), found: OnceLock::new() }
+        LoginEnv { probe: Box::new(probe), found: OnceLock::new(), asked: true }
+    }
+
+    /// How a CLI is looked up on this PATH, and so what a missing one's error advises: a login profile, or the shell
+    /// that started `ccm`. The owner cannot tell, since the desktop's sessions run in the daemon.
+    fn search(&self) -> Search {
+        if self.asked { Search::APP } else { Search::CLI }
     }
 
     /// Every variable, probed on the first call.
@@ -108,13 +116,18 @@ fn parse_env(printed: &str) -> Option<Vars> {
 /// A login shell can supply missing provider settings, but cannot override launch settings or restore scrubbed markers.
 pub fn login_extras(login: &[(String, String)], provider: Provider, inherited: impl Fn(&str) -> bool, own: &[&str]) -> Vars {
     let foreign = foreign_prefixes(provider);
+    let mine = |k: &str| !foreign.iter().any(|p| k.starts_with(p)) && !own.contains(&k);
+    missing_from_login(login, inherited).filter(|(k, _)| mine(k)).collect()
+}
+
+/// The login variables any child may take: those this process lacks, but for the shell's own, the PATH, session markers
+/// and the store roots the app resolved.
+fn missing_from_login(login: &[(String, String)], inherited: impl Fn(&str) -> bool) -> impl Iterator<Item = (String, String)> {
     login
         .iter()
         .filter(|(k, _)| k != "PATH" && !SHELL_STATE.contains(&k.as_str()) && !is_marker(k))
-        .filter(|(k, _)| !STORE_ROOTS.iter().any(|(key, _)| k == key) && !foreign.iter().any(|p| k.starts_with(p)))
-        .filter(|(k, _)| !own.contains(&k.as_str()) && !inherited(k))
+        .filter(move |(k, _)| !STORE_ROOTS.iter().any(|(key, _)| k == key) && !inherited(k))
         .cloned()
-        .collect()
 }
 
 // Claude mixes session metadata with user configuration under CLAUDE_CODE_.
@@ -165,7 +178,6 @@ pub fn scrubbed(inherited: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// What the lookup needs, some of it changed by Settings while the app runs.
 pub(super) struct Programs {
-    pub(super) search: Search,
     pub(super) claude: Option<PathBuf>,
     pub(super) claude_path: Mutex<String>,
     /// Settings → Sessions → Antigravity's binary path; empty looks agy up.
@@ -194,7 +206,7 @@ impl Programs {
             }
             Provider::Codex => lock(&self.codex).clone(),
         };
-        self.search.find(provider.as_str(), &explicit, self.home.as_deref(), self.login.path().as_deref(), is_runnable)
+        self.login.search().find(provider.as_str(), &explicit, self.home.as_deref(), self.login.path().as_deref(), is_runnable)
     }
 }
 

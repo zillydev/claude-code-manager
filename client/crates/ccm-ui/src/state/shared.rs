@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ccm_core::{Backend, Command, Event, Waker};
-use ccm_domain::backend::{Config, MetaCommand};
+use ccm_domain::backend::{Config, MetaCommand, ProjectAction, ProjectsCommand};
 use ccm_domain::{MachineId, Provider, SessionId, SessionKey, WindowKey, WindowKeys};
 use rune::WindowHandle;
 
 pub(in crate::state) use self::chat::Ran;
+pub use self::first_send::{FirstSend, LazyStep, Pressed};
 pub use self::route::WindowEvent;
 use super::capture::Draw;
 use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions};
@@ -33,6 +34,8 @@ pub struct Shared {
     /// A test holds the backend's events in its queue, to fold them after input that would otherwise come later.
     held_for_test: AtomicBool,
     updates: Updates,
+    /// The app's quit began (`stop_first_sends`).
+    quitting: AtomicBool,
 }
 
 /// How long a restored sibling suppresses queued launch focus after Space placement finishes if no blur or
@@ -65,6 +68,8 @@ struct Slot {
     number_for_test: Option<u32>,
     /// The session the window shows, whose box takes the texts handed back to it.
     showing: Option<SessionId>,
+    /// The start screen the window shows of a workspace not made yet, by its draft's key.
+    starting: Option<String>,
     /// The window's own sidebar collapse and requested width, preserved across an update restart.
     sidebar: Option<RelaunchSidebar>,
     /// The window's own list filters and sort, preserved across an update restart.
@@ -82,6 +87,8 @@ struct Registry {
     view_machines: BTreeMap<u64, MachineId>,
     /// The last number handed out: transcript views and fork asks each take the next, so none is ever reused.
     numbers: u64,
+    /// The type last chosen for each start screen, by its draft's key.
+    chosen_kinds: BTreeMap<String, String>,
     /// Global finds in flight, oldest first: the window that asked, the query and the page.
     finds: Vec<(WindowKey, String, u32)>,
     last_focused: Option<WindowKey>,
@@ -130,6 +137,7 @@ impl Shared {
             draw,
             held_for_test: AtomicBool::new(false),
             updates: Updates::new(update),
+            quitting: AtomicBool::new(false),
         }
     }
 
@@ -216,6 +224,16 @@ impl Shared {
 
     pub fn home(&self) -> Option<&str> {
         self.home.as_deref()
+    }
+
+    /// Takes `home` for This Mac's home, so a test's folders read as a user's own do.
+    #[doc(hidden)]
+    pub fn set_home_for_test(&self, home: &str) {
+        let mut catalog = lock(&self.catalog);
+        catalog.local_home = Some(home.to_owned());
+        catalog.versions.machines += 1;
+        drop(catalog);
+        self.wake_all(None);
     }
 
     /// The backend's clock, epoch milliseconds.
@@ -534,6 +552,7 @@ impl Shared {
                 None => catalog.last_home.clear(),
             }
         }
+        self.advance_first_sends();
         self.wake_all(Some(key));
     }
 
@@ -631,8 +650,15 @@ impl Shared {
 
     /// Asks for a new session in `cwd` under `ask`; its first prompt chooses its CLI.
     pub(super) fn new_session(&self, machine: &MachineId, cwd: String, ask: u64) {
-        lock(&self.catalog).asking(ask);
+        lock(&self.catalog).asking(ask, machine.clone());
         self.send_on(machine, Command::NewSession { cwd, ask });
+    }
+
+    /// Asks This Mac's registry for `action`; the ask its answer comes under (`Data::answers`).
+    pub(super) fn ask_project(&self, action: ProjectAction) -> u64 {
+        let ask = self.next_number();
+        self.send_on(&MachineId::Local, Command::Projects(ProjectsCommand::Act { ask, action }));
+        ask
     }
 
     /// `by` left the new session `session`: unless a prompt went to it or another window shows it, nothing reaches it
@@ -828,10 +854,12 @@ impl Shared {
                 self.deliver(&to, event);
             }
         }
+        self.advance_first_sends();
     }
 }
 
 mod chat;
+mod first_send;
 mod route;
 
 #[cfg(test)]

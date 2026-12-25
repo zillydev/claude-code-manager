@@ -3,8 +3,8 @@
 
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::backend::transcript::TurnStats;
-use ccm_domain::backend::{Config, FindPage, MessagePreview, MetaCommand, MetaDoc, TitleFailure, Transcript, TranscriptDelta};
-use ccm_domain::{Event, LineageRefs, Provider, SessionId, SessionRow, SessionState};
+use ccm_domain::backend::{Config, FindPage, MessagePreview, MetaCommand, MetaDoc, ProjectsDoc, TitleFailure, Transcript, TranscriptDelta};
+use ccm_domain::{Event, LineageRefs, MachineId, Provider, SessionId, SessionRow, SessionState};
 
 use super::{Data, Preview, Retitle};
 
@@ -22,7 +22,7 @@ fn meta(note: &str) -> MetaDoc {
 fn every_event_for_no_window_lands_in_its_part_and_bumps_its_version() {
     let mut data = Data::default();
     let s = sid("s");
-    data.asking(1);
+    data.asking(1, MachineId::Local);
     data.asking_title(&s, 9);
     let preview = MessagePreview { message_uuid: "m".into(), role: None, text: "hi".into(), at_ms: None };
     let events = vec![
@@ -97,8 +97,8 @@ fn each_new_session_is_kept_by_id_through_its_rekey_until_a_list_holds_it_or_it_
     let mut data = Data::default();
     let made = |id: &str, ask| Event::SessionCreated { session: sid(id), cwd: "/w".into(), branch: None, ask };
     let asks = |data: &Data| data.created.iter().map(|(id, c)| (id.as_str().to_owned(), c.ask)).collect::<Vec<_>>();
-    data.asking(1);
-    data.asking(2);
+    data.asking(1, MachineId::Local);
+    data.asking(2, MachineId::Local);
     data.absorb(made("a", 1));
     data.absorb(made("b", 2));
     data.absorb(made("elsewhere", 3));
@@ -122,7 +122,7 @@ fn each_new_session_is_kept_by_id_through_its_rekey_until_a_list_holds_it_or_it_
 fn a_new_session_left_unsent_goes_but_one_a_prompt_went_to_stays_until_listed() {
     let mut data = Data::default();
     for (id, ask) in [("unsent", 1), ("sent", 2)] {
-        data.asking(ask);
+        data.asking(ask, MachineId::Local);
         data.absorb(Event::SessionCreated { session: sid(id), cwd: "/w".into(), branch: None, ask });
     }
     data.sent_to(&sid("sent"));
@@ -133,11 +133,22 @@ fn a_new_session_left_unsent_goes_but_one_a_prompt_went_to_stays_until_listed() 
     assert_eq!(data.created.keys().map(SessionId::as_str).collect::<Vec<_>>(), ["agys"]);
 }
 
+#[test]
+fn only_this_macs_registry_is_kept() {
+    let doc = |name: &str| ProjectsDoc { error: Some(name.into()), ..ProjectsDoc::default() };
+    let mut data = Data::default();
+    data.absorb(Event::Projects(doc("mac")));
+    let payload = Box::new(ccm_domain::backend::wire::WireEvent(Event::Projects(doc("linux"))));
+    data.absorb(Event::MachineEvent { machine: MachineId::Remote("linux".into()), operation: None, payload });
+    assert_eq!((data.projects.error.as_deref(), data.versions.projects), (Some("mac"), 1));
+}
+
 pub(in crate::state) fn row(id: &str) -> SessionRow {
     SessionRow {
         id: sid(id),
         machine: Default::default(),
         title: id.to_owned(),
+        has_generated_title: false,
         project: "p".into(),
         state: SessionState::Idle,
         provider: Provider::Claude,

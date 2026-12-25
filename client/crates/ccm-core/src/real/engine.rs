@@ -109,6 +109,11 @@ impl Shared {
                         self.regenerate_title(env.session.clone(), None, true);
                     }
                 }
+                Event::Chat(env) => {
+                    if let ChatEvent::Named { name } = &env.event {
+                        self.name_workspace_of(&env.session, name);
+                    }
+                }
                 _ => {}
             }
         }

@@ -64,6 +64,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.follow_update(false, tx);
     s.follow_relaunch_hosts();
     s.follow_list(tx);
+    s.follow_inline(tx);
     changed
 }
 
@@ -192,6 +193,7 @@ impl State {
         let (was, now) = (self.seen, data.versions);
         let shown = |d: &Data| self.active.as_ref().and_then(|id| d.chat.get(id)).map(|c| c.rev);
         let drawn = Versions { chat: was.chat, ..now } != was || shown(&self.data) != shown(&data);
+        let highlighted = (now.projects != was.projects || now.sessions != was.sessions).then(|| self.highlighted_row()).flatten();
         self.data = data;
         self.seen = now;
         let seeded = self.data.settings.clone().filter(|_| was.settings == 0);
@@ -210,11 +212,15 @@ impl State {
             self.children = child_counts(&self.data.rows);
             self.seen_active();
         }
+        if let Some(row) = highlighted.filter(|_| self.menu.picker.inline.is_none()) {
+            self.follow_highlighted(&row);
+        }
+        self.seat_inline();
         self.check_default_project();
         if now.machines != was.machines && self.open_menu_kind() == Some(super::Menu::Browse) {
             self.relist_browsed();
         }
-        let listed = now.sessions != was.sessions || now.meta != was.meta;
+        let listed = now.sessions != was.sessions || now.meta != was.meta || now.projects != was.projects;
         if listed || seeded.is_some() {
             self.relist();
         } else if now.activity != was.activity || now.viewed != was.viewed || self.held_turned() {
@@ -225,6 +231,7 @@ impl State {
         }
         if listed || now.previews != was.previews {
             self.want_previews(listed);
+            self.want_branch_points();
         }
         if now.composer != was.composer {
             self.composer_reloaded();
@@ -273,14 +280,25 @@ impl State {
         let listed = |m: &ccm_domain::MachineId| self.data.docs_of(m).is_some_and(|d| d.listed);
         let owners_listed = match pick {
             ProjectPick::Dir(folder) => listed(&folder.machine),
+            ProjectPick::Space(_) | ProjectPick::Project(_) | ProjectPick::Other { space: Some(_) } => {
+                listed(&ccm_domain::MachineId::Local) && self.data.versions.projects > 0
+            }
             // A configured remote that has not answered yet has no id, and may hold the name's only sessions.
-            ProjectPick::Name(_) => self.data.order().iter().all(listed) && self.data.remotes().all(|m| m.id.is_some()),
+            ProjectPick::Name(_) | ProjectPick::Other { space: None } => {
+                self.data.order().iter().all(listed) && self.data.remotes().all(|m| m.id.is_some())
+            }
         };
         if !owners_listed {
             return;
         }
         self.default_unchecked = false;
-        if !self.data.rows.iter().any(|r| pick.admits(r)) {
+        let projects = &self.data.projects;
+        let registered = match pick {
+            ProjectPick::Space(name) => projects.space(name).is_some(),
+            ProjectPick::Project(id) => projects.workspace(id).is_some() || projects.repo(id).is_some(),
+            _ => false,
+        };
+        if !registered && !self.data.rows.iter().any(|r| pick.admits(r, self.place_of(r), projects)) {
             self.filters.project = None;
             self.sync_relaunch_filters();
             self.relist();
@@ -290,6 +308,8 @@ impl State {
     /// A deleted session leaves the window and a rekeyed one is followed to its new id; the answers to this window's
     /// deletes are kept to report what they refused or warned of, and the session it asked to create opens.
     fn follow_outcomes(&mut self) {
+        self.follow_projects();
+        self.follow_lazy();
         let gone = self.deletes.follow(&self.data.deleted);
         if let Some(ask) = self.pending_new
             && let Some(session) = self.data.created.iter().find(|(_, made)| made.ask == ask).map(|(id, _)| id.clone())
@@ -327,6 +347,7 @@ impl State {
             },
             WindowEvent::Show { session } => self.select(&session),
             WindowEvent::AskQuit(reason, remotes) => self.ask(Closing::App(remotes), reason),
+            WindowEvent::FirstSendFailed { target, error } => self.first_send_failed(&target, &error),
             WindowEvent::FindResults(page) => self.found(page),
             WindowEvent::FindRefused(errors) => self.find_refused(errors),
             WindowEvent::Transcript { view, transcript } => self.transcript_opened(view, *transcript),

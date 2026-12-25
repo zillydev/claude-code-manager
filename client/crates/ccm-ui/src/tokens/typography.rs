@@ -39,6 +39,8 @@ pub struct Fonts {
     pub mono_small: TextStyle,
     /// Code among `text-xs` text: the Details popover's id, folder and branch.
     pub mono_control: TextStyle,
+    /// A path among `detail` text: a selector's folder row.
+    pub mono_detail: TextStyle,
     /// The transcript's own sizes and line heights.
     pub t: TranscriptFonts,
 }
@@ -169,6 +171,7 @@ pub fn fonts(t: &Typography) -> Fonts {
         hint: style(caption, REGULAR).lh(caption * LEADING_RELAXED),
         mono_small: code(size - SMALLER),
         mono_control: code(size * CONTROL_EM),
+        mono_detail: code(detail),
         t: transcript(size, ui, mono),
     }
 }

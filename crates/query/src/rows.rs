@@ -12,7 +12,6 @@ use claude_code_manager_core::session::reader::{call_path, call_summary, input_t
 use claude_code_manager_core::session::Session;
 use claude_code_manager_core::store::agy::transcript::Reading;
 use claude_code_manager_core::store::codex;
-use claude_code_manager_core::store::paths;
 
 use crate::children::{self, ChildRows};
 use crate::derive;
@@ -121,7 +120,6 @@ pub struct EventRow {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionRows {
     pub cwd: Option<String>,
-    pub project: Option<String>,
     pub branch: Option<String>,
     pub title: String,
     pub started: Option<String>,
@@ -410,7 +408,6 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
     let counts = family.counts();
     let opts = Opts { detail: Detail::Calls, cap: view::DEFAULT_CAP, budget: None, zone: Zone::Utc, cmd: "ccm session".into(), session: "00000000".into() };
     SessionRows {
-        project: cwd.as_deref().map(paths::label_from_cwd),
         cwd,
         branch,
         title: doc.title.clone(),

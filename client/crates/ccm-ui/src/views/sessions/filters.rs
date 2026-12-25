@@ -1,5 +1,6 @@
 //! The list's controls over a hairline: the name box (its own ✕ while it holds text) with Settings and Hide sidebar beside it, then one wrapping line
-//! of "+ New" (a start screen in the filtered folder, else the folder popover first), the project selector with Open in Zed while it names one folder, the tag filter, the time
+//! of "+ New" (a start screen in the filtered workspace or folder, or for a new workspace under the filtered space or
+//! repo, else the popover first), the project selector with Open in Zed while it names one folder, the tag filter, the time
 //! and provider filters behind their glyphs, and one ✕ that clears every filter.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
@@ -28,9 +29,9 @@ pub(super) fn bar(s: &State, t: &Theme) -> El {
 /// The name box, with a ✕ at its right while it holds text that empties it and leaves the other filters set.
 fn name_box(s: &State, t: &Theme) -> El {
     let (label, hint) = if s.data().has_remotes() {
-        ("Filter sessions by name, project or machine", "Filter sessions, projects, machines…")
+        ("Filter sessions by name, work or machine", "Filter sessions, work, machines…")
     } else {
-        ("Filter sessions by name or project", "Filter sessions…")
+        ("Filter sessions by name or work", "Filter sessions…")
     };
     let field = input(&s.filters.text, t.font.control, FILTER_FIELD, label, hint, t)
         .single_line()
@@ -77,7 +78,7 @@ fn controls(s: &State, t: &Theme) -> El {
             .flex_wrap()
             .gap(t.space.xs)
             .center_y()
-            .child(new_session(t))
+            .child(new_session(s, t))
             .child(project(s, t))
             .child(boxed_trigger(Menu::Tags, "Tag filter", !f.tags.is_empty(), t).child(control_text(tags, !f.tags.is_empty(), t)))
             .child(
@@ -107,12 +108,20 @@ fn machine(s: &State, t: &Theme) -> Option<El> {
     Some(boxed_trigger(Menu::Machine, &format!("Machine: {says}"), set.is_some(), t).child(icon))
 }
 
-/// "+ New" filled in the accent, its hover a wash over the fill.
-fn new_session(t: &Theme) -> El {
+/// "+ New" filled in the accent, its hover a wash over the fill; it says what a space's or a repo's filter has it make.
+fn new_session(s: &State, t: &Theme) -> El {
+    let makes = s.lazy_target().map(|target| {
+        let (name, place) = target.says(&s.data().projects);
+        format!("{name} in {place}")
+    });
     let press = button(row().key(Menu::NewSession.anchor()).label("New session").px(t.space.sm).py(t.space.xs).center_y())
         .hover_fill(t.p.on_accent_hover)
         .on_press(State::new_session_here)
         .child(text(NEW_BUTTON).key("value").font(t.font.control).color(t.p.on_accent));
+    let press = match makes {
+        Some(makes) => press.help(makes),
+        None => press,
+    };
     row().key("new-session-button").clip_rounded(radii::CONTROL).radius(radii::CONTROL).fill(t.p.accent_emphasis).child(press)
 }
 
@@ -121,10 +130,15 @@ fn new_session(t: &Theme) -> El {
 fn project(s: &State, t: &Theme) -> El {
     let places = s.data().places();
     let set = s.filters.project.is_some();
-    let label = s.filters.project.as_ref().map_or_else(|| "All projects".to_owned(), |p| pick_label(p, &groups(s.rows()), &places));
+    let label = s
+        .filters
+        .project
+        .as_ref()
+        .map_or_else(|| s.all_work().to_owned(), |p| pick_label(p, &groups(s.rows()), &places, &s.data().projects));
     let folder = s.filter_folder();
     let widest = if folder.is_some() { size::PICKER_BESIDE_ZED_W } else { size::PICKER_MAX_W };
-    let picker = boxed_trigger(Menu::Project, "Project filter", set, t)
+    let picker = boxed_trigger(Menu::Project, "Work filter", set, t)
+        .help("Work filter (⌘P)")
         .shrink()
         .min_w(size::ZERO)
         .child(control_text(label, set, t).key("project-label").dir(Direction::Auto).shrink().max_w(widest).truncate());

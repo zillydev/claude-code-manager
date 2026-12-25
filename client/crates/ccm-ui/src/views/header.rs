@@ -10,7 +10,8 @@ use ccm_domain::{Provider, SessionRow};
 use rune::{El, Icon, row, text};
 
 use super::details::{DETAILS, HEADER};
-use super::parts::{button, giving_way, glyph, mono_provider, name_text, short};
+use super::parts::{button, glyph, mono_provider, name_text, project_label, short};
+use crate::list::registry::Label;
 use crate::state::{Menu, MenuAnchor, State, TitleStatus, display_name, title_status};
 use crate::tokens::glyphs::FORK_THIN;
 use crate::tokens::{Theme, Tone, radii, size};
@@ -41,7 +42,7 @@ pub(super) fn header(s: &State, r: &SessionRow, t: &Theme) -> El {
     };
     bar(HEADER, t)
         .on_secondary_press(move |s: &mut State, at, _tx| s.open_row_menu(id.clone(), MenuAnchor::Point(at)))
-        .child(heading(r.provider, &r.project, name, aside, t))
+        .child(heading(r.provider, &s.project_label(r), name, aside, t))
         .child(controls)
 }
 
@@ -51,9 +52,8 @@ enum Aside {
     Title(TitleStatus),
 }
 
-/// A session just created: its folder's name, as nothing is written until its first prompt.
-pub(super) fn fresh(provider: Provider, cwd: &str, t: &Theme) -> El {
-    let project = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(cwd);
+/// A session with no file yet, or whose workspace its first send makes: its project, as nothing else is known.
+pub(super) fn fresh(provider: Provider, project: &Label, t: &Theme) -> El {
     bar("new-session-header", t).child(heading(provider, project, "New session".to_owned(), None, t))
 }
 
@@ -74,16 +74,11 @@ fn bar(key: &str, t: &Theme) -> El {
 
 /// The mark and project in the accent, the name in the text colour, then the dim `› prompt`, which takes only the room
 /// left and gives way before the name, or a title's state, which the name gives way to.
-fn heading(provider: Provider, project_name: &str, name: String, aside: Option<Aside>, t: &Theme) -> El {
-    let project = giving_way(text(project_name.to_owned()), project_name, t)
-        .key("session-project")
-        .shrink()
-        .max_w(size::HEADER_PROJECT_MAX_W)
-        .font(t.font.name)
-        .color(t.p.accent);
+fn heading(provider: Provider, label: &Label, name: String, aside: Option<Aside>, t: &Theme) -> El {
+    let project = project_label(label, "session-project", t.font.name, Tone::Accent, t).shrink().max_w(size::HEADER_PROJECT_MAX_W);
     let marked = row().gap(t.space.xs).center_y().child(mono_provider(provider, Tone::Accent, t)).child(project);
     // Only a project that gives way lets the pair shrink, and never past its few letters, so the name never covers it.
-    let marked = if short(project_name) { marked } else { marked.shrink().min_w(size::PROVIDER_SMALL + t.space.xs + t.min_text_w()) };
+    let marked = if short(&label.text()) { marked } else { marked.shrink().min_w(size::PROVIDER_SMALL + t.space.xs + t.min_text_w()) };
     let asking = matches!(&aside, Some(Aside::Title(retitle)) if !retitle.failed);
     let name = name_text(name, "session-name", t.font.name).min_w(t.min_text_w()).color(if asking { t.p.muted } else { t.p.text });
     let line = row().grow(size::FILL).min_w(size::HEADING_MIN_W).gap(t.space.md).center_y().child(marked).child(name);

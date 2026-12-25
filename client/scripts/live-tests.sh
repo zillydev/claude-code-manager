@@ -117,6 +117,9 @@ trap 'exit 130' INT TERM
 
 live_versions "$RUN"
 
+# Before both trees start: app-tests.sh would otherwise clean while the other one runs.
+"$CLIENT/../scripts/own-target.sh" "$CLIENT"
+"$CLIENT/../scripts/own-target.sh" "$CLIENT/.."
 cd "$CLIENT"
 # Built first, so a compile error spends no model turn.
 cargo test -q -p ccm-core --locked --test integration --no-run

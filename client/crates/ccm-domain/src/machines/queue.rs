@@ -144,6 +144,8 @@ pub struct Pending {
     pub taken_ms: Option<u64>,
     /// A steer took it into the running turn: it is the turn's for good, never put back.
     pub steered: bool,
+    /// A steer whose turn ended before Codex answered it: no turn is known to start for it.
+    pub unanswered: bool,
     /// A withdraw is in flight, so a second one sends nothing.
     pub withdrawing: bool,
     /// The windows were last told it waits as `Queued`, which no CLI says of a prompt the client holds.

@@ -21,11 +21,33 @@ fn keys_name_a_session_a_folder_and_each_providers_default() {
     let session = SessionId::new("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10").unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(session_key(&session), "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10");
     assert_eq!(folder_key("/w/app"), "new:/w/app");
+    let lazy = lazy_key("dev", Some("019a"), 0);
+    assert_eq!((lazy_key("dev", None, 0).as_str(), lazy.as_str()), ("lazy:dev", "lazy:dev:019a"));
+    assert_eq!(tab_key(&lazy, Provider::Codex), "lazy:dev:019a#codex");
+    assert!(SessionId::new(lazy).is_err(), "never taken for a session's");
     assert_eq!(
         (start_key("/w/app", Provider::Claude), start_key("/w/app", Provider::Agy)),
         ("new:/w/app#claude".into(), "new:/w/app#agy".into())
     );
     assert_eq!((default_key(Provider::Claude), default_key(Provider::Agy)), ("default:claude".into(), "default:agy".into()));
+}
+
+#[test]
+fn each_seat_of_a_target_has_a_key_that_names_it_alone() {
+    let targets = [("dev", None), ("dev", Some("019a")), ("dev", Some("1")), ("de", None), ("de", Some("019a"))];
+    for (space, repo) in targets {
+        for seat in [0, 1, 12] {
+            let key = lazy_key(space, repo, seat);
+            assert!(SessionId::new(key.clone()).is_err(), "{key}");
+            for (other_space, other_repo) in targets {
+                let same = (other_space, other_repo) == (space, repo);
+                assert_eq!(lazy_seat(other_space, other_repo, &key), same.then_some(seat), "{key} read as {other_space} {other_repo:?}");
+            }
+        }
+    }
+    for key in ["lazy:dev::0", "lazy:dev::+1", "lazy:dev::01", "lazy:dev::", "lazy:dev#codex", "new:/dev"] {
+        assert_eq!(lazy_seat("dev", None, key), None, "{key}");
+    }
 }
 
 #[test]

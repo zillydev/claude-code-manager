@@ -2,18 +2,20 @@
 //! the shared lock, each part with its own version, so a window copies it (cheap `Arc` clones) only when a part it
 //! has not seen changed. Bookmark previews are asked for from here too, so windows never ask twice.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use ccm_core::Command;
 use ccm_core::persist::edited;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
-use ccm_domain::backend::{ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, SessionActivity};
+use ccm_domain::backend::projects::Place;
+use ccm_domain::backend::{ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, ProjectActionOutcome, ProjectsDoc, SessionActivity};
 use ccm_domain::lineage::LineageNode;
 use ccm_domain::usage::UsageBoard;
 use ccm_domain::{DirListing, Event, MachineId, Provider, SessionId, SessionRow};
 
 use super::names::display_name;
+use super::shared::FirstSend;
 use crate::list::unread::{self, Viewed};
 pub use chat::{Handed, SessionChat};
 pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
@@ -26,6 +28,7 @@ pub use stash::blob_gone;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Versions {
     pub sessions: u64,
+    pub projects: u64,
     pub activity: u64,
     pub warnings: u64,
     pub tools: u64,
@@ -64,6 +67,8 @@ const CONNECTION_FAILURES: [&str; 3] = ["daemon", "reattach", "machine"];
 const OPEN_FAILURE: &str = "open transcript";
 /// How many fork answers the catalog keeps for their windows to find: more than ever wait at once.
 const FORKS_KEPT: usize = 16;
+/// How many answers to project actions the catalog keeps for their windows: a first clone's can take a minute.
+const ANSWERS_KEPT: usize = 64;
 /// How many delete answers the catalog keeps for its windows to read: more than ever arrive between two frames.
 const DELETES_KEPT: usize = 16;
 
@@ -109,11 +114,27 @@ pub struct Deleted {
     pub warnings: Vec<String>,
 }
 
+/// Where a folder stands in the registry, a workspace by its index there.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Workspace(usize),
+    Stray,
+    Hidden,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Data {
     /// Most recently changed first.
     pub rows: Arc<Vec<SessionRow>>,
     pub activity: Arc<Vec<SessionActivity>>,
+    /// This Mac's project registry, empty until its backend says (`versions.projects` counts from then).
+    pub projects: Arc<ProjectsDoc>,
+    /// Where each folder This Mac's rows ran in stands in the registry.
+    places: Arc<HashMap<String, At>>,
+    /// The registry's latest answers to this app's project actions, by ask.
+    pub answers: Arc<BTreeMap<u64, ProjectActionOutcome>>,
+    /// The first prompts pressed for workspaces not made yet, by their start screen's draft key.
+    pub first_sends: Arc<BTreeMap<String, FirstSend>>,
     pub warnings: Arc<Vec<String>>,
     /// Every tool the sessions called, most used first.
     pub tools: Arc<Vec<(String, u64)>>,
@@ -163,8 +184,8 @@ pub struct Data {
     pub created: Arc<BTreeMap<SessionId, Created>>,
     /// What each provider's CLI on This Mac last said it offers (`Event::ProviderInfo`); `info_on` reads a remote's.
     pub infos: Arc<BTreeMap<Provider, ChatInfo>>,
-    /// This app's `NewSession` asks not yet answered.
-    asked: BTreeSet<u64>,
+    /// This app's `NewSession` asks not yet answered, each with the machine it went to.
+    asked: BTreeMap<u64, MachineId>,
     /// The latest forks' answers by ask: the session each made, or why it failed.
     pub forked: Arc<BTreeMap<u64, Result<SessionId, String>>>,
     /// Sessions the CLI renamed, old id to new.
@@ -189,6 +210,33 @@ pub struct Data {
 }
 
 impl Data {
+    /// Places every folder This Mac's rows ran in that is not placed yet; a new registry places them all afresh.
+    fn place_rows(&mut self) {
+        let unplaced = |r: &&SessionRow| r.machine == MachineId::Local && r.cwd.as_ref().is_some_and(|c| !self.places.contains_key(c));
+        let folders: BTreeSet<&String> = self.rows.iter().filter(unplaced).filter_map(|r| r.cwd.as_ref()).collect();
+        if folders.is_empty() {
+            return;
+        }
+        let projects = &self.projects;
+        let at = |cwd: &str| match projects.place(cwd) {
+            Place::Workspace(p) => projects.workspaces.iter().position(|w| w.id == p.id).map_or(At::Stray, At::Workspace),
+            Place::Stray => At::Stray,
+            Place::Hidden => At::Hidden,
+        };
+        let placed: Vec<(String, At)> = folders.into_iter().map(|cwd| (cwd.clone(), at(cwd))).collect();
+        Arc::make_mut(&mut self.places).extend(placed);
+    }
+
+    /// Where `row`'s folder stands in the registry, which describes This Mac alone.
+    pub fn place_of(&self, row: &SessionRow) -> Place<'_> {
+        match row.cwd.as_ref().filter(|_| row.machine == MachineId::Local).map(|cwd| self.places.get(cwd)) {
+            Some(Some(At::Workspace(at))) => self.projects.workspaces.get(*at).map_or(Place::Stray, Place::Workspace),
+            Some(Some(At::Hidden)) => Place::Hidden,
+            Some(Some(At::Stray)) | None => Place::Stray,
+            Some(None) => self.projects.place_of(row),
+        }
+    }
+
     /// Folds `event` in, or hands it back when it is addressed to a window (a link's target, a transcript view's).
     pub(super) fn absorb(&mut self, event: Event) -> Option<Event> {
         match event {
@@ -200,6 +248,7 @@ impl Data {
                 self.machine_changed(snapshot);
                 if let Some(id) = id.filter(|_| was != up) {
                     self.forget_listings(&id);
+                    self.settle_asks(&id);
                     // The connection's authoritative documents follow; held writes go out on top of each.
                     if up {
                         let docs = self.docs_mut(&id);
@@ -241,6 +290,7 @@ impl Data {
                     self.versions.usage += 1;
                 }
                 self.unsettle_answers(machine);
+                self.settle_asks(machine);
                 self.merge_activity();
                 self.versions.activity += 1;
             }
@@ -260,6 +310,7 @@ impl Data {
                 docs.rows = Arc::new(rows);
                 docs.listed = true;
                 self.merge_lists();
+                self.place_rows();
                 let v = &mut self.versions;
                 v.sessions += 1;
                 if self.failure.take().is_some() {
@@ -341,6 +392,24 @@ impl Data {
                 v.usage += 1;
             }
             Event::Usage { .. } => {}
+            // A remote's registry names folders this Mac does not have.
+            Event::Projects(doc) if *machine == MachineId::Local => {
+                self.projects = Arc::new(doc);
+                v.projects += 1;
+                self.places = Arc::default();
+                self.place_rows();
+            }
+            Event::Projects(_) => {}
+            // Only this Mac's registry is asked (`ask_project`), and its answer names the folder a session starts in.
+            Event::ProjectAction { ask, outcome } if *machine == MachineId::Local => {
+                let answers = Arc::make_mut(&mut self.answers);
+                answers.insert(ask, outcome);
+                while answers.len() > ANSWERS_KEPT {
+                    answers.pop_first();
+                }
+                v.outcomes += 1;
+            }
+            Event::ProjectAction { .. } => {}
             Event::Lineage { session, nodes } => {
                 Arc::make_mut(&mut self.lineage).insert(session, nodes);
                 v.lineage += 1;
@@ -362,8 +431,9 @@ impl Data {
                 self.versions.outcomes += 1;
             }
             Event::SessionCreated { session, cwd, branch, ask } => {
-                // Every ask is this app's own (`asking`), so one it never made answers nothing here.
-                if self.asked.remove(&ask) {
+                // Another machine's answer leaves the ask to the one it went to.
+                if self.asked.get(&ask) == Some(machine) {
+                    self.asked.remove(&ask);
                     self.born.insert(session.clone(), machine.clone());
                     let made = Created { ask, machine: machine.clone(), provider: None, cwd, branch, sent: false };
                     Arc::make_mut(&mut self.created).insert(session, made);
@@ -595,9 +665,9 @@ impl Data {
         self.meta.tags.iter().find(|d| d.name.eq_ignore_ascii_case(tag)).map_or("", |d| d.color.as_str())
     }
 
-    /// A window asks for a new session under `ask`.
-    pub(super) fn asking(&mut self, ask: u64) {
-        self.asked.insert(ask);
+    /// A window asks `machine` for a new session under `ask`.
+    pub(super) fn asking(&mut self, ask: u64, machine: MachineId) {
+        self.asked.insert(ask, machine);
     }
 
     /// A prompt went to `session`: if it is a new one, leaving it no longer lets it go.
@@ -656,10 +726,37 @@ impl Data {
         self.ask_for(wanted, retry)
     }
 
-    /// `ask_previews` for any messages: the lineage tree's branch points.
+    /// `machine`'s connection dropped or came back: a preview or a take-back asked over the old one may get no answer,
+    /// so both can be asked again.
+    fn settle_asks(&mut self, machine: &MachineId) {
+        let open = |p: &Preview| matches!(p, Preview::Asked | Preview::Failed);
+        let asked = |(id, known): &(&SessionId, &BTreeMap<String, Preview>)| known.values().any(open) && self.machine_of(id) == *machine;
+        let unanswered: Vec<SessionId> = self.previews.iter().filter(asked).map(|(id, _)| id.clone()).collect();
+        if !unanswered.is_empty() {
+            let previews = Arc::make_mut(&mut self.previews);
+            for id in &unanswered {
+                if let Some(known) = previews.get_mut(id) {
+                    known.retain(|_, p| !open(p));
+                }
+            }
+            self.versions.previews += 1;
+        }
+        let taking = |(id, c): &(&SessionId, &Arc<SessionChat>)| !c.taking.is_empty() && self.machine_of(id) == *machine;
+        let taking: Vec<SessionId> = self.chat.iter().filter(taking).map(|(id, _)| id.clone()).collect();
+        for id in taking {
+            // What was `away` stays so: the host may have given the prompt back before the drop, and says so on reattach.
+            self.chat_mut(&id).taking.clear();
+        }
+    }
+
+    /// `ask_previews` for any messages: the lineage tree's branch points. A machine that is away is not asked until it
+    /// is back (`settle_asks`).
     pub(super) fn ask_for(&mut self, wanted: Vec<(SessionId, Vec<String>)>, retry: bool) -> Vec<(SessionId, Vec<String>)> {
         let mut asks = Vec::new();
         for (session, marks) in &wanted {
+            if !self.connected(&self.machine_of(session)) {
+                continue;
+            }
             let known = self.previews.get(session);
             if known.is_some_and(|k| k.values().any(|p| *p == Preview::Asked)) {
                 continue;

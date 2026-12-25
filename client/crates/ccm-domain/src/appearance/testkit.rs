@@ -49,6 +49,7 @@ pub fn row(id: &str, lineage: LineageRefs) -> SessionRow {
         id: sid(id),
         machine: Default::default(),
         title: id.to_owned(),
+        has_generated_title: false,
         project: "proj".to_owned(),
         state: SessionState::Idle,
         provider: Provider::Claude,

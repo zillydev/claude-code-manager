@@ -99,7 +99,9 @@ pub mod size {
     /// The project selector's widest label before it truncates, and narrower beside Open in Zed so the filters keep
     /// to one line.
     pub const PICKER_MAX_W: f32 = 140.0;
-    pub const PICKER_BESIDE_ZED_W: f32 = 77.0;
+    pub const PICKER_BESIDE_ZED_W: f32 = 124.0;
+    /// The dashes round what a start screen has not made yet, and the gaps between them.
+    pub const DASH: (f32, f32) = (3.0, 2.0);
     /// The widest a project name draws beside a session's name, which it gives way to.
     pub const PROJECT_MAX_W: f32 = 96.0;
     /// A row's ⋯ button and its glyph.
@@ -137,6 +139,8 @@ pub mod ems {
     pub const MODE_MENU: f32 = 16.0;
     /// A filter menu's list before it scrolls (`max-h-64`).
     pub const MENU_LIST: f32 = 16.0;
+    /// The project selector's list over a registry, before it scrolls.
+    pub const PICKER_LIST: f32 = 32.0;
     /// The widest a Settings picker draws (`max-w-48`), the agy binary field (`w-52`) and a custom font's (`w-44`).
     pub const PICKER_MAX: f32 = 12.0;
     pub const BINARY_FIELD: f32 = 13.0;

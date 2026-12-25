@@ -50,7 +50,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let overlays = s.overlays.layers().iter().flat_map(|layer| match &layer.surface {
         Surface::Settings => vec![settings::settings(s, &t)],
         Surface::Guard(g) => vec![guard::dialog_for(s, g, &t)],
-        Surface::Menu(menu) => vec![sessions::menu(s, *menu, &t)],
+        Surface::Menu(menu) => std::iter::once(sessions::menu(s, *menu, &t)).chain(sessions::project_actions(s, &t)).collect(),
         Surface::RowMenu(menu) => sessions::row_menu(s, menu, &t),
         Surface::TurnMenu(menu) => transcript::turn_menu::turn_menu(s, menu, &t),
         Surface::Details => details::details(s, &t).into_iter().collect(),
