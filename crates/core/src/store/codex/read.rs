@@ -10,7 +10,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, TimeZone, Utc};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::meta::{meta_of, Meta};
 use super::previews::Previews;
@@ -157,6 +157,19 @@ fn wanted(raw: &[u8]) -> bool {
 
 fn first_line(prompt: &str) -> String {
     one_line(prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default(), TITLE_CHARS)
+}
+
+/// The agent card reads `prompt`. A rollout's `message` can be a Fernet token or structured encrypted content.
+pub fn spawn_input(input: Value) -> Value {
+    let Value::Object(mut args) = input else { return json!({}) };
+    // The generic reader's unparsed argument fallbacks can contain the whole encrypted call.
+    args.retain(|key, _| !matches!(key.as_str(), "arguments" | "input" | "encrypted_content"));
+    let briefs = [args.remove("prompt"), args.remove("message")];
+    let readable = |v: &Value| v.as_str().map(str::trim).is_some_and(|s| !s.is_empty() && !s.starts_with("gAAAA"));
+    if let Some(brief) = briefs.into_iter().flatten().find(readable) {
+        args.insert("prompt".into(), brief);
+    }
+    Value::Object(args)
 }
 
 /// One Codex turn as it is read.
@@ -450,11 +463,7 @@ impl Builder {
             (None, Some(v)) => v.clone(),
             (None, None) => Value::Null,
         };
-        // The task text is encrypted; the call says which agent it started.
-        let input = match (name.as_str(), &input) {
-            ("spawn_agent", Value::Object(m)) => Value::Object(m.iter().filter(|(k, _)| k.as_str() != "message").map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>()),
-            _ => input,
-        };
+        let input = if name == "spawn_agent" { spawn_input(input) } else { input };
         self.pending.insert(s("call_id"), Pending { turn, name, input, at });
     }
 

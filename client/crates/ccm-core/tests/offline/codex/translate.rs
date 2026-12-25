@@ -248,6 +248,32 @@ fn a_reasoning_summary_streams_its_parts_on_lines_of_their_own_and_its_snapshot_
 }
 
 #[test]
+fn a_spawn_prompt_supplied_at_completion_fills_only_its_own_live_call() {
+    let mut open = Open::new(spec());
+    open.running();
+    let spawn = |id: &str, prompt: Option<&str>| {
+        let item = json!({"type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "prompt": prompt});
+        json!({"threadId": THREAD, "turnId": TURN, "item": item})
+    };
+    open.hear("item/started", spawn("one", None));
+    open.hear("item/started", spawn("two", Some("Second")));
+    assert_eq!(super::replay::fold(&open.events).blocks().len(), 2, "both calls are visible while the first waits for its input");
+    open.hear("item/completed", spawn("two", None));
+    open.hear("item/completed", spawn("one", Some("First")));
+    open.hear("item/completed", spawn("three", Some("gAAAA")));
+    let live = super::replay::fold(&open.events);
+    let [one, two, three] = live.blocks() else { panic!("one block per spawn") };
+    for (block, id, input) in
+        [(one, "one", json!({"prompt": "First"})), (two, "two", json!({"prompt": "Second"})), (three, "three", json!({}))]
+    {
+        assert_eq!(block.tool_id.as_deref(), Some(id));
+        assert_eq!(block.uuid.as_deref(), Some(id));
+        assert!(block.done);
+        assert_eq!(serde_json::from_str::<Value>(&block.text).unwrap(), input);
+    }
+}
+
+#[test]
 fn a_reply_seen_only_complete_streams_whole_and_an_empty_reasoning_draws_nothing() {
     let mut open = Open::new(spec());
     open.running();

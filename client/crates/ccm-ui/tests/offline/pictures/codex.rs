@@ -13,7 +13,7 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 19] = [
+pub const CASES: [Case; 20] = [
     Case { name: "codex-web-collapsed", seed: web, setup: web_calls, shows: &["tool-summary"], sidebar: false },
     Case {
         name: "codex-web-expanded",
@@ -26,6 +26,7 @@ pub const CASES: [Case; 19] = [
         shows: &["json", "result"],
         sidebar: false,
     },
+    Case { name: "codex-agent-brief", seed: agent_brief, setup: expanded_brief, shows: &["composer"], sidebar: false },
     Case { name: "codex-sidebar", seed: three, setup: listed, shows: &["filter-provider"], sidebar: true },
     Case { name: "codex-filtered", seed: codex, setup: filtered, shows: &["filters-clear"], sidebar: true },
     Case { name: "codex-result-image", seed: recorded_image, setup: viewed_image, shows: &["result-images"], sidebar: false },
@@ -284,13 +285,17 @@ fn delete_confirm(app: &mut TestApp, _: (f32, f32)) {
     settle(&mut app.rt);
 }
 
+fn rollout(root: &std::path::Path, id: &str) -> std::path::PathBuf {
+    let mut files = Vec::new();
+    collect_jsonl(&root.join("codex/sessions"), &mut files);
+    files.into_iter().find(|path| path.to_string_lossy().contains(id)).unwrap()
+}
+
 fn mixed_rollout(prepare: impl FnOnce(&std::path::Path, &str) -> Vec<String> + 'static) -> Seed {
     Seed::new().copy(move |root, ids| {
         lay_out_codex(root, ids);
-        let mut files = Vec::new();
-        collect_jsonl(&root.join("codex/sessions"), &mut files);
-        let path = files.iter().find(|p| p.to_string_lossy().contains(&ids["codex-mixed"])).unwrap();
-        let raw = std::fs::read_to_string(path).unwrap();
+        let path = rollout(root, &ids["codex-mixed"]);
+        let raw = std::fs::read_to_string(&path).unwrap();
         let lines = prepare(root, &raw);
         std::fs::write(path, lines.join("\n") + "\n").unwrap();
     })
@@ -417,4 +422,32 @@ fn web_calls_show_the_completed_action_and_open_its_input_and_results() {
         assert_eq!(serde_json::from_str::<serde_json::Value>(tree.text("json").unwrap()).unwrap(), case["input"]);
         assert_eq!(tree.text("result"), case["output"].as_str());
     }
+}
+
+const BRIEF: &str = "Run the command echo child once and report its output.";
+
+fn agent_brief() -> Seed {
+    Seed::new().copy(|root, ids| {
+        lay_out_codex(root, ids);
+        let path = rollout(root, &ids["codex-spawn"]);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        // Keep the recorded call and result paired, substituting a readable brief for the encrypted argument.
+        let mut lines: Vec<_> = raw.lines().map(str::to_owned).collect();
+        let line = lines.iter_mut().find(|line| line.contains(r#""name":"spawn_agent""#)).unwrap();
+        let mut call: serde_json::Value = serde_json::from_str(line).unwrap();
+        let mut args: serde_json::Value = serde_json::from_str(call["payload"]["arguments"].as_str().unwrap()).unwrap();
+        args["message"] = json!(BRIEF);
+        call["payload"]["arguments"] = json!(args.to_string());
+        *line = call.to_string();
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    })
+}
+
+fn expanded_brief(app: &mut TestApp, _: (f32, f32)) {
+    open(app, "codex-spawn");
+    let shown = |app: &TestApp| app.rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(BRIEF));
+    assert!(!shown(app), "the collapsed call names only the task");
+    crate::support::press_labelled(&mut app.rt, "Show the spawn_agent call");
+    settle(&mut app.rt);
+    assert!(shown(app), "the expanded agent card must include its readable instructions");
 }

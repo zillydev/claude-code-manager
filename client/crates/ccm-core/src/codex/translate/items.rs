@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use ccm_domain::backend::chat::{AsyncQuestion, BlockKind, ChatEvent, ImageAttachment};
 use ccm_domain::backend::transcript::ToolResult;
-use claude_code_manager_core::store::codex::{results, web_input};
+use claude_code_manager_core::store::codex::{results, spawn_input, web_input};
 use serde_json::{Value, json};
 
 use super::{Output, Translator};
@@ -99,9 +99,8 @@ impl Translator {
         {
             self.shown(out, client, None);
         }
-        let calls = calls(item);
-        if !calls.is_empty() && !self.stream.items.contains_key(id) {
-            self.open_calls(out, turn, id, calls, now_ms);
+        if !self.stream.items.contains_key(id) {
+            self.open_calls(out, turn, id, item, now_ms);
         }
     }
 
@@ -141,17 +140,18 @@ impl Translator {
                 !summary.is_empty()
             }
             kind => {
+                let late = matches!(kind, "webSearch" | "imageGeneration") || is_collab_spawn(item);
                 if !self.stream.items.contains_key(&id) {
-                    let calls = calls(item);
-                    if calls.is_empty() {
-                        return;
-                    }
-                    self.open_calls(out, turn, &id, calls, now_ms);
-                } else if matches!(kind, "webSearch" | "imageGeneration")
+                    self.open_calls(out, turn, &id, item, now_ms);
+                } else if late
                     && let Some(call) = self.stream.items.get(&id).filter(|c| !c.stopped)
                     && let (Some(message_id), [index]) = (&self.stream.message, call.blocks.as_slice())
                 {
-                    let input = if kind == "webSearch" { web_input(item) } else { results::image_gen_input(item) };
+                    let input = match kind {
+                        "webSearch" => web_input(item),
+                        "imageGeneration" => results::image_gen_input(item),
+                        _ => collab_input(item),
+                    };
                     if input.as_object().is_some_and(|fields| !fields.is_empty()) {
                         out.events.push(ChatEvent::ToolInput {
                             message_id: message_id.clone(),
@@ -160,7 +160,7 @@ impl Translator {
                         });
                     }
                 }
-                if matches!(kind, "webSearch" | "imageGeneration") {
+                if late {
                     self.stop_item(out, &id);
                 }
                 let Some(call) = self.stream.items.get_mut(&id).filter(|c| !c.completed) else { return };
@@ -257,7 +257,11 @@ impl Translator {
     }
 
     /// A block per call, with the input Codex provides on this item.
-    fn open_calls(&mut self, out: &mut Output, turn: &str, id: &str, calls: Vec<(String, String, Value)>, now_ms: i64) {
+    fn open_calls(&mut self, out: &mut Output, turn: &str, id: &str, source: &Value, now_ms: i64) {
+        let calls = calls(source);
+        if calls.is_empty() {
+            return;
+        }
         let message_id = self.message(out, turn);
         let mut item = Item { kind: Some(BlockKind::ToolUse), ..Item::default() };
         let mut label = String::new();
@@ -271,8 +275,10 @@ impl Translator {
                 tool_id: Some(tool_id.clone()),
             });
             out.events.push(ChatEvent::Delta { message_id: message_id.clone(), index, text: input.to_string() });
-            // Web searches and image generations can start with no details. Keep their block open for completion.
-            if !matches!(name.as_str(), "web__run" | "image_generation") {
+            // These can start with no details. Keep their block open for completion.
+            let awaits_input =
+                matches!(name.as_str(), "web__run" | "image_generation") || is_collab_spawn(source) && input.get("prompt").is_none();
+            if !awaits_input {
                 out.events.push(ChatEvent::BlockStop { message_id: message_id.clone(), index });
                 item.stopped = true;
             }
@@ -371,8 +377,13 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
             let name = format!("mcp__{}__{}", s("server"), s("tool"));
             vec![(id, name, item.get("arguments").cloned().unwrap_or(Value::Null))]
         }
-        "dynamicToolCall" => vec![(id, s("tool"), item.get("arguments").cloned().unwrap_or(Value::Null))],
-        "collabAgentToolCall" => vec![(id, agent_tool(&s("tool")), json!({}))],
+        "dynamicToolCall" => {
+            let name = s("tool");
+            let input = item["arguments"].clone();
+            let input = if name == "spawn_agent" { spawn_input(input) } else { input };
+            vec![(id, name, input)]
+        }
+        "collabAgentToolCall" => vec![(id, agent_tool(&s("tool")), collab_input(item))],
         // A spawn is announced as the agent it started; its raw call is `spawn_agent` with the task's last path part.
         "subAgentActivity" if s("kind") == "started" && !id.starts_with("subagent-") => {
             let task = s("agentPath").rsplit('/').next().unwrap_or_default().to_owned();
@@ -380,6 +391,14 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
         }
         _ => Vec::new(),
     }
+}
+
+fn is_collab_spawn(item: &Value) -> bool {
+    item["type"] == "collabAgentToolCall" && item["tool"] == "spawnAgent"
+}
+
+fn collab_input(item: &Value) -> Value {
+    if is_collab_spawn(item) { spawn_input(json!({"prompt": item["prompt"]})) } else { json!({}) }
 }
 
 /// An agent tool as its raw call is named (`spawnAgent` as `spawn_agent`, `wait` as `wait_agent`).
@@ -439,6 +458,23 @@ mod tests {
         assert_eq!(snake("spawnAgent"), "spawn_agent");
         assert_eq!(agent_tool("wait"), "wait_agent");
         assert_eq!(agent_tool("closeAgent"), "close_agent");
+    }
+
+    #[test]
+    fn spawn_agent_passes_only_its_readable_prompt_to_the_transcript() {
+        let mut item = json!({"type": "collabAgentToolCall", "id": "s", "tool": "spawnAgent", "prompt": "Check **ordering**."});
+        assert_eq!(calls(&item), [("s".into(), "spawn_agent".into(), json!({"prompt": "Check **ordering**."}))]);
+        for hidden in [Value::Null, json!(" "), json!("gAAAA"), json!({"encrypted_content": "hidden"})] {
+            item["prompt"] = hidden;
+            assert_eq!(calls(&item)[0].2, json!({}));
+        }
+        item["tool"] = json!("wait");
+        item["prompt"] = json!("unrelated");
+        assert_eq!(calls(&item)[0].2, json!({}));
+        let activity = json!({"type": "subAgentActivity", "id": "s", "agentPath": "/root/review", "kind": "started"});
+        assert_eq!(calls(&activity)[0].2, json!({"task_name": "review"}));
+        let dynamic = json!({"type": "dynamicToolCall", "id": "s", "tool": "spawn_agent", "arguments": {"message": "gAAAA"}});
+        assert_eq!(calls(&dynamic)[0].2, json!({}));
     }
 
     #[test]

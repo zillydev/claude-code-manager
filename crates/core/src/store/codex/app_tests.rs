@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::testkit::{fixture, Root};
+use super::testkit::{codex_line, fixture, Root};
 use super::transcript::{fork_base, open};
 use super::*;
 use crate::session::render::{RenderedBlock, RenderedTurn};
@@ -104,6 +104,38 @@ fn a_fork_with_no_turn_of_its_own_names_the_model_its_parent_last_ran_on_below_t
     let fork = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
     assert_eq!((fork.model.as_deref(), fork.effort.as_deref()), (Some("gpt-6.2-sol"), Some("low")));
     assert!(fork.fork_boundary.is_some(), "read from the same parent turns");
+}
+
+#[test]
+fn spawn_agent_supplies_the_transcript_with_only_the_calls_readable_brief() {
+    let root = Root::of(&[]);
+    let path = root.dir.join(format!("rollout-2026-12-10T01-00-00-{PARENT}.jsonl"));
+    let at = json!("2026-12-10T01:00:00Z");
+    let start = codex_line(&at, 0, "event_msg", json!({"type": "task_started", "turn_id": "turn"}));
+    let brief = "Check **ordering**.\n\nExplain the gAAAA prefix.";
+    for (mut args, expected) in [
+        (json!({"message": brief}), Some(brief)),
+        (json!({"prompt": brief}), Some(brief)),
+        (json!({"message": "gAAAA", "prompt": brief}), Some(brief)),
+        (json!({"message": "  gAAAA", "prompt": "gAAAA"}), None),
+        (json!({"message": {"encrypted_content": "hidden"}, "prompt": "  "}), None),
+        (json!({"encrypted_content": "hidden"}), None),
+    ] {
+        args["task_name"] = json!("review");
+        let call = codex_line(&at, 1, "response_item", json!({
+            "type": "function_call", "name": "spawn_agent", "call_id": "spawn", "arguments": args.to_string()
+        }));
+        std::fs::write(&path, format!("{start}\n{call}\n")).unwrap();
+        let transcript = open(&path, String::new(), false).unwrap();
+        let [RenderedTurn::Assistant { blocks, .. }] = &transcript.turns[..] else { panic!("one reply") };
+        let [RenderedBlock::ToolCall { input_summary, input_full, .. }] = &blocks[..] else { panic!("one spawn") };
+        assert_eq!(input_summary, "review");
+        let mut want = json!({"task_name": "review"});
+        if let Some(text) = expected {
+            want["prompt"] = json!(text);
+        }
+        assert_eq!(input_full, &want, "map only readable spawn instructions to the agent card's prompt");
+    }
 }
 
 #[test]

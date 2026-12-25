@@ -159,7 +159,7 @@ pub fn call_summary(name: &str, input: &Value) -> String {
     match name {
         "Bash" | "!" | "task" | "run_command" | "exec_command" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
         WORKFLOW_AGENT => workflow_agent_summary(input),
-        "spawn_agent" => input.get("task_name").and_then(Value::as_str).map_or_else(|| display::tool_input_summary(name, input), str::to_string),
+        "spawn_agent" => input.get("task_name").and_then(Value::as_str).unwrap_or_default().to_owned(),
         _ if CODEX_AGENT_CALLS.contains(&name) => match input {
             Value::Object(map) => {
                 let pairs = map.iter().map(|(k, v)| format!("{k}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_string)));

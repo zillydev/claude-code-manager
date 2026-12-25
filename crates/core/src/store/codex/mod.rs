@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 pub use index::{index, spawn_calls, titles, Index, Rollout};
 pub use meta::{head_meta, AgentMeta, HistoryBase, Meta};
-pub use read::{read, read_until, CallInfo, Completion, Reading, TurnInfo, Usage};
+pub use read::{read, read_until, spawn_input, CallInfo, Completion, Reading, TurnInfo, Usage};
 pub use secret::REDACTED;
 
 /// The request fields shared by a rollout's web.search extension and the app-server's webSearch item.

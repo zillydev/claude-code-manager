@@ -139,6 +139,7 @@ What changed in each release, written for people using the app. Build-time detai
 - **Images you send appear with your prompt right away.** They show under the prompt as soon as you press Enter, while the CLI is still starting, and stay in place once the session saves the prompt, without appearing twice.
 - **Forking a session opens the fork without a "New session created" card.** The fork opens straight onto its transcript; the card with a resume command to paste into a terminal is gone. A fork that fails still says why over the session it came from.
 - **A prompt of only images no longer draws an empty bubble.** Its images sit right under its time, in the transcript and while it is being sent.
+- **Expanded Codex `spawn_agent` calls show the instructions** when Codex provides them as readable text. Encrypted instructions stay hidden.
 - **The composer, sidebar and Details show the same context count.** The open session’s sidebar row follows the transcript as usage changes, including after compaction.
 - **Expanded Codex calls show their results while the turn runs.** Command output, errors and tool responses stay with the right call as the session saves. Image previews can reopen from the session recording even after the original file is gone.
 - **Saved Codex prompts show their attached images.** When Codex records a copy, the image stays visible even after the original file is gone.

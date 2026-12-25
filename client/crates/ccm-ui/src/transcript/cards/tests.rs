@@ -76,6 +76,23 @@ fn terminal(c: &Card) -> (&str, bool) {
 }
 
 #[test]
+fn codex_spawn_agent_keeps_the_task_heading_and_draws_the_brief_as_markdown() {
+    let brief = "Check **ordering**.\n\nReport gaps.".repeat(6);
+    for task in [Some("review"), None] {
+        let mut input = serde_json::json!({"prompt": brief});
+        if let Some(task) = task {
+            input["task_name"] = task.into();
+        }
+        let input = input.to_string();
+        let summary = ccm_core::store::tool_summary("spawn_agent", &input);
+        let c = card("spawn_agent", &input, &summary, None, None, &Names::default());
+        assert_eq!(c.summary, task.unwrap_or_default(), "keep the brief out of the collapsed live header");
+        assert_eq!(c.own_summary, task.is_some());
+        assert_eq!(c.input.drawn(), Drawn::Markdown(brief.clone()));
+    }
+}
+
+#[test]
 fn every_part_a_card_draws_is_a_segment_find_searches() {
     for of in [Of::Claude, Of::Agy] {
         for (name, c) in cards_of(of) {
