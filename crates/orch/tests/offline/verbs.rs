@@ -54,6 +54,24 @@ pub(super) fn watch_session(rig: &Rig, s: &str) -> claude_code_manager_orch::cli
 }
 
 #[test]
+fn a_starting_daemon_closes_open_folders_and_keeps_its_journal_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = OrchConfig::in_dir(dir.path());
+    let journal = cfg.state_dir.join("journal");
+    let folders = [&cfg.config_dir, &cfg.state_dir, &journal];
+    for dir in folders {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let rig = Rig::start_in(dir);
+    let (session, _host) = rig.spawn(Provider::Claude, None);
+    assert_eq!(folders.map(|d| mode(d)), [0o700; 3]);
+    assert_eq!(mode(&journal.join(format!("{session}.jsonl"))), 0o600);
+}
+
+#[test]
 fn spawn_wait_send_ls_watch_stop_and_close_run_end_to_end() {
     let rig = Rig::start();
     let (s, host) = rig.spawn(Provider::Claude, None);

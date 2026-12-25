@@ -37,6 +37,22 @@ fn the_config_dir_resolves_from_the_first_non_empty_variable() {
 }
 
 #[test]
+fn a_save_leaves_its_folder_and_file_to_this_account_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap_or_else(|e| panic!("{e}")).permissions().mode() & 0o777;
+    let tmp = temp();
+    let open = tmp.path().join("open");
+    std::fs::create_dir(&open).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap_or_else(|e| panic!("{e}"));
+    for dir in [tmp.path().join("new"), open] {
+        let file = dir.join("config.json");
+        ConfigStore::new(&file).save(Config::default()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((mode(&dir), mode(&file)), (0o700, 0o600), "{}", dir.display());
+    }
+    ccm_core::persist::private_dir(std::path::Path::new("/")).unwrap_or_else(|e| panic!("another account's folder is left as it is: {e}"));
+}
+
+#[test]
 fn a_missing_file_is_created_with_defaults_and_a_save_round_trips() {
     let dir = temp();
     let store = ConfigStore::new(ConfigDir::new(dir.path()).config_json());

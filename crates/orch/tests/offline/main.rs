@@ -39,7 +39,10 @@ pub struct Rig {
 
 impl Rig {
     pub fn start() -> Rig {
-        let dir = tempfile::tempdir().unwrap();
+        Rig::start_in(tempfile::tempdir().unwrap())
+    }
+
+    pub fn start_in(dir: tempfile::TempDir) -> Rig {
         let cfg = OrchConfig::in_dir(dir.path());
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         let clock = VirtualClock::new();

@@ -344,11 +344,7 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
         // A failed unit start must never create a second daemon outside the managed slice.
         return Ok(());
     }
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&cfg.state_dir)
+    ccm_core::persist::private_dir(&cfg.state_dir)
         .map_err(|e| format!("could not make {}: {e}", cfg.state_dir.display()))?;
     let log = std::fs::OpenOptions::new()
         .create(true)

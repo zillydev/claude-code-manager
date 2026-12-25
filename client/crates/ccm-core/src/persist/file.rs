@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -33,7 +34,7 @@ pub(super) struct AcrossProcesses(Option<std::fs::File>);
 pub(super) fn hold_across(path: &Path) -> AcrossProcesses {
     use std::os::fd::AsRawFd;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).ok();
+        private_dir(dir).ok();
     }
     let opened = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(sibling(path, "lock"));
     let Ok(file) = opened else { return AcrossProcesses(None) };
@@ -84,14 +85,29 @@ pub(crate) fn write_json(path: &Path, doc: &impl Serialize) -> io::Result<()> {
 /// one truncate the other's half-written file just before it is renamed into place.
 pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        private_dir(dir)?;
     }
     write_via(&tmp_path(path, std::process::id()), path, bytes)
 }
 
-/// Writes `bytes` to `tmp`, syncs them and renames `tmp` over `path`.
+/// Makes `dir` if it is missing, and closes it to other accounts: it holds drafts, prompts and replies, and macOS puts
+/// every account in the group that may enter a home folder.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let meta = std::fs::metadata(dir)?;
+    let mode = meta.permissions().mode();
+    // SAFETY: geteuid(2) takes nothing and cannot fail.
+    let own = meta.uid() == unsafe { libc::geteuid() };
+    // A shared folder the user chose, such as one under /Users/Shared, is not theirs to close.
+    if own && mode & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700))?;
+    }
+    Ok(())
+}
+
+/// Writes `bytes` to `tmp`, readable by this account alone, syncs them and renames `tmp` over `path`.
 pub fn write_via(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = std::fs::File::create(tmp)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(tmp)?;
     file.write_all(bytes)?;
     file.sync_data()?;
     drop(file);

@@ -6,8 +6,10 @@ mod prune;
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use ccm_core::persist::private_dir;
 use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
@@ -49,12 +51,13 @@ impl Journal {
 
     pub fn append(&self, session: &str, at_ms: Millis, entry: Entry) -> io::Result<()> {
         let rekey = matches!(entry, Entry::Rekeyed { .. } | Entry::RekeyedFrom { .. });
-        std::fs::create_dir_all(&self.dir)?;
+        private_dir(&self.dir)?;
         let mut line = crate::protocol::line(&Record { at_ms, entry });
         line.push('\n');
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
+            .mode(0o600)
             .open(self.file(session))?;
         file.write_all(line.as_bytes())?;
         if rekey {
@@ -157,7 +160,7 @@ impl Journal {
     }
 
     pub fn write_index(&self, index: &Index) -> io::Result<()> {
-        std::fs::create_dir_all(self.index.parent().unwrap_or(Path::new(".")))?;
+        private_dir(self.index.parent().unwrap_or(Path::new(".")))?;
         let tmp = ccm_core::persist::tmp_path(&self.index, std::process::id());
         ccm_core::persist::write_via(&tmp, &self.index, crate::protocol::line(index).as_bytes())
     }

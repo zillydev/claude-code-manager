@@ -133,6 +133,9 @@ impl HostEngine {
         owner: &str,
         waker: Option<Waker>,
     ) -> Result<Self, String> {
+        if let Err(e) = crate::persist::private_dir(config.config_dir.path()) {
+            eprintln!("ccm-core: closing {} to other accounts: {e}", config.config_dir.path().display());
+        }
         let daemon = waker.is_some();
         let signal = waker.unwrap_or_else(|| Arc::new(|| {}));
         let (tx, inbox) = mpsc::channel();

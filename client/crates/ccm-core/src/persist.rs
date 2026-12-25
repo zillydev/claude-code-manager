@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 pub use composer::{ComposerStore, StoredComposer};
 pub use config::ConfigStore;
-pub use file::{tmp_path, write_via};
+pub use file::{private_dir, tmp_path, write_via};
 pub use infos::InfoStore;
 pub use media::{DEFAULT_BUDGET_BYTES, MediaStore, media_blob_name, valid_media_blob};
 pub use merge::{merged, normalized};
