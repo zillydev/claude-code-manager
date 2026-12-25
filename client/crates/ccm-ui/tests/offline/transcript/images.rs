@@ -10,15 +10,16 @@
 //! that no file is at stay plain text with no broken-image box. A prompt of images with no text, or only blank text,
 //! draws no bubble: its first image sits under its head where a bubble would. A prompt's thumbnails, of any width and
 //! one that could not be read, line up on its bubble's right edge; a tool result's line up on its box's left. A prompt's
-//! thumbnail focused from the keyboard, flush with the row's right edge and its bottom, draws its whole focus ring.
+//! thumbnail focused from the keyboard, flush with the row's right edge and its bottom, draws its whole focus ring, and
+//! Tab or Shift-Tab onto one the viewport cuts brings it clear of the edge.
 
 use ccm_ui::State;
 use ccm_ui::state::catalog::TurnPicture;
-use ccm_ui::tokens::transcript::{IMAGE_MIN, INLINE_THUMB_MAX_H, THUMB_MAX_H};
+use ccm_ui::tokens::transcript::{BOTTOM_FADE_H, FOCUS_RING_ROOM, IMAGE_MIN, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use rune::{ElementInfo, Key, Mods, Runtime};
 
 use super::find::{find, marks};
-use super::{open, texts_under};
+use super::{open, texts_under, viewport};
 use crate::support::{NARROW, SCALE, Seed, TestApp, click, press, press_labelled, rect, reveal_turn, settle};
 use crate::test_app::screenshots::{
     BARE_SHOT, IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC,
@@ -397,6 +398,52 @@ fn focus_ring(rt: &Runtime<State>, frame: [f32; 4]) -> Option<([f32; 4], [f32; 4
         rx < x && ry < y && rx + rw > x + w && ry + rh > y + h && (x - rx - i.params[0]).abs() < 1.0
     });
     round.map(|i| (i.rect, i.clip)).next()
+}
+
+#[test]
+fn tab_brings_a_thumbnail_cut_by_the_viewport_clear_of_its_edges_and_fade() {
+    let [alone, ..] = IMAGE_ONLY_PROMPTS;
+    // Short enough that the first turn's second thumbnail runs past the bottom edge with the transcript at its top.
+    let mut app = with_image_only(Seed::new().size((NARROW.0, 480.0))).start();
+    open(&mut app, IMAGE_ONLY);
+    app.rt.state.transcript_view().images.wait();
+    settle(&mut app.rt);
+    let rt = &mut app.rt;
+    let turn = format!("turn:{}", uuid(alone));
+    let [first, second] = [0, 1].map(|i| format!("/images/image-{i}"));
+    let frame = |rt: &Runtime<State>, end: &str| {
+        let found = rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&turn) && e.path.ends_with(end));
+        found.unwrap_or_else(|| panic!("{turn} draws no {end}"))
+    };
+    // Each way: the thumbnail focused before, the one a press then reaches, and the edge that cuts it by 10 points.
+    for (from, to, mods, below) in
+        [(&first, &second, Mods::default(), true), (&second, &first, Mods { shift: true, ..Mods::default() }, false)]
+    {
+        reveal_turn(rt, &turn);
+        let key = turn.clone();
+        rt.update(move |_, tx| tx.focus(key, true));
+        settle(rt);
+        if !below {
+            press(rt, Key::Tab, Mods::default());
+            settle(rt);
+        }
+        assert!(frame(rt, from).focused, "{from} has the focus first");
+        let [x, top, w, h] = viewport(rt);
+        let [_, y, _, fh] = frame(rt, to).rect;
+        assert!(h >= fh + 2.0 * BOTTOM_FADE_H, "a {h}-tall viewport has room for {to} and the whole margin");
+        rt.pointer_move(x + w / 2.0, top + h / 2.0);
+        rt.wheel(x + w / 2.0, top + h / 2.0, if below { top + h + 10.0 - (y + fh) } else { top - 10.0 - y });
+        settle(rt);
+        let [_, y, _, fh] = frame(rt, to).rect;
+        assert!(if below { y + fh > top + h } else { y < top }, "{to} is cut before the press: {y} + {fh} in {top} + {h}");
+        press(rt, Key::Tab, mods);
+        settle(rt);
+        let shown = frame(rt, to);
+        assert!(shown.focused, "the press reaches {to}");
+        let [_, y, _, fh] = shown.rect;
+        assert!(y >= top + FOCUS_RING_ROOM, "{to} at {y} leaves its ring room under the top edge {top}");
+        assert!(y + fh <= top + h - BOTTOM_FADE_H + 0.5, "{to} ending at {} clears the fade above {}", y + fh, top + h);
+    }
 }
 
 #[test]

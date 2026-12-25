@@ -90,6 +90,8 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .scroll_anchor()
         // Attached to the viewport before `transcript_scrolling` wraps it so the scrollbar and jump buttons stay sharp.
         .scroll_fade(ScrollFade::strength(BOTTOM_FADE_H).end_only().full_at(BOTTOM_FADE_FULL_AT).blur(BOTTOM_FADE_BLUR))
+        // What Tab or a ⇧-arrow selection brings into view stops clear of the fade, a focus ring whole.
+        .scroll_margin(BOTTOM_FADE_H)
         .on_at_bottom_if(|s: &mut State, at| s.transcript_at_bottom(at))
         .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_viewport(rect, tx))
         .children(banners::fork_failed(s, t).map(|b| fork_slot(b, t)))
