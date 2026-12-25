@@ -86,7 +86,12 @@ pub fn request(
     if start.is_some() {
         await_replacement(cfg)?;
     }
-    let stream = connect(cfg, start)?;
+    // Not every verb without a starter: the replacing client itself lists sessions while it holds the lock.
+    let stream = if start.is_some() || matches!(request, Request::Watch { .. }) {
+        connect_settled(cfg, start)?
+    } else {
+        connect(cfg, None)?
+    };
     let Some(start) = start.filter(|_| !matches!(request, Request::Reload)) else {
         return send(stream, cfg, request);
     };
@@ -130,7 +135,7 @@ pub fn request(
         Response::Error { message, .. } => return Err(message),
         _ => return Err("unexpected response to the daemon handshake".into()),
     }
-    send(connect(cfg, Some(start))?, cfg, request)
+    send(connect_settled(cfg, Some(start))?, cfg, request)
 }
 
 pub fn listing(
@@ -181,8 +186,7 @@ fn send_checked(
         expected_build,
         request: request.clone(),
     };
-    write_request(&stream, &envelope)?;
-    Ok(Responses::new(stream, cfg, envelope))
+    Responses::send(stream, cfg, envelope)
 }
 
 fn write_request(mut stream: &UnixStream, envelope: &Envelope) -> Result<(), String> {
@@ -238,6 +242,7 @@ fn replace(cfg: &OrchConfig, start: Starter<'_>, expected: Option<String>) -> Re
     }
     let stream = connect(cfg, Some(start))?;
     match send(stream, cfg, &Request::Hello)?
+        .unrepeated()
         .next()
         .transpose()?
         .ok_or(NO_ANSWER)?
@@ -268,19 +273,39 @@ pub fn running(cfg: &OrchConfig) -> Result<bool, String> {
     }
 }
 
-/// A connection to the daemon, started with `start` when none listens.
-fn connect(cfg: &OrchConfig, start: Option<Starter<'_>>) -> Result<UnixStream, String> {
+/// A connection for a client that is not the one replacing the daemon. The replacer locks before the old socket goes and
+/// unlocks once the new one answers, so checking the lock after a refusal never starts a rival daemon.
+fn connect_settled(cfg: &OrchConfig, start: Option<Starter<'_>>) -> Result<UnixStream, String> {
+    if let Some(stream) = listening(cfg)? {
+        return Ok(stream);
+    }
+    await_replacement(cfg)?;
+    connect(cfg, start)
+}
+
+/// A connection to the daemon, or `None` when nothing listens.
+fn listening(cfg: &OrchConfig) -> Result<Option<UnixStream>, String> {
     cfg.check_socket()?;
-    let socket = cfg.socket();
-    match connect_socket(&socket) {
-        Ok(stream) => return Ok(stream),
+    match connect_socket(&cfg.socket()) {
+        Ok(stream) => Ok(Some(stream)),
         Err(err)
             if matches!(
                 err.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) => {}
-        Err(err) => return Err(sandboxed(cfg, &err)),
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(sandboxed(cfg, &err)),
     }
+}
+
+/// A connection to the daemon, started with `start` when none listens.
+fn connect(cfg: &OrchConfig, start: Option<Starter<'_>>) -> Result<UnixStream, String> {
+    if let Some(stream) = listening(cfg)? {
+        return Ok(stream);
+    }
+    let socket = cfg.socket();
     let Some(start) = start else {
         return Err(format!(
             "no ccm session daemon runs (nothing listens on {}); spawn or send to start one",

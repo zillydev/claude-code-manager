@@ -1,66 +1,99 @@
-//! Only level-triggered waits and tokenized watches can be sent again after a handoff.
+//! Only handshakes, level-triggered waits and tokenized watches can be sent again after a handoff.
 
-use super::{RETIRE, write_request};
+use super::{RETIRE, await_replacement, write_request};
 use crate::{
     OrchConfig,
     protocol::{Envelope, Request, Response},
 };
 use ccm_core::transport::local::connect_socket;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 pub struct Responses {
     reader: BufReader<UnixStream>,
-    subscription: Option<Subscription>,
+    repeat: Option<Repeat>,
+    /// Kept here because macOS refuses to set a read timeout on a stream whose peer has closed.
+    limit: Option<Duration>,
     watching: bool,
+    /// An answer arrived or the one retry is spent, so the stream's end is final.
+    settled: bool,
 }
 
-struct Subscription {
+struct Repeat {
     cfg: OrchConfig,
     envelope: Envelope,
     since: Instant,
 }
 
 impl Responses {
-    pub(super) fn new(stream: UnixStream, cfg: &OrchConfig, envelope: Envelope) -> Self {
-        let subscription = matches!(envelope.request, Request::Wait(_) | Request::Watch { .. })
-            .then(|| Subscription {
-                cfg: cfg.clone(),
-                envelope,
-                since: Instant::now(),
-            });
-        Self {
-            reader: BufReader::new(stream),
-            subscription,
-            watching: false,
+    pub(super) fn send(
+        stream: UnixStream,
+        cfg: &OrchConfig,
+        envelope: Envelope,
+    ) -> Result<Self, String> {
+        let written = write_request(&stream, &envelope);
+        let repeat = matches!(
+            envelope.request,
+            Request::Hello | Request::Wait(_) | Request::Watch { .. }
+        )
+        .then(|| Repeat {
+            cfg: cfg.clone(),
+            envelope,
+            since: Instant::now(),
+        });
+        // A repeatable request the daemon left before reading shows up as the stream's end instead.
+        if repeat.is_none() {
+            written?;
         }
+        Ok(Self {
+            reader: BufReader::new(stream),
+            repeat,
+            limit: None,
+            watching: false,
+            settled: false,
+        })
     }
 
-    pub fn deadline(self, limit: Duration) -> Responses {
+    pub fn deadline(mut self, limit: Duration) -> Responses {
         self.reader.get_ref().set_read_timeout(Some(limit)).ok();
+        self.limit = Some(limit);
         self
     }
 
+    /// For the client that holds the replacement lock itself: a retry would wait for its own lock.
+    pub(super) fn unrepeated(mut self) -> Responses {
+        self.settled = true;
+        self
+    }
+
+    /// Whether the daemon handed over before it took this request, and its replacement now listens.
+    fn dropped(&mut self) -> bool {
+        let Some(repeat) = &self.repeat else {
+            return false;
+        };
+        !std::mem::replace(&mut self.settled, true)
+            && await_replacement(&repeat.cfg).is_ok()
+            && connect_socket(&repeat.cfg.socket()).is_ok()
+    }
+
     fn resume(&mut self) -> Result<(), String> {
-        let Some(sub) = self.subscription.as_mut() else {
-            return Err("no subscription".into());
+        let Some(repeat) = self.repeat.as_mut() else {
+            return Err("this request cannot be sent again".into());
         };
         let mut replacement = None;
         ccm_core::timing::poll_until(RETIRE, || {
-            replacement = connect_socket(&sub.cfg.socket()).ok();
+            replacement = connect_socket(&repeat.cfg.socket()).ok();
             replacement.is_some()
         });
         let stream = replacement.ok_or("the replacement daemon did not start")?;
-        if let Ok(limit) = self.reader.get_ref().read_timeout() {
-            stream.set_read_timeout(limit).ok();
-        }
-        if let Request::Wait(spec) = &mut sub.envelope.request {
-            let elapsed = u64::try_from(sub.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        stream.set_read_timeout(self.limit).ok();
+        if let Request::Wait(spec) = &mut repeat.envelope.request {
+            let elapsed = u64::try_from(repeat.since.elapsed().as_millis()).unwrap_or(u64::MAX);
             spec.timeout_ms = spec.timeout_ms.map(|ms| ms.saturating_sub(elapsed));
-            sub.since = Instant::now();
+            repeat.since = Instant::now();
         }
-        write_request(&stream, &sub.envelope)?;
+        write_request(&stream, &repeat.envelope)?;
         self.reader = BufReader::new(stream);
         Ok(())
     }
@@ -72,7 +105,18 @@ impl Iterator for Responses {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let mut text = String::new();
-            match self.reader.read_line(&mut text) {
+            let read = self.reader.read_line(&mut text);
+            let ended = match &read {
+                Ok(n) => *n == 0,
+                Err(err) => err.kind() == ErrorKind::ConnectionReset,
+            };
+            if ended && self.dropped() {
+                if let Err(why) = self.resume() {
+                    return Some(Err(why));
+                }
+                continue;
+            }
+            match read {
                 Ok(0) => return None,
                 Ok(_) => {}
                 Err(err) => return Some(Err(format!("reading the daemon's answer: {err}"))),
@@ -84,18 +128,62 @@ impl Iterator for Responses {
                 )
             });
             match response {
-                Ok(Response::Reloading) if self.subscription.is_some() => {
+                Ok(Response::Reloading) if self.repeat.is_some() => {
                     if let Err(why) = self.resume() {
                         return Some(Err(why));
                     }
+                    continue;
                 }
                 Ok(Response::Watching { .. }) if self.watching => continue,
-                Ok(Response::Watching { .. }) => {
-                    self.watching = true;
-                    return Some(response);
-                }
-                _ => return Some(response),
+                Ok(Response::Watching { .. }) => self.watching = true,
+                _ => {}
             }
+            self.settled = true;
+            return Some(response);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Responses;
+    use crate::OrchConfig;
+    use crate::protocol::{Envelope, LINE_MAX, LINE_MIN, Request, WaitSpec};
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
+
+    #[test]
+    fn a_wait_written_to_a_closed_stream_reaches_the_replacement_with_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = OrchConfig::in_dir(dir.path());
+        cfg.prepare_runtime().unwrap();
+        let replacement = UnixListener::bind(cfg.socket()).unwrap();
+        let (stream, old) = UnixStream::pair().unwrap();
+        drop(old);
+        let envelope = Envelope {
+            build: cfg.build_id.clone(),
+            protocol_min: LINE_MIN,
+            protocol_max: LINE_MAX,
+            roots: None,
+            watch_id: None,
+            expected_build: None,
+            request: Request::Wait(WaitSpec::default()),
+        };
+        let mut responses = Responses::send(stream, &cfg, envelope)
+            .unwrap()
+            .deadline(Duration::from_millis(50));
+        // The replacement never answers, so only the deadline ends the read.
+        let answer = responses.next();
+        assert!(
+            matches!(&answer, Some(Err(why)) if why.contains("reading the daemon's answer")),
+            "{answer:?}"
+        );
+        // The first connection only probes that a replacement listens.
+        let (_probe, _) = replacement.accept().unwrap();
+        let (resent, _) = replacement.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(resent).read_line(&mut line).unwrap();
+        assert!(line.contains("\"wait\""), "{line}");
     }
 }

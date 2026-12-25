@@ -7,8 +7,8 @@ use claude_code_manager_orch::{
     OrchConfig,
 };
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -326,4 +326,147 @@ fn a_killed_shim_can_resume_in_the_same_daemon() {
     assert_eq!(index(&env).pid, daemon);
     assert_ne!(locks.holder(&id).unwrap().pid, shim);
     assert!(socket.exists());
+}
+
+/// The next connection to a stand-in daemon, with the request it sent.
+fn take(old: &UnixListener) -> (UnixStream, String) {
+    old.set_nonblocking(true).unwrap();
+    let mut accepted = None;
+    wait_for(|| {
+        accepted = old.accept().ok();
+        accepted.is_some()
+    });
+    let (stream, _) = accepted.unwrap();
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).unwrap();
+    (stream, line)
+}
+
+fn answer_hello(mut stream: UnixStream, line: &str, cfg: &OrchConfig) {
+    assert!(line.contains("\"hello\""), "{line}");
+    let hello = Response::Hello {
+        build: cfg.build_id.clone(),
+        checks_roots: true,
+        protocol: client::PROTOCOL,
+        duplex: true,
+        retiring: false,
+        busy: false,
+    };
+    writeln!(stream, "{}", claude_code_manager_orch::protocol::line(&hello)).unwrap();
+}
+
+/// The lock a client holds while it replaces the daemon.
+fn swapping(env: &Env, cfg: &OrchConfig) -> impl Drop {
+    let mut runtime = lock::sessions(cfg);
+    runtime.dir = env.path("run");
+    runtime.acquire("reload").unwrap()
+}
+
+/// Stands in for a daemon that stops with `op` accepted but never taken, then hands over to a real one.
+fn hand_over_dropping(env: &Env, cfg: &OrchConfig, old: UnixListener, op: &str) {
+    let (mut stream, mut line) = take(&old);
+    if op == "wait" {
+        answer_hello(stream, &line, cfg);
+        (stream, line) = take(&old);
+    }
+    assert!(line.contains(&format!("\"{op}\"")), "{line}");
+    let swap = swapping(env, cfg);
+    drop((stream, old));
+    fs::remove_file(cfg.socket()).unwrap();
+    client::spawn_daemon(cfg, starter(env, cfg)).unwrap();
+    drop(swap);
+}
+
+/// The daemon answers the handshake and is gone when the wait connects again.
+#[test]
+fn a_wait_that_finds_no_socket_during_a_swap_never_starts_a_daemon_of_its_own() {
+    let env = Env::sandboxed();
+    let cfg = config(&env, "test");
+    cfg.prepare_runtime().unwrap();
+    let old = UnixListener::bind(cfg.socket()).unwrap();
+    let mut waiter = env
+        .ccm(&["session", "wait", "none", "--timeout", "4s", "--json"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (stream, line) = take(&old);
+    let swap = swapping(&env, &cfg);
+    drop(old);
+    fs::remove_file(cfg.socket()).unwrap();
+    answer_hello(stream, &line, &cfg);
+    // Long enough for a waiter that does not hold back to bring its own daemon up.
+    let until = Instant::now() + Duration::from_millis(700);
+    while Instant::now() < until {
+        assert!(
+            !cfg.socket().exists(),
+            "the waiter started a daemon during the swap"
+        );
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+    client::spawn_daemon(&cfg, starter(&env, &cfg)).unwrap();
+    let replacement = index(&env).pid;
+    drop(swap);
+    waiter.wait().unwrap();
+    assert_eq!(index(&env).pid, replacement);
+}
+
+#[test]
+fn a_watch_started_between_daemons_waits_for_the_replacement() {
+    let env = Env::sandboxed();
+    let cfg = config(&env, "test");
+    cfg.prepare_runtime().unwrap();
+    let swap = swapping(&env, &cfg);
+    let mut watcher = env
+        .ccm(&["session", "watch", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Gives a watch that does not wait the time to give up; a slower one still passes.
+    std::thread::park_timeout(Duration::from_millis(300));
+    client::spawn_daemon(&cfg, starter(&env, &cfg)).unwrap();
+    drop(swap);
+    let mut first = String::new();
+    BufReader::new(watcher.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    watcher.kill().ok();
+    watcher.wait().unwrap();
+    assert!(first.contains("\"watching\""), "{first}");
+}
+
+#[test]
+fn a_request_an_exiting_daemon_never_took_is_answered_by_its_replacement() {
+    for op in ["hello", "wait", "watch"] {
+        let env = Env::sandboxed();
+        let id = spawn(&env, "hi");
+        assert_eq!(env.json(&["session", "wait", &id, "--timeout", "4s"]).0, 0);
+        let cfg = config(&env, "test");
+        let pid = i32::try_from(index(&env).pid).unwrap();
+        // SAFETY: the PID is the daemon in this test's private live index.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        assert!(lock::await_exit(&cfg, LIMIT));
+        fs::remove_file(cfg.socket()).unwrap();
+        let old = UnixListener::bind(cfg.socket()).unwrap();
+        let args: &[&str] = match op {
+            "watch" => &["session", "watch", &id, "--json"],
+            _ => &["session", "wait", &id, "--timeout", "8s", "--json"],
+        };
+        let mut client = env.ccm(args).stdout(Stdio::piped()).spawn().unwrap();
+        hand_over_dropping(&env, &cfg, old, op);
+        if op == "watch" {
+            let mut first = String::new();
+            BufReader::new(client.stdout.take().unwrap())
+                .read_line(&mut first)
+                .unwrap();
+            client.kill().ok();
+            client.wait().unwrap();
+            assert!(first.contains("\"watching\""), "{first}");
+        } else {
+            let out = client.wait_with_output().unwrap();
+            assert!(out.status.success(), "{op}: {}", stdout(&out));
+            assert_eq!(stdout(&out).lines().count(), 1, "{op}");
+        }
+    }
 }
