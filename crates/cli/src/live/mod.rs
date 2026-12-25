@@ -15,6 +15,7 @@ use clap::{Subcommand, ValueEnum};
 use claude_code_manager_orch::protocol::{code, line, LsSpec, Request, Response, WaitSpec};
 use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
 
+use crate::term::for_stdout;
 use input::{check_spawn_cwd, duration_ms, session_ids, spawn_parent, AnswerFlags, PromptArgs};
 
 /// The names of the live verbs, for a usage error's exit code.
@@ -327,11 +328,11 @@ fn serve(op: &LiveOp) -> Result<ExitCode> {
         answered = true;
         exit = response.exit_code();
         if json {
-            writeln!(stdout, "{}", line(&response))?;
+            writeln!(stdout, "{}", for_stdout(&line(&response)))?;
         } else if let Response::Error { message, .. } = &response {
             eprintln!("error: {message}");
         } else {
-            write!(stdout, "{}", render::human(&response))?;
+            write!(stdout, "{}", for_stdout(&render::human(&response)))?;
             if let Some(note) = render::spawned_note(&response, &cwd) {
                 eprint!("{note}");
             }

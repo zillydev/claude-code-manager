@@ -1,12 +1,17 @@
 //! The `ccm` CLI: what the `session-read` and `session-run` skills drive.
 //! `session` reads one conversation and runs live ones (`live`); `sessions` asks across all of them.
 
+// First, so that every module below prints through it.
+#[macro_use]
+mod term;
+
 mod daemon;
 mod live;
 mod machines;
 mod roots;
 mod sessions;
 use roots::roots_from;
+use term::deliver;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -18,7 +23,7 @@ use clap::{error::ErrorKind, Args, CommandFactory, Parser, Subcommand};
 use claude_code_manager_core::session::reader::view::{self, Detail, LineFilter, Opts, Zone};
 use claude_code_manager_core::session::reader::about::Kin;
 use claude_code_manager_core::session::reader::family::Family;
-use claude_code_manager_core::session::reader::{address, chunk, fanout, find, fmt_tok, marks, sections, tree, Addr, Doc, Slice};
+use claude_code_manager_core::session::reader::{address, chunk, fanout, find, marks, sections, tree, Addr, Doc, Slice};
 use claude_code_manager_core::store::paths::{self, Roots};
 
 #[derive(Parser, Debug)]
@@ -393,18 +398,6 @@ impl Target {
     }
 }
 
-/// Print `text`, or write it to the `-o` file and print what was written.
-pub(crate) fn deliver(text: &str, out: &OutArgs) -> Result<()> {
-    match &out.out {
-        None => print!("{text}"),
-        Some(path) => {
-            std::fs::write(path, text).with_context(|| format!("could not write {}", path.display()))?;
-            println!("wrote {} · {} · {} lines", path.display(), fmt_tok(text.chars().count()), text.lines().count());
-        }
-    }
-    Ok(())
-}
-
 fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
     let plain = (Detail::Calls, view::DEFAULT_CAP);
     match op {
@@ -544,9 +537,16 @@ fn last_reply(doc: &Doc) -> Option<String> {
     (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
 
-/// Runs `ccm`. A command line it cannot read exits 2 as clap's do, but 64 for a live verb, whose 2 means a session
-/// awaits input.
-pub fn run() -> Result<ExitCode> {
+/// Runs `ccm` and prints why it failed, if it did.
+pub fn main() -> ExitCode {
+    run().unwrap_or_else(|err| {
+        eprintln!("Error: {err:?}");
+        ExitCode::FAILURE
+    })
+}
+
+/// A command line it cannot read exits 2 as clap's do, but 64 for a live verb, whose 2 means a session awaits input.
+fn run() -> Result<ExitCode> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) if err.use_stderr() && live_verb(std::env::args()) => {
