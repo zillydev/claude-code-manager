@@ -105,6 +105,8 @@ impl ConnectionSupervisor {
         }
         match frame {
             ServerFrame::Welcome(_) | ServerFrame::Detached => return false,
+            // Only this process says how its connections stand.
+            ServerFrame::Event { event, .. } if matches!(event.0, Event::Machine(_) | Event::MachineEvent { .. }) => {}
             ServerFrame::Event { event, operation } => {
                 if s.events.len() >= 8192 {
                     s.events.retain(|(_, e)| {

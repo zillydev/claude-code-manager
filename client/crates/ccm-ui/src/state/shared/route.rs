@@ -2,7 +2,7 @@
 
 use ccm_core::Event;
 use ccm_domain::backend::{FindPage, Transcript, TranscriptDelta};
-use ccm_domain::{BlockReason, SessionId, WindowKey};
+use ccm_domain::{BlockReason, MachineId, SessionId, WindowKey};
 
 use super::Registry;
 
@@ -44,8 +44,18 @@ pub enum WindowEvent {
 impl Registry {
     /// A link goes to the window the router named, or to the oldest open window (which opens a new one when none was
     /// named); a refused link to the window focused last; a transcript event to the window that opened its view; a find's
-    /// answer to the window that asked (a refusal names no query, so it answers the oldest find).
-    pub(super) fn route(&mut self, event: Event, oldest: Option<&WindowKey>) -> Option<(WindowKey, WindowEvent)> {
+    /// answer to the window that asked (a refusal names no query, so it answers the oldest find). A remote `machine`
+    /// reaches only the views that read its own sessions.
+    pub(super) fn route(&mut self, machine: &MachineId, event: Event, oldest: Option<&WindowKey>) -> Option<(WindowKey, WindowEvent)> {
+        let admitted = match &event {
+            Event::Transcript { view, .. } | Event::TranscriptDelta { view, .. } | Event::TranscriptFailed { view, .. } => {
+                self.view_machines.get(view) == Some(machine)
+            }
+            _ => *machine == MachineId::Local,
+        };
+        if !admitted {
+            return None;
+        }
         let (to, event) = match event {
             Event::OpenSession { window, session } => {
                 let named = window.as_deref().and_then(WindowKey::parse).filter(|k| self.windows.contains_key(k));

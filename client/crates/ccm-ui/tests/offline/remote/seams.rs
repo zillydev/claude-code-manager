@@ -2,7 +2,8 @@
 //! machine whose trash takes it, an offline machine's sessions are not deleted, and a remote default project survives
 //! until its machine answers.
 
-use ccm_core::Command;
+use ccm_core::{Command, Event};
+use ccm_domain::backend::TranscriptDelta;
 use ccm_ui::list::ProjectPick;
 use ccm_ui::state::Surface;
 
@@ -24,6 +25,34 @@ fn a_remote_default_project_filters_the_window_and_opens_in_zed_over_ssh() {
     assert_eq!(app.rt.state.visible().count(), 1);
     click(&mut app.rt, "open-in-zed");
     assert_eq!(zed_targets(&fleet), [format!("ssh://omarchy/{}", folder.path.trim_start_matches('/'))]);
+}
+
+#[test]
+fn a_remote_cannot_write_into_a_local_sessions_window_or_steer_it() {
+    let mut app = fleet().start();
+    app.settle();
+    let fleet = app.fleet.clone().unwrap();
+    let id = app.sid("inbox/login");
+    app.rt.update(|s, _| s.select(&id));
+    app.pump_until("the local transcript", |rt| !rt.state.transcript_view().turns().is_empty());
+    let turns = |app: &crate::support::TestApp| app.rt.state.transcript_view().turns().len();
+    let shown = turns(&app);
+    let opened = |c: Command| if let Command::OpenTranscript { view, .. } = c { Some(view) } else { None };
+    let view = fleet.sent_to("This Mac").into_iter().filter_map(opened).next_back().unwrap();
+    let emptied = || Event::TranscriptDelta { view, delta: TranscriptDelta::default() };
+    let session = fleet.session("omarchy", 0);
+    fleet.push("omarchy", emptied());
+    fleet.push("omarchy", Event::TranscriptFailed { view, error: "gone".into() });
+    fleet.push("omarchy", Event::OpenSession { window: Some(app.rt.state.key().to_string()), session: session.clone() });
+    fleet.push("omarchy", Event::OpenSession { window: None, session: session.clone() });
+    app.settle();
+    assert_eq!((turns(&app), app.rt.state.active_id()), (shown, Some(&id)));
+
+    app.rt.update(|s, _| s.select(&session));
+    app.pump_until("the remote transcript", |rt| !rt.state.transcript_view().turns().is_empty());
+    let view = fleet.sent_to("omarchy").into_iter().filter_map(opened).next_back().unwrap();
+    fleet.push("omarchy", Event::TranscriptDelta { view, delta: TranscriptDelta::default() });
+    app.pump_until("its own machine's change", |rt| rt.state.transcript_view().turns().is_empty());
 }
 
 #[test]

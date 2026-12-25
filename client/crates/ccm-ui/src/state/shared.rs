@@ -796,13 +796,17 @@ impl Shared {
     fn fold(&self, events: Vec<Event>) {
         let failed = |name: &str| events.iter().any(|e| matches!(e, Event::Failed { what, .. } if what == name));
         let (unsaved, unwritten) = (failed(SETTINGS_FAILURE), failed(META_FAILURE));
-        let addressed: Vec<Event> = {
+        let sender = |event: &Event| match event {
+            Event::MachineEvent { machine, .. } => machine.clone(),
+            _ => MachineId::Local,
+        };
+        let addressed: Vec<(MachineId, Event)> = {
             let mut catalog = lock(&self.catalog);
             catalog.now_ms = self.now_ms();
             if catalog.versions.sessions == 0 && events.iter().any(|e| matches!(e, Event::Sessions(_))) {
                 catalog.viewed = Arc::new(self.backend.viewed());
             }
-            events.into_iter().filter_map(|e| catalog.absorb(e)).collect()
+            events.into_iter().filter_map(|e| Some((sender(&e), catalog.absorb(e)?))).collect()
         };
         self.chat_absorbed();
         self.send_writes();
@@ -818,8 +822,8 @@ impl Shared {
             self.edit_meta(MetaCommand::Load);
         }
         let oldest = self.open_keys().into_iter().next();
-        for event in addressed {
-            let routed = lock(&self.registry).route(event, oldest.as_ref());
+        for (machine, event) in addressed {
+            let routed = lock(&self.registry).route(&machine, event, oldest.as_ref());
             if let Some((to, event)) = routed {
                 self.deliver(&to, event);
             }
