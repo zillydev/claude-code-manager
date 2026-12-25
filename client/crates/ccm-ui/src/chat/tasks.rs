@@ -1,5 +1,5 @@
 //! The dock's background tasks (`Activity.background_tasks`): the chip at the activity row's right end, and the panel
-//! over it (⌥B), newest first so it grows upward without moving a row, a task that ends kept dimmed in its place until
+//! over it (⌥J), newest first so it grows upward without moving a row, a task that ends kept dimmed in its place until
 //! the panel closes so a Stop never lands on the row that slid under the pointer.
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ pub fn title(live: usize) -> String {
 
 /// The panel's foot: its keys, Stop's only where a row can stop.
 pub fn foot(stoppable: bool) -> &'static str {
-    if stoppable { "⌥B to toggle · ↑↓ select · ⌘⌫ stop" } else { "⌥B to toggle · ↑↓ select" }
+    if stoppable { "⌥J to toggle · ↑↓ select · ⌘⌫ stop" } else { "⌥J to toggle · ↑↓ select" }
 }
 
 /// The chip's mark before its label.
@@ -40,7 +40,7 @@ pub struct Chip {
 /// The chip for `tasks`: one between turns names itself and its clock, else a count (a narrow pane's bare).
 pub fn chip(tasks: &[BackgroundTask], turn: bool, narrow: bool, now_ms: i64) -> Option<Chip> {
     let n = tasks.len();
-    let tooltip = format!("{} in the background (⌥B)", if n == 1 { "1 task".to_owned() } else { format!("{n} tasks") });
+    let tooltip = format!("{} in the background (⌥J)", if n == 1 { "1 task".to_owned() } else { format!("{n} tasks") });
     match tasks {
         [] => None,
         [one] if !turn && !narrow => {

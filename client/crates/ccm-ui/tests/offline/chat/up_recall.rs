@@ -5,7 +5,7 @@ use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_ui::State;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
-use super::tasks::{BEFORE_TASK_ENDS, opt_b, tasks_shown, three_tasks};
+use super::tasks::{BEFORE_TASK_ENDS, opt_j, tasks_shown, three_tasks};
 use super::{ANSWER, HOSTED, box_text, on_wire, queue, queue_key, queued_texts, sent, show};
 use crate::support::{Replay, SHIFT, Seed, TestApp, click, cmd, escape, focused, press, right_click, settle, type_text};
 
@@ -170,7 +170,7 @@ fn up_after_opening_a_session_recalls_into_its_box() {
 #[test]
 fn up_from_the_transcript_with_the_tasks_panel_open_recalls_nothing() {
     let mut app = tasks_shown(three_tasks(), "task", BEFORE_TASK_ENDS, 3);
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
     let key_focus = |app: &mut TestApp| {
         let mut at = KeyFocus::Body;

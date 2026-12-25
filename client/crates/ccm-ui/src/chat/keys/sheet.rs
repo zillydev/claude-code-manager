@@ -26,7 +26,7 @@ pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
         ("/ at the start", "Open the command menu; Enter runs a command, Tab completes it".into()),
         ("⌥P", "Choose the model and effort".into()),
         ("⌘S", "Stash draft, or recall stashed prompts when empty".into()),
-        ("⌥B", format!("Show what {w} runs in the background; ↑ / ↓ choose one, ⌘⌫ stops it")),
+        ("⌥J", format!("Show what {w} runs in the background; ↑ / ↓ choose one, ⌘⌫ stops it")),
         ("⌥T, ⌥O", "Thinking and fast mode, as far as chat allows".into()),
         ("Any letter, ↑", "From the transcript: type or recall into the box".into()),
         ("⌘F", "Find in this session".into()),

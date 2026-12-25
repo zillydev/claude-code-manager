@@ -317,6 +317,10 @@ fn ctrl_letters_follow_the_layout_and_option_letters_the_position() {
     let pi = ev(text("π"), ALT);
     assert_eq!(pane_key(&at(&pi, PhysicalKeyCode::KeyP, 'l'), cx), Some(PaneKey::ModelMenu), "⌥P by where P sits");
     assert_eq!(pane_key(&at(&pi, PhysicalKeyCode::KeyR, 'p'), cx), None);
+    let delta = ev(text("∆"), ALT);
+    assert_eq!(pane_key(&at(&delta, PhysicalKeyCode::KeyJ, 'h'), cx), Some(PaneKey::TasksPanel), "⌥J by where J sits");
+    let integral = ev(text("∫"), ALT);
+    assert_eq!(pane_key(&at(&integral, PhysicalKeyCode::KeyB, 'b'), cx), None, "⌥B is not the pane's");
 }
 
 #[test]

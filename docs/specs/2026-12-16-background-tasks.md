@@ -65,7 +65,7 @@ pub struct BackgroundTask {
 - **Row order & stability:** Show newest tasks at the top so upward growth never moves existing rows. Keep tasks that finish while the panel is open visible and dimmed in place with a terminal badge (`done` / `stopped`) until the panel closes so Stop targets never shift under the pointer.
 - **Row layout:** Kind icon (shell / subagent / timer / workflow), title, optional `waiting` / `daemon` / terminal badge, second line (`detail` in `mono_chip` for commands or muted UI text for subagent progress), right-aligned tabular elapsed clock, and (when `can_stop`) a 22–24 pt `SQUARE_FILLED` Stop button (muted at rest, danger on hover).
 - **Stop interaction:** Single click (or `⌘⌫` on highlighted row) marks the task `Stopping…` and dispatches `StopTask`; clears once the task leaves `background_tasks` (restores `■` on error or timeout). Omit Stop entirely when `can_stop == false`.
-- **Keyboard:** `⌥B` toggles the panel while keeping composer focus (matching `⌥P`); `↑/↓` move row selection; `⌘⌫` stops the highlighted stoppable task (plain `Backspace` stays in the draft); `Esc` closes the panel. Add `⌥B` to the `⌘/` keys sheet.
+- **Keyboard:** `⌥J` toggles the panel while keeping composer focus (matching `⌥P`); `↑/↓` move row selection; `⌘⌫` stops the highlighted stoppable task (plain `Backspace` stays in the draft); `Esc` closes the panel. Add `⌥J` to the `⌘/` keys sheet.
 
 ## Verification
 

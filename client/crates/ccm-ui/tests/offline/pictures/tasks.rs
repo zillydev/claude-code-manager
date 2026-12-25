@@ -9,7 +9,7 @@ use rune::{Key, Mods};
 
 use super::Case;
 use crate::chat::HOSTED;
-use crate::chat::tasks::{BEFORE_TASK_ENDS, opt_b, send_until, three_tasks};
+use crate::chat::tasks::{BEFORE_TASK_ENDS, opt_j, send_until, three_tasks};
 use crate::support::{BEFORE_RESULT, CMD, Replay, Seed, TestApp, click, elements, new_session, press, settle, type_text};
 
 /// The conversation `agy-wire/acp-session` runs.
@@ -57,7 +57,7 @@ pub const CASES: [Case; 6] = [
         seed: agy,
         setup: |app, _| {
             agy_waiting(app);
-            opt_b(&mut app.rt);
+            opt_j(&mut app.rt);
             settle(&mut app.rt);
         },
         shows: &["tasks-panel", "task-badge", "tasks-foot"],
@@ -98,7 +98,7 @@ fn between() -> Seed {
 fn panel(app: &mut TestApp) {
     send_until(app, "task", 3);
     app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     settle(&mut app.rt);
 }
 

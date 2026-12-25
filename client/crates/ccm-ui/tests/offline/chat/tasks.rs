@@ -1,6 +1,6 @@
 //! The background tasks in the dock over Claude's recorded `background` run, edited to three tasks (a dev server, a
 //! test run, a subagent and its progress) with start times that read as the pinned mockup's: the chip names a lone
-//! task between turns beside the turn's end line, counts several, opens the panel on ⌥B with the box keeping its caret,
+//! task between turns beside the turn's end line, counts several, opens the panel on ⌥J with the box keeping its caret,
 //! ↑/↓ move the highlight while letters and Backspace still edit the draft, ⌘⌫ writes `stop_task` for the highlighted
 //! row and shows `Stopping…`, Esc closes the panel before it could stop anything, and a task that ends stays dimmed in
 //! its place until the panel closes.
@@ -91,8 +91,8 @@ pub fn send_until(app: &mut TestApp, hold: &str, want: usize) {
     app.pump_until("the tasks listed", |rt| rt.state.chat().is_some_and(|c| c.background_tasks().len() == want));
 }
 
-pub fn opt_b(rt: &mut Runtime<State>) {
-    press(rt, Key::Text("b".into()), Mods { alt: true, ..Mods::default() });
+pub fn opt_j(rt: &mut Runtime<State>) {
+    press(rt, Key::Text("j".into()), Mods { alt: true, ..Mods::default() });
 }
 
 fn rows(rt: &Runtime<State>) -> Vec<String> {
@@ -121,14 +121,14 @@ fn a_lone_task_between_turns_names_itself_beside_the_end_line() {
 }
 
 #[test]
-fn the_panel_opens_on_option_b_with_the_box_keeping_its_keys_and_stops_the_highlighted_task() {
+fn the_panel_opens_on_option_j_with_the_box_keeping_its_keys_and_stops_the_highlighted_task() {
     let mut app = tasks_shown(three_tasks(), "task", BEFORE_TASK_ENDS, 3);
     let tree = elements(&app.rt);
     assert_eq!(tree.text("tasks-chip-text"), Some("3 running"));
     type_text(&mut app.rt, "draft");
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
-    assert!(elements(&app.rt).has("tasks-panel"), "⌥B opens the panel");
+    assert!(elements(&app.rt).has("tasks-panel"), "⌥J opens the panel");
     assert_eq!(app.rt.state.focus(), KeyFocus::Composer, "the box keeps the caret");
     assert_eq!(rows(&app.rt), ["a3audit", "b2core", "bmo9puznm"], "newest on top");
     let tree = elements(&app.rt);
@@ -160,28 +160,28 @@ fn escape_closes_the_panel_before_it_could_stop_the_turn() {
     let mut app = tasks_shown(three_tasks(), "end", BEFORE_RESULT, 3);
     assert_eq!(app.rt.state.turn(), TurnActivity::Running, "held mid-turn");
     assert_eq!(elements(&app.rt).text("tasks-chip-text"), Some("3 running"));
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
     assert!(elements(&app.rt).has("tasks-panel"));
     escape(&mut app.rt);
     assert!(!elements(&app.rt).has("tasks-panel"), "the first Esc closes the panel");
     assert_eq!(app.rt.state.focus(), KeyFocus::Composer);
     assert_eq!(on_wire(&mut app, HOSTED, INTERRUPT), 0, "and stops nothing");
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
-    assert!(!elements(&app.rt).has("tasks-panel"), "⌥B toggles");
+    assert!(!elements(&app.rt).has("tasks-panel"), "⌥J toggles");
     app.release("end");
 }
 
 #[test]
-fn a_waiting_card_keeps_the_panel_shut_from_option_b_and_the_chip() {
+fn a_waiting_card_keeps_the_panel_shut_from_option_j_and_the_chip() {
     let mut app = tasks_shown(with_card(three_tasks()), "end", BEFORE_RESULT, 3);
     app.pump_until("the permission card", |rt| elements(rt).has("chat-card"));
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
-    assert!(!elements(&app.rt).has("tasks-panel"), "⌥B leaves the card the box's keys");
+    assert!(!elements(&app.rt).has("tasks-panel"), "⌥J leaves the card the box's keys");
     click(&mut app.rt, "tasks-chip");
     app.settle();
     assert!(!elements(&app.rt).has("tasks-panel"), "the chip does too");
@@ -200,7 +200,7 @@ fn panel_rect(rt: &Runtime<State>) -> [f32; 4] {
 #[test]
 fn the_panel_holds_its_place_when_the_last_task_ends() {
     let mut app = tasks_shown(three_tasks(), "task", BEFORE_TASK_ENDS, 3);
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
     let before = panel_rect(&app.rt);
     let tops = |rt: &Runtime<State>| {
@@ -236,7 +236,7 @@ fn many_tasks(n: i64) -> Replay {
 fn moving_the_highlight_past_the_panels_foot_scrolls_the_row_into_view() {
     let mut app = Seed::new().size(ccm_ui::tokens::MIN_WINDOW).replay(HOSTED, many_tasks(12).hold("task", BEFORE_TASK_ENDS)).start();
     send_until(&mut app, "task", 12);
-    opt_b(&mut app.rt);
+    opt_j(&mut app.rt);
     app.settle();
     let rect = |rt: &Runtime<State>, key: &str| {
         rt.elements()

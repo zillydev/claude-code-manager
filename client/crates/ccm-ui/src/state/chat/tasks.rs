@@ -1,4 +1,4 @@
-//! The background tasks' panel over the activity row's chip (⌥B or the chip): it opens with the box keeping focus, so
+//! The background tasks' panel over the activity row's chip (⌥J or the chip): it opens with the box keeping focus, so
 //! ↑/↓ move its highlight and ⌘⌫ stops the highlighted task while every other key types; Esc, a press outside, a card
 //! arriving or the session changing closes it. A Stop shows `Stopping…` until its task leaves the list, the host
 //! refuses it, or `STOP_TASK_WAIT` passes.
@@ -25,7 +25,7 @@ fn wait_ms() -> i64 {
 }
 
 impl State {
-    /// ⌥B and the chip: opens over the shown session's tasks with the box focused (the other dock menus close), or
+    /// ⌥J and the chip: opens over the shown session's tasks with the box focused (the other dock menus close), or
     /// closes. With no task running there is nothing to open, and a waiting card owns the box's keys.
     pub fn toggle_tasks(&mut self) {
         if self.close_tasks() {
