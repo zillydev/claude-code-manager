@@ -174,9 +174,19 @@ fn refresh_spinning(rt: &Runtime<State>) -> bool {
     rt.presented_pose("usage-refresh-spinning").is_some_and(|p| p.moving())
 }
 
+/// The providers asked at the clock's now. A replay no hold keeps can answer within the frame that asked it, so an answer
+/// at now counts too.
+fn asked(app: &TestApp) -> Vec<Provider> {
+    let usage = &app.rt.state.data().usage;
+    let at_now = |p: &Provider| usage.get(*p).is_some_and(|u| u.refreshing || u.fetched_at_ms == Some(app.now_ms()));
+    Provider::ALL.into_iter().filter(at_now).collect()
+}
+
 #[test]
 fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
-    let mut app = with_usage(Seed::new()).start();
+    let limits = || Replay::new("claude-wire/get-usage");
+    let held = limits().then(limits().hold("again", "rate_limits_available"));
+    let mut app = with_usage(Seed::new()).replay_hostless(held).start();
     peek(&mut app);
     assert!(!refresh_spinning(&app.rt), "at rest: the refresh icon holds still");
     escape(&mut app.rt);
@@ -191,9 +201,10 @@ fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
 
     app.advance_clock(STALE_MS + 1);
     hover(&mut app.rt, "usage-button");
-    let board = app.rt.state.data().usage.clone();
-    assert!(Provider::ALL.iter().all(|p| board.get(*p).is_some_and(|u| u.refreshing)), "stale: every provider asked");
-    assert!(matches!(board.get(Provider::Agy).map(|u| u.status()), Some(UsageStatus::Ready(_))), "cached bars stay meanwhile");
+    app.hold("again");
+    assert_eq!(asked(&app), Provider::ALL, "stale: every provider asked");
+    let claude = app.rt.state.data().usage.get(Provider::Claude).cloned().unwrap_or_default();
+    assert!(claude.refreshing && matches!(claude.status(), UsageStatus::Ready(_)), "cached bars stay meanwhile");
     assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Pro Lite"], "each plan stays visible while refreshing");
     assert!(refresh_spinning(&app.rt), "refreshing: the refresh icon spins");
     assert!(
@@ -201,6 +212,7 @@ fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
         "refreshing: the refresh icon takes accent"
     );
     assert!(app.rt.frame(1.0 / 60.0), "refreshing: the spin asks for another frame");
+    app.release("again");
     app.pump_until("the fresh answers", |rt| !rt.state.data().usage.refreshing());
     app.rt.frame(0.0);
     assert!(!refresh_spinning(&app.rt) && app.rt.find("usage-refresh-icon").is_some(), "done: the refresh icon stops spinning");
@@ -208,25 +220,33 @@ fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
 
 #[test]
 fn refresh_fetches_every_provider_and_retry_only_its_own() {
-    let mut app = with_usage(Seed::new()).replay_codex(codex_signed_out()).start();
+    let claude = Replay::new("claude-wire/get-usage");
+    let claude = claude.clone().then(claude.hold("claude-again", "rate_limits_available"));
+    let codex = codex_signed_out().then(codex_signed_out().hold("codex-again", "authentication required"));
+    let mut app = with_usage(Seed::new()).replay_hostless(claude).replay_codex(codex).start();
     peek(&mut app);
     assert_eq!(texts(&app.rt, "usage-error"), ["Not signed in — run codex login"]);
     hover(&mut app.rt, "usage-popover");
+    app.advance_clock(1);
     click(&mut app.rt, "usage-codex/usage-retry");
-    let refreshing = |rt: &Runtime<State>| -> Vec<Provider> {
-        Provider::ALL.into_iter().filter(|p| rt.state.data().usage.get(*p).is_some_and(|u| u.refreshing)).collect()
-    };
-    assert_eq!(refreshing(&app.rt), [Provider::Codex], "Retry fetches its provider alone");
+    app.hold("codex-again");
+    assert_eq!(asked(&app), [Provider::Codex], "Retry fetches its provider alone");
     assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Unavailable"]);
     assert!(refresh_spinning(&app.rt), "Retry spins the header's refresh icon");
     assert!(app.rt.state.usage_open(), "a press inside keeps it open");
+    app.release("codex-again");
     app.pump_until("Codex's answer", |rt| !rt.state.data().usage.refreshing());
     app.rt.frame(0.0);
     assert!(!refresh_spinning(&app.rt), "Retry done: the refresh icon stops");
+    app.advance_clock(1);
     click(&mut app.rt, "usage-refresh");
-    assert_eq!(refreshing(&app.rt), Provider::ALL, "Refresh fetches every provider");
+    app.hold("claude-again");
+    app.hold("codex-again");
+    assert_eq!(asked(&app), Provider::ALL, "Refresh fetches every provider");
     assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Unavailable"]);
     assert!(refresh_spinning(&app.rt), "Refresh spins the header's refresh icon");
+    app.release("claude-again");
+    app.release("codex-again");
     app.pump_until("every answer", |rt| !rt.state.data().usage.refreshing());
     app.rt.frame(0.0);
     assert!(!refresh_spinning(&app.rt), "Refresh done: the refresh icon stops");
@@ -423,7 +443,7 @@ fn the_launchs_first_fetch_asks_every_provider_and_a_headless_capture_asks_none(
     assert!(!app.rt.state.data().usage.refreshing());
     app.rt.state.shared().start_usage(false);
     app.rt.frame(0.0);
-    assert!(Provider::ALL.iter().all(|p| app.rt.state.data().usage.get(*p).is_some_and(|u| u.refreshing)), "a launch asks all");
+    assert_eq!(asked(&app), Provider::ALL, "a launch asks all");
     app.pump_until("every answer", |rt| !rt.state.data().usage.refreshing() && rt.state.data().usage.shown().count() == 3);
 }
 
