@@ -260,3 +260,15 @@ cargo install --git searches the whole repo and refuses when more than one packa
 ccm-core's ccm-replay and the CLI here), so name the CLI's package:
 cargo install --git https://github.com/zillydev/claude-code-manager --locked claude-code-manager-cli
 """
+
+[[rule]]
+id = "python-c-indent"
+pattern = '''\bpython3?(?:\.\d+)?\b[^|;&]*?\s-[A-Za-z]*c\s+(?:"|\')(?:\s|\\?$)'''
+include = ["Makefile", ".github/**", "scripts/**", "client/scripts/**"]
+# Its own test holds the shapes it catches.
+exclude = ["scripts/tests/check_test.py"]
+message = """
+Start the program right after the opening quote (`python3 -I -c 'import sys`) and keep its top level at column 0.
+An indented program runs on Python 3.14, which strips common indentation from -c code, but stops with
+IndentationError on 3.13, which CI pins, and older. Starting at the quote rules that shape out on one line.
+"""

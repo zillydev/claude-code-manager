@@ -56,13 +56,11 @@ live_versions() {
     say "codex: no sign-in in $CODEX_AUTH; the Codex tests skip (sign in once, in your own terminal: codex login)"
   else
     say "codex $(cd "$RUN/version" && CODEX_HOME="$RUN/version" codex --version 2>/dev/null | head -1)"
-    (umask 077 && python3 -I -c '
-  import datetime, json, sys
-  auth = json.load(open(sys.argv[1]))
-  auth.setdefault("tokens", {})["refresh_token"] = ""
-  auth["last_refresh"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-  open(sys.argv[2], "w").write(json.dumps(auth))
-  ' "$CODEX_AUTH" "$RUN/codex-auth.json")
+    (umask 077 && python3 -I -c 'import datetime, json, sys
+auth = json.load(open(sys.argv[1]))
+auth.setdefault("tokens", {})["refresh_token"] = ""
+auth["last_refresh"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+open(sys.argv[2], "w").write(json.dumps(auth))' "$CODEX_AUTH" "$RUN/codex-auth.json")
     export CCM_LIVE_CODEX_AUTH="$RUN/codex-auth.json"
   fi
 }

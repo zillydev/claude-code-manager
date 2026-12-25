@@ -145,8 +145,7 @@ cat "$build_tmp/ccm.err" >&2
 # The executable cargo itself reports building, wherever a target dir or config puts it.
 extract_executable() {
   local binary="$1" json_file="$2" path
-  path="$(python3 -I -c '
-import json, sys
+  path="$(python3 -I -c 'import json, sys
 for line in sys.stdin:
     m = json.loads(line) if line.startswith("{") else {}
     if m.get("reason") == "compiler-artifact" and m["target"]["name"] == sys.argv[1] and "bin" in m["target"]["kind"]:

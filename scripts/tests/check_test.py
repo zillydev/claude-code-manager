@@ -166,6 +166,16 @@ class CheckTest(unittest.TestCase):
         out = self.run_check()
         self.assertEqual(out.returncode, 0, out.stdout)
 
+    def test_an_inline_python_program_starts_at_its_opening_quote(self) -> None:
+        self.use_repo_rule("python-c-indent")
+        offenders = ["python3 -I -c '", "python3 -c '  import x'", 'python3.13 -I -c "', "x | python3 -Ic '", 'python3 -c "\\']
+        self.write("scripts/a.sh", "\n".join(offenders))
+        self.assert_hits(self.run_check(), *(f"scripts/a.sh:{n}" for n in range(1, len(offenders) + 1)))
+        passing = ["python3 -I -c 'import json'", "python3 -I -c 'import a, b", "bash -c '", "python3 x.py; bash -c '"]
+        self.write("scripts/a.sh", "\n".join(passing))
+        out = self.run_check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_a_git_install_names_the_cli_package(self) -> None:
         self.use_repo_rule("cargo-install-git-names-the-cli")
         url = "https://github.com/zillydev/claude-code-manager"

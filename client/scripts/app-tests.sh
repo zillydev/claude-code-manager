@@ -58,8 +58,7 @@ fi
 # skipping these checks; support::bare hands every run CCM_REQUIRE_HEADLESS, on which ccm-app refuses to start unless
 # Rune sees the run as headless, so a malformed test flag never opens a window.
 # Run from the repo root so rustup picks the root toolchain instead of client/rust-toolchain.toml.
-helper="$(cd "$CLIENT/.." && cargo build --manifest-path "$CLIENT/../Cargo.toml" -p claude-code-manager-cli --bin ccm --locked --message-format=json-render-diagnostics | python3 -I -c '
-import json,sys
+helper="$(cd "$CLIENT/.." && cargo build --manifest-path "$CLIENT/../Cargo.toml" -p claude-code-manager-cli --bin ccm --locked --message-format=json-render-diagnostics | python3 -I -c 'import json, sys
 for line in sys.stdin:
     m=json.loads(line)
     if m.get("reason")=="compiler-artifact" and m["target"]["name"]=="ccm" and m.get("executable"):
