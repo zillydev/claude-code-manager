@@ -51,8 +51,9 @@ impl Filters {
         self.window = None;
     }
 
-    /// Whether `row`, whose folder stands at `place`, shows: never a hidden one. `now_ms` is the time the time filter counts back from; the name box also matches the
-    /// name of the `machine` it runs on, while remotes are configured.
+    /// Whether `row`, whose folder stands at `place`, shows: never a hidden one, and never a tucked workspace unless
+    /// picked directly. `now_ms` is the time the time filter counts back from; the name box also matches the name of the
+    /// `machine` it runs on, while remotes are configured.
     pub fn admits(
         &self,
         row: &SessionRow,
@@ -63,6 +64,13 @@ impl Filters {
         now_ms: i64,
     ) -> bool {
         if place == Place::Hidden {
+            return false;
+        }
+        let in_project = match &self.project {
+            Some(pick) => pick.admits(row, place, projects),
+            None => !matches!(place, Place::Workspace(w) if projects.tucked(w)),
+        };
+        if !in_project {
             return false;
         }
         let own = meta.sessions.get(row.id.as_str());
@@ -80,7 +88,6 @@ impl Filters {
         let tagged = self.tags.is_empty() || own.is_some_and(|m| m.tags.iter().any(picked));
         named
             && tagged
-            && self.project.as_ref().is_none_or(|p| p.admits(row, place, projects))
             && self.provider.is_none_or(|p| p == row.provider)
             && self.machine.as_ref().is_none_or(|m| *m == row.machine)
             && self.window.is_none_or(|w| w.admits(last_turn_ms(row), now_ms))

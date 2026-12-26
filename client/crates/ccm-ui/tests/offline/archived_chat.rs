@@ -9,14 +9,18 @@ use crate::projects::{has, key, new_under, playing, project, went};
 use crate::registry::{hold_repo, is_archived, pid, put_away, ready, registry_seed, start};
 use crate::support::{Replay, TestApp, click, elements, reveal, settle, type_text};
 
-fn open(app: &mut TestApp, session: &str) {
+fn open_with(app: &mut TestApp, pick: Option<ProjectPick>, session: &str) {
     ready(app);
-    app.rt.update(|s, _| s.set_project(None::<ProjectPick>));
+    app.rt.update(|s, _| s.set_project(pick));
     settle(&mut app.rt);
     let row = app.row(session);
     reveal(&mut app.rt, &row);
     click(&mut app.rt, &row);
     settle(&mut app.rt);
+}
+
+fn open(app: &mut TestApp, session: &str) {
+    open_with(app, None, session);
 }
 
 /// Types `text` and presses Return, which sends nothing and leaves it in the box.
@@ -32,7 +36,7 @@ fn kept(app: &mut TestApp, text: &str) {
 #[test]
 fn a_session_of_an_archived_workspace_starts_no_turn_until_it_is_unarchived() {
     let mut app = start(playing(registry_seed()));
-    open(&mut app, "session-15");
+    open_with(&mut app, Some(project("claims")), "session-15");
     assert!(has(&app, "workspace-archived"), "it says so before anything is typed");
     kept(&mut app, "Carry on");
     assert!(!app.rt.state.chat_button().enabled);

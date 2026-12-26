@@ -234,7 +234,13 @@ impl<'a> Build<'a> {
         let mut sum = Tally::default();
         match p {
             Project::Workspace(w) => sum = self.tallies.of(&w.id),
-            Project::Repo(r) => self.linked.get(r.id.as_str()).into_iter().flatten().for_each(|w| sum.join(self.tallies.of(&w.id))),
+            Project::Repo(r) => self
+                .linked
+                .get(r.id.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|w| r.archived_at_ms.is_some() || w.archived_at_ms.is_none())
+                .for_each(|w| sum.join(self.tallies.of(&w.id))),
         }
         sum
     }
@@ -273,8 +279,14 @@ impl<'a> Build<'a> {
         let space = self.scope.space;
         let pick = space.map(|s| ProjectPick::Space(s.to_owned()));
         let sessions = match space {
-            Some(s) => self.doc.workspaces.iter().filter(|w| w.space == s).map(|w| self.tallies.of(&w.id).sessions).sum(),
-            None => self.tallies.all,
+            Some(s) => {
+                self.doc.workspaces.iter().filter(|w| w.space == s && !self.doc.tucked(w)).map(|w| self.tallies.of(&w.id).sessions).sum()
+            }
+            None => {
+                let tucked: usize =
+                    self.doc.workspaces.iter().filter(|w| self.doc.tucked(w)).map(|w| self.tallies.of(&w.id).sessions).sum();
+                self.tallies.all.saturating_sub(tucked)
+            }
         };
         let name = space.map_or_else(|| ALL_SPACES.to_owned(), |s| format!("All of {}", capitalized(s)));
         self.rows.push(PickerRow {

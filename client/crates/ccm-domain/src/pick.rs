@@ -136,20 +136,24 @@ impl ProjectPick {
         matches!(self, ProjectPick::Space(_) | ProjectPick::Project(_) | ProjectPick::Other { space: Some(_) })
     }
 
-    /// Whether the filter shows `row`, whose folder stands at `place`.
+    /// Whether the filter shows `row`, whose folder stands at `place`. Roll-up picks exclude archived workspaces;
+    /// picking a workspace or an archived repo directly still shows its sessions.
     pub fn admits(&self, row: &SessionRow, place: Place<'_>, projects: &ProjectsDoc) -> bool {
         let workspace = if let Place::Workspace(p) = place { Some(p) } else { None };
         match self {
             _ if place == Place::Hidden => false,
-            ProjectPick::Space(name) => workspace.is_some_and(|p| p.space == *name),
-            ProjectPick::Project(id) => workspace.is_some_and(|p| p.id == *id || projects.repo_of(p).is_some_and(|r| r.id == *id)),
+            ProjectPick::Space(name) => workspace.is_some_and(|p| p.space == *name && !projects.tucked(p)),
+            ProjectPick::Project(id) => workspace.is_some_and(|p| {
+                p.id == *id
+                    || projects.repo_of(p).is_some_and(|r| r.id == *id && (r.archived_at_ms.is_some() || p.archived_at_ms.is_none()))
+            }),
             ProjectPick::Other { space } => {
                 let local = || row.cwd.as_deref().filter(|_| row.machine == MachineId::Local);
                 let under = |space: &String| local().and_then(|cwd| projects.space_at(cwd)).is_some_and(|s| s.name == *space);
                 place == Place::Stray && space.as_ref().is_none_or(under)
             }
             ProjectPick::Dir(dir) => row.machine == dir.machine && row.cwd.as_deref() == Some(dir.path.as_str()),
-            ProjectPick::Name(name) => row.project == *name,
+            ProjectPick::Name(name) => row.project == *name && workspace.is_none_or(|p| !projects.tucked(p)),
         }
     }
 

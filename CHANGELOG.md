@@ -74,6 +74,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Archived workspaces stay out of roll-up session lists and selector counts.** Sessions from archived workspaces (and workspaces under archived repos) no longer appear under **All spaces**, space filters, active repo filters, or lazy **+ New** recent sessions, and selector session counts and recency reflect only active workspaces; picking an archived workspace or archived repo directly still shows its sessions.
 - **New workspaces take their first Antigravity session's generated title.** An untitled spike, feature, or other workspace picks up the first AI-generated title from its first Antigravity session as soon as it arrives, both live in the app and for sessions started outside it.
 - **The open project selector keeps its scroll position on background session updates and row folds.** When a session receives a new message or you toggle a repo chevron, the highlight stays on its row without scrolling the list away from where you are looking.
 - **Reopening the project selector keeps the active space selected.** When the session list is filtered to a space, a repo, a workspace, or a folder inside a space, opening the project selector again selects that space's pill and highlights the active filter instead of resetting to **All**.

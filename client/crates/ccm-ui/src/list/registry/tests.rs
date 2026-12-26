@@ -188,20 +188,28 @@ fn a_type_with_nothing_to_show_has_no_section_and_one_no_longer_defined_comes_la
 #[test]
 fn a_repo_s_count_pick_and_labels_cover_the_same_workspaces() {
     let doc = doc();
+    let mut t = tallies();
+    // An archived workspace's session stays out of its active repo's count, recency and pick.
+    t.workspaces.entry("old".into()).or_default().add(NOW - MINUTE_MS, Status::Idle);
+    t.all += 1;
     let (folds, places) = (Folds::default(), Places::default());
     let scope = Scope { space: None, query: "", archived: false, picked: None, folds: &folds, places: &places, now_ms: NOW };
-    let rows = picker_rows(&doc, &tallies(), scope);
-    for (repo, shows, count) in
-        [("claude-manager", &["uuid", "sel", "old"][..], "3 sessions"), ("wb", &["audit"], "1 session"), ("core", &["intg"], "1 session")]
-    {
+    let rows = picker_rows(&doc, &t, scope);
+    assert_eq!(rows[0].when.as_deref(), Some("9 sessions"), "All spaces excludes archived workspace sessions");
+    for (repo, active, labelled_ids, count, when) in [
+        ("claude-manager", &["uuid", "sel"][..], &["uuid", "sel", "old"][..], "3 sessions", "2m"),
+        ("wb", &["audit"], &["audit"], "1 session", "1d"),
+        ("core", &["intg"], &["intg"], "1 session", "12m"),
+    ] {
         let row = rows.iter().find(|r| r.label.name == repo).unwrap();
         let pick = row.pick.clone().unwrap();
         let session = crate::list::tests::row(1, "folder", None, ccm_domain::Provider::Claude, 0);
         let admitted = doc.workspaces.iter().filter(|w| pick.admits(&session, Place::Workspace(w), &doc)).map(|w| w.id.as_str());
-        assert_eq!(admitted.collect::<Vec<_>>(), shows, "{repo}");
+        assert_eq!(admitted.collect::<Vec<_>>(), active, "{repo}");
         let labelled = doc.workspaces.iter().filter(|w| workspace_label(&doc, w, None).prefix.as_deref() == Some(repo));
-        assert_eq!(labelled.map(|w| w.id.as_str()).collect::<Vec<_>>(), shows, "{repo}");
+        assert_eq!(labelled.map(|w| w.id.as_str()).collect::<Vec<_>>(), labelled_ids, "{repo}");
         assert_eq!(row.count.as_deref(), Some(count), "{repo}");
+        assert_eq!(row.when.as_deref(), Some(when), "{repo}");
     }
 }
 
@@ -337,8 +345,9 @@ fn without_cm() -> ProjectsDoc {
 #[test]
 fn an_archived_repo_takes_the_workspaces_linked_to_it_and_leaves_those_that_only_have_it_open() {
     let doc = without_cm();
+    assert_eq!(lines(&doc, &Show::default())[0], "All spaces | 6 sessions");
     let shown = lines(&doc, &browsing("home"));
-    assert_eq!(shown[..5], ["All of Home | 6 sessions", "# Features", "▾ wb | 1 session, 1d", "  New feature | 1d", "Shared Hooks | 3h"]);
+    assert_eq!(shown[..5], ["All of Home | 3 sessions", "# Features", "▾ wb | 1 session, 1d", "  New feature | 1d", "Shared Hooks | 3h"]);
     assert!(!shown.iter().any(|l| l.contains("UUID") || l.contains("Selector")), "{shown:#?}");
 
     let folds = Folds { repos: [("cm".to_owned(), true)].into(), ..Folds::default() };

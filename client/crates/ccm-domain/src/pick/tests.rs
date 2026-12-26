@@ -97,6 +97,50 @@ fn registry_picks_admit_workspace_sessions_and_never_a_repos_or_a_knowledge_base
 }
 
 #[test]
+fn rollup_picks_exclude_archived_workspaces_while_direct_picks_show_them() {
+    let mut archived_repo = repo("old-repo", "/dev/repos/old");
+    archived_repo.archived_at_ms = Some(1);
+    let mut archived_child = under("repo", record("archived-child", "dev", "/dev/w/2", &[]));
+    archived_child.archived_at_ms = Some(1);
+    let mut archived_alone = record("archived-alone", "dev", "/dev/w/4", &[]);
+    archived_alone.archived_at_ms = Some(1);
+    let mut archived_under_old = under("old-repo", record("archived-under-old", "dev", "/dev/w/6", &[]));
+    archived_under_old.archived_at_ms = Some(1);
+    let doc = ProjectsDoc {
+        spaces: vec![space("dev", "/dev")],
+        repos: vec![repo("repo", "/dev/repos/app"), archived_repo],
+        workspaces: vec![
+            under("repo", record("active-child", "dev", "/dev/w/1", &[])),
+            archived_child,
+            record("active-alone", "dev", "/dev/w/3", &[]),
+            archived_alone,
+            under("old-repo", record("under-old", "dev", "/dev/w/5", &[])),
+            archived_under_old,
+        ],
+        error: None,
+    };
+    let rows = [
+        at("active-child", MachineId::Local, Some("/dev/w/1")),
+        at("archived-child", MachineId::Local, Some("/dev/w/2")),
+        at("active-alone", MachineId::Local, Some("/dev/w/3")),
+        at("archived-alone", MachineId::Local, Some("/dev/w/4")),
+        at("under-old", MachineId::Local, Some("/dev/w/5")),
+        at("archived-under-old", MachineId::Local, Some("/dev/w/6")),
+    ];
+    let shown =
+        |pick: ProjectPick| -> Vec<&str> { rows.iter().filter(|r| pick.admits(r, doc.place_of(r), &doc)).map(|r| r.id.as_str()).collect() };
+    let project = |id: &str| ProjectPick::Project(id.into());
+
+    assert_eq!(shown(ProjectPick::Space("dev".into())), ["active-child", "active-alone"]);
+    assert_eq!(shown(project("repo")), ["active-child"], "active repo admits only active workspaces");
+    assert_eq!(shown(project("old-repo")), ["under-old", "archived-under-old"], "archived repo admits all workspaces under it");
+    assert_eq!(shown(project("archived-child")), ["archived-child"], "direct pick of archived workspace admits it");
+    assert_eq!(shown(project("archived-alone")), ["archived-alone"]);
+    assert_eq!(shown(project("under-old")), ["under-old"], "direct pick of workspace under archived repo admits it");
+    assert_eq!(shown(ProjectPick::Name("proj".into())), ["active-child", "active-alone"]);
+}
+
+#[test]
 fn a_folder_shows_its_home_as_a_tilde_and_its_remote_by_name() {
     assert_eq!(Places::local(HOME).show(&Folder::local("/Users/me/web")), "~/web");
     let places = Places { homes: [(remote("lab"), "/home/z".to_owned())].into(), labels: [(remote("lab"), "lab".to_owned())].into() };

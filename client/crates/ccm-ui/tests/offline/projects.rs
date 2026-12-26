@@ -125,11 +125,12 @@ fn no_base_repo_or_knowledge_base_shows_in_the_list_the_selector_or_new() {
     assert!(!all.contains(&"kb".to_owned()), "{all:#?}");
     assert_eq!(rows(&app)[0].when.as_deref(), Some(format!("{LISTED} sessions").as_str()));
     let repo = rows(&app).into_iter().find(|r| r.label.name == "claude-manager").unwrap();
-    assert_eq!(repo.count.as_deref(), Some("6 sessions"), "its workspaces', not its own main copy's nor one's that only has it open");
+    assert_eq!(repo.count.as_deref(), Some("5 sessions"), "its active workspaces', not archived ones, its main copy's, nor open-only ones");
     let repo = row_key(&app, "claude-manager");
     click(&mut app.rt, &repo);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible_len(), 6);
+    assert_eq!(app.rt.state.visible_len(), 5);
+    assert!(!app.rt.state.visible().any(|r| r.title == "Expire claims on archive"));
 
     for (pick, shown) in [(ProjectPick::Dir(Folder::local(folder(&app.root, "cm").display().to_string())), 0), (project("pkb"), 0)] {
         app.rt.update(|s, _| s.set_project(Some(pick)));
@@ -1080,13 +1081,13 @@ fn archiving_a_repo_puts_its_workspaces_away_everywhere_and_unarchiving_brings_t
     archive(&mut app);
     let gone = ["claude-manager", "UUID Projects", "Selector Redesign", "CCM Todo"];
     let listed = |app: &TestApp| labels(app).iter().filter(|l| gone.contains(&l.as_str())).count();
-    assert_eq!((listed(&app), rows(&app)[0].when.as_deref()), (0, Some("12 sessions")), "{:#?}", labels(&app));
+    assert_eq!((listed(&app), rows(&app)[0].when.as_deref()), (0, Some("5 sessions")), "{:#?}", labels(&app));
     assert!(app.rt.state.menu.cursor < rows(&app).len());
     for name in ["uuid", "selector", "todo"] {
         assert!(!is_archived(&app, name), "{name}'s own flag is left alone");
     }
     assert!(labels(&app).contains(&"Shared Hooks".into()), "one of several repos stays");
-    assert_eq!(app.rt.state.visible_len(), visible, "its sessions stay in the list, as any archived workspace's do");
+    assert_eq!(app.rt.state.visible_len(), visible - 5, "its workspaces' sessions leave the roll-up list while the repo is archived");
     type_text(&mut app.rt, "uuid");
     assert_eq!(labels(&app), ["1 archived match", "claude-manager · UUID Projects"]);
     escape(&mut app.rt);
@@ -1130,6 +1131,64 @@ fn archiving_a_repo_puts_its_workspaces_away_everywhere_and_unarchiving_brings_t
     escape(&mut app.rt);
     click(&mut app.rt, "new-session");
     app.pump_until("a session there", move |rt| rt.state.fresh_session() == Some(there.as_str()));
+}
+
+#[test]
+fn archived_workspaces_stay_out_of_rollup_filters_and_counts_until_picked_directly() {
+    let mut app = start(registry_seed());
+    fn titles(app: &TestApp) -> Vec<&str> {
+        app.rt.state.visible().map(|r| r.title.as_str()).collect()
+    }
+
+    // All spaces excludes archived workspaces (`claims` and `todocli`).
+    assert_eq!((app.rt.state.visible_len(), app.rt.state.listed_len()), (LISTED, LISTED));
+    assert!(!titles(&app).contains(&"Expire claims on archive") && !titles(&app).contains(&"Try a todo CLI"));
+
+    // Space filter excludes archived workspaces and matches the selector count.
+    open_picker(&mut app);
+    pill(&mut app, "personal");
+    assert_eq!(rows(&app)[0].when.as_deref(), Some("10 sessions"));
+    key(&mut app, Key::Enter);
+    assert_eq!(app.rt.state.visible_len(), 10);
+    assert!(!titles(&app).contains(&"Expire claims on archive") && !titles(&app).contains(&"Try a todo CLI"));
+
+    // Active repo filter excludes archived workspaces; its lazy "+ New" screen does too.
+    app.rt.update(|s, _| s.set_project(Some(project("cm"))));
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.visible_len(), 5);
+    assert!(!titles(&app).contains(&"Expire claims on archive"));
+    click(&mut app.rt, "new-session");
+    settle(&mut app.rt);
+    let recent: Vec<String> = app.rt.state.lazy_start_facts().unwrap().recent.into_iter().map(|(_, name, ..)| name).collect();
+    assert!(!recent.iter().any(|name| name == "Expire claims on archive"), "{recent:?}");
+
+    // Picking an archived workspace directly via the Archived toggle shows its session.
+    open_picker(&mut app);
+    click(&mut app.rt, "projects-archived");
+    settle(&mut app.rt);
+    let claims = row_key(&app, "Todo Claims");
+    scroll_to(&mut app.rt, &claims);
+    click(&mut app.rt, &claims);
+    settle(&mut app.rt);
+    assert_eq!(titles(&app), ["Expire claims on archive"]);
+
+    // Archiving a repo removes its workspaces from All spaces, while picking the archived repo directly shows them all.
+    app.rt.update(|s, _| s.set_project(None));
+    settle(&mut app.rt);
+    put_away(&mut app, "cm");
+    settle(&mut app.rt);
+    assert_eq!((app.rt.state.visible_len(), app.rt.state.listed_len()), (LISTED - 5, LISTED - 5));
+
+    open_picker(&mut app);
+    pill(&mut app, "personal");
+    click(&mut app.rt, "projects-archived");
+    settle(&mut app.rt);
+    let cm = row_key(&app, "claude-manager");
+    scroll_to(&mut app.rt, &cm);
+    click(&mut app.rt, &cm);
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.visible_len(), 6, "archived repo pick shows all workspaces under it");
+    assert!(titles(&app).contains(&"Expire claims on archive"));
 }
 
 #[test]

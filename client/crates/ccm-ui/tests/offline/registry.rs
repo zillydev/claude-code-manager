@@ -100,8 +100,9 @@ const SESSIONS: [(&str, &str, i64); 22] = [
     ("hooks", "Share one pre-commit hook", 8 * HOUR),
 ];
 
-/// How many of `SESSIONS` a list shows: all but the base repos' and the knowledge base's.
-pub const LISTED: usize = SESSIONS.len() - 4;
+/// How many of `SESSIONS` an unfiltered list shows: all but the base repos', the knowledge base's and the archived
+/// workspaces'.
+pub const LISTED: usize = SESSIONS.len() - 6;
 
 /// The id of the repo or workspace `name`.
 pub fn pid(name: &str) -> String {

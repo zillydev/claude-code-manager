@@ -519,7 +519,14 @@ impl State {
             .and_then(|w| visible.iter().filter_map(|&at| rows.get(at)).map(|r| last_turn_ms(r) + w.span_ms() + 1).min());
         self.sort.order(&mut visible, rows, meta, |r| self.project_name(r));
         tier::group(&mut visible, |at| rows.get(at).map_or(Tier::Other, |r| self.tier_of(r)));
-        self.listed = rows.iter().filter(|r| self.place_of(r) != Place::Hidden).count();
+        self.listed = rows
+            .iter()
+            .filter(|r| match self.place_of(r) {
+                Place::Hidden => false,
+                Place::Workspace(w) => !projects.tucked(w),
+                Place::Stray => true,
+            })
+            .count();
         if !always && visible == self.visible {
             return;
         }
