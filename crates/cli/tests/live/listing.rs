@@ -276,3 +276,40 @@ fn workspace_activity_queries_the_daemon_only_while_it_is_running() {
         .unwrap();
     assert!(own.status.success() && load().is_some(), "{own:?}");
 }
+
+#[test]
+fn spawn_warns_instead_of_failing_when_repo_rules_are_edited() {
+    use claude_code_manager_core::registry::{testkit, RegistryStore};
+    let env = Env::sandboxed();
+    let store = RegistryStore::new(env.path("config"));
+    testkit::space(&store, "dev", &env.path("space")).unwrap();
+    let (id, w) = store.create("dev", "Edited rules", &[]).unwrap();
+    let source = w.path.join("worktrees/repo/AGENTS.md");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, "repo rules").unwrap();
+    store.refresh_repo_rules(id, &w).unwrap();
+    let copy = w.path.join(".agents/rules/repo.md");
+    std::fs::write(&copy, "user edit").unwrap();
+
+    let out = env.run(&[
+        "session",
+        "spawn",
+        "--provider",
+        "claude",
+        "--cwd",
+        w.path.to_str().unwrap(),
+        "hello",
+    ]);
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let err = stderr(&out);
+    assert!(
+        err.contains("Warning:") && err.contains("ccm space sync"),
+        "expected guidance warning on stderr, got: {err:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "user edit");
+}

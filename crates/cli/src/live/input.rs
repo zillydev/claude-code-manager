@@ -176,7 +176,12 @@ pub fn check_spawn_cwd(
                     w.path.display()
                 );
             }
-            return store.refresh_repo_rules(id, w);
+            if let Err(e) = store.refresh_repo_rules(id, w) {
+                eprintln!(
+                    "Warning: this workspace's guidance is out of date: {e:#}. Move your changes out of any file it preserved, delete that file and run ccm space sync"
+                );
+            }
+            return Ok(());
         }
         if let Some(space) = registry.space_at(cwd) {
             bail!(
