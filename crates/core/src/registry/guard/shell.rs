@@ -523,21 +523,30 @@ impl Shell<'_> {
                     };
                     args = args.get(n..).unwrap_or_default();
                 }
-                if args.first().is_some_and(|v| {
-                    matches!(
-                        v.as_str(),
+                let mutating = match args.first().map(String::as_str) {
+                    Some(
                         "restore"
-                            | "checkout"
-                            | "reset"
-                            | "clean"
-                            | "rm"
-                            | "mv"
-                            | "apply"
-                            | "switch"
-                            | "cherry-pick"
-                            | "rebase"
-                    )
-                }) {
+                        | "checkout"
+                        | "reset"
+                        | "clean"
+                        | "rm"
+                        | "mv"
+                        | "apply"
+                        | "switch"
+                        | "cherry-pick"
+                        | "rebase"
+                        | "commit"
+                        | "add"
+                        | "pull"
+                        | "revert"
+                        | "am",
+                    ) => true,
+                    Some("stash") => {
+                        !matches!(args.get(1).map(String::as_str), Some("list" | "show"))
+                    }
+                    _ => false,
+                };
+                if mutating {
                     if let Some(dir) = dir {
                         self.actions.push(Action::Write(dir));
                     }

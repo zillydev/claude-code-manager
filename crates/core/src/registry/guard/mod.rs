@@ -86,6 +86,7 @@ struct Call<'a> {
     cwd: PathBuf,
     command: Option<&'a str>,
     paths: Vec<&'a str>,
+    texts: Vec<&'a str>,
     edit: bool,
 }
 
@@ -110,6 +111,7 @@ impl<'a> Call<'a> {
             ),
         );
         let mut paths = Vec::new();
+        let mut texts = Vec::new();
         let mut command = None;
         let edit = matches!(
             tool,
@@ -137,19 +139,28 @@ impl<'a> Call<'a> {
             paths.extend(patch_paths(patch));
             ensure!(!paths.is_empty(), "no edit paths in patch");
         } else {
-            paths.extend(field(
-                args,
-                &[
-                    "file_path",
-                    "notebook_path",
-                    "TargetFile",
-                    "Path",
-                    "AbsolutePath",
-                    "DirectoryPath",
-                    "path",
-                    "file",
-                ],
-            ));
+            for key in [
+                "file_path",
+                "notebook_path",
+                "TargetFile",
+                "Path",
+                "AbsolutePath",
+                "DirectoryPath",
+                "SearchPath",
+                "SearchDirectory",
+                "ScriptPath",
+                "path",
+                "file",
+            ] {
+                if let Some(value) = args[key].as_str().filter(|s| !s.is_empty()) {
+                    paths.push(value);
+                }
+            }
+            for key in ["Query", "Script"] {
+                if let Some(value) = args[key].as_str().filter(|s| !s.is_empty()) {
+                    texts.push(value);
+                }
+            }
             ensure!(!edit || !paths.is_empty(), "missing edit path");
         }
         Ok(Self {
@@ -157,6 +168,7 @@ impl<'a> Call<'a> {
             cwd,
             command,
             paths,
+            texts,
             edit,
         })
     }
@@ -207,6 +219,7 @@ impl RegistryStore {
                     };
                     if call.command.is_some_and(|s| s.contains(name))
                         || call.paths.iter().any(|p| p.contains(name))
+                        || call.texts.iter().any(|t| t.contains(name))
                         || files
                             .iter()
                             .any(|p| p.file_name().is_some_and(|n| n == name))

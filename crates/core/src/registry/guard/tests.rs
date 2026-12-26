@@ -84,10 +84,28 @@ fn writes_are_distinct_from_path_mentions() {
         "git --no-pager -C /x checkout -- f",
         "git --git-dir /g --namespace test --config-env a.b=VAR --work-tree=/x reset",
         "git -C / --no-pager -Cx -c key=value clean",
+        "git -C /x commit --no-verify -m bypass",
+        "git -C /x add file",
+        "git -C /x pull --ff-only",
+        "git -C /x revert HEAD",
+        "git -C /x am patch",
+        "git -C /x stash",
+        "git -C /x stash push -u",
+        "git -C /x stash pop",
     ] {
         assert!(
             matches!(actions(cmd, Path::new("/w"), Path::new("/home/test")).as_slice(),
             [Action::Write(p)] if p == Path::new("/x")),
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "git -C /x status",
+        "git -C /x stash list",
+        "git -C /x stash show -p",
+    ] {
+        assert!(
+            actions(cmd, Path::new("/w"), Path::new("/home/test")).is_empty(),
             "{cmd}"
         );
     }

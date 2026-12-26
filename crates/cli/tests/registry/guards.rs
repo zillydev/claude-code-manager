@@ -401,3 +401,65 @@ fn effective_working_directory_patch_paths_and_non_edit_paths() {
     let out = s.hook("claude", event);
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
 }
+
+#[test]
+fn main_copy_git_writes_and_agy_search_and_workflow_protected_files_are_refused() {
+    let s = guarded();
+    let main = s
+        .root
+        .join("dev/repos")
+        .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
+    for sub in [
+        "commit --no-verify -m bypass",
+        "add space.toml",
+        "pull",
+        "revert HEAD",
+        "am patch",
+        "stash",
+        "stash pop",
+    ] {
+        let cmd = format!("git -C {} {sub}", main.display());
+        for client in CLIENTS {
+            s.refuse(client, input(client, &s.cwd, &cmd), "ccm repo add kit");
+        }
+    }
+    for sub in ["stash list", "stash show"] {
+        let cmd = format!("git -C {} {sub}", main.display());
+        let out = s.hook("claude", input("claude", &s.cwd, &cmd));
+        assert!(out.status.success() && out.stdout.is_empty(), "{sub}: {out:?}");
+    }
+    fs::write(main.join(".git/MERGE_HEAD"), "merging").unwrap();
+    let out = s.hook(
+        "claude",
+        input(
+            "claude",
+            &s.cwd,
+            &format!("git -C {} commit --no-edit", main.display()),
+        ),
+    );
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    fs::remove_file(main.join(".git/MERGE_HEAD")).unwrap();
+
+    for event in [
+        json!({"cwd":s.cwd,"toolCall":{"name":"grep_search","args":{"SearchPath":s.root.join(".private-demo"),"Query":"token"}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"grep_search","args":{"SearchPath":s.cwd,"Query":".private-demo"}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"find_by_name","args":{"SearchDirectory":"~/.private-demo","Pattern":"*"}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"run_workflow","args":{"ScriptPath":s.root.join(".private-demo")}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"run_workflow","args":{"Script":"open('/tmp/.private-demo').read()"}}}),
+    ] {
+        s.refuse("agy", event, "Ask the user");
+    }
+    for event in [
+        json!({"cwd":s.cwd,"toolCall":{"name":"grep_search","args":{"SearchPath":s.cwd,"Query":"fn main"}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"find_by_name","args":{"SearchDirectory":s.cwd,"Pattern":"*.rs"}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"run_workflow","args":{"ScriptPath":s.cwd.join("flow.py")}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"run_workflow","args":{"Script":"print('ok')"}}}),
+    ] {
+        let out = s.hook("agy", event);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["decision"],
+            "allow"
+        );
+    }
+}
