@@ -97,7 +97,7 @@ pub struct Picker {
     matches: Option<bool>,
     /// The project edited in place and how.
     pub inline: Option<(String, Inline)>,
-    /// The highlight moved by no arrow key, or a card just opened on it, so the list scrolls to it.
+    /// The popover opened on a pick, an edit moved or opened, or Archived toggled, so the list scrolls to it.
     reveal: bool,
     /// Rename's or the aliases' field.
     pub field: TextEdit,
@@ -277,7 +277,8 @@ impl State {
         }
     }
 
-    /// Scrolls to the highlight `seat_inline` or the Archived toggle moved, or to the edit an answer opened.
+    /// Scrolls to the highlight the popover opened on, `seat_inline` or the Archived toggle moved, or an answer's card
+    /// opened on.
     pub(super) fn follow_inline(&mut self, tx: &mut Tx) {
         if std::mem::take(&mut self.menu.picker.reveal) {
             tx.scroll_into_view(entry_key(self.menu.cursor));
@@ -386,7 +387,6 @@ impl State {
     /// Puts the highlight on `row`; false when it is not listed.
     fn highlight(&mut self, row: &PickerRow) -> bool {
         let Some(at) = self.picker_rows().iter().position(|r| r.is(row)) else { return false };
-        self.menu.picker.reveal |= at != self.menu.cursor;
         self.menu.cursor = at;
         true
     }

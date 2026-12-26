@@ -1862,3 +1862,61 @@ fn quitting_mid_send_sends_nothing_and_the_next_launch_has_the_draft() {
     key(&mut next, Key::Enter);
     next.pump_until("the prompt", |rt| went(rt, "After the restart"));
 }
+
+#[test]
+fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
+    use ccm_domain::backend::transcript::{Block, TranscriptDelta, TurnKind};
+    use ccm_ui::state::WindowEvent;
+
+    let mut app = start(crowded_seed().size((1200.0, 700.0)));
+    let sid = app.rt.state.data().rows[0].id.clone();
+    app.rt.state.select(&sid);
+    app.pump_until("transcript opened", |rt| rt.state.transcript().is_some());
+    start_on(&mut app, project("rune"));
+    open_picker(&mut app);
+
+    let more = rows(&app).iter().position(|r| r.label.name.contains("more repo")).unwrap();
+    let [mx, my, mw, mh] = rect(&app.rt, "menu-items");
+    app.rt.wheel(mx + mw * 0.5, my + mh * 0.5, 5000.0);
+    settle(&mut app.rt);
+    assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
+
+    // Unfolding a row near the top shifts the highlighted row below without yanking the scroll down to it.
+    click(&mut app.rt, &item_key(more));
+    settle(&mut app.rt);
+    assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Rune Virtualizer");
+    assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
+
+    // With the pointer inside the list, both a transcript delta in the open session and a session update that reorders
+    // the selector keep the highlight on its row without scrolling down.
+    let [mx, my, mw, mh] = rect(&app.rt, "menu-items");
+    app.rt.pointer_move(mx + mw * 0.8, my + mh * 0.5);
+    app.rt.frame(1.0 / 60.0);
+
+    for i in 0..5 {
+        let t = app.rt.state.transcript().unwrap();
+        let mut last = t.turns.last().cloned().unwrap();
+        let big = (0..15).map(|j| format!("Paragraph {i}-{j}: enough text to grow and scroll the transcript.\n\n")).collect::<String>();
+        match &mut last.kind {
+            TurnKind::Assistant { blocks, .. } => blocks.push(Block::Text { text: big }),
+            TurnKind::User { text, .. } => text.push_str(&big),
+            _ => {}
+        }
+        let delta = TranscriptDelta { from: u32::try_from(t.turns.len() - 1).unwrap(), turns: vec![last], ..TranscriptDelta::default() };
+        let view = app.rt.state.transcript_view().view().unwrap();
+        let wkey = app.rt.state.key().clone();
+        app.rt.state.shared().deliver(&wkey, WindowEvent::TranscriptDelta { view, delta });
+        for _ in 0..4 {
+            app.rt.frame(1.0 / 60.0);
+        }
+    }
+    settle(&mut app.rt);
+    assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
+
+    let before = app.rt.state.menu.cursor;
+    newer_session(&mut app, "audit");
+    settle(&mut app.rt);
+    assert_ne!(app.rt.state.menu.cursor, before, "the new session moved the highlighted row's index");
+    assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Rune Virtualizer");
+    assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
+}
