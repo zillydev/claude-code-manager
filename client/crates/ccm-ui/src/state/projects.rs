@@ -173,11 +173,19 @@ impl State {
         picker_rows(&self.data.projects, &self.tallies(), scope)
     }
 
-    /// The popover opened: its folders fold away and the highlight starts on the picked row.
+    /// The popover opened: its folders fold away, a space filter opens on its pill, and the highlight starts on the
+    /// picked row.
     pub(super) fn picker_opened(&mut self) {
         self.projects.folds.other = false;
         self.projects.folds.more.clear();
+        self.menu.picker.space = match &self.filters.project {
+            Some(ProjectPick::Space(space) | ProjectPick::Other { space: Some(space) }) if self.data.projects.space(space).is_some() => {
+                Some(space.clone())
+            }
+            _ => None,
+        };
         self.menu.cursor = self.picker_rows().iter().position(|r| r.checked).unwrap_or_default();
+        self.menu.picker.reveal = self.menu.cursor > 0;
     }
 
     /// A pill: the popover browses `space` alone, its own row highlighted; the list behind keeps its filter.

@@ -69,6 +69,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Reopening the project selector keeps the filtered space selected.** When the session list is filtered to a space (or a space's **Other** folders), opening the project selector again selects that space's pill and highlights the active filter instead of resetting to **All**.
 - **`ccm session wait` right after `ccm session answer` waits for the turn.** It no longer reports the question you just answered. If the CLI does not take the answer, the question comes back.
 - **`ccm session wait` and `watch` survive a daemon restart they start in the middle of.** When the session daemon hands over to a newer build just as the command connects, the command asks the new daemon instead of exiting with "the daemon closed the connection without answering", and never starts a daemon of its own that would make the restart fail.
 - **Tab keeps the focused thumbnail or button in clear view.** Moving through a transcript with Tab or ⇧Tab stops each control clear of the pane's edges and its bottom fade, with its focus ring whole.

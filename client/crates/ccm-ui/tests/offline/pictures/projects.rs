@@ -13,7 +13,7 @@ use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_t
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 32] = [
+pub const CASES: [Case; 33] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
@@ -25,6 +25,7 @@ pub const CASES: [Case; 32] = [
     Case { name: "projects-more-repos", seed: crowded_seed, setup: |app, _| crowd(app, false), shows: &["menu"], sidebar: false },
     Case { name: "projects-more-repos-open", seed: crowded_seed, setup: |app, _| crowd(app, true), shows: &["menu"], sidebar: false },
     Case { name: "projects-space-picked", seed: registry_seed, setup: space_picked, shows: &["project-label"], sidebar: true },
+    Case { name: "projects-space-reopened", seed: registry_seed, setup: space_reopened, shows: &["menu", "check"], sidebar: true },
     Case { name: "projects-menu", seed: registry_seed, setup: row_menu, shows: &["project-menu"], sidebar: false },
     Case { name: "projects-rename", seed: registry_seed, setup: renaming, shows: &["project-name"], sidebar: true },
     Case { name: "projects-name-untitled", seed: registry_seed, setup: naming, shows: &["project-name"], sidebar: false },
@@ -113,6 +114,11 @@ fn space_picked(app: &mut TestApp, _: (f32, f32)) {
     pill(app, "personal");
     press(&mut app.rt, Key::Enter, Mods::default());
     settle(&mut app.rt);
+}
+
+fn space_reopened(app: &mut TestApp, _: (f32, f32)) {
+    start_on(app, ProjectPick::Space("personal".into()));
+    open_picker(app);
 }
 
 fn personal(app: &mut TestApp) {

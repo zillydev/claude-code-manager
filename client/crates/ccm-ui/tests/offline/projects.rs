@@ -176,6 +176,46 @@ fn a_pill_browses_without_filtering_and_two_presses_or_return_filter() {
     assert_eq!(app.rt.state.open_menu_kind(), None);
 }
 
+#[test]
+fn reopening_the_selector_under_a_space_filter_opens_on_that_space() {
+    let mut app = start(registry_seed());
+    open_picker(&mut app);
+    pill(&mut app, "personal");
+    key(&mut app, Key::Enter);
+    assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Space("personal".into())));
+
+    open_picker(&mut app);
+    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"));
+    assert_eq!((rows(&app)[0].label.name.as_str(), rows(&app)[0].checked, app.rt.state.menu.cursor), ("All of Personal", true, 0));
+    assert!(!has(&app, "filter-hint"), "already filtered to this space");
+    let p = ccm_ui::tokens::palette(true);
+    assert!(paints_in(&app.rt, "space-personal", p.picked) && !paints_in(&app.rt, "space-all", p.picked));
+
+    // Browsing away and closing still reopens on the active space filter.
+    pill(&mut app, "all");
+    escape(&mut app.rt);
+    cmd(&mut app.rt, 'p');
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"));
+
+    // A space's Other row reopens on that space with Other checked and highlighted.
+    let other = row_key(&app, "Other");
+    scroll_to(&mut app.rt, &other);
+    click(&mut app.rt, &other);
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Other { space: Some("personal".into()) }));
+    open_picker(&mut app);
+    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"));
+    let lit = &rows(&app)[app.rt.state.menu.cursor];
+    assert_eq!((lit.label.name.as_str(), lit.checked), ("Other", true));
+    escape(&mut app.rt);
+
+    // An unknown space falls back to All rather than an unselected empty view.
+    app.rt.update(|s, _| s.set_project(Some(ProjectPick::Space("gone".into()))));
+    open_picker(&mut app);
+    assert_eq!((app.rt.state.menu.picker.space.as_deref(), rows(&app)[0].label.name.as_str()), (None, "All spaces"));
+}
+
 /// The tooltip of the element keyed `key`.
 fn help(app: &TestApp, key: &str) -> Option<String> {
     app.rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help)
@@ -1385,7 +1425,7 @@ fn a_space_s_new_workspace_is_of_its_default_type() {
     let id = path.file_name().unwrap().to_str().unwrap().to_owned();
     open_picker(&mut app);
     let row = rows(&app).into_iter().find(|r| r.project.as_ref() == Some(&id)).unwrap();
-    assert_eq!((row.section.as_deref(), row.label.untitled), (Some("Personal · Spikes"), true));
+    assert_eq!((row.section.as_deref(), row.label.untitled), (Some("Spikes"), true));
 }
 
 #[test]
