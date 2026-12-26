@@ -126,6 +126,9 @@ fn registry_round_trip_and_visibility() {
     }
     let started = |in_repo| doc.spaces[0].starting_kind(in_repo).map(|k| k.key.as_str());
     assert_eq!((started(true), started(false)), (Some("sample"), Some("review")));
+    let mut ungrouped = doc.spaces[0].clone();
+    ungrouped.kinds.retain(|k| !k.by_repo);
+    assert_eq!((ungrouped.starting_kind(true), ungrouped.starting_kind(false).map(|k| k.key.as_str())), (None, Some("review")));
     assert!(doc.owner("/dev/w/10").is_none());
     let at = |cwd: &str| doc.repo_at(cwd).map(|r| r.id.as_str());
     assert_eq!((at("/dev/repos/a"), at("/dev/repos/a/src"), at("/dev/repos/kb/notes")), (Some("a"), None, Some("kb")));

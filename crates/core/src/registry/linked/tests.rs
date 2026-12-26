@@ -221,6 +221,31 @@ fn a_workspace_made_on_the_knowledge_base_is_of_the_default_type_and_stands_alon
 }
 
 #[test]
+fn creating_a_workspace_in_a_repo_refuses_a_non_repo_type_before_cloning() {
+    let r = rig();
+    // `app` points at a nonexistent remote URL, so any attempt to clone would fail with git instead.
+    let err = r
+        .store
+        .create_named_with_repo("dev", "app", "", &[], Some("review"))
+        .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("\"review\"") && msg.contains("sample"), "{msg}");
+    assert!(r.store.load().unwrap().workspaces.is_empty());
+
+    edit(&r.store, |reg| {
+        for kind in &mut reg.spaces.get_mut("dev").unwrap().kinds {
+            kind.settings.by_repo = false;
+        }
+    });
+    let err = r
+        .store
+        .create_named_with_repo("dev", "app", "", &[], None)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("no type of space dev is grouped by repo"), "{err:#}");
+    assert!(r.store.load().unwrap().workspaces.is_empty());
+}
+
+#[test]
 fn only_a_type_not_grouped_by_repo_drops_the_link() {
     let r = rig();
     let (id, _) = r.store.create("dev", "one", &[]).unwrap();

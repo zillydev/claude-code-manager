@@ -83,7 +83,7 @@ ACME · CASES
 - **The `by_repo` section** lists repos with the workspaces linked to them under them, then that type's other workspaces as plain rows, whatever repos they have open, then the folded repos. Other types are plain rows, whatever repos they have open.
 - **Rows show the workspace's name, never its repos.** Everywhere outside the selector, labels keep `<Repo> · <Workspace>` for a `by_repo` workspace linked to a repo.
 - **Selecting a repo** filters to the workspaces under it. The kb is never listed.
-- **+ New** under a repo uses the `by_repo` type; under a space, the `default` type. The start screen shows the type as a chip that switches it before the first send, and keeps the draft. Unfiltered, the popover's **New** section has one row per space and type, such as "Case in Acme".
+- **+ New** under a repo uses the `by_repo` type and locks the type chip; under a space, it uses the `default` type and the chip switches it before the first send, keeping the draft. Unfiltered, the popover's **New** section has one row per space and type, such as "Case in Acme".
 - **⋯ → Change type** lists the space's other types. The row moves to its new section and stays selected.
 - **⋯ → Link to repo, Change repo, Unlink from repo** set the repo an active `by_repo` workspace is listed under. The first two open a list of its space's active repos, those open in the workspace first, then by name. Typing finds a repo by name or alias, ↑↓ move, ↵ links and esc goes back to the rows. The row moves under the repo, unfolding it, or out of it, and stays selected and in view. A refusal is said under the rows.
 - **Untitled** workspaces read *New case*, from the type's key.

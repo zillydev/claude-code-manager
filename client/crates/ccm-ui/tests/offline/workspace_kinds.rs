@@ -148,13 +148,27 @@ fn a_start_screen_reopens_as_the_type_last_chosen_over_the_one_an_attempt_failed
 }
 
 #[test]
-fn a_repo_starts_the_type_grouped_by_repo_and_the_chip_makes_it_another_with_the_repo_open() {
+fn a_repo_starts_the_type_grouped_by_repo_and_locks_the_chip() {
     let mut app = start(registry_seed());
     new_under(&mut app, project("core"));
-    assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in ", "Type: feature. Change type"));
-    switch(&mut app, "Case");
-    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New case in ", "acme-core"));
+    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in ", "acme-core"));
+    assert_eq!(chip(&app), "Type: feature");
     assert!(has(&app, "start-repo"));
+    assert!(app.rt.state.lazy_kinds().is_empty());
+
+    // Clicking the chip or trying to switch its kind leaves it on feature.
+    click(&mut app.rt, "start-kind");
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.open_menu_kind(), None);
+    app.rt.update(|s, _| s.set_lazy_kind("case"));
+    settle(&mut app.rt);
+    assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in ", "Type: feature"));
+
+    // Opening a repo target tagged with another kind still resolves to the type grouped by repo.
+    let target = ccm_ui::state::chat::lazy::LazyTarget::repo(app.rt.state.data().projects.repo(&pid("core")).unwrap()).of_kind("case");
+    app.rt.update(move |s, _| s.open_lazy(target));
+    settle(&mut app.rt);
+    assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in ", "Type: feature"));
 }
 
 #[test]

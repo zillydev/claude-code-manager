@@ -127,7 +127,7 @@ impl RegistryStore {
             .get(space)
             .with_context(|| format!("unknown space {space:?}"))?;
         let repo = repo.filter(|id| Some(*id) != s.kb);
-        let kind = s.select_kind(kind, repo.is_some())?;
+        let kind = s.select_kind(space, kind, repo.is_some())?;
         let (name, aliases) = reg.new_labels(space, name, values)?;
         let id = Uuid::now_v7();
         let base = s.root.join("w");
@@ -145,7 +145,7 @@ impl RegistryStore {
             aliases,
             created_at: Utc::now(),
             archived_at: None,
-            linked_repo: repo.filter(|_| kind.settings.by_repo),
+            linked_repo: repo,
             repos: vec![],
         };
         Ok((id, w))

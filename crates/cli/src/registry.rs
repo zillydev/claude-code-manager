@@ -131,7 +131,7 @@ enum Op {
         name: String,
         #[arg(long)]
         alias: Vec<String>,
-        /// Open this repo in it, and link it when its type is grouped by repo. The kb opens in worktrees/kb, never linked.
+        /// Open and link this repo in a workspace of the type grouped by repo. The kb opens in worktrees/kb, never linked.
         #[arg(long)]
         repo: Option<String>,
     },

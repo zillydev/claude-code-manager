@@ -371,8 +371,8 @@ impl RegistryStore {
         self.create_named_with_repo(key, query, "", &[], kind)
     }
 
-    /// Makes a workspace with a repo open in it, linked to that repo when its type is grouped by repo. The knowledge
-    /// base is never linked.
+    /// Makes a workspace with a repo open and linked in it, requiring the type grouped by repo. The knowledge base
+    /// opens unlinked under any type (the space's default when none is given).
     pub fn create_named_with_repo(
         &self,
         key: &str,
@@ -397,6 +397,7 @@ impl RegistryStore {
             .get(key)
             .context("unknown space")?
             .clone();
+        space.select_kind(key, kind, Some(repo) != space.kb)?;
         let main = space.repo_path(repo);
         // Every workspace's guidance waits for the harness, so a clone or fetch never holds it.
         let sha = {

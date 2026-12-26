@@ -76,7 +76,7 @@ fn every_kind_must_have_a_template_and_the_root_must_not() {
 }
 
 #[test]
-fn a_workspace_made_in_a_repo_stays_linked_to_it_as_its_type_allows() {
+fn a_workspace_made_in_a_repo_stays_linked_to_it_and_requires_the_repo_type() {
     let mut s = typed();
     let create = |args: &[&str]| s.ok(&[&["workspace", "create", "--repo", "kit"], args].concat());
     let kit = s.registry()["spaces"]["dev"]["harness"].clone();
@@ -89,13 +89,18 @@ fn a_workspace_made_in_a_repo_stays_linked_to_it_as_its_type_allows() {
     let path = PathBuf::from(row["path"].as_str().unwrap());
     assert!(path.join("worktrees/kit/space.toml").is_file());
 
-    let case = create(&["--kind", "alpha"]);
-    assert_eq!((&case["linked_repo"], &case["repos"][0]["repo"]), (&Value::Null, &kit));
+    let explicit = create(&["--kind", "zed"]);
+    assert_eq!((&explicit["kind"], &explicit["linked_repo"]), (&json!("zed"), &kit));
     assert_eq!(s.ok(&["workspace", "create"])["linked_repo"], Value::Null);
 
-    // Labels are checked before any checkout is made.
+    // Non-repo types and duplicate labels are refused before any workspace or checkout is made.
     let made = || fs::read_dir(s.root.join("dev/w")).unwrap().count();
     let before = made();
+    let wrong_kind = s.error(&["workspace", "create", "--repo", "kit", "--kind", "alpha"]);
+    assert!(
+        wrong_kind.contains("\"alpha\"") && wrong_kind.contains("zed"),
+        "{wrong_kind}"
+    );
     let taken = s.error(&["workspace", "create", "--repo", "kit", "--name", "WORK"]);
     assert!(taken.contains("already in use"), "{taken}");
     assert_eq!(made(), before);

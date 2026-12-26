@@ -55,10 +55,7 @@ impl RegistryStore {
 
 fn check_linkable(w: &Workspace, space: &Space) -> Result<()> {
     w.active()?;
-    let grouped = space.kinds.iter().find(|k| k.settings.by_repo);
-    let grouped = &grouped
-        .with_context(|| format!("no type of space {} is grouped by repo", w.space))?
-        .key;
+    let grouped = &space.repo_kind(&w.space)?.key;
     ensure!(
         w.kind == *grouped,
         "type {:?} is not grouped by repo. Run ccm workspace set-kind {grouped} first",

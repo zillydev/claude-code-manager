@@ -98,9 +98,9 @@ impl SpaceView {
         self.kinds.iter().find(|k| k.key == key)
     }
 
-    /// The type of work started here when nothing chooses one: under a repo, the one grouped by repo.
+    /// The type of work started here when nothing chooses one: under a repo, only the one grouped by repo.
     pub fn starting_kind(&self, in_repo: bool) -> Option<&WorkspaceKind> {
-        self.kinds.iter().find(|k| in_repo && k.by_repo).or_else(|| self.kinds.iter().find(|k| k.default))
+        if in_repo { self.kinds.iter().find(|k| k.by_repo) } else { self.kinds.iter().find(|k| k.default) }
     }
 }
 

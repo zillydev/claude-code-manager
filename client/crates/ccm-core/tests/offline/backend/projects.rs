@@ -414,6 +414,9 @@ fn first_repo_and_copy_blockers_reach_the_window() {
     let store = store(&dirs);
     let space = store.add_space("dev", &dirs.work, &path(&remote)).unwrap_or_else(|e| panic!("{e:#}"));
     let action = || ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: Some(space.harness.to_string()) };
+    rig.act(9, ProjectAction::CreateWorkspace { kind: Some("other".into()), space: "dev".into(), repo: Some(space.harness.to_string()) });
+    assert!(matches!(rig.outcome(9), ProjectActionOutcome::Failed { error } if error.contains("\"other\"") && error.contains("sample")));
+    assert!(store.load().unwrap_or_else(|e| panic!("{e}")).workspaces.is_empty());
     let collision = space.repo_path(space.harness).join("kinds/sample/template/worktrees/starter");
     std::fs::create_dir_all(&collision).unwrap_or_else(|e| panic!("{e}"));
     rig.act(1, action());

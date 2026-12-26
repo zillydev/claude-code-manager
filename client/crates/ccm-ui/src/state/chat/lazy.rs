@@ -46,10 +46,14 @@ impl LazyTarget {
         LazyTarget { kind: Some(kind.to_owned()), ..self }
     }
 
-    /// The type it makes: the one chosen while the harness defines it, else the one work starts as there.
+    /// The type it makes: under a repo, always the type grouped by repo; else the one chosen while the harness defines
+    /// it, or the space's default.
     pub fn makes<'a>(&self, doc: &'a ProjectsDoc) -> Option<&'a WorkspaceKind> {
         let space = doc.space(&self.space)?;
-        self.kind.as_deref().and_then(|k| space.kind(k)).or_else(|| space.starting_kind(self.repo.is_some()))
+        if self.repo.is_some() {
+            return space.starting_kind(true);
+        }
+        self.kind.as_deref().and_then(|k| space.kind(k)).or_else(|| space.starting_kind(false))
     }
 
     /// What it makes, as an untitled one goes by, and the repo or space that goes in.
@@ -124,6 +128,9 @@ impl State {
         let send = self.shared.first_send_at(&target.key());
         if let Some(send) = send.as_ref().filter(|s| s.under_way()) {
             target.kind.clone_from(&send.target.kind);
+        } else if target.repo.is_some() {
+            target.kind = None;
+            self.shared.forget_kind(&target.key());
         } else if let Some(kind) = &target.kind {
             self.shared.choose_kind(&target.key(), kind);
         } else if send.is_some() || !self.chat.draft.text.is_empty() {
@@ -216,10 +223,13 @@ impl State {
         Some(self.lazy_making()?.says(&self.data.projects))
     }
 
-    /// The types the start screen can switch to; none once its send is under way.
+    /// The types the start screen can switch to; none under a repo (which always makes the type grouped by repo) or
+    /// once its send is under way.
     pub fn lazy_kinds(&self) -> Vec<&WorkspaceKind> {
         let doc = &self.data.projects;
-        let Some(target) = self.chat.lazy.as_ref().map(|l| &l.target).filter(|_| !self.lazy_busy()) else { return Vec::new() };
+        let Some(target) = self.chat.lazy.as_ref().map(|l| &l.target).filter(|t| t.repo.is_none() && !self.lazy_busy()) else {
+            return Vec::new();
+        };
         let now = target.makes(doc).map(|k| &k.key);
         doc.space(&target.space).into_iter().flat_map(|s| &s.kinds).filter(|k| Some(&k.key) != now).collect()
     }
@@ -234,6 +244,7 @@ impl State {
     pub fn set_lazy_kind(&mut self, kind: &str) {
         if !self.lazy_busy()
             && let Some(screen) = &mut self.chat.lazy
+            && screen.target.repo.is_none()
         {
             screen.target.kind = Some(kind.to_owned());
             self.shared.choose_kind(&screen.target.key(), kind);

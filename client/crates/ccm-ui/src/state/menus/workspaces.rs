@@ -77,6 +77,9 @@ impl State {
 
     /// The types of the shown start screen's space, the one it makes checked.
     pub(super) fn kind_items(&self) -> Vec<MenuItem> {
+        if self.lazy_kinds().is_empty() {
+            return Vec::new();
+        }
         let doc = &self.data.projects;
         let Some(target) = self.chat.lazy.as_ref().map(|l| &l.target) else { return Vec::new() };
         let now = target.makes(doc).map(|k| &k.key);

@@ -92,15 +92,40 @@ impl Space {
         })
     }
 
-    pub(super) fn select_kind(&self, key: Option<&str>, repo: bool) -> Result<&WorkspaceKind> {
-        if let Some(key) = key {
-            return self.kind(key);
-        }
+    pub(super) fn repo_kind(&self, space: &str) -> Result<&WorkspaceKind> {
         self.kinds
             .iter()
-            .find(|k| repo && k.settings.by_repo)
-            .or_else(|| self.kinds.iter().find(|k| k.settings.default))
-            .context("missing default kind")
+            .find(|k| k.settings.by_repo)
+            .with_context(|| format!("no type of space {space} is grouped by repo"))
+    }
+
+    pub(super) fn select_kind(
+        &self,
+        space: &str,
+        key: Option<&str>,
+        for_repo: bool,
+    ) -> Result<&WorkspaceKind> {
+        if for_repo {
+            let grouped = self.repo_kind(space)?;
+            if let Some(key) = key {
+                let chosen = self.kind(key)?;
+                ensure!(
+                    chosen.key == grouped.key,
+                    "type {:?} is not grouped by repo. Omit --kind or use --kind {}",
+                    chosen.key,
+                    grouped.key
+                );
+            }
+            return Ok(grouped);
+        }
+        match key {
+            Some(key) => self.kind(key),
+            None => self
+                .kinds
+                .iter()
+                .find(|k| k.settings.default)
+                .context("missing default kind"),
+        }
     }
 
     pub(super) fn kind_dir(&self, key: &str) -> PathBuf {

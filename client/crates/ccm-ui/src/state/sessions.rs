@@ -152,7 +152,10 @@ impl State {
         let doc = &self.data.projects;
         match self.filters.project.as_ref()? {
             ProjectPick::Space(name) => doc.space(name).map(|s| LazyTarget::space(&s.name)),
-            ProjectPick::Project(id) => doc.repo(id).filter(|r| !doc.is_kb(r)).map(LazyTarget::repo),
+            ProjectPick::Project(id) => doc
+                .repo(id)
+                .filter(|r| !doc.is_kb(r) && doc.space(&r.space).is_some_and(|s| s.starting_kind(true).is_some()))
+                .map(LazyTarget::repo),
             _ => None,
         }
     }
@@ -232,7 +235,10 @@ impl State {
             }
             if let Project::Repo(r) = p {
                 let target = LazyTarget::repo(r);
-                return self.open_lazy(target);
+                if target.makes(&self.data.projects).is_some() {
+                    self.open_lazy(target);
+                }
+                return;
             }
         }
         self.dismiss_refused_start();
