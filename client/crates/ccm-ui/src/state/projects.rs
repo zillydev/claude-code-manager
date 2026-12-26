@@ -173,17 +173,24 @@ impl State {
         picker_rows(&self.data.projects, &self.tallies(), scope)
     }
 
-    /// The popover opened: its folders fold away, a space filter opens on its pill, and the highlight starts on the
-    /// picked row.
+    /// The space that owns the active project filter, when it is in the registry.
+    fn picked_space(&self) -> Option<String> {
+        let doc = &self.data.projects;
+        let space = match self.filters.project.as_ref()? {
+            ProjectPick::Space(space) | ProjectPick::Other { space: Some(space) } => Some(space.as_str()),
+            ProjectPick::Project(id) => Project::find(doc, id).map(Project::space),
+            ProjectPick::Dir(dir) if dir.machine == MachineId::Local => doc.space_at(&dir.path).map(|s| s.name.as_str()),
+            ProjectPick::Other { space: None } | ProjectPick::Dir(_) | ProjectPick::Name(_) => None,
+        }?;
+        doc.space(space).map(|s| s.name.clone())
+    }
+
+    /// The popover opened: its folders fold away, a filter in a space opens on that space's pill, and the highlight
+    /// starts on the picked row.
     pub(super) fn picker_opened(&mut self) {
         self.projects.folds.other = false;
         self.projects.folds.more.clear();
-        self.menu.picker.space = match &self.filters.project {
-            Some(ProjectPick::Space(space) | ProjectPick::Other { space: Some(space) }) if self.data.projects.space(space).is_some() => {
-                Some(space.clone())
-            }
-            _ => None,
-        };
+        self.menu.picker.space = self.picked_space();
         self.menu.cursor = self.picker_rows().iter().position(|r| r.checked).unwrap_or_default();
         self.menu.picker.reveal = self.menu.cursor > 0;
     }

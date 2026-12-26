@@ -210,6 +210,31 @@ fn reopening_the_selector_under_a_space_filter_opens_on_that_space() {
     assert_eq!((lit.label.name.as_str(), lit.checked), ("Other", true));
     escape(&mut app.rt);
 
+    // A workspace (spike, feature, case) or repo reopens on its owning space with that row checked and highlighted.
+    for (pick, space, label) in [
+        (project("rune"), Some("personal"), "Rune Virtualizer"),
+        (project("selector"), Some("personal"), "Selector Redesign"),
+        (project("cm"), Some("personal"), "claude-manager"),
+        (project("checkout"), Some("acme"), "Checkout timeout"),
+        (
+            ProjectPick::Dir(Folder::local(folder(&app.root, "cm").join("worktrees/usage-tiers").display().to_string())),
+            Some("personal"),
+            "claude-manager/worktrees/usage-tiers",
+        ),
+        (
+            ProjectPick::Dir(Folder::local(app.root.join("scratch/rune-bench").display().to_string())),
+            None,
+            app.root.join("scratch/rune-bench").to_str().unwrap(),
+        ),
+    ] {
+        app.rt.update(move |s, _| s.set_project(Some(pick)));
+        open_picker(&mut app);
+        assert_eq!(app.rt.state.menu.picker.space.as_deref(), space, "{label}");
+        let lit = &rows(&app)[app.rt.state.menu.cursor];
+        assert_eq!((lit.label.name.as_str(), lit.checked), (label, true));
+        escape(&mut app.rt);
+    }
+
     // An unknown space falls back to All rather than an unselected empty view.
     app.rt.update(|s, _| s.set_project(Some(ProjectPick::Space("gone".into()))));
     open_picker(&mut app);
@@ -506,7 +531,7 @@ fn the_check_follows_the_label_and_every_label_starts_by_the_chevrons() {
     open_picker(&mut app);
     let left = |app: &TestApp, label: &str| rect_in(&app.rt, &row_key(app, label), "label")[0];
     let (repo, child) = (left(&app, "claude-manager"), left(&app, "Selector Redesign"));
-    for label in ["All spaces", "workbench", "Rune Virtualizer"] {
+    for label in ["All of Personal", "workbench", "Rune Virtualizer"] {
         assert!((left(&app, label) - repo).abs() < 0.6, "{label} lines up with the repos");
     }
     assert!((child - repo - 8.0).abs() < 0.6, "a workspace is one step in: {child} from {repo}");
