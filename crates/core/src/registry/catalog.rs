@@ -187,11 +187,14 @@ fn listing(
             continue;
         };
         if let Ok(remote) = serde_json::from_str::<Remote>(&json) {
-            let url = r
-                .url
-                .rsplit_once('/')
-                .map(|(prefix, _)| format!("{prefix}/{}.git", remote.name))
-                .unwrap_or_else(|| r.url.clone());
+            let url = if remote.name == r.name {
+                r.url.clone()
+            } else {
+                r.url
+                    .rsplit_once('/')
+                    .map(|(prefix, _)| format!("{prefix}/{}.git", remote.name))
+                    .unwrap_or_else(|| r.url.clone())
+            };
             found.insert(remote.id, (remote.name, url));
         }
     }
@@ -251,68 +254,84 @@ impl RegistryStore {
                 found.and_then(|key| remote.remove_entry(&key))
             };
             if let Some((github_id, (name, url))) = matched {
-                if r.github_id.is_none() || r.name != name {
-                    edits.insert(id, (r.name, github_id, name, url));
+                let refresh_url = Some(id) != space.kb || r.name != name;
+                if r.github_id.is_none() || r.name != name || (refresh_url && r.url != url) {
+                    edits.insert(id, (r.name, r.url, github_id, name, url));
                 }
             }
         }
         if !edits.is_empty() {
             let names = edits
                 .values()
-                .map(|(_, _, name, _)| name.to_lowercase())
+                .filter(|(old, _, _, name, _)| old != name)
+                .map(|(_, _, _, name, _)| name.to_lowercase())
                 .collect();
             let affected = snapshot.alias_owners(key, &names);
             let _locks = space.lock_repos(edits.keys().copied().chain(affected))?;
             self.update_if(|reg, _| {
                 let mut changed = false;
+                let mut renamed = Vec::new();
                 let mut redirects = Vec::new();
-                for (id, (old, github_id, name, url)) in edits {
+                for (id, (old, old_url, github_id, name, url)) in edits {
                     let Some(r) = reg.repos.get_mut(&id) else {
                         continue;
                     };
-                    // A later listing may have already renamed the repo while we waited.
-                    if r.name != old || r.github_id.as_ref().is_some_and(|v| *v != github_id) {
+                    // A later listing may have already updated the repo while we waited.
+                    if r.name != old
+                        || r.url != old_url
+                        || r.github_id.as_ref().is_some_and(|v| *v != github_id)
+                    {
                         continue;
                     }
                     if r.github_id.is_none() {
                         r.github_id = Some(github_id);
                         changed = true;
                     }
-                    if r.name != name {
+                    let name_changed = r.name != name;
+                    if name_changed {
                         if !r.name.eq_ignore_ascii_case(&name) {
                             r.aliases.push(old);
                         }
                         r.name = name;
+                        renamed.push(id);
+                        changed = true;
+                    }
+                    if (name_changed || Some(id) != space.kb) && r.url != url {
                         redirects.push((id, std::mem::replace(&mut r.url, url)));
                         changed = true;
                     }
                 }
-                if !redirects.is_empty() {
+                if !renamed.is_empty() {
                     // Retire aliases after the whole batch, including names exchanged by two repos.
-                    let names = redirects
+                    let names = renamed
                         .iter()
-                        .map(|(id, _)| reg.repos[id].name.to_lowercase())
+                        .map(|id| reg.repos[id].name.to_lowercase())
                         .collect();
                     reg.retire_aliases(key, &names);
+                }
+                if !renamed.is_empty() || !redirects.is_empty() {
                     reg.validate()?;
-                    for (id, previous) in redirects {
-                        let main = space.repo_path(id);
-                        if !main.try_exists()? {
-                            continue;
-                        }
-                        ensure!(
-                            main.canonicalize()? == main && main.join(".git").is_dir(),
-                            "invalid main copy {}",
-                            main.display()
-                        );
-                        let url = &reg.repos[&id].url;
-                        git::git(&main, &["remote", "set-url", "origin", url])?;
-                        // An explicit push URL overrides the updated fetch URL.
-                        if git::git(&main, &["remote", "get-url", "--push", "--all", "origin"])?
-                            == previous
-                        {
-                            git::git(&main, &["remote", "set-url", "--push", "origin", url])?;
-                        }
+                }
+                for (id, previous) in redirects {
+                    let main = space.repo_path(id);
+                    if !main.try_exists()? {
+                        continue;
+                    }
+                    ensure!(
+                        main.canonicalize()? == main && main.join(".git").is_dir(),
+                        "invalid main copy {}",
+                        main.display()
+                    );
+                    let url = &reg.repos[&id].url;
+                    let fetch_before = git::git(&main, &["remote", "get-url", "origin"]).ok();
+                    git::git(&main, &["remote", "set-url", "origin", url])?;
+                    // An explicit push URL overrides the updated fetch URL.
+                    let push =
+                        git::git(&main, &["remote", "get-url", "--push", "--all", "origin"])?;
+                    if push != *url
+                        && (push == previous || fetch_before.as_deref() == Some(push.as_str()))
+                    {
+                        git::git(&main, &["remote", "set-url", "--push", "origin", url])?;
                     }
                 }
                 Ok(((), changed))

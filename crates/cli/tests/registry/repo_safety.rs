@@ -359,6 +359,98 @@ fn reused_name_beats_alias_sorted_before_it() {
 }
 
 #[test]
+fn catalog_refresh_updates_mismatched_origin_url_without_rename() {
+    let s = Sandbox::repos();
+    let kit = PathBuf::from(s.run(&["repo", "add", "kit"], 0));
+    s.commit(&kit, "rules.md", "rules");
+    s.ok(&["repo", "land", "kit", "-m", "rules"]);
+    let kb = PathBuf::from(s.run(&["repo", "add", "kb"], 0));
+    fs::write(kb.join("kb.toml"), "[[domain]]\nname='notes'\ntitle='Notes'\n").unwrap();
+    s.ok(&["kb", "land", "-m", "schema"]);
+    s.open("topic");
+    let main = s.main("app");
+    let id = main.file_name().unwrap().to_str().unwrap().to_owned();
+    let expected = s.root.join("alice/app.git").display().to_string();
+    let reg_path = s.root.join("config/registry.json");
+
+    // Case 1: github_id already recorded, registry stores https:// while git origin is an SSH alias.
+    let mut reg = s.registry();
+    reg["repos"][&id]["url"] = json!("https://github.com/alice/app.git");
+    fs::write(&reg_path, reg.to_string()).unwrap();
+    s.git(
+        &main,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github-alt:alice/app.git",
+        ],
+    );
+    assert!(s
+        .error(&["space", "doctor"])
+        .contains("origin differs from registry"));
+
+    s.ok(&["repo", "ls"]);
+    let after = s.registry();
+    assert_eq!(after["repos"][&id]["url"], expected);
+    assert_eq!(after["repos"][&id]["aliases"], json!([]));
+    assert_eq!(s.git(&main, &["remote", "get-url", "origin"]), expected);
+    s.ok(&["space", "doctor"]);
+
+    // Case 2: github_id is null and an explicit push URL matches the old origin URL.
+    let mut reg = s.registry();
+    reg["repos"][&id]["github_id"] = Value::Null;
+    reg["repos"][&id]["url"] = json!("https://github.com/alice/app.git");
+    fs::write(&reg_path, reg.to_string()).unwrap();
+    s.git(
+        &main,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github-alt:alice/app.git",
+        ],
+    );
+    s.git(
+        &main,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            "git@github-alt:alice/app.git",
+        ],
+    );
+
+    s.ok(&["repo", "ls"]);
+    let after = s.registry();
+    assert_eq!(after["repos"][&id]["github_id"], "A");
+    assert_eq!(after["repos"][&id]["url"], expected);
+    assert_eq!(after["repos"][&id]["aliases"], json!([]));
+    assert_eq!(s.git(&main, &["remote", "get-url", "origin"]), expected);
+    assert_eq!(
+        s.git(&main, &["remote", "get-url", "--push", "origin"]),
+        expected
+    );
+    s.ok(&["space", "doctor"]);
+
+    // Case 3: git config lock failure leaves registry.json untouched until retry succeeds.
+    let mut reg = s.registry();
+    reg["repos"][&id]["url"] = json!("https://github.com/alice/app.git");
+    fs::write(&reg_path, reg.to_string()).unwrap();
+    let before = s.registry();
+    let lock = main.join(".git/config.lock");
+    fs::write(&lock, "held").unwrap();
+    s.error(&["repo", "ls"]);
+    assert_eq!(s.registry(), before);
+    fs::remove_file(lock).unwrap();
+    s.ok(&["repo", "ls"]);
+    assert_eq!(s.registry()["repos"][&id]["url"], expected);
+    assert_eq!(s.git(&main, &["remote", "get-url", "origin"]), expected);
+    s.ok(&["space", "doctor"]);
+}
+
+#[test]
 fn reused_name_retires_alias_sorted_after_it() {
     reused_name_selects_new_repo("zzz");
 }
