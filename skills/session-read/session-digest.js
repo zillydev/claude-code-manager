@@ -1,6 +1,6 @@
 export const meta = {
   name: 'session-digest',
-  description: 'Read a long Claude Code or Antigravity CLI session in chunks and merge cited notes',
+  description: 'Read a long Claude Code, Antigravity CLI, or Codex CLI session in chunks and merge cited notes',
   whenToUse: 'Whole-session or long-range question too large for one context. args: {plan: <`ccm session chunks <s> --json`>, question, bin, dir}',
   phases: [
     { title: 'Read', detail: 'one reader per chunk, medium effort', model: 'sonnet' },
@@ -23,7 +23,7 @@ const session = plan.session
 const detail = plan.detail || 'calls'
 const answerFile = `${dir}/answer.md`
 const ask = question || 'No specific question: record the goal, work done, decisions and rationale, and ending state.'
-const cli = { claude: 'Claude Code', agy: 'the Antigravity CLI' }[plan.provider] || 'a coding-agent CLI'
+const cli = { claude: 'Claude Code', agy: 'the Antigravity CLI', codex: 'Codex CLI' }[plan.provider] || 'a coding-agent CLI'
 
 const NOTES = {
   type: 'object',

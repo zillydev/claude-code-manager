@@ -34,7 +34,7 @@ use claude_code_manager_core::store::paths::{self, Roots};
 #[command(
     name = "ccm",
     version,
-    about = "Read Claude Code, Antigravity CLI and Codex CLI sessions, and run live ones (ccm session spawn, send, wait, answer, stop, close, ls, watch)"
+    about = "Manage spaces, workspaces, repos, todos, kb notes and hooks; read Claude Code, Antigravity CLI and Codex CLI sessions, and run live ones (ccm session spawn, send, wait, answer, stop, close, ls, watch)"
 )]
 struct Cli {
     /// Read Claude Code sessions from here instead of ~/.claude. Naming any root reads only the providers whose root

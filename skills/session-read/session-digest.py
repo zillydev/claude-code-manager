@@ -1,4 +1,4 @@
-# Read a long Claude Code or Antigravity CLI session in chunks via `run_workflow` and merge cited notes.
+# Read a long Claude Code, Antigravity CLI, or Codex CLI session in chunks via `run_workflow` and merge cited notes.
 # Args: {plan: <`ccm session chunks <s> --json`>, dir: <scratch dir>, question?, bin?, read_model?, answer_model?}
 
 import json
@@ -24,7 +24,7 @@ detail = plan.get("detail") or "calls"
 chunks = plan["chunks"]
 answer_file = os.path.join(out_dir, "answer.md")
 ask = question or "No specific question: record the goal, work done, decisions and rationale, and ending state."
-cli = {"claude": "Claude Code", "agy": "the Antigravity CLI"}.get(plan.get("provider"), "a coding-agent CLI")
+cli = {"claude": "Claude Code", "agy": "the Antigravity CLI", "codex": "Codex CLI"}.get(plan.get("provider"), "a coding-agent CLI")
 
 NOTES = {
     "type": "object",

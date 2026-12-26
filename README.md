@@ -8,7 +8,7 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 
 ## The `ccm` CLI on its own (macOS and Linux)
 
-The repo also ships `ccm`, a standalone command line tool that reads Claude Code, Antigravity CLI and Codex CLI sessions without loading their files, queries across all of them, and spawns and steers live ones. It needs neither the app nor Rune, only [Rust](https://rustup.rs):
+The repo also ships `ccm`, a standalone command line tool that manages spaces, workspaces, repos, knowledge-base notes, todos, and pre-tool agent hooks, reads Claude Code, Antigravity CLI and Codex CLI sessions without loading their files, queries across all of them, and spawns and steers live ones. It needs neither the app nor Rune, only [Rust](https://rustup.rs):
 
 ```bash
 cargo install --git https://github.com/zillydev/claude-code-manager --locked claude-code-manager-cli
@@ -33,6 +33,7 @@ See [`crates/cli/README.md`](crates/cli/README.md) for its commands, and [Skills
 - **Fork from any message** into a new resumable session. The fork is a verbatim copy of the file up to that point — nothing is flattened or trimmed — so abandoned branches and pre-compaction history come along, and Claude resumes it exactly as it stood.
 
 **Organize**
+- **Spaces, workspaces, repos, kb, todos & guards** — register spaces backed by a harness repo (`ccm space`), create permanent UUID workspaces with typed templates and rules (`ccm workspace`), open read-only snapshots or linked worktrees and land personal branches (`ccm repo`), search and land validated knowledge-base notes (`ccm kb`), track repo/workspace/space todos (`ccm todo`), and enforce workspace boundaries via pre-tool hooks for Claude Code, Antigravity CLI and Codex CLI (`ccm hook`).
 - Tags (colored, global, archivable), a local alias (a rename that doesn't touch Claude's own files), and per-session notes. Stored separately from the `.jsonl`.
 
 **Chat**
@@ -83,6 +84,11 @@ Settings and session metadata live in a JSON config directory, resolved in order
 - `config.json` — theme, typography, density, and behavior defaults.
 - `session-meta.json` — your tags, aliases, notes, and bookmarks, keyed by session id.
 - `session-status.json` — live session state, written only while **Publish session status** is enabled in Settings (see below).
+- `registry.json` — registered spaces, repos, and workspaces (managed by `ccm space`, `ccm workspace`, and `ccm repo`).
+- `todos.json` and `todo-attachments/` — repo, workspace, and space todos plus attached files (managed by `ccm todo`).
+- `delivery/` — per-space and per-workspace manifests tracking generated rules, skills, and hook scripts written by `ccm space sync`.
+- `hooks.jsonl` — append-only refusal log recorded by `ccm hook` (omits tool input and command text).
+- `media/` — per-machine content-addressed archive of inline session images (512 MiB LRU cap).
 
 Claude Code's own files under `~/.claude/` are never written to by these.
 
@@ -130,11 +136,12 @@ npx skills add zillydev/claude-code-manager                        # both skills
 npx skills add zillydev/claude-code-manager --skill session-read   # or just one
 ```
 
-From a checkout, `cargo install --path crates/cli --locked` builds the same binary, and symlinking works in place of `npx skills` (put `session-run` in `~/.gemini/config/skills/` instead of `~/.agents/skills/` if only Antigravity should orchestrate):
+From a checkout, `cargo install --path crates/cli --locked` builds the same binary, and symlinking works in place of `npx skills` (put `session-run` in `~/.gemini/config/skills/` instead of `~/.agents/skills/` if only Antigravity should orchestrate; inside a registered space, resolve the main copy with `ccm repo ls claude-code-manager --path`):
 
 ```bash
-ln -s "$PWD/skills/session-read" ~/.agents/skills/session-read
-ln -s "$PWD/skills/session-run" ~/.gemini/config/skills/session-run
+CCM_ROOT="$(ccm repo ls claude-code-manager --path)"   # or "$PWD" from a standalone checkout
+ln -s "$CCM_ROOT/skills/session-read" ~/.agents/skills/session-read
+ln -s "$CCM_ROOT/skills/session-run" ~/.gemini/config/skills/session-run
 ```
 
 The binary is `ccm`, which is what the skills call. It reads Claude Code, Antigravity CLI and Codex CLI sessions alike, and is useful without the skills too:
@@ -170,10 +177,10 @@ Two Cargo workspaces. All session logic lives in the shared crates, so the app a
 
 | Crate | What it is |
 | --- | --- |
-| `crates/core` | Parsing, tree/lineage resolution, rendering, search, the copy-on-edit write pipeline |
+| `crates/core` | Parsing, tree/lineage resolution, rendering, search, copy-on-edit write pipeline, plus the registry, space/workspace/repo/kb/todo stores, rules delivery, and pre-tool guards |
 | `crates/query` | The cross-session store: every session's rows in SQLite, synced per file, with the views, reports and search behind `ccm sessions` |
 | `crates/orch` | Rune-free cross-CLI orchestration state machine and auto-started Unix-socket daemon (`ccm _daemon`) behind live `ccm session` verbs |
-| `crates/cli` | The `ccm` binary — read-only and live `session` commands plus `sessions` queries, driven by the `session-read` and `session-run` skills |
+| `crates/cli` | The `ccm` binary — `space`, `workspace`, `repo`, `kb`, `todo`, and `hook` commands plus read-only/live `session` and `sessions` queries, driven by the `session-read` and `session-run` skills |
 | `client/` | The app, its own workspace on a pinned Rune: `ccm-domain` (pure state machines), `ccm-core` (the backend over `crates/core` and the CLIs), `ccm-ui` (the Rune views) and `ccm-app` (the binary) — see [`client/README.md`](client/README.md) |
 
 [`CHANGELOG.md`](CHANGELOG.md) is what changed in each release; [`FEATURES.md`](FEATURES.md) is the living catalog of what exists, with each entry linking to its design doc in [`docs/specs/`](docs/specs/).
