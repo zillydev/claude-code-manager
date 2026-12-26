@@ -62,21 +62,21 @@ bundle() {
 installed() { plutil -extract "$1" raw -o - "$dest/Contents/Info.plist"; }
 
 bundle 41 aaaaaaa
-for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID; do
+for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID CCM_SESSION_ID; do
   # Each alone, so the agent session this test may run in doesn't refuse in its place.
   code=0
-  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_CHILD_SESSION -u CODEX_THREAD_ID -u ANTIGRAVITY_CONVERSATION_ID -u CCM_ALLOW_AGENT_INSTALL \
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_CHILD_SESSION -u CODEX_THREAD_ID -u ANTIGRAVITY_CONVERSATION_ID -u CCM_SESSION_ID -u CCM_ALLOW_AGENT_INSTALL \
     "$name=1" "$SCRIPT" >/dev/null 2>"$TMP/err" || code=$?
   [[ "$code" == 4 ]] || fail "an install under $name exits $code, not 4"
   grep -q "($name is set): run via scripts/land.sh on merge" "$TMP/err" || fail "the agent refusal doesn't name $name: $(cat "$TMP/err")"
   [[ ! -e "$dest" ]] || fail "an agent session installed the app"
 done
 # With CCM_ALLOW_AGENT_INSTALL=1 (as scripts/land.sh passes on merge), an agent session installs cleanly.
-env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_CHILD_SESSION -u CODEX_THREAD_ID -u ANTIGRAVITY_CONVERSATION_ID \
+env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_CHILD_SESSION -u CODEX_THREAD_ID -u ANTIGRAVITY_CONVERSATION_ID -u CCM_SESSION_ID \
   CLAUDE_CODE_SESSION_ID=1 CCM_ALLOW_AGENT_INSTALL=1 "$SCRIPT" >"$TMP/out" || fail "an approved agent install failed"
 [[ "$(installed CFBundleVersion)" == 41 ]] || fail "an approved agent install did not write the bundle"
 rm -rf "$dest"
-unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID CCM_ALLOW_AGENT_INSTALL
+unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID CCM_SESSION_ID CCM_ALLOW_AGENT_INSTALL
 
 bundle 42 abc1234
 "$SCRIPT" >"$TMP/out" || fail "a first install fails"

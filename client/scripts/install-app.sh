@@ -37,7 +37,7 @@ running_pids() {
 }
 
 if [[ -z "${CCM_ALLOW_AGENT_INSTALL:-}" ]]; then
-  for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID; do
+  for name in CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID CCM_SESSION_ID; do
     [[ -z "${!name+set}" ]] ||
       fail "refusing to install ($name is set): run via scripts/land.sh on merge" 4
   done
