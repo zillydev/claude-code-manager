@@ -295,3 +295,152 @@ fn archive_and_scope_assignment_are_mutually_exclusive() {
         registry.unarchive(id).unwrap();
     }
 }
+
+#[test]
+fn space_kb_is_excluded_from_auto_target_and_only_repo_selection() {
+    let (dir, registry, store) = setup();
+    let (feature_id, feature_ws) = registry.create("dev", "feature-work", &[]).unwrap();
+    let (spike_id, spike_ws) = registry.create("dev", "spike-work", &[]).unwrap();
+    let app_id = Uuid::now_v7();
+    let kb_id = Uuid::now_v7();
+    let reg_path = paths::registry_json(dir.path());
+    let mut reg: Value = serde_json::from_slice(&fs::read(&reg_path).unwrap()).unwrap();
+    let now = "2026-12-20T00:00:00Z";
+    reg["spaces"]["dev"]["kb"] = json!(kb_id);
+    reg["repos"][app_id.to_string()] = json!({
+        "space": "dev",
+        "name": "app",
+        "aliases": [],
+        "github_id": null,
+        "url": "local/app.git",
+        "created_at": now,
+        "archived_at": null
+    });
+    reg["repos"][kb_id.to_string()] = json!({
+        "space": "dev",
+        "name": "kb",
+        "aliases": [],
+        "github_id": null,
+        "url": "local/kb.git",
+        "created_at": now,
+        "archived_at": null
+    });
+    reg["workspaces"][feature_id.to_string()]["repos"] = json!([
+        {"repo": app_id, "dir": "app", "branch": null},
+        {"repo": kb_id, "dir": "kb", "branch": null}
+    ]);
+    reg["workspaces"][spike_id.to_string()]["repos"] = json!([
+        {"repo": kb_id, "dir": "kb", "branch": null}
+    ]);
+    fs::write(&reg_path, reg.to_string()).unwrap();
+
+    // Auto-targeting in a single-repo workspace with kb also attached targets the non-kb repo.
+    let auto_app = store
+        .add(
+            &feature_ws.path,
+            NewTodo {
+                target: Target::Auto,
+                ..new("auto feature")
+            },
+        )
+        .unwrap();
+    assert_eq!(auto_app.repo, Some(app_id));
+
+    // Explicit --repo kb still works from any workspace.
+    let explicit_kb = store
+        .add(
+            &spike_ws.path,
+            NewTodo {
+                target: Target::Repo("kb"),
+                ..new("explicit kb")
+            },
+        )
+        .unwrap();
+    assert_eq!(explicit_kb.repo, Some(kb_id));
+
+    let ws_item = store
+        .add(
+            &feature_ws.path,
+            NewTodo {
+                target: Target::Workspace(None),
+                ..new("ws item")
+            },
+        )
+        .unwrap();
+    assert_eq!(ws_item.workspace, Some(feature_id));
+
+    // --only-repo selects app (ignoring kb), and default workspace listing excludes kb todos.
+    let only_repo = store
+        .list(
+            &feature_ws.path,
+            Query {
+                scope: Scope {
+                    only_repo: true,
+                    ..Scope::default()
+                },
+                ..Query::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        only_repo.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+        ["auto feature"]
+    );
+    let default_list = store.list(&feature_ws.path, Query::default()).unwrap();
+    assert_eq!(
+        default_list
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>(),
+        ["auto feature", "ws item"]
+    );
+
+    // Explicit --repo kb listing still returns kb todos.
+    let explicit_kb_list = store
+        .list(
+            &feature_ws.path,
+            Query {
+                scope: Scope {
+                    repo: Some("kb"),
+                    only_repo: true,
+                    ..Scope::default()
+                },
+                ..Query::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        explicit_kb_list
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>(),
+        ["explicit kb"]
+    );
+
+    // In a workspace where only kb is attached, Target::Auto and --only-repo must refuse.
+    assert!(store
+        .add(
+            &spike_ws.path,
+            NewTodo {
+                target: Target::Auto,
+                ..new("auto spike")
+            },
+        )
+        .is_err());
+    assert!(store
+        .list(
+            &spike_ws.path,
+            Query {
+                scope: Scope {
+                    only_repo: true,
+                    ..Scope::default()
+                },
+                ..Query::default()
+            },
+        )
+        .is_err());
+    assert!(store
+        .list(&spike_ws.path, Query::default())
+        .unwrap()
+        .is_empty());
+}

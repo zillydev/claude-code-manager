@@ -424,13 +424,34 @@ fn multiple_repos_require_a_target_and_repo_todos_do_not_block_archive() {
     let w = s.ok(&["workspace", "create", "--space", "dev"]);
     let id = w["id"].as_str().unwrap();
     let mut reg = s.registry();
-    let space = &reg["spaces"]["dev"];
+    let harness = reg["spaces"]["dev"]["harness"].clone();
+    let kb = reg["spaces"]["dev"]["kb"].clone();
+    let second = "019a0000-0000-7000-8000-000000000099";
+    reg["repos"][second] = json!({
+        "space": "dev",
+        "name": "other",
+        "aliases": [],
+        "github_id": null,
+        "url": "local/other.git",
+        "created_at": "2026-12-20T00:00:00Z",
+        "archived_at": null
+    });
+    // Attaching the space's kb alongside one repo still counts as a single linked repo.
     reg["workspaces"][id]["repos"] = json!([
-    {"dir":"kit","repo":space["harness"],"branch":null},
-    {"dir":"guide","repo":space["kb"],"branch":null}
+        {"dir":"kit","repo":harness,"branch":null},
+        {"dir":"guide","repo":kb,"branch":null}
     ]);
     fs::write(s.root.join("config/registry.json"), reg.to_string()).unwrap();
     s.cwd = PathBuf::from(w["path"].as_str().unwrap());
+    let auto = s.ok(&["todo", "feature", "single-with-kb"]);
+    assert_eq!(auto["repo"], harness);
+    s.ok(&["todo", "done", auto["id"].as_str().unwrap()]);
+    // Two non-kb linked repos require an explicit target.
+    reg["workspaces"][id]["repos"] = json!([
+        {"dir":"kit","repo":harness,"branch":null},
+        {"dir":"other","repo":second,"branch":null}
+    ]);
+    fs::write(s.root.join("config/registry.json"), reg.to_string()).unwrap();
     assert!(s.error(&["todo", "feature", "new"]).contains("--repo"));
     let item = s.ok(&["todo", "feature", "new", "--repo", "kit", "--claim"]);
     assert_eq!(item["claimed_by"], id);
