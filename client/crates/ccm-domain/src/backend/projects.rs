@@ -67,6 +67,9 @@ pub struct WorkspaceRecord {
     pub aliases: Vec<String>,
     pub archived_at_ms: Option<i64>,
     pub created_at_ms: i64,
+    /// The repo it is grouped under, whichever it has open.
+    #[serde(default)]
+    pub linked_repo: Option<String>,
     pub repos: Vec<WorkspaceRepo>,
 }
 
@@ -147,7 +150,7 @@ impl ProjectsDoc {
         self.repos.iter().find(|r| cwd == Path::new(&r.path) || cwd.starts_with(&r.path) && self.is_kb(r))
     }
 
-    /// The repos `w` counts as linked to: its space's knowledge base never is one.
+    /// The repos open in `w`, its space's knowledge base aside.
     pub fn repos_of<'a>(&'a self, w: &'a WorkspaceRecord) -> impl Iterator<Item = &'a RepoRecord> {
         let kb = self.space(&w.space).and_then(|s| s.kb.as_ref());
         self.repos.iter().filter(move |r| Some(&r.id) != kb && w.repos.iter().any(|link| link.repo == r.id))
@@ -158,11 +161,16 @@ impl ProjectsDoc {
         self.space(&w.space)?.kind(&w.kind)
     }
 
-    /// The repo `w` is listed under: the only one it counts, when its type is grouped by repo.
-    pub fn repo_of<'a>(&'a self, w: &'a WorkspaceRecord) -> Option<&'a RepoRecord> {
+    /// The repo `w` is listed under: the one it is linked to, when its type is grouped by repo.
+    pub fn repo_of(&self, w: &WorkspaceRecord) -> Option<&RepoRecord> {
         self.kind_of(w).filter(|k| k.by_repo)?;
-        let mut repos = self.repos_of(w);
-        repos.next().filter(|_| repos.next().is_none())
+        self.repo(w.linked_repo.as_ref()?).filter(|r| !self.is_kb(r))
+    }
+
+    /// The repos that find `w`: the one it is listed under, then the others open in it.
+    pub fn found_by<'a>(&'a self, w: &'a WorkspaceRecord) -> impl Iterator<Item = &'a RepoRecord> {
+        let under = self.repo_of(w);
+        under.into_iter().chain(self.repos_of(w).filter(move |r| under.is_none_or(|u| u.id != r.id)))
     }
 
     /// Put away: archived itself, or listed under an archived repo.
@@ -208,7 +216,7 @@ impl ProjectsDoc {
                 let around = self.repo_of(w).map(|r| r.name.as_str()).or_else(|| w.name.is_empty().then_some(w.space.as_str()));
                 let mut all = vec![around.map_or_else(|| name.clone(), |around| format!("{around}{BETWEEN}{name}"))];
                 all.extend(w.aliases.iter().cloned());
-                all.extend(self.repos_of(w).flat_map(of));
+                all.extend(self.found_by(w).flat_map(of));
                 all
             }
             Place::Hidden => {
@@ -284,6 +292,11 @@ pub enum ProjectAction {
     SetKind {
         workspace: String,
         kind: String,
+    },
+    /// Lists it under `repo`, or on its own with none. No checkout moves.
+    SetLinkedRepo {
+        workspace: String,
+        repo: Option<String>,
     },
     /// A shared name cannot become an alias.
     Rename {

@@ -3,6 +3,7 @@
 Your session starts in a workspace. Repos you change are in `worktrees/`; repos you only read are in `read/`.
 
 - **Type:** `ccm workspace get` shows what this workspace is. When the work becomes something else, such as a case that now needs a code change, switch it yourself with `ccm workspace set-kind <kind>` and read the rules file it prints. Stay in this workspace.
+- **Repo it is listed under:** `ccm workspace link <repo>` lists this workspace under a repo. `ccm workspace unlink` lists it on its own, such as when the work grows to several repos. Opening or removing worktrees changes neither.
 - **Existing work:** before starting something new, look for it with `ccm workspace ls <text>` or `--repo <repo>`. If another workspace covers it, tell the user instead of starting a second one.
 - **Find a repo:** `ccm repo ls [text]`.
 - **Read one:** `ccm repo read <repo>` prints a private copy of the latest code. Run it again when you need newer code. Don't edit there.

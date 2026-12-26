@@ -8,13 +8,15 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
-- **Find existing work.** Search sessions by repo, workspace, type and space. Workspace listings show linked repos, current activity and the last session time. Renames and new links apply to history immediately, and migrated folders keep their sessions. In the app's Find, `in:` takes a workspace's or repo's name or alias. The session cache rebuilds once for the new schema.
+- **Find existing work.** Search sessions by repo, workspace, type and space. Workspace listings show open repos, current activity and the last session time. Renames and new links apply to history immediately, and migrated folders keep their sessions. In the app's Find, `in:` takes a workspace's or repo's name or alias. The session cache rebuilds once for the new schema.
 
 - **Start a workspace from a type defined by its space.** Use `ccm workspace create --kind <kind>` to choose a starting template, or omit it to use the space’s default. Filter with `ls --kind` and switch in place with `set-kind`. Each type can supply agent guidance and require a completed section in `AGENTS.md` before archiving.
 
 - **Guard workspace edits and diagnose refusals.** `ccm space sync` installs pre-tool checks and refreshes Antigravity’s always-on repo rules. Use `ccm hook log` to see refusals and `ccm space doctor` to find stale guidance, missing hooks and other setup problems.
 
 - **Sync workspace guidance and search a shared knowledge base.** `ccm space sync` delivers a space’s rules and skills to Claude Code, Codex and Antigravity. `ccm kb search` and `show` read committed notes, `audit` flags stale or oversized notes, and `land` validates and publishes edits.
+
+- **Choose the repo a workspace is listed under.** Work started under a repo is linked to it and stays there whichever repos you open in it later, and work started on its own stays on its own. Move it with **Link to repo**, **Change repo** and **Unlink from repo** in a row's ⋯, or with `ccm workspace link` and `unlink`. `ccm workspace create --repo <repo>` starts one with the repo linked and open. A repo's sessions, count and filter in the app cover exactly the workspaces under it.
 
 - **Browse and start work by workspace and repo in the app.** The project selector has a section for each type of work your harness defines, such as features and cases, with features grouped by repo. **+ New** makes a workspace when you send the first prompt, with the repo you chose open on its own branch, and a chip on the start screen switches its type. **Change type** in a row's ⋯ moves a workspace to another type. The send finishes even if you leave the screen or close the window, and a failure keeps your draft. Two windows starting work in the same place each keep their own prompt. Repos with no workspace fold into one row. Archive from a row's ⋯ removes the workspace's checkouts after checking for unsaved work, open todos and any section its type needs filled in, and **Undo** brings it back.
 

@@ -56,3 +56,4 @@ mod update;
 mod usage;
 mod windows;
 mod workspace_kinds;
+mod workspace_links;

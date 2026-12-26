@@ -23,8 +23,13 @@ pub(crate) fn record(id: &str, space: &str, path: &str, repos: &[&str]) -> Works
         aliases: vec![],
         created_at_ms: 0,
         archived_at_ms: None,
+        linked_repo: None,
         repos: repos.iter().map(|r| WorkspaceRepo { repo: (*r).into(), dir: (*r).into(), branch: None }).collect(),
     }
+}
+/// `w` listed under `repo`.
+pub(crate) fn under(repo: &str, w: WorkspaceRecord) -> WorkspaceRecord {
+    WorkspaceRecord { linked_repo: Some(repo.into()), ..w }
 }
 pub(crate) fn repo(id: &str, path: &str) -> RepoRecord {
     RepoRecord {
@@ -56,6 +61,8 @@ fn every_action_and_outcome_survives_both_encodings() {
     let actions = [
         ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("one".into()) },
         ProjectAction::SetKind { workspace: project.clone(), kind: "two".into() },
+        ProjectAction::SetLinkedRepo { workspace: project.clone(), repo: Some(name.clone()) },
+        ProjectAction::SetLinkedRepo { workspace: project.clone(), repo: None },
         ProjectAction::Rename { workspace: project.clone(), name: name.clone() },
         ProjectAction::AddAlias { workspace: project.clone(), alias: name.clone() },
         ProjectAction::RemoveAlias { workspace: project.clone(), alias: name.clone() },
@@ -95,7 +102,7 @@ fn registry_round_trip_and_visibility() {
     let mut doc = ProjectsDoc {
         spaces: vec![space("dev", "/dev"), space("sub", "/dev/sub")],
         repos: vec![repo("kb", "/dev/repos/kb"), repo("a", "/dev/repos/a"), repo("b", "/dev/repos/b")],
-        workspaces: vec![record("one", "dev", "/dev/w/1", &["kb", "a", "a"]), record("many", "dev", "/dev/w/2", &["a", "b"])],
+        workspaces: vec![under("a", record("one", "dev", "/dev/w/1", &["kb", "a", "b"])), record("alone", "dev", "/dev/w/2", &["a"])],
         error: None,
     };
     for r in &mut doc.repos {
@@ -103,8 +110,11 @@ fn registry_round_trip_and_visibility() {
     }
     assert!(doc.tucked(&doc.workspaces[0]));
     assert!(!doc.tucked(&doc.workspaces[1]));
-    assert_eq!(doc.repo_of(&doc.workspaces[0]).map(|r| r.id.as_str()), Some("a"), "the knowledge base never counts");
-    assert_eq!(doc.repo_of(&doc.workspaces[1]), None, "one of several is no one repo");
+    assert_eq!(doc.repo_of(&doc.workspaces[0]).map(|r| r.id.as_str()), Some("a"), "whatever else it has open");
+    assert_eq!(doc.repo_of(&doc.workspaces[1]), None, "an open repo is no link");
+    for gone in ["kb", "missing"] {
+        assert_eq!(doc.repo_of(&under(gone, doc.workspaces[0].clone())), None, "{gone}");
+    }
     doc.workspaces[0].former_paths = vec!["/old/missing".into(), "/dev".into()];
     assert_eq!(doc.place("/old/missing/src"), Place::Workspace(&doc.workspaces[0]));
     assert_eq!(doc.place("/dev/w/2/src"), Place::Workspace(&doc.workspaces[1]));
@@ -128,10 +138,15 @@ fn a_session_s_project_goes_by_its_label_aliases_and_repos_and_never_by_an_id() 
     let named = |w: WorkspaceRecord| WorkspaceRecord { name: "Retries".into(), aliases: vec!["pd1".into()], ..w };
     let doc = ProjectsDoc {
         spaces: vec![space("dev", "/dev")],
-        repos: vec![repo("kb", "/dev/repos/kb"), RepoRecord { aliases: vec!["old-a".into()], ..repo("a", "/dev/repos/1") }],
+        repos: vec![
+            repo("kb", "/dev/repos/kb"),
+            RepoRecord { aliases: vec!["old-a".into()], ..repo("a", "/dev/repos/1") },
+            repo("b", "/dev/repos/2"),
+        ],
         workspaces: vec![
-            named(record("w1", "dev", "/dev/w/1", &["kb", "a"])),
+            named(under("a", record("w1", "dev", "/dev/w/1", &["kb", "a"]))),
             WorkspaceRecord { name: String::new(), kind: "code-review".into(), ..record("w2", "dev", "/dev/w/2", &[]) },
+            under("a", record("w3", "dev", "/dev/w/3", &["b"])),
         ],
         error: None,
     };
@@ -141,6 +156,7 @@ fn a_session_s_project_goes_by_its_label_aliases_and_repos_and_never_by_an_id() 
     };
     assert_eq!(of("/dev/w/1/worktrees/a"), ["a · Retries", "pd1", "a", "old-a"], "the knowledge base is no repo of its");
     assert_eq!(of("/dev/w/2"), ["dev · New code review"], "placed as its label is");
+    assert_eq!(of("/dev/w/3"), ["a · w3", "a", "old-a", "b"], "by the repo it is linked to and the one it has open");
     assert_eq!(of("/dev/repos/kb/folder"), ["kb", "folder"]);
     assert_eq!(of("/elsewhere"), ["folder"]);
     let main_copy =

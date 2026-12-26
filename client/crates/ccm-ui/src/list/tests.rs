@@ -24,7 +24,7 @@ fn id(n: u32) -> SessionId {
 }
 
 /// Session `n` in `project` at `cwd`, its last turn `ago_ms` before `NOW`.
-fn row(n: u32, project: &str, cwd: Option<&str>, provider: Provider, ago_ms: i64) -> SessionRow {
+pub(super) fn row(n: u32, project: &str, cwd: Option<&str>, provider: Provider, ago_ms: i64) -> SessionRow {
     SessionRow {
         id: id(n),
         machine: Default::default(),

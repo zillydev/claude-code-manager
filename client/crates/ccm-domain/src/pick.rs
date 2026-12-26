@@ -75,7 +75,7 @@ pub fn abbreviate(path: &str, home: Option<&str>) -> String {
 pub enum ProjectPick {
     /// Every workspace of a space.
     Space(String),
-    /// A workspace, or a repo's child workspaces, by id.
+    /// A workspace, or those listed under a repo, by id.
     Project(String),
     /// Sessions in no workspace, on any machine, or only those under one space's folders.
     Other { space: Option<String> },
@@ -142,7 +142,7 @@ impl ProjectPick {
         match self {
             _ if place == Place::Hidden => false,
             ProjectPick::Space(name) => workspace.is_some_and(|p| p.space == *name),
-            ProjectPick::Project(id) => workspace.is_some_and(|p| p.id == *id || projects.repos_of(p).any(|r| r.id == *id)),
+            ProjectPick::Project(id) => workspace.is_some_and(|p| p.id == *id || projects.repo_of(p).is_some_and(|r| r.id == *id)),
             ProjectPick::Other { space } => {
                 let local = || row.cwd.as_deref().filter(|_| row.machine == MachineId::Local);
                 let under = |space: &String| local().and_then(|cwd| projects.space_at(cwd)).is_some_and(|s| s.name == *space);

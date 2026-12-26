@@ -125,11 +125,11 @@ fn no_base_repo_or_knowledge_base_shows_in_the_list_the_selector_or_new() {
     assert!(!all.contains(&"kb".to_owned()), "{all:#?}");
     assert_eq!(rows(&app)[0].when.as_deref(), Some(format!("{LISTED} sessions").as_str()));
     let repo = rows(&app).into_iter().find(|r| r.label.name == "claude-manager").unwrap();
-    assert_eq!(repo.count.as_deref(), Some("7 sessions"), "its workspaces', not its own main copy's");
+    assert_eq!(repo.count.as_deref(), Some("6 sessions"), "its workspaces', not its own main copy's nor one's that only has it open");
     let repo = row_key(&app, "claude-manager");
     click(&mut app.rt, &repo);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible_len(), 7);
+    assert_eq!(app.rt.state.visible_len(), 6);
 
     for (pick, shown) in [(ProjectPick::Dir(Folder::local(folder(&app.root, "cm").display().to_string())), 0), (project("pkb"), 0)] {
         app.rt.update(|s, _| s.set_project(Some(pick)));

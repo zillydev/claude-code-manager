@@ -417,6 +417,41 @@ fn space_kb_is_excluded_from_auto_target_and_only_repo_selection() {
         ["explicit kb"]
     );
 
+    // Linked to app with only kb open, its todos are app's, until another repo is open in it too.
+    let auto = |title| {
+        store.add(
+            &spike_ws.path,
+            NewTodo {
+                target: Target::Auto,
+                ..new(title)
+            },
+        )
+    };
+    let relink = |repos: &[Uuid]| {
+        let mut reg: Value = serde_json::from_slice(&fs::read(&reg_path).unwrap()).unwrap();
+        let w = &mut reg["workspaces"][spike_id.to_string()];
+        let was = w["repos"].clone();
+        w["linked_repo"] = json!(app_id);
+        w["repos"] = repos
+            .iter()
+            .map(|r| json!({"repo": r, "dir": r, "branch": null}))
+            .collect();
+        fs::write(&reg_path, reg.to_string()).unwrap();
+        was
+    };
+    let was = relink(&[kb_id]);
+    let linked = auto("linked").unwrap();
+    assert_eq!(linked.repo, Some(app_id));
+    let listed = store.list(&spike_ws.path, Query::default()).unwrap();
+    assert!(listed.iter().any(|t| t.id == linked.id));
+    let harness: Uuid = serde_json::from_value(reg["spaces"]["dev"]["harness"].clone()).unwrap();
+    relink(&[app_id, harness]);
+    assert!(auto("either").unwrap_err().to_string().contains("--repo"));
+    store.done(&linked.id).unwrap();
+    store.done(&auto_app.id).unwrap();
+    reg["workspaces"][spike_id.to_string()]["repos"] = was;
+    fs::write(&reg_path, reg.to_string()).unwrap();
+
     // In a workspace where only kb is attached, Target::Auto and --only-repo must refuse.
     assert!(store
         .add(

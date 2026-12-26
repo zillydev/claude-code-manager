@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
+use uuid::Uuid;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -121,6 +122,7 @@ pub struct Workspaces {
 enum Op {
     /// Create from the space's template and print the path.
     Create {
+        /// Its type. Without one, the space's default, or with --repo (other than kb) the type grouped by repo.
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]
@@ -129,6 +131,9 @@ enum Op {
         name: String,
         #[arg(long)]
         alias: Vec<String>,
+        /// Open this repo in it, and link it when its type is grouped by repo. The kb opens in worktrees/kb, never linked.
+        #[arg(long)]
+        repo: Option<String>,
     },
     Ls {
         #[arg(long)]
@@ -149,6 +154,15 @@ enum Op {
     /// Switch templates in place and print the new rules path, if present.
     SetKind {
         kind: String,
+        reference: Option<String>,
+    },
+    /// List it under a repo, whatever worktrees it has open.
+    Link {
+        repo: String,
+        reference: Option<String>,
+    },
+    /// List it on its own, leaving its worktrees open.
+    Unlink {
         reference: Option<String>,
     },
     Rename {
@@ -231,12 +245,17 @@ impl Spaces {
     }
 }
 
-fn row(id: impl ToString, w: &Workspace, json: bool) -> Result<String> {
-    let id = id.to_string();
+/// The workspace as `--json` prints it, `linked_repo` null when it has none.
+fn view(id: Uuid, w: &Workspace) -> Result<Value> {
+    let mut view = serde_json::to_value(w)?;
+    view["id"] = serde_json::json!(id);
+    view["linked_repo"] = serde_json::json!(w.linked_repo);
+    Ok(view)
+}
+
+fn row(id: Uuid, w: &Workspace, json: bool) -> Result<String> {
     if json {
-        let mut view = serde_json::to_value(w)?;
-        view["id"] = Value::String(id);
-        return Ok(view.to_string());
+        return Ok(view(id, w)?.to_string());
     }
     let status = if w.archived_at.is_some() {
         "archived"
@@ -268,6 +287,7 @@ impl Workspaces {
                 name,
                 alias,
                 kind,
+                repo,
             } => {
                 let space = match space {
                     Some(s) => s,
@@ -275,7 +295,11 @@ impl Workspaces {
                         .space_at(&std::env::current_dir()?.canonicalize()?)
                         .context("outside every space, specify --space <space>")?,
                 };
-                let (id, w) = store.create_kind(space, name, alias, kind.as_deref())?;
+                let kind = kind.as_deref();
+                let (id, w) = match repo {
+                    Some(repo) => store.create_named_with_repo(space, repo, name, alias, kind)?,
+                    None => store.create_kind(space, name, alias, kind)?,
+                };
                 if json {
                     row(id, &w, true)
                 } else {
@@ -299,13 +323,20 @@ impl Workspaces {
                 let id = resolve(reference.as_deref())?;
                 let (w, rules) = store.set_kind(id, kind)?;
                 if json {
-                    let mut view = serde_json::to_value(w)?;
-                    view["id"] = serde_json::json!(id);
+                    let mut view = view(id, &w)?;
                     view["rules"] = serde_json::json!(rules);
                     Ok(view.to_string())
                 } else {
                     Ok(rules.map(|p| p.display().to_string()).unwrap_or_default())
                 }
+            }
+            Op::Link { repo, reference } => {
+                let id = resolve(reference.as_deref())?;
+                row(id, &store.link_repo(id, repo)?, json)
+            }
+            Op::Unlink { reference } => {
+                let id = resolve(reference.as_deref())?;
+                row(id, &store.unlink_repo(id)?, json)
             }
             Op::Rename { reference, name } => edit(reference, Edit::Rename(name)),
             Op::Alias(Alias::Add(a)) => edit(&a.reference, Edit::AddAliases(&a.alias)),

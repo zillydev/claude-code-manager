@@ -201,7 +201,7 @@ impl State {
         // A workspace is offered by its name and its repos', never by its folder, which is an id.
         let doc = &self.data.projects;
         let named = |r: &SessionRow| match self.data.place_of(r) {
-            Place::Workspace(w) => std::iter::once(w.shown_name()).chain(doc.repos_of(w).map(|r| r.name.clone())).collect(),
+            Place::Workspace(w) => std::iter::once(w.shown_name()).chain(doc.found_by(w).map(|r| r.name.clone())).collect(),
             Place::Stray => vec![r.project.clone()],
             Place::Hidden => r.cwd.as_deref().and_then(|cwd| doc.repo_at(cwd)).map(|r| r.name.clone()).into_iter().collect(),
         };

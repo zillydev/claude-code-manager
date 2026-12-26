@@ -216,6 +216,7 @@ impl State {
             self.follow_highlighted(&row);
         }
         self.seat_inline();
+        self.follow_moved();
         self.check_default_project();
         if now.machines != was.machines && self.open_menu_kind() == Some(super::Menu::Browse) {
             self.relist_browsed();

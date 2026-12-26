@@ -1,7 +1,7 @@
 use super::*;
 use crate::LineageRefs;
 use crate::appearance::testkit::row;
-use crate::backend::projects::tests::{record, repo, space};
+use crate::backend::projects::tests::{record, repo, space, under};
 
 const HOME: Option<&str> = Some("/Users/me");
 
@@ -47,8 +47,8 @@ fn registry_picks_admit_workspace_sessions_and_never_a_repos_or_a_knowledge_base
         spaces: vec![space("dev", "/dev"), space("alt", "/alt")],
         repos: vec![repo("repo", "/dev/repos/app"), repo("kb", "/dev/kb")],
         workspaces: vec![
-            record("child", "dev", "/dev/w/1", &["repo"]),
-            record("alone", "dev", "/dev/w/2", &[]),
+            under("repo", record("child", "dev", "/dev/w/1", &[])),
+            record("alone", "dev", "/dev/w/2", &["repo"]),
             record("other", "alt", "/alt/w/3", &[]),
         ],
         error: None,
@@ -70,7 +70,7 @@ fn registry_picks_admit_workspace_sessions_and_never_a_repos_or_a_knowledge_base
         |pick: ProjectPick| -> Vec<&str> { rows.iter().filter(|r| pick.admits(r, doc.place_of(r), &doc)).map(|r| r.id.as_str()).collect() };
     let project = |id: &str| ProjectPick::Project(id.into());
     assert_eq!(shown(ProjectPick::Space("dev".into())), ["child", "alone"]);
-    assert_eq!(shown(project("repo")), ["child"], "a repo shows its child workspaces, not itself");
+    assert_eq!(shown(project("repo")), ["child"], "a repo shows the workspaces under it, not itself nor one that has it open");
     assert_eq!(shown(project("child")), ["child"]);
     assert!(shown(project("gone")).is_empty());
     assert_eq!(shown(ProjectPick::Other { space: None }), ["worktree", "stray", "away", "remote", "nowhere"]);

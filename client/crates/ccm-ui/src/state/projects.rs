@@ -1,6 +1,6 @@
 //! The project selector's popover over a registry: the space its pills browse, its rows, their folds, and the edits made
-//! in place on them (the ⋯ menu, rename, aliases, an archive's refusal). Every edit is a `ProjectAction` the backend
-//! answers under its own ask (`asks`); the registry it sends back redraws the rows.
+//! in place on them (the ⋯ menu, rename, aliases, type, linked repo, an archive's refusal). Every edit is a
+//! `ProjectAction` the backend answers under its own ask (`asks`); the registry it sends back redraws the rows.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,9 @@ use crate::list::filter::last_turn_ms;
 use crate::list::registry::{self, Folds, Label, PickerRow, Project, RowKind, Scope, Tallies, picker_rows, row_label};
 
 mod asks;
+mod link;
 pub use asks::{Asked, Report, Reports};
+pub use link::{RepoChoice, repo_key};
 
 /// What an edit in place is doing to its project's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +30,8 @@ pub enum Inline {
     Aliases { refused: Option<String> },
     /// The types the ⋯'s Change type offers, its highlighted one.
     Kinds { cursor: usize },
+    /// The repos the ⋯'s Link to repo and Change repo offer, by the field over them, the highlighted one.
+    Repos { cursor: usize },
     /// Something short of lost work refused an archive; `force` when Archive anyway has the keys rather than Keep
     /// workspace.
     Refused { why: Refusal, force: bool },
@@ -53,6 +57,9 @@ pub enum ProjectEdit {
     Rename,
     Aliases,
     Kind,
+    Link,
+    Relink,
+    Unlink,
     Archive,
     Unarchive,
 }
@@ -63,6 +70,9 @@ impl ProjectEdit {
             ProjectEdit::Rename => "project-rename",
             ProjectEdit::Aliases => "project-aliases",
             ProjectEdit::Kind => "project-kind",
+            ProjectEdit::Link => "project-link",
+            ProjectEdit::Relink => "project-relink",
+            ProjectEdit::Unlink => "project-unlink",
             ProjectEdit::Archive => "project-archive",
             ProjectEdit::Unarchive => "project-unarchive",
         }
@@ -73,6 +83,9 @@ impl ProjectEdit {
             ProjectEdit::Rename => "Rename",
             ProjectEdit::Aliases => "Edit aliases",
             ProjectEdit::Kind => "Change type",
+            ProjectEdit::Link => "Link to repo",
+            ProjectEdit::Relink => "Change repo",
+            ProjectEdit::Unlink => "Unlink from repo",
             ProjectEdit::Archive => "Archive",
             ProjectEdit::Unarchive => "Unarchive",
         }
@@ -99,7 +112,9 @@ pub struct Picker {
     pub inline: Option<(String, Inline)>,
     /// The popover opened on a pick, an edit moved or opened, or Archived toggled, so the list scrolls to it.
     reveal: bool,
-    /// Rename's or the aliases' field.
+    /// The workspace an answered edit put in another section or repo, until `follow_moved`.
+    moved: Option<String>,
+    /// Rename's or the aliases' field, or the one that finds a repo.
     pub field: TextEdit,
     /// The project just archived, which the footer offers to bring back.
     pub undo: Option<(String, String)>,
@@ -277,6 +292,14 @@ impl State {
         }
     }
 
+    /// Has the list scroll to the row an answered edit moved, while the highlight is on it. The highlight settles first:
+    /// the move and its answer can come in one refresh.
+    pub(super) fn follow_moved(&mut self) {
+        if let Some(moved) = self.menu.picker.moved.take() {
+            self.menu.picker.reveal |= self.highlighted_row().is_some_and(|row| row.project == Some(moved));
+        }
+    }
+
     /// Scrolls to the highlight the popover opened on, `seat_inline` or the Archived toggle moved, or an answer's card
     /// opened on.
     pub(super) fn follow_inline(&mut self, tx: &mut Tx) {
@@ -291,14 +314,15 @@ impl State {
     }
 
     /// The ⋯'s actions for `p`: a repo's names come from GitHub, so it is only put away and brought back, and only an
-    /// active workspace changes type.
+    /// active workspace changes type or repo.
     pub fn project_edits(&self, p: Project<'_>) -> Vec<ProjectEdit> {
         let archived = p.archived_at_ms().is_some();
         let away = if archived { ProjectEdit::Unarchive } else { ProjectEdit::Archive };
         match p {
-            Project::Workspace(_) => {
+            Project::Workspace(w) => {
                 let kind = (!archived && !self.other_kinds(p.id()).is_empty()).then_some(ProjectEdit::Kind);
-                [ProjectEdit::Rename, ProjectEdit::Aliases].into_iter().chain(kind).chain([away]).collect()
+                let link = if archived { Vec::new() } else { self.link_edits(w) };
+                [ProjectEdit::Rename, ProjectEdit::Aliases].into_iter().chain(kind).chain(link).chain([away]).collect()
             }
             Project::Repo(_) => vec![away],
         }
@@ -342,6 +366,8 @@ impl State {
             ProjectEdit::Rename => open(self, Inline::Rename { refused: None }, named),
             ProjectEdit::Aliases => open(self, Inline::Aliases { refused: None }, String::new()),
             ProjectEdit::Kind => self.menu.picker.inline = Some((project.to_owned(), Inline::Kinds { cursor: 0 })),
+            ProjectEdit::Link | ProjectEdit::Relink => open(self, Inline::Repos { cursor: 0 }, String::new()),
+            ProjectEdit::Unlink => self.set_linked_repo(project, None),
             ProjectEdit::Archive => self.archive_project(project, false),
             ProjectEdit::Unarchive => self.unarchive_project(project),
         }
@@ -443,10 +469,13 @@ impl State {
         );
     }
 
-    /// The name or alias field changed: what it said of the last one no longer holds.
+    /// The field changed: what it said of the last name or alias no longer holds, and the first repo it finds is
+    /// highlighted.
     pub fn field_edited(&mut self) {
-        if let Some((_, Inline::Rename { refused } | Inline::Aliases { refused })) = &mut self.menu.picker.inline {
-            *refused = None;
+        match &mut self.menu.picker.inline {
+            Some((_, Inline::Rename { refused } | Inline::Aliases { refused })) => *refused = None,
+            Some((_, Inline::Repos { cursor })) => *cursor = 0,
+            _ => {}
         }
     }
 
@@ -499,8 +528,7 @@ pub fn on_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.seat_inline();
         // A key meant for an edit that just closed does nothing to the rows.
         let Some((project, inline)) = s.menu.picker.inline.clone() else { return true };
-        return on_inline_key(s, &project, inline, ev, tx.key_repeat())
-            || !matches!(ev.key, Key::Escape | Key::Tab) && keys::on_preview(s, ev, tx);
+        return on_inline_key(s, &project, inline, ev, tx) || !matches!(ev.key, Key::Escape | Key::Tab) && keys::on_preview(s, ev, tx);
     }
     let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.ctrl);
     let rows = s.picker_rows();
@@ -546,8 +574,8 @@ pub fn on_picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     })
 }
 
-/// An edit in place's own keys; false for one its field or the window takes. `repeat` is a held key's auto-repeat.
-fn on_inline_key(s: &mut State, project: &str, inline: Inline, ev: &KeyEvent, repeat: bool) -> bool {
+/// An edit in place's own keys; false for one its field or the window takes.
+fn on_inline_key(s: &mut State, project: &str, inline: Inline, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.ctrl);
     let composing = s.menu.picker.field.is_composing();
     if matches!(ev.key, Key::Escape) && plain && !composing {
@@ -585,6 +613,7 @@ fn on_inline_key(s: &mut State, project: &str, inline: Inline, ev: &KeyEvent, re
                 _ => return false,
             }
         }
+        Inline::Repos { cursor } => return !composing && link::on_repos_key(s, project, cursor, ev, tx),
         Inline::Rename { .. } => match &ev.key {
             Key::Enter if plain && !composing => s.save_project_name(),
             _ => return false,
@@ -594,7 +623,7 @@ fn on_inline_key(s: &mut State, project: &str, inline: Inline, ev: &KeyEvent, re
             Key::Backspace if plain && s.menu.picker.field.text.is_empty() && !composing => {
                 let last = s.data.projects.workspace(project).and_then(|w| w.aliases.last().cloned());
                 // Held to clear what was typed, it stops there: an alias goes by a press of its own.
-                if let Some(alias) = last.filter(|_| !repeat) {
+                if let Some(alias) = last.filter(|_| !tx.key_repeat()) {
                     s.remove_project_alias(project, &alias);
                 }
             }

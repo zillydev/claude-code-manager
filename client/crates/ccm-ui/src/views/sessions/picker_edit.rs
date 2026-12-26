@@ -1,17 +1,18 @@
-//! What the project selector edits in place: a row's ⋯ menu and the types it can change to, its name as a field, its
-//! aliases as chips over a field, and what refused its archive: open todos, a section its type needs, or checkouts with
-//! work kept nowhere else.
+//! What the project selector edits in place: a row's ⋯ menu, the types it can change to and the repos it can be listed
+//! under, its name as a field, its aliases as chips over a field, and what refused its archive: open todos, a section its
+//! type needs, or checkouts with work kept nowhere else.
 
 use ccm_domain::MachineId;
 use ccm_domain::backend::projects::{CopyBlocker, WorkspaceRecord};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Align, El, Side, Span, Tx, col, el, row, text};
 
-use super::super::parts::{button, choice, glyph, hairline, input, menu_surface};
+use super::super::parts::{boxed, button, choice, glyph, hairline, hard_scrolling, input, menu_surface};
+use super::menu::key_hints;
 use crate::list::paths::abbreviate;
 use crate::list::registry::{BETWEEN, Project, capitalized, kind_name};
 use crate::state::State;
-use crate::state::projects::{ProjectEdit, Refusal, on_picker_key};
+use crate::state::projects::{ProjectEdit, Refusal, RepoChoice, on_picker_key, repo_key};
 use crate::tokens::glyphs::CLOSE;
 use crate::tokens::glyphs::chat::TRIANGLE_ALERT;
 use crate::tokens::{Theme, Tone, ems, radii, size};
@@ -31,8 +32,7 @@ pub(super) fn menu(s: &State, project: &str, anchor: String, cursor: usize, t: &
 
 /// The types it can change to, in the ⋯ menu's place.
 pub(super) fn kinds(s: &State, project: &str, anchor: String, cursor: usize, t: &Theme) -> El {
-    let head = text("Change type to").key("project-kinds").px(t.space.md).pt(t.space.xs).pb(t.space.xxs);
-    let head = head.font(t.font.caption).color(t.p.muted);
+    let head = menu_head("project-kinds", "Change type to", t);
     let items = s.other_kinds(project).into_iter().enumerate().map(|(at, k)| {
         let (project, kind) = (project.to_owned(), k.key.clone());
         let item = menu_item(&format!("kind:{kind}"), &capitalized(&kind_name(&kind)), at == cursor, t);
@@ -41,9 +41,52 @@ pub(super) fn kinds(s: &State, project: &str, anchor: String, cursor: usize, t: 
     hanging("Change type", anchor, [head].into_iter().chain(items), t)
 }
 
+const REPOS_LEGEND: [(&str, &str); 3] = [("↑↓", "move"), ("↵", "link"), ("esc", "cancel")];
+
+/// The repos it can be listed under, by the field over them and what its keys do, in the ⋯ menu's place.
+pub(super) fn repos(s: &State, project: &str, anchor: String, cursor: usize, t: &Theme) -> El {
+    let doc = &s.data().projects;
+    let linked = doc.workspace(project).is_some_and(|w| doc.repo_of(w).is_some());
+    let does = if linked { "Change repo to" } else { "Link to repo" };
+    let choices = s.repo_choices(project);
+    let lit = cursor.min(choices.len().saturating_sub(1));
+    let field = boxed(field(s, "project-repo", "Find a repo", "Find a repo…", t), t);
+    let field = col().w_full().px(t.space.sm).pt(t.space.xxs).pb(t.space.sm).child(field);
+    let list: Vec<El> = if choices.is_empty() {
+        vec![text("Nothing matches").key("repos-empty").px(t.space.md).py(t.space.xs).font(t.font.detail).color(t.p.muted)]
+    } else {
+        choices.into_iter().enumerate().map(|(at, choice)| repo_item(project, choice, at == lit, t)).collect()
+    };
+    let list = col().key("project-repo-items").w_full().shrink().min_h(size::ZERO).children(list);
+    let list = hard_scrolling(list, t).max_h(t.em(ems::MENU_LIST));
+    let foot = col().w_full().px(t.space.md).pt(t.space.xs + t.space.xxs).pb(t.space.xxs);
+    let foot = foot.child(key_hints("project-repos-legend", &REPOS_LEGEND, t));
+    let menu = hanging(does, anchor, [menu_head("project-repos", does, t), field, hairline(t), list, hairline(t), foot], t);
+    menu.w(t.em(ems::MODE_MENU))
+}
+
+fn repo_item(project: &str, choice: RepoChoice<'_>, lit: bool, t: &Theme) -> El {
+    let (project, repo) = (project.to_owned(), choice.repo.id.clone());
+    let item = menu_item(&repo_key(&repo), &choice.repo.name, lit, t).gap(t.space.sm);
+    let says = choice.alias.map(|alias| format!("alias {alias}")).or_else(|| choice.open.then(|| "open".to_owned()));
+    let says = says.map(|says| {
+        let says = text(says).key("repo-says").align(Align::End).shrink().truncate().min_w(t.min_text_w());
+        says.font(t.font.caption).color(t.p.muted_on(lit))
+    });
+    item.child(el().grow(size::FILL)).children(says).on_press(move |s: &mut State| s.set_linked_repo(&project, Some(&repo)))
+}
+
+fn menu_head(key: &str, says: &str, t: &Theme) -> El {
+    let head = text(says.to_owned()).key(key).px(t.space.md).pt(t.space.xs).pb(t.space.xxs);
+    head.font(t.font.caption).color(t.p.muted)
+}
+
 fn menu_item(key: &str, says: &str, lit: bool, t: &Theme) -> El {
     let shape = row().key(key.to_owned()).label(says).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).center_y();
-    let item = button(shape).role("menuitem").hover_fill(t.p.hover).child(text(says.to_owned()).font(t.font.detail).color(t.p.text));
+    let item = button(shape)
+        .role("menuitem")
+        .hover_fill(t.p.hover)
+        .child(text(says.to_owned()).shrink().truncate().font(t.font.detail).color(t.p.text));
     if lit { item.fill(t.p.highlight) } else { item }
 }
 
@@ -59,7 +102,10 @@ fn field(s: &State, key: &str, label: &str, placeholder: &str, t: &Theme) -> El 
         .single_line()
         .w_full()
         .on_edit(|s: &mut State| &mut s.menu.picker.field)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.field_edited())
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            s.field_edited();
+            s.follow_repo(tx);
+        })
         .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused))
 }
 

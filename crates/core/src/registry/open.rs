@@ -330,11 +330,7 @@ impl RegistryStore {
         w.active()?;
         let r = reg.repos.get(&repo).context("unknown repo")?;
         let main = space.repo_path(repo);
-        let dir = custom.unwrap_or(if query.eq_ignore_ascii_case("kb") {
-            "kb"
-        } else {
-            &r.name
-        });
+        let dir = custom.unwrap_or(space.checkout_dir(repo, r));
         component(dir)?;
         let cwd = cwd.unwrap_or(&w.path);
         if !reading {
@@ -354,7 +350,7 @@ impl RegistryStore {
             Ok(())
         }).with_context(|| {
             let path=opened.path.display();
-            format!("worktree exists at {path}. Run ccm repo rm {dir} to unlink or archive the workspace to record it")
+            format!("worktree exists at {path}. Run ccm repo rm {dir} to remove it or archive the workspace to record it")
         })?;
         drop(_locks);
         drop(_workspace);
@@ -372,6 +368,21 @@ impl RegistryStore {
         query: &str,
         kind: Option<&str>,
     ) -> Result<(Uuid, Workspace)> {
+        self.create_named_with_repo(key, query, "", &[], kind)
+    }
+
+    /// Makes a workspace with a repo open in it, linked to that repo when its type is grouped by repo. The knowledge
+    /// base is never linked.
+    pub fn create_named_with_repo(
+        &self,
+        key: &str,
+        query: &str,
+        name: &str,
+        aliases: &[String],
+        kind: Option<&str>,
+    ) -> Result<(Uuid, Workspace)> {
+        // What a clone would only delay is refused before it.
+        self.load()?.new_labels(key, name, aliases)?;
         if let Some(key_kind) = kind {
             self.load()?
                 .spaces
@@ -396,13 +407,14 @@ impl RegistryStore {
         let _locks = space.lock_repos([repo, space.harness])?;
         let reg = self.load()?;
         let r = reg.repos.get(&repo).context("unknown repo")?;
-        component(&r.name)?;
+        let dir = space.checkout_dir(repo, r);
+        component(dir)?;
         let mut rollback = super::file::Rollback::default();
         let result = (|| {
-            let (id, mut w) = Self::build(&reg, &mut rollback, key, "", &[], kind, true)?;
-            let opened = add(&main, &w, &w.path, repo, &r.name, id.to_string(), sha)?;
+            let (id, mut w) = Self::build(&reg, &mut rollback, key, name, aliases, kind, Some(repo))?;
+            let opened = add(&main, &w, &w.path, repo, dir, id.to_string(), sha)?;
             rollback.first_checkout(main, opened);
-            w.link(repo, &r.name);
+            w.link(repo, dir);
             rollback.delivery = Some(self.state(id));
             self.deliver(id, &w, &space)?;
             self.update(|current, _| {

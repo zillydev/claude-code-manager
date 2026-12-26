@@ -61,6 +61,7 @@ fn live_registry_relabels_cached_sessions_and_finds_old_folders() {
     fs::write(s.root.join("config/registry.json"), reg.to_string()).unwrap();
     s.ok(&["workspace", "rename", id, "Work item"]);
     s.ok(&["repo", "add", "app"]);
+    s.ok(&["workspace", "link", "app"]);
     s.list("renamed");
     s.ok(&["repo", "ls"]);
     let both = [former.clone(), direct.clone()];
@@ -168,6 +169,7 @@ fn same_repo_across_spaces_and_type_changes_use_the_current_registry() {
         reg["repos"][space.harness.to_string()]["name"] = json!("shared");
         reg["workspaces"][id.to_string()]["repos"] =
             json!([{"repo":space.harness,"dir":"local","branch":null}]);
+        reg["workspaces"][id.to_string()]["linked_repo"] = json!(space.harness);
         fs::write(s.root.join("config/registry.json"), reg.to_string()).unwrap();
     }
     assert_eq!(

@@ -34,7 +34,7 @@ enum Op {
         #[arg(short = 'm', long)]
         message: String,
     },
-    /// Remove a safe worktree and unlink its repo.
+    /// Remove a safe worktree.
     Rm {
         dir: String,
     },

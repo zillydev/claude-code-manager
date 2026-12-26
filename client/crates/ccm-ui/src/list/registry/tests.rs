@@ -38,7 +38,7 @@ fn repo(id: &str, space: &str, name: &str) -> RepoRecord {
     }
 }
 
-/// Workspace `id` of type `kind` in `space`, named `name` and linked to `repos`, made a day before `NOW`.
+/// Workspace `id` of type `kind` in `space`, named `name` with `repos` open and linked to none, made a day before `NOW`.
 fn workspace(id: &str, space: &str, kind: &str, name: &str, repos: &[&str]) -> WorkspaceRecord {
     WorkspaceRecord {
         former_paths: Vec::new(),
@@ -50,8 +50,14 @@ fn workspace(id: &str, space: &str, kind: &str, name: &str, repos: &[&str]) -> W
         aliases: Vec::new(),
         archived_at_ms: None,
         created_at_ms: NOW - DAY_MS,
+        linked_repo: None,
         repos: repos.iter().map(|r| WorkspaceRepo { repo: (*r).into(), dir: (*r).into(), branch: None }).collect(),
     }
+}
+
+/// Workspace `id` linked to `repo`, which alone it has open.
+fn under(repo: &str, id: &str, space: &str, name: &str) -> WorkspaceRecord {
+    WorkspaceRecord { linked_repo: Some(repo.into()), ..workspace(id, space, "feature", name, &[repo]) }
 }
 
 fn archived(w: WorkspaceRecord, ago: i64) -> WorkspaceRecord {
@@ -63,14 +69,17 @@ fn doc() -> ProjectsDoc {
         spaces: vec![space("home", ("spike", "Spikes"), Some("hkb")), space("work", ("case", "Cases"), None)],
         repos: vec![repo("cm", "home", "claude-manager"), repo("wb", "home", "wb"), repo("hkb", "home", "kb"), repo("ec", "work", "core")],
         workspaces: vec![
-            workspace("uuid", "home", "feature", "UUID Projects", &["cm", "hkb"]),
-            WorkspaceRecord { aliases: vec!["proj-todo".into()], ..workspace("sel", "home", "feature", "Selector", &["cm"]) },
-            archived(workspace("old", "home", "feature", "Old Todo", &["cm"]), 21 * DAY_MS),
-            workspace("audit", "home", "feature", "", &["wb"]),
+            WorkspaceRecord {
+                linked_repo: Some("cm".into()),
+                ..workspace("uuid", "home", "feature", "UUID Projects", &["cm", "hkb", "wb"])
+            },
+            WorkspaceRecord { aliases: vec!["proj-todo".into()], ..under("cm", "sel", "home", "Selector") },
+            archived(under("cm", "old", "home", "Old Todo"), 21 * DAY_MS),
+            under("wb", "audit", "home", ""),
             workspace("both", "home", "feature", "Shared Hooks", &["wb", "cm"]),
             workspace("rune", "home", "spike", "Rune Virtualizer", &["hkb"]),
             workspace("fresh", "home", "spike", "", &[]),
-            workspace("intg", "work", "feature", "API-534", &["ec"]),
+            under("ec", "intg", "work", "API-534"),
             workspace("slow", "work", "case", "Checkout timeout", &["ec"]),
             workspace("sso", "work", "case", "", &[]),
         ],
@@ -142,10 +151,10 @@ fn a_workspace_is_listed_once_in_its_type_s_section_with_none_of_its_repos_named
         [
             "All spaces | 9 sessions",
             "# Home · Features",
-            "▾ claude-manager | 4 sessions, 2m",
+            "▾ claude-manager | 3 sessions, 2m",
             "  UUID Projects | 2m",
             "  Selector | 1h",
-            "▸ wb | 2 sessions, 3h",
+            "▸ wb | 1 session, 1d",
             "Shared Hooks | 3h",
             "# Home · Spikes",
             "Rune Virtualizer | 4h",
@@ -177,16 +186,23 @@ fn a_type_with_nothing_to_show_has_no_section_and_one_no_longer_defined_comes_la
 }
 
 #[test]
-fn a_repo_counts_every_session_its_pick_shows() {
+fn a_repo_s_count_pick_and_labels_cover_the_same_workspaces() {
     let doc = doc();
     let (folds, places) = (Folds::default(), Places::default());
     let scope = Scope { space: None, query: "", archived: false, picked: None, folds: &folds, places: &places, now_ms: NOW };
     let rows = picker_rows(&doc, &tallies(), scope);
-    let row = rows.iter().find(|r| r.label.name == "wb").unwrap();
-    let pick = row.pick.clone().unwrap();
-    let linked = |id: &str| doc.repos_of(doc.workspace(id).unwrap()).any(|r| ProjectPick::Project(r.id.clone()) == pick);
-    assert_eq!((linked("audit"), linked("both"), linked("sel")), (true, true, false));
-    assert_eq!(row.count.as_deref(), Some("2 sessions"), "one in each");
+    for (repo, shows, count) in
+        [("claude-manager", &["uuid", "sel", "old"][..], "3 sessions"), ("wb", &["audit"], "1 session"), ("core", &["intg"], "1 session")]
+    {
+        let row = rows.iter().find(|r| r.label.name == repo).unwrap();
+        let pick = row.pick.clone().unwrap();
+        let session = crate::list::tests::row(1, "folder", None, ccm_domain::Provider::Claude, 0);
+        let admitted = doc.workspaces.iter().filter(|w| pick.admits(&session, Place::Workspace(w), &doc)).map(|w| w.id.as_str());
+        assert_eq!(admitted.collect::<Vec<_>>(), shows, "{repo}");
+        let labelled = doc.workspaces.iter().filter(|w| workspace_label(&doc, w, None).prefix.as_deref() == Some(repo));
+        assert_eq!(labelled.map(|w| w.id.as_str()).collect::<Vec<_>>(), shows, "{repo}");
+        assert_eq!(row.count.as_deref(), Some(count), "{repo}");
+    }
 }
 
 #[test]
@@ -197,8 +213,8 @@ fn a_browsed_space_drops_its_name_and_lists_only_the_folders_under_it() {
         [
             "All of Home | 6 sessions",
             "# Features",
-            "▸ claude-manager | 4 sessions, 2m",
-            "▾ wb | 2 sessions, 3h",
+            "▸ claude-manager | 3 sessions, 2m",
+            "▾ wb | 1 session, 1d",
             "  New feature | 1d",
             "Shared Hooks | 3h",
             "# Spikes",
@@ -219,11 +235,11 @@ fn archived_projects_come_back_in_place_after_the_active_ones() {
         shown[1..9],
         [
             "# Features",
-            "▾ claude-manager | 4 sessions, 2m",
+            "▾ claude-manager | 3 sessions, 2m",
             "  UUID Projects | 2m",
             "  Selector | 1h",
             "  Old Todo | archived 3w",
-            "▸ wb | 2 sessions, 3h",
+            "▸ wb | 1 session, 1d",
             "Shared Hooks | 3h",
             "legacy-tauri | archived 1d",
         ]
@@ -252,7 +268,7 @@ fn three_or_more_repos_without_workspaces_fold_under_one_row() {
         ..Folds::default()
     };
     let shown = |archived, open: &[&str]| Show { archived, folds: folds(open), ..browsing("home") };
-    let named = ["▸ claude-manager | 4 sessions, 2m", "▸ wb | 2 sessions, 3h"];
+    let named = ["▸ claude-manager | 3 sessions, 2m", "▸ wb | 1 session, 1d"];
     assert_eq!(
         projects(&crowded(3), shown(false, &[])),
         [&named[..], &["Shared Hooks | 3h", "zeta | no sessions", "Alpha | no sessions"]].concat(),
@@ -278,11 +294,11 @@ fn three_or_more_repos_without_workspaces_fold_under_one_row() {
     );
 
     let mut one = crowded(4);
-    one.workspaces.push(workspace("first", "home", "feature", "First", &["x0"]));
+    one.workspaces.push(under("x0", "first", "home", "First"));
     assert!(projects(&one, shown(false, &[])).iter().any(|l| l.contains("zeta")), "its first workspace takes a repo out: two are left");
-    let mut shared = crowded(4);
-    shared.workspaces.push(workspace("pair", "home", "feature", "Pair", &["x0", "cm"]));
-    assert!(projects(&shared, shown(false, &[])).iter().any(|l| l.contains("zeta")), "one of several repos has a workspace too");
+    let mut open = crowded(4);
+    open.workspaces.push(workspace("pair", "home", "feature", "Pair", &["x0"]));
+    assert!(projects(&open, shown(false, &[])).contains(&"▸ 3 more repos | ".into()), "one only open somewhere stays idle");
     let mut bare = crowded(4);
     bare.workspaces.clear();
     assert_eq!(projects(&bare, shown(false, &[]))[0], "▸ 5 repos | ", "nothing to be more than");
@@ -319,10 +335,10 @@ fn without_cm() -> ProjectsDoc {
 }
 
 #[test]
-fn an_archived_repo_takes_the_workspaces_it_alone_holds_and_leaves_those_of_several_repos() {
+fn an_archived_repo_takes_the_workspaces_linked_to_it_and_leaves_those_that_only_have_it_open() {
     let doc = without_cm();
     let shown = lines(&doc, &browsing("home"));
-    assert_eq!(shown[..5], ["All of Home | 6 sessions", "# Features", "▾ wb | 2 sessions, 3h", "  New feature | 1d", "Shared Hooks | 3h"]);
+    assert_eq!(shown[..5], ["All of Home | 6 sessions", "# Features", "▾ wb | 1 session, 1d", "  New feature | 1d", "Shared Hooks | 3h"]);
     assert!(!shown.iter().any(|l| l.contains("UUID") || l.contains("Selector")), "{shown:#?}");
 
     let folds = Folds { repos: [("cm".to_owned(), true)].into(), ..Folds::default() };
@@ -400,7 +416,7 @@ fn a_plain_word_matches_names_and_one_with_a_slash_the_folders_too() {
 
 #[test]
 fn a_search_says_where_each_workspace_is_and_a_repo_s_name_finds_the_ones_under_it() {
-    let found = ["claude-manager | 4 sessions, 2m", "claude-manager · UUID Projects | 2m", "claude-manager · Selector | 1h"];
+    let found = ["claude-manager | 3 sessions, 2m", "claude-manager · UUID Projects | 2m", "claude-manager · Selector | 1h"];
     let found: Vec<String> =
         found.into_iter().chain(["claude-manager/worktrees/x | 3d", "▸ 1 archived match | "]).map(str::to_owned).collect();
     assert_eq!(lines(&doc(), &searching("claude")), found, "the repo itself first");
@@ -410,7 +426,7 @@ fn a_search_says_where_each_workspace_is_and_a_repo_s_name_finds_the_ones_under_
     let mut twins = doc();
     twins.repos.push(repo("wb2", "work", "wb"));
     let shown = lines(&twins, &searching("wb"));
-    assert_eq!(shown, ["Home · wb | 2 sessions, 3h", "Work · wb | no sessions", "wb · New feature | 1d"], "two repos of one name");
+    assert_eq!(shown, ["Home · wb | 1 session, 1d", "Work · wb | no sessions", "wb · New feature | 1d"], "two repos of one name");
 }
 
 #[test]
@@ -451,7 +467,7 @@ fn a_label_says_what_places_it_and_drops_what_the_filter_says() {
     assert_eq!(label("uuid", None), ("claude-manager · UUID Projects".into(), false), "the knowledge base beside its repo goes unsaid");
     assert_eq!(label("audit", None), ("wb · New feature".into(), true));
     assert_eq!(label("rune", None), ("Rune Virtualizer".into(), false));
-    assert_eq!(label("both", None), ("Shared Hooks".into(), false), "no one repo places it");
+    assert_eq!(label("both", None), ("Shared Hooks".into(), false), "open repos place nothing");
     assert_eq!(label("slow", None), ("Checkout timeout".into(), false), "a type not grouped by repo names none");
     assert_eq!(label("fresh", None), ("Home · New spike".into(), true));
 

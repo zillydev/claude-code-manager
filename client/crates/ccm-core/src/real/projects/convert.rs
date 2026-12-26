@@ -55,6 +55,7 @@ pub(super) fn doc(registry: Result<Registry, String>) -> ProjectsDoc {
             path: w.path.display().to_string(),
             created_at_ms: w.created_at.timestamp_millis(),
             archived_at_ms: w.archived_at.map(|at| at.timestamp_millis()),
+            linked_repo: w.linked_repo.map(|id| id.to_string()),
             repos: w.repos.into_iter().map(|l| WorkspaceRepo { repo: l.repo.to_string(), dir: l.dir, branch: l.branch }).collect(),
         })
         .collect();

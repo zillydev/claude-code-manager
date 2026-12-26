@@ -1,5 +1,5 @@
-//! The registry's pictures: the selector on All, browsing a space and after picking it; its edits in place (the ⋯ menu, a
-//! rename of a named and an untitled workspace, aliases with one refused, an archive refused by todos and by a checkout,
+//! The registry's pictures: the selector on All, browsing a space and after picking it; its edits in place (the ⋯ menu,
+//! the repos to link to, a rename of a named and an untitled workspace, aliases with one refused, an archive refused by todos and by a checkout,
 //! the undo); archived projects in place and folded under a search; "+ New" under no filter, the start screens it opens
 //! under a space and a repo, a repo being opened and one that could not be, and the labels and Open in Zed each filter
 //! leaves.
@@ -13,7 +13,7 @@ use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_t
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 33] = [
+pub const CASES: [Case; 36] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
@@ -27,6 +27,15 @@ pub const CASES: [Case; 33] = [
     Case { name: "projects-space-picked", seed: registry_seed, setup: space_picked, shows: &["project-label"], sidebar: true },
     Case { name: "projects-space-reopened", seed: registry_seed, setup: space_reopened, shows: &["menu", "check"], sidebar: true },
     Case { name: "projects-menu", seed: registry_seed, setup: row_menu, shows: &["project-menu"], sidebar: false },
+    Case { name: "projects-menu-unlinked", seed: registry_seed, setup: standalone_menu, shows: &["project-link"], sidebar: false },
+    Case {
+        name: "projects-link-repos",
+        seed: crowded_seed,
+        setup: link_repos,
+        shows: &["project-repos", "project-repos-legend"],
+        sidebar: true,
+    },
+    Case { name: "projects-link-search", seed: crowded_seed, setup: link_search, shows: &["project-repos"], sidebar: false },
     Case { name: "projects-rename", seed: registry_seed, setup: renaming, shows: &["project-name"], sidebar: true },
     Case { name: "projects-name-untitled", seed: registry_seed, setup: naming, shows: &["project-name"], sidebar: false },
     Case { name: "projects-aliases", seed: registry_seed, setup: aliases, shows: &["alias-box", "alias-refused"], sidebar: true },
@@ -129,6 +138,27 @@ fn personal(app: &mut TestApp) {
 fn row_menu(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
     act(app, "Selector Redesign");
+}
+
+/// The ⋯ menu of a feature under no repo.
+fn standalone_menu(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "Shared Hooks");
+}
+
+/// Link to repo's list among 40, the two open in the workspace first and the highlight on the second.
+fn link_repos(app: &mut TestApp, _: (f32, f32)) {
+    standalone_menu(app, (0.0, 0.0));
+    click(&mut app.rt, "project-link");
+    press(&mut app.rt, Key::Down, Mods::default());
+    settle(&mut app.rt);
+}
+
+fn link_search(app: &mut TestApp, at: (f32, f32)) {
+    row_menu(app, at);
+    click(&mut app.rt, "project-relink");
+    type_text(&mut app.rt, "do");
+    settle(&mut app.rt);
 }
 
 fn renaming(app: &mut TestApp, _: (f32, f32)) {

@@ -33,7 +33,7 @@ archive_needs = "Verdict"
 ```
 
 - A type's key matches `[a-z][a-z0-9-]*` and has a `title` and a `template/`. Sections appear in the order the file lists them. The root `template/` does not exist.
-- `default` marks the one type used when nothing chooses another. At most one type has `by_repo`: it is grouped by repo in the app and is the type of work started under a repo.
+- `default` marks the one type used when nothing chooses another. At most one type has `by_repo`: it is grouped by repo in the app and is the type of work started under a repo other than the kb.
 - `archive_needs` names a `##` section of the workspace's `AGENTS.md` that must have text before archiving.
 - `space add` and `space sync` save each type's key, title and settings under `spaces.<space>.kinds` in `registry.json`, so the app reads one file. `space.toml` errors, `doctor` and the harness's pre-commit check cover all of the above.
 
@@ -48,7 +48,7 @@ ccm workspace ls [--kind <kind>] …
 - Every workspace has a `kind` in `registry.json`. `ls` and `get` show it. An unknown kind fails and lists the space's kinds.
 - **`set-kind`** works on active workspaces, under the registry lock:
   1. Add the new type's template files that the workspace lacks. Existing files are never changed, except that `AGENTS.md` gains any `##` section it lacks, at the end, with the template's text.
-  2. Save the kind, then deliver the new type's rules and remove the old type's.
+  2. Save the kind, clearing `linked_repo` when the new type is not `by_repo`, then deliver the new type's rules and remove the old type's.
   3. Print the path of the new type's `rules.md`, if it has one, so a running session can read it.
 
   A failure before the save changes nothing it cannot undo. Setting the current kind again repairs missing files and rules.
@@ -64,6 +64,7 @@ The type's rules come after the space's `rules.md` and before the workspace's `A
 
 ```markdown
 - **Type:** `ccm workspace get` shows what this workspace is. When the work becomes something else, such as a case that now needs a code change, switch it yourself with `ccm workspace set-kind <kind>` and read the rules file it prints. Stay in this workspace.
+- **Repo it is listed under:** `ccm workspace link <repo>` lists this workspace under a repo. `ccm workspace unlink` lists it on its own, such as when the work grows to several repos. Opening or removing worktrees changes neither.
 ```
 
 ## App
@@ -79,11 +80,12 @@ ACME · CASES
 ```
 
 - **One section per type,** in the harness's order, titled `<SPACE> · <TITLE>`, or `<TITLE>` alone under a space pill. **Projects**, **Several repos** and **Investigations** do not exist. A type with nothing to show has no section.
-- **The `by_repo` section** lists repos with their workspaces of that type under them when they have exactly one counted repo, then that type's other workspaces as plain rows, then the folded repos. Other types are plain rows, whatever repos they have open.
-- **Rows show the workspace's name, never its repos.** Everywhere outside the selector, labels keep `<Repo> · <Workspace>` for a `by_repo` workspace with one counted repo.
-- **Selecting a repo** filters to every workspace linked to it, of any type. The kb is still never listed or counted.
+- **The `by_repo` section** lists repos with the workspaces linked to them under them, then that type's other workspaces as plain rows, whatever repos they have open, then the folded repos. Other types are plain rows, whatever repos they have open.
+- **Rows show the workspace's name, never its repos.** Everywhere outside the selector, labels keep `<Repo> · <Workspace>` for a `by_repo` workspace linked to a repo.
+- **Selecting a repo** filters to the workspaces under it. The kb is never listed.
 - **+ New** under a repo uses the `by_repo` type; under a space, the `default` type. The start screen shows the type as a chip that switches it before the first send, and keeps the draft. Unfiltered, the popover's **New** section has one row per space and type, such as "Case in Acme".
 - **⋯ → Change type** lists the space's other types. The row moves to its new section and stays selected.
+- **⋯ → Link to repo, Change repo, Unlink from repo** set the repo an active `by_repo` workspace is listed under. The first two open a list of its space's active repos, those open in the workspace first, then by name. Typing finds a repo by name or alias, ↑↓ move, ↵ links and esc goes back to the rows. The row moves under the repo, unfolding it, or out of it, and stays selected and in view. A refusal is said under the rows.
 - **Untitled** workspaces read *New case*, from the type's key.
 - **An archive refusal** for an empty section reads "Verdict is empty" with the file's path, and offers **Archive anyway**.
 - A kind the harness no longer defines gets a section titled with its key, after the others.
@@ -99,5 +101,5 @@ ACME · CASES
 
 - **Core:** every `[kinds]` error; `create` with each kind and none; `set-kind` both ways, twice, interrupted between steps, with the user's own file in the way, and with two running at once; the archive check with a missing, blank, comment-only and filled section, `--force`, and uncommitted work still refusing; a kind removed from the harness.
 - **Live:** each real CLI, in a workspace of each type, names a marker from that type's rules and none from the other's, and switches type when its task turns into a code change.
-- **App:** picture cases for all spaces, one space, a case with a repo open, 40 repos, the start screen's chip, Change type and the new refusal; New in each type end to end; a change of type made by the CLI while the selector is open.
+- **App:** picture cases for all spaces, one space, a case with a repo open, 40 repos, the start screen's chip, Change type, the list of repos to link to and the new refusal; New in each type end to end; a change of type made by the CLI while the selector is open.
 - **Gates:** `make test`, `make perf`, `make test-live`, and each harness's own `make test`.

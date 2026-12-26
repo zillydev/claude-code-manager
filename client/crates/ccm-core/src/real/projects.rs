@@ -106,6 +106,15 @@ impl Projects {
                 self.store.set_kind(id(&workspace)?, &kind).map_err(|e| format!("{e:#}"))?;
                 Ok(ProjectActionOutcome::Done)
             }
+            ProjectAction::SetLinkedRepo { workspace, repo } => {
+                let workspace = id(&workspace)?;
+                match repo {
+                    Some(repo) => self.store.link_repo(workspace, &repo),
+                    None => self.store.unlink_repo(workspace),
+                }
+                .map_err(|e| format!("{e:#}"))?;
+                Ok(ProjectActionOutcome::Done)
+            }
             ProjectAction::Rename { workspace, name } => edit(&workspace, Edit::Rename(&name)),
             ProjectAction::AddAlias { workspace, alias } => edit(&workspace, Edit::AddAliases(&[alias])),
             ProjectAction::RemoveAlias { workspace, alias } => edit(&workspace, Edit::RemoveAliases(&[alias])),
@@ -151,6 +160,7 @@ fn lane(action: &ProjectAction) -> Option<&str> {
     match action {
         ProjectAction::CreateWorkspace { .. } => None,
         ProjectAction::SetKind { workspace, .. }
+        | ProjectAction::SetLinkedRepo { workspace, .. }
         | ProjectAction::Rename { workspace, .. }
         | ProjectAction::AddAlias { workspace, .. }
         | ProjectAction::RemoveAlias { workspace, .. }

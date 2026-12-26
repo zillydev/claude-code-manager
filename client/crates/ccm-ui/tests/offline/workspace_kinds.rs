@@ -6,7 +6,7 @@ use ccm_ui::state::Menu;
 use rune::{Key, Mods};
 use serde_json::json;
 
-use crate::projects::{act, has, key, labels, made, new_under, open_picker, pill, playing, project, row_key, rows, says, scroll_to, went};
+use crate::projects::{act, has, key, labels, made, new_under, open_picker, pill, playing, project, row_key, rows, says, went};
 use crate::registry::{
     edit_entry, folder, hold_repo, is_archived, open_todos, pid, put_away, registry_seed, start, stored, three_kinds_seed,
 };
@@ -202,13 +202,10 @@ fn change_type_moves_the_row_to_its_section_and_keeps_it_highlighted() {
     });
     settle(&mut app.rt);
     assert_eq!((stored(&app, "checkout")["kind"].clone(), lit(&app).as_str()), (json!("feature"), "Checkout timeout"));
-    assert!(rows(&app)[app.rt.state.menu.cursor].child, "under the one repo it has open");
+    assert!(!rows(&app)[app.rt.state.menu.cursor].child, "a repo open in it places it under none");
     assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Project));
 
-    // Into a repo that was folded, by keys alone.
-    let repo = row_key(&app, "acme-core");
-    scroll_to(&mut app.rt, &repo);
-    click(&mut app.rt, &repo.replace("menu-item", "project-fold"));
+    // Back again, by keys alone.
     edit_entry(&mut app, "checkout", |w| w["kind"] = json!("case"));
     settle(&mut app.rt);
     app.rt.state.menu.cursor = labels(&app).iter().position(|l| l == "Checkout timeout").unwrap();
@@ -216,11 +213,11 @@ fn change_type_moves_the_row_to_its_section_and_keeps_it_highlighted() {
     for k in [Key::Down, Key::Down, Key::Enter, Key::Enter] {
         key(&mut app, k);
     }
-    app.pump_until("the row back under its repo", |rt| {
-        rt.state.picker_rows().iter().any(|r| r.child && r.label.name == "Checkout timeout")
+    app.pump_until("the row back among the features", |rt| {
+        rt.state.picker_rows().iter().any(|r| r.label.name == "Checkout timeout" && r.section.as_deref() == Some("Acme · Features"))
     });
     settle(&mut app.rt);
-    assert_eq!(lit(&app), "Checkout timeout", "its repo unfolded around it");
+    assert_eq!(lit(&app), "Checkout timeout");
 }
 
 #[test]
@@ -257,7 +254,10 @@ fn a_highlighted_row_the_cli_moves_under_a_folded_repo_is_unfolded_and_one_it_ar
     let at = |app: &TestApp, label: &str| labels(app).iter().position(|l| l == label);
     click(&mut app.rt, &fold);
     app.rt.state.menu.cursor = at(&app, "Checkout timeout").unwrap();
-    edit_entry(&mut app, "checkout", |w| w["kind"] = json!("feature"));
+    edit_entry(&mut app, "checkout", |w| {
+        w["kind"] = json!("feature");
+        w["linked_repo"] = json!(pid("core"));
+    });
     settle(&mut app.rt);
     assert_eq!(lit(&app), "Checkout timeout");
     assert!(rows(&app)[app.rt.state.menu.cursor].child && at(&app, "API-534").is_some(), "its repo is open around it");

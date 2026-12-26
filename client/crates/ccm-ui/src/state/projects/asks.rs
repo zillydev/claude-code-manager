@@ -58,6 +58,9 @@ pub enum Asked {
     Kind {
         workspace: String,
     },
+    Link {
+        workspace: String,
+    },
     Archive {
         project: String,
         name: String,
@@ -74,7 +77,8 @@ impl Asked {
             Asked::Rename { workspace, .. }
             | Asked::AddAlias { workspace, .. }
             | Asked::RemoveAlias { workspace }
-            | Asked::Kind { workspace } => workspace,
+            | Asked::Kind { workspace }
+            | Asked::Link { workspace } => workspace,
             Asked::Archive { project, .. } | Asked::Unarchive { project, .. } => project,
         }
     }
@@ -201,7 +205,7 @@ impl State {
             Inline::Refused { why: Refusal::Empty { path, section }, .. } => vec![format!("{section} is empty in {path}")],
             Inline::Unsafe { copies } => copies.iter().map(|c| format!("{} ({}): {}", c.repo, c.folder, c.reason_there())).collect(),
             Inline::Working { sessions } => sessions.iter().map(|name| format!("“{name}” is still working")).collect(),
-            Inline::Menu { .. } | Inline::Kinds { .. } | Inline::Rename { .. } | Inline::Aliases { .. } => return,
+            Inline::Menu { .. } | Inline::Kinds { .. } | Inline::Repos { .. } | Inline::Rename { .. } | Inline::Aliases { .. } => return,
         };
         self.report(project, false, format!("{name} was not archived.\n{}", blockers.join("\n")));
     }
@@ -294,6 +298,7 @@ impl State {
                     *refused = why;
                 }
             }
+            (Asked::Kind { workspace } | Asked::Link { workspace }, ProjectActionOutcome::Done) => self.menu.picker.moved = Some(workspace),
             (what, outcome) => {
                 if let Some(why) = self.refusal(outcome) {
                     self.report(what.project().to_owned(), true, why);

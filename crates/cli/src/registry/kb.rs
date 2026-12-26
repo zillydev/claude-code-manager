@@ -25,7 +25,7 @@ enum Op {
     },
     /// Print a note by domain/slug or unique basename.
     Show { note: String },
-    /// Check and rebase the workspace's kb copy, push and unlink it.
+    /// Check and rebase the workspace's kb copy, push and remove it.
     Land {
         #[arg(default_value = "kb")]
         dir: String,

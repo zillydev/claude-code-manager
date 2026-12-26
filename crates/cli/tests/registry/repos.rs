@@ -155,6 +155,42 @@ fn account_catalog_rename_alias_offline_and_archive() {
 }
 
 #[test]
+fn a_link_asks_github_only_for_a_repo_not_registered_yet() {
+    let s = Sandbox::repos();
+    let id = s.cwd.file_name().unwrap().to_str().unwrap();
+    s.ok(&["repo", "archive", "app"]);
+    s.ok(&["repo", "unarchive", "app"]);
+    s.list("renamed");
+    s.ok(&["repo", "ls"]);
+    let stub = fs::read_to_string(s.root.join("gh")).unwrap();
+    let logged = stub.replacen('\n', "\necho \"$*\" >> \"$HOME/gh-calls\"\n", 1);
+    fs::write(s.root.join("gh"), logged).unwrap();
+    let calls = || fs::read_to_string(s.root.join("gh-calls")).unwrap_or_default();
+
+    let before = s.registry()["repos"].clone();
+    for query in ["renamed", "APP", "kit"] {
+        let linked = s.ok(&["workspace", "link", query])["linked_repo"].clone();
+        let name = before[linked.as_str().unwrap()]["name"].as_str().unwrap();
+        assert_eq!(name, if query == "kit" { "kit" } else { "renamed" });
+    }
+    assert!(s.error(&["workspace", "link", "guide"]).contains("knowledge base"));
+    assert_eq!((calls().as_str(), &s.registry()["repos"]), ("", &before));
+
+    s.list("fresh");
+    let list = fs::read_to_string(s.root.join("list")).unwrap().replace("\"A\"", "\"F\"");
+    fs::write(s.root.join("list"), list).unwrap();
+    let fresh = s.ok(&["workspace", "link", "fresh"])["linked_repo"].clone();
+    assert!(calls().contains("repo list alice"), "{}", calls());
+    let reg = s.registry();
+    let fresh = fresh.as_str().unwrap();
+    assert_eq!(reg["repos"][fresh]["github_id"], "F");
+    assert_eq!(reg["workspaces"][id]["linked_repo"], fresh);
+    assert!(!s.root.join("dev/repos").join(fresh).exists(), "nothing is cloned");
+    let miss = s.error(&["workspace", "link", "frsh"]);
+    assert!(miss.contains("Closest matches") && miss.contains("fresh"), "{miss}");
+}
+
+#[test]
 fn reads_are_detached_stable_unlinked_and_interruptible() {
     let s = Sandbox::repos();
     let path = PathBuf::from(s.run(&["repo", "read", "app"], 0));
@@ -433,7 +469,7 @@ fn land_checks_ownership_kb_origin_and_both_checkouts() {
     assert!(s.error(&land).contains("push to GitHub first"));
     s.ok(&["repo", "add", "guide"]);
     assert!(s
-        .error(&["repo", "land", "guide", "-m", "x"])
+        .error(&["repo", "land", "kb", "-m", "x"])
         .contains("ccm kb land"));
     let kit = PathBuf::from(s.run(&["repo", "add", "kit"], 0));
     s.commit(&kit, "rules.md", "rules");

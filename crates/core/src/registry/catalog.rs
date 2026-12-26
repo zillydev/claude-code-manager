@@ -210,6 +210,23 @@ fn registered(reg: &super::Registry, key: &str) -> Vec<(Uuid, Repo)> {
 }
 
 impl Registry {
+    /// The registered repo of `space` that `query` names as `Catalog::find` would, archived ones too, without asking
+    /// GitHub: `kb`, then an ID, a name and an alias.
+    pub(super) fn registered_repo(&self, space: &str, query: &str) -> Option<Uuid> {
+        if query.eq_ignore_ascii_case("kb") {
+            return self.spaces.get(space)?.kb;
+        }
+        let repos = || self.repos.iter().filter(|(_, r)| r.space == space);
+        let id = Uuid::parse_str(query).ok();
+        repos()
+            .find(|(own, _)| Some(**own) == id)
+            .or_else(|| repos().find(|(_, r)| r.name.eq_ignore_ascii_case(query)))
+            .or_else(|| {
+                repos().find(|(_, r)| r.aliases.iter().any(|a| a.eq_ignore_ascii_case(query)))
+            })
+            .map(|(id, _)| *id)
+    }
+
     fn alias_owners(&self, space: &str, names: &HashSet<String>) -> Vec<Uuid> {
         self.repos
             .iter()
@@ -388,18 +405,13 @@ impl RegistryStore {
     }
 
     pub(super) fn repo_id(&self, key: &str, query: &str) -> Result<Uuid> {
-        if query.eq_ignore_ascii_case("kb") {
-            return self
-                .load()?
-                .spaces
-                .get(key)
-                .and_then(|s| s.kb)
-                .context("space has no kb configured");
-        }
-        if let Ok(id) = Uuid::parse_str(query) {
-            if self.load()?.repos.get(&id).is_some_and(|r| r.space == key) {
+        let kb = query.eq_ignore_ascii_case("kb");
+        // GitHub may have renamed what a name means, so only these two skip its listing.
+        if kb || Uuid::parse_str(query).is_ok() {
+            if let Some(id) = self.load()?.registered_repo(key, query) {
                 return Ok(id);
             }
+            ensure!(!kb, "space has no kb configured");
         }
         let catalog = self.catalog(key, None)?;
         let entry = catalog.find(query)?;

@@ -5,13 +5,19 @@ use std::collections::HashSet;
 use std::path::Path;
 use uuid::Uuid;
 
-fn linked_repos(reg: &Registry, w: &Workspace) -> HashSet<Uuid> {
+/// The repos work in `w` is on: those open in it, else the one it is linked to.
+fn worked_on(reg: &Registry, w: &Workspace) -> HashSet<Uuid> {
     let kb = reg.spaces.get(&w.space).and_then(|s| s.kb);
-    w.repos
+    let mut repos: HashSet<_> = w
+        .repos
         .iter()
         .map(|l| l.repo)
         .filter(|id| Some(*id) != kb)
-        .collect()
+        .collect();
+    if repos.is_empty() {
+        repos.extend(w.linked_repo);
+    }
+    repos
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,8 +56,8 @@ impl Target<'_> {
             Self::Auto => {
                 let guidance = "select a target with --repo, --workspace (-w) or --space";
                 let w = &reg.workspaces[&workspace(reg, cwd, None).context(guidance)?];
-                let repos = linked_repos(reg, w);
-                ensure!(repos.len() == 1, "expected one linked repo, {guidance}");
+                let repos = worked_on(reg, w);
+                ensure!(repos.len() == 1, "expected one open or linked repo, {guidance}");
                 *repos.iter().next().context(guidance)?
             }
         };
@@ -88,14 +94,11 @@ impl Selection {
         }
     }
     fn repo(reg: &Registry, id: Uuid, only: bool) -> Self {
-        let mut ids = HashSet::from([id]);
+        let repo = HashSet::from([id]);
+        let mut ids = repo.clone();
         if !only {
-            ids.extend(
-                reg.workspaces
-                    .iter()
-                    .filter(|(_, w)| w.repos.iter().any(|l| l.repo == id))
-                    .map(|(id, _)| *id),
-            );
+            let on = reg.workspaces.iter().filter(|(_, w)| w.in_any(&repo));
+            ids.extend(on.map(|(id, _)| *id));
         }
         Self::Targets(ids)
     }
@@ -125,7 +128,7 @@ impl Scope<'_> {
         let cwd = cwd.canonicalize().context("resolving current directory")?;
         if !self.only_space {
             if let Some((id, w)) = reg.containing(&cwd) {
-                let mut ids = linked_repos(reg, w);
+                let mut ids = worked_on(reg, w);
                 if self.only_repo {
                     ensure!(
                         ids.len() == 1 && self.space.is_none_or(|s| s == w.space),

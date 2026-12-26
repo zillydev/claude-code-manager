@@ -72,6 +72,7 @@ pub(in crate::views) fn project_actions(s: &State, t: &Theme) -> Option<El> {
     match inline {
         Inline::Menu { cursor } => Some(picker_edit::menu(s, id, more_key(at), *cursor, t)),
         Inline::Kinds { cursor } => Some(picker_edit::kinds(s, id, more_key(at), *cursor, t)),
+        Inline::Repos { cursor } => Some(picker_edit::repos(s, id, more_key(at), *cursor, t)),
         _ => None,
     }
 }
@@ -130,7 +131,7 @@ fn entry(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
         Some((id, Inline::Refused { why, force })) => entry.child(line()).child(picker_edit::refused(s, id, why, *force, t)),
         Some((id, Inline::Unsafe { copies })) => entry.child(line()).child(picker_edit::unsafe_copies(s, id, copies, t)),
         Some((_, Inline::Working { sessions })) => entry.child(line()).child(picker_edit::working(sessions, t)),
-        Some((_, Inline::Menu { .. } | Inline::Kinds { .. })) | None => entry.child(line()),
+        Some((_, Inline::Menu { .. } | Inline::Kinds { .. } | Inline::Repos { .. })) | None => entry.child(line()),
     }
 }
 
@@ -288,6 +289,10 @@ fn footer(s: &State, t: &Theme) -> El {
     }
     if let Some(report) = report {
         return foot.child(report);
+    }
+    if matches!(picker.inline, Some((_, Inline::Repos { .. }))) {
+        // The list can hang over this line, so its keys are said in it.
+        return foot.child(text(" ").font(t.font.caption));
     }
     let legend: &[(&str, &str)] = match picker.inline {
         Some((_, Inline::Rename { .. })) => &RENAME_LEGEND,

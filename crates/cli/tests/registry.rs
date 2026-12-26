@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 fn idle(row: &Value) -> Value {
     let mut view = row.clone();
+    view["linked_repo_name"] = Value::Null;
     view["repo_names"] = json!([]);
     view["sessions"] = json!([]);
     view["running"] = json!([]);

@@ -9,6 +9,7 @@ pub mod kb;
 mod kinds;
 mod labels;
 mod land;
+mod linked;
 mod locks;
 mod mutate;
 mod open;
@@ -52,6 +53,15 @@ impl Space {
     pub fn repo_path(&self, id: Uuid) -> PathBuf {
         self.root.join("repos").join(id.to_string())
     }
+
+    /// The folder a checkout of `id` gets unless one is chosen: `kb` for the knowledge base, whatever its name.
+    fn checkout_dir<'a>(&self, id: Uuid, repo: &'a Repo) -> &'a str {
+        if Some(id) == self.kb {
+            "kb"
+        } else {
+            &repo.name
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,6 +96,9 @@ pub struct Workspace {
     pub aliases: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub archived_at: Option<DateTime<Utc>>,
+    /// The repo it is grouped under, whichever worktrees it has open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_repo: Option<Uuid>,
     pub repos: Vec<Link>,
 }
 
@@ -194,6 +207,18 @@ impl Registry {
             ensure!(kinds::valid_key(&w.kind), "invalid workspace kind");
             ensure!(label(&w.name, true)? == w.name, "untrimmed workspace name");
             names.insert((&w.space, w.name.to_lowercase()));
+            if let Some(repo) = w.linked_repo {
+                ensure!(
+                    self.repos.get(&repo).is_some_and(|r| r.space == w.space),
+                    "workspace {id} is linked to repo {repo}, which space {} does not have",
+                    w.space
+                );
+                ensure!(
+                    Some(repo) != s.kb,
+                    "workspace {id} is linked to the knowledge base of space {}",
+                    w.space
+                );
+            }
             let mut dirs = HashSet::new();
             for link in &w.repos {
                 ensure!(

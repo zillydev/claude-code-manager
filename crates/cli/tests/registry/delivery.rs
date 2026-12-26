@@ -358,10 +358,8 @@ fn the_binary_instructions_match_the_contract_and_failed_creation_leaves_no_deli
         .unwrap()
         .0;
     let types = include_str!("../../../../docs/specs/2026-12-25-workspace-types.md");
-    let bullet = types
-        .lines()
-        .find(|line| line.starts_with("- **Type:**"))
-        .unwrap();
+    let [bullet, listed] = ["- **Type:**", "- **Repo it is listed under:**"]
+        .map(|start| types.lines().find(|line| line.starts_with(start)).unwrap());
     let finding = include_str!("../../../../docs/specs/2026-12-25-finding-work.md");
     let existing = finding
         .lines()
@@ -369,7 +367,7 @@ fn the_binary_instructions_match_the_contract_and_failed_creation_leaves_no_deli
         .unwrap();
     let instructions = instructions.replace(
         "- **Find a repo:**",
-        &format!("{bullet}\n{existing}\n- **Find a repo:**"),
+        &format!("{bullet}\n{listed}\n{existing}\n- **Find a repo:**"),
     );
     assert!(fs::read_to_string(s.root.join("dev/AGENTS.md"))
         .unwrap()

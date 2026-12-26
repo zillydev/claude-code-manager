@@ -424,6 +424,16 @@ fn first_repo_and_copy_blockers_reach_the_window() {
     rig.act(2, action());
     let made = rig.prepared(2);
     let checkout = Path::new(&made.path).join("worktrees/starter");
+    let starter = space.harness.to_string();
+    let linked = |doc: &ProjectsDoc| doc.workspace(&made.id).and_then(|w| w.linked_repo.clone());
+    for (ask, repo) in [(6, None), (7, Some(starter.clone()))] {
+        rig.act(ask, ProjectAction::SetLinkedRepo { workspace: made.id.clone(), repo: repo.clone() });
+        rig.projects_until("the link", |doc| linked(doc) == repo);
+        assert_eq!(rig.outcome(ask), ProjectActionOutcome::Done);
+        assert!(checkout.is_dir(), "its checkout stays");
+    }
+    rig.act(8, ProjectAction::SetLinkedRepo { workspace: made.id.clone(), repo: Some("elsewhere".into()) });
+    assert!(matches!(rig.outcome(8), ProjectActionOutcome::Failed { error } if error.contains("elsewhere")));
     std::fs::write(checkout.join("local"), "unfinished").unwrap_or_else(|e| panic!("{e}"));
     rig.act(3, ProjectAction::Archive { workspace: made.id.clone(), force: true });
     let ProjectActionOutcome::UnsafeCopies { blockers } = rig.outcome(3) else { panic!("expected checkout blockers") };

@@ -202,7 +202,7 @@ struct Build<'a> {
     doc: &'a ProjectsDoc,
     tallies: &'a Tallies,
     scope: Scope<'a>,
-    /// Every workspace linked to each repo, which are what a pick of the repo shows.
+    /// The workspaces listed under each repo, which are what a pick of the repo shows.
     linked: HashMap<&'a str, Vec<&'a WorkspaceRecord>>,
     rows: Vec<PickerRow>,
 }
@@ -211,7 +211,7 @@ struct Build<'a> {
 pub fn picker_rows(doc: &ProjectsDoc, tallies: &Tallies, scope: Scope<'_>) -> Vec<PickerRow> {
     let mut linked: HashMap<&str, Vec<&WorkspaceRecord>> = HashMap::new();
     for w in &doc.workspaces {
-        for repo in doc.repos_of(w) {
+        if let Some(repo) = doc.repo_of(w) {
             linked.entry(&repo.id).or_default().push(w);
         }
     }
@@ -334,7 +334,7 @@ impl<'a> Build<'a> {
         idle
     }
 
-    /// Whether a workspace linked to the repo `p`, of any type, is listed in this scope.
+    /// Whether a workspace under the repo `p` is listed in this scope.
     fn has_workspace(&self, p: Project<'_>) -> bool {
         self.linked.get(p.id()).into_iter().flatten().any(|w| self.scope.archived || !self.doc.tucked(w))
     }
@@ -358,7 +358,7 @@ impl<'a> Build<'a> {
 
     /// The repo `p`'s row and, while it is open, the workspaces listed under it.
     fn group(&mut self, p: Project<'_>, first: bool, section: &str) {
-        let under = self.linked.get(p.id()).into_iter().flatten().filter(|w| self.doc.repo_of(w).is_some());
+        let under = self.linked.get(p.id()).into_iter().flatten();
         let mut under: Vec<Project<'_>> =
             under.filter(|w| self.scope.archived || w.archived_at_ms.is_none()).map(|w| Project::Workspace(w)).collect();
         let open = (!under.is_empty()).then(|| {

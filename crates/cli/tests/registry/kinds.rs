@@ -75,6 +75,70 @@ fn every_kind_must_have_a_template_and_the_root_must_not() {
     }
 }
 
+#[test]
+fn a_workspace_made_in_a_repo_stays_linked_to_it_as_its_type_allows() {
+    let mut s = typed();
+    let create = |args: &[&str]| s.ok(&[&["workspace", "create", "--repo", "kit"], args].concat());
+    let kit = s.registry()["spaces"]["dev"]["harness"].clone();
+    let row = create(&["--name", "Topic", "--alias", "work"]);
+    assert_eq!(
+        (&row["kind"], &row["name"], &row["aliases"], &row["linked_repo"]),
+        (&json!("zed"), &json!("Topic"), &json!(["work"]), &kit)
+    );
+    assert_eq!(row["repos"][0]["repo"], kit);
+    let path = PathBuf::from(row["path"].as_str().unwrap());
+    assert!(path.join("worktrees/kit/space.toml").is_file());
+
+    let case = create(&["--kind", "alpha"]);
+    assert_eq!((&case["linked_repo"], &case["repos"][0]["repo"]), (&Value::Null, &kit));
+    assert_eq!(s.ok(&["workspace", "create"])["linked_repo"], Value::Null);
+
+    // Labels are checked before any checkout is made.
+    let made = || fs::read_dir(s.root.join("dev/w")).unwrap().count();
+    let before = made();
+    let taken = s.error(&["workspace", "create", "--repo", "kit", "--name", "WORK"]);
+    assert!(taken.contains("already in use"), "{taken}");
+    assert_eq!(made(), before);
+
+    // Neither closing its worktree nor opening it again moves the link.
+    s.cwd = path;
+    let linked = || s.ok(&["workspace", "get"])["linked_repo"].clone();
+    s.ok(&["repo", "rm", "kit"]);
+    assert_eq!(linked(), kit);
+    s.ok(&["workspace", "unlink"]);
+    s.ok(&["repo", "add", "kit"]);
+    assert_eq!(linked(), Value::Null);
+}
+
+#[test]
+fn link_and_unlink_take_a_reference_or_the_workspace_they_run_in() {
+    let mut s = typed();
+    let kit = s.registry()["spaces"]["dev"]["harness"].clone();
+    let row = s.ok(&["workspace", "create", "--kind", "zed", "--name", "Topic"]);
+    let id = row["id"].as_str().unwrap();
+    let get = |s: &Sandbox| s.run(&["workspace", "get", id], 0);
+    assert!(get(&s).contains("\nLinked  -\nRepos   -\n"), "{}", get(&s));
+
+    let linked = s.ok(&["workspace", "link", "kit", "topic"]);
+    assert_eq!((&linked["id"], &linked["linked_repo"]), (&row["id"], &kit));
+    assert!(get(&s).contains("\nLinked  kit\nRepos   -\n"), "{}", get(&s));
+    let shown = s.ok(&["workspace", "get", id]);
+    assert_eq!((&shown["linked_repo"], &shown["linked_repo_name"]), (&kit, &json!("kit")));
+    for find in [&["--repo", "kit"][..], &["ki"]] {
+        let found = s.ok(&[&["workspace", "ls"], find].concat());
+        assert_eq!(found, json!([shown]), "{find:?}");
+    }
+
+    s.cwd = PathBuf::from(row["path"].as_str().unwrap()).join(".claude");
+    assert_eq!(s.ok(&["workspace", "unlink"])["linked_repo"], Value::Null);
+    assert!(s.run(&["workspace", "link", "kit"], 0).starts_with(id));
+    assert_eq!(s.registry()["workspaces"][id]["linked_repo"], kit);
+    s.ok(&["workspace", "set-kind", "alpha"]);
+    assert!(s.registry()["workspaces"][id].get("linked_repo").is_none());
+    let error = s.error(&["workspace", "link", "kit"]);
+    assert!(error.contains("ccm workspace set-kind zed"), "{error}");
+}
+
 fn harness(s: &Sandbox) -> PathBuf {
     s.root
         .join("dev/repos")

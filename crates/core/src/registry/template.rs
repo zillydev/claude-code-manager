@@ -182,7 +182,7 @@ impl RegistryStore {
             let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
             w.active()?;
             let space = &reg.spaces[&w.space];
-            space.kind(key)?;
+            let by_repo = space.kind(key)?.settings.by_repo;
             let tmp = tempfile::tempdir()?;
             super::mutate::copy_template(
                 &space.kind_dir(key).join("template"),
@@ -191,6 +191,9 @@ impl RegistryStore {
             )?;
             rollback.changes.install(tmp.path(), &w.path, true)?;
             w.kind = key.into();
+            if !by_repo {
+                w.linked_repo = None;
+            }
             Ok((w.clone(), space.clone()))
         })?;
         self.deliver(id, &w, &space).context(

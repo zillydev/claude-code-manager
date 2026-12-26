@@ -1,7 +1,7 @@
-//! A Mac with a registry: two spaces of repos and typed workspaces, each linked to one repo, several or none, a
-//! knowledge base (linked to one workspace beside its repo), archived ones, and folders no workspace holds, with Claude
-//! sessions titled in them. The registry is a `registry.json` written as `ccm` writes it, which the backend reads and
-//! edits for real; `publish` and `open_in` put real git behind a repo for the actions that run it.
+//! A Mac with a registry: two spaces of repos and typed workspaces, each linked to a repo or none and with one repo open,
+//! several or none, a knowledge base (open in one workspace beside its repo), archived ones, and folders no workspace
+//! holds, with Claude sessions titled in them. The registry is a `registry.json` written as `ccm` writes it, which the
+//! backend reads and edits for real; `publish` and `open_in` put real git behind a repo for the actions that run it.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -44,24 +44,34 @@ const KINDS: [(&str, &str, &str, bool, Option<&str>); 4] = [
 /// The repo no session or checkout has a folder of yet, so opening it clones it.
 pub const UNCLONED: &str = "sb";
 
-/// A workspace: its short name here, space, type, name, linked repos, aliases, and how long ago it was archived.
-type Entry = (&'static str, &'static str, &'static str, &'static str, &'static [&'static str], &'static [&'static str], Option<i64>);
+/// A workspace: its short name here, space, type, name, the repo it is linked to, the repos open in it, aliases, and how
+/// long ago it was archived.
+type Entry = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static [&'static str],
+    &'static [&'static str],
+    Option<i64>,
+);
 
 const WORKSPACES: [Entry; 14] = [
-    ("uuid", "personal", "feature", "UUID Projects", &["cm"], &[], None),
-    ("selector", "personal", "feature", "Selector Redesign", &["cm"], &["picker", "2e41"], None),
-    ("todo", "personal", "feature", "CCM Todo", &["cm", "pkb"], &[], None),
-    ("claims", "personal", "feature", "Todo Claims", &["cm"], &[], Some(21 * DAY)),
-    ("audit", "personal", "feature", "Proj KB Audit", &["wb"], &[], None),
-    ("backlog", "personal", "feature", "Proj Backlog", &["wb"], &["proj-todo"], None),
-    ("hooks", "personal", "feature", "Shared Hooks", &["cm", "wb"], &[], None),
-    ("rune", "personal", "spike", "Rune Virtualizer", &[], &[], None),
-    ("blank", "personal", "spike", "", &[], &[], None),
-    ("todocli", "personal", "spike", "Todo CLI Trial", &[], &[], Some(62 * DAY)),
-    ("intg", "acme", "feature", "API-534", &["core"], &[], None),
-    ("auth", "acme", "feature", "AUTH-219", &["core"], &[], None),
-    ("checkout", "acme", "case", "Checkout timeout", &["core"], &[], None),
-    ("sso", "acme", "case", "", &[], &[], None),
+    ("uuid", "personal", "feature", "UUID Projects", Some("cm"), &["cm"], &[], None),
+    ("selector", "personal", "feature", "Selector Redesign", Some("cm"), &["cm"], &["picker", "2e41"], None),
+    ("todo", "personal", "feature", "CCM Todo", Some("cm"), &["cm", "pkb"], &[], None),
+    ("claims", "personal", "feature", "Todo Claims", Some("cm"), &["cm"], &[], Some(21 * DAY)),
+    ("audit", "personal", "feature", "Proj KB Audit", Some("wb"), &["wb"], &[], None),
+    ("backlog", "personal", "feature", "Proj Backlog", Some("wb"), &["wb"], &["proj-todo"], None),
+    ("hooks", "personal", "feature", "Shared Hooks", None, &["cm", "wb"], &[], None),
+    ("rune", "personal", "spike", "Rune Virtualizer", None, &[], &[], None),
+    ("blank", "personal", "spike", "", None, &[], &[], None),
+    ("todocli", "personal", "spike", "Todo CLI Trial", None, &[], &[], Some(62 * DAY)),
+    ("intg", "acme", "feature", "API-534", Some("core"), &["core"], &[], None),
+    ("auth", "acme", "feature", "AUTH-219", Some("core"), &["core"], &[], None),
+    ("checkout", "acme", "case", "Checkout timeout", None, &["core"], &[], None),
+    ("sso", "acme", "case", "", None, &[], &[], None),
 ];
 
 /// A session: what it ran in (a short name here, or a folder under the home or such a repo), its title and how long ago it moved.
@@ -165,13 +175,16 @@ fn registry(root: &Path) -> Value {
         .collect();
     let workspaces: Map<String, Value> = WORKSPACES
         .iter()
-        .map(|(name, space, kind, title, repos, aliases, archived)| {
+        .map(|(name, space, kind, title, linked, repos, aliases, archived)| {
             let title_of = |repo: &str| REPOS.iter().find(|r| r.0 == repo).unwrap().2;
             let links: Vec<Value> = repos.iter().map(|r| json!({"repo": pid(r), "dir": title_of(r), "branch": null})).collect();
-            let workspace = json!({
+            let mut workspace = json!({
                 "space": space, "kind": kind, "path": folder(root, name), "name": title, "aliases": aliases,
                 "created_at": when(90 * DAY), "archived_at": at(archived), "repos": links,
             });
+            if let Some(repo) = linked {
+                workspace["linked_repo"] = json!(pid(repo));
+            }
             (pid(name), workspace)
         })
         .collect();
@@ -306,6 +319,25 @@ pub fn crowded_seed() -> Seed {
             let mut repo = doc["repos"][pid(UNCLONED)].clone();
             repo["name"] = json!(name);
             doc["repos"][format!("019b3f2a-7c41-7000-9000-0000000000{at:02x}")] = repo;
+        }
+        write(&path, &doc.to_string());
+    })
+}
+
+/// `registry_seed` with 24 more features in Personal, none under a repo, each with `workbench` open: `Loose 1` and on.
+pub fn crowded_features_seed() -> Seed {
+    registry_seed().files(|config: &ConfigDir, ids| {
+        let path = config.path().join("registry.json");
+        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for at in 1..=24 {
+            let id = format!("019b3f2a-7c41-7000-a000-0000000000{at:02x}");
+            let folder = space_dir(Path::new(&ids[ROOT]), "personal").join("w").join(&id);
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut workspace = doc["workspaces"][pid("hooks")].clone();
+            workspace["name"] = json!(format!("Loose {at}"));
+            workspace["path"] = json!(folder);
+            workspace["created_at"] = json!(when(90 * DAY + at * HOUR));
+            doc["workspaces"][id] = workspace;
         }
         write(&path, &doc.to_string());
     })

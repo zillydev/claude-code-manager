@@ -136,8 +136,8 @@ impl Row<'_> {
     }
 
     fn json(&self) -> Result<Value> {
-        let mut view = serde_json::to_value(self.work.workspace)?;
-        view["id"] = json!(self.id);
+        let mut view = super::view(self.id, self.work.workspace)?;
+        view["linked_repo_name"] = json!(self.work.linked_repo);
         view["repo_names"] = json!(self.work.repos);
         view["sessions"] = json!(self.history.as_ref().map(|h| &h.ids));
         view["running"] = json!(self.running);
@@ -153,8 +153,8 @@ impl Row<'_> {
                 |ids| joined(&ids.iter().map(String::as_str).collect::<Vec<_>>()),
             )
         };
-        format!("Name    {}\nType    {}\nSpace   {}\nID      {}\nPath    {}\nAliases {}\nRepos   {}\nStatus  {}\nSessions {}\nRunning {}\nLast    {}",
-            self.work.name,w.kind,w.space,self.id,w.path.display(),ids(Some(&w.aliases)),joined(&self.work.repos),
+        format!("Name    {}\nType    {}\nSpace   {}\nID      {}\nPath    {}\nAliases {}\nLinked  {}\nRepos   {}\nStatus  {}\nSessions {}\nRunning {}\nLast    {}",
+            self.work.name,w.kind,w.space,self.id,w.path.display(),ids(Some(&w.aliases)),self.work.linked_repo.unwrap_or("-"),joined(&self.work.repos),
             if w.archived_at.is_some(){"archived"}else{"active"},self.count(),ids(self.running.as_ref()),self.age())
     }
 }
@@ -239,6 +239,7 @@ impl Workspaces {
                                 || work
                                     .repos
                                     .iter()
+                                    .chain(&work.linked_repo)
                                     .any(|r| r.to_lowercase().contains(&q.to_lowercase()))
                         })
                 })

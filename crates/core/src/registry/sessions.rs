@@ -17,7 +17,9 @@ pub struct SessionIndex<'a> {
 
 pub struct Work<'a> {
     pub workspace: &'a Workspace,
+    /// The repos with a worktree in it, by name.
     pub repos: Vec<&'a str>,
+    pub linked_repo: Option<&'a str>,
     pub name: String,
     pub label: String,
 }
@@ -119,23 +121,18 @@ impl Registry {
             } else {
                 w.name.clone()
             };
-            let mut counted = ids.iter().filter(|id| Some(**id) != space.kb);
-            let label = match (counted.next(), counted.next()) {
-                (Some(id), None)
-                    if space
-                        .kinds
-                        .iter()
-                        .any(|k| k.key == w.kind && k.settings.by_repo) =>
-                {
-                    format!("{} · {name}", self.repos[id].name)
-                }
-                _ => name.clone(),
+            let linked_repo = w.linked_repo.map(|id| self.repos[&id].name.as_str());
+            let by_repo = space.kind(&w.kind).is_ok_and(|k| k.settings.by_repo);
+            let label = match linked_repo.filter(|_| by_repo) {
+                Some(repo) => format!("{repo} · {name}"),
+                None => name.clone(),
             };
             work.insert(
                 id,
                 Work {
                     workspace: w,
                     repos,
+                    linked_repo,
                     name,
                     label,
                 },
@@ -239,7 +236,7 @@ impl Registry {
                 in_space(&w.space)
                     && target.is_none_or(|t| **id == t)
                     && filter.kind.as_ref().is_none_or(|k| k == &w.kind)
-                    && (filter.repo.is_none() || w.repos.iter().any(|l| repos.contains(&l.repo)))
+                    && (filter.repo.is_none() || w.in_any(&repos))
             })
             .map(|(&id, _)| id)
             .collect();
