@@ -53,3 +53,54 @@ fn read_stays_unlinked_and_real_add_restore_and_remove_rebuild_the_rule_copy() {
     s.ok(&["repo", "rm", "app"]);
     assert!(!rule.exists());
 }
+
+#[test]
+fn unarchive_migrates_legacy_claude_md_and_warns_when_not_safe() {
+    let mut s = Sandbox::repos();
+    // Case 1: legacy regular CLAUDE.md with no AGENTS.md -> renamed cleanly.
+    let legacy = s.cwd.clone();
+    let legacy_id = legacy.file_name().unwrap().to_str().unwrap().to_owned();
+    let _ = fs::remove_file(legacy.join("AGENTS.md"));
+    fs::write(legacy.join("CLAUDE.md"), "# Legacy notes\n").unwrap();
+    s.ok(&["workspace", "archive"]);
+    let restored = s.ok(&["workspace", "unarchive", &legacy_id]);
+    assert!(restored["warnings"].is_null(), "{restored}");
+    assert!(!legacy.join("CLAUDE.md").exists());
+    assert_eq!(
+        fs::read_to_string(legacy.join("AGENTS.md")).unwrap(),
+        "# Legacy notes\n"
+    );
+
+    // Case 2: both CLAUDE.md and AGENTS.md exist -> keep both and warn.
+    s.new_work();
+    let both = s.cwd.clone();
+    let both_id = both.file_name().unwrap().to_str().unwrap().to_owned();
+    fs::write(both.join("AGENTS.md"), "# Current\n").unwrap();
+    fs::write(both.join("CLAUDE.md"), "# Old\n").unwrap();
+    s.ok(&["workspace", "archive"]);
+    let restored = s.ok(&["workspace", "unarchive", &both_id]);
+    let warnings = restored["warnings"].to_string();
+    assert!(
+        warnings.contains("CLAUDE.md") && warnings.contains("AGENTS.md"),
+        "{restored}"
+    );
+    assert_eq!(fs::read_to_string(both.join("AGENTS.md")).unwrap(), "# Current\n");
+    assert_eq!(fs::read_to_string(both.join("CLAUDE.md")).unwrap(), "# Old\n");
+
+    // Case 3: symlinked CLAUDE.md without AGENTS.md -> keep untouched and warn.
+    s.new_work();
+    let linked = s.cwd.clone();
+    let linked_id = linked.file_name().unwrap().to_str().unwrap().to_owned();
+    let _ = fs::remove_file(linked.join("AGENTS.md"));
+    fs::write(linked.join("notes.md"), "# Target\n").unwrap();
+    std::os::unix::fs::symlink("notes.md", linked.join("CLAUDE.md")).unwrap();
+    s.ok(&["workspace", "archive"]);
+    let restored = s.ok(&["workspace", "unarchive", &linked_id]);
+    let warnings = restored["warnings"].to_string();
+    assert!(
+        warnings.contains("CLAUDE.md") && warnings.contains("AGENTS.md"),
+        "{restored}"
+    );
+    assert!(linked.join("CLAUDE.md").is_symlink());
+    assert!(!linked.join("AGENTS.md").exists());
+}

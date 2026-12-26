@@ -137,7 +137,6 @@ impl RegistryStore {
             out.generate("AGENTS.md", |dst| Ok(fs::write(dst, guidance)?));
             if harness.join("skills").is_dir() {
                 let target = format!("../repos/{}/skills", space.harness);
-                out.link(".claude/skills", &target);
                 out.link(".agents/skills", &target);
             }
         })

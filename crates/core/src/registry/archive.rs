@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize)]
@@ -259,6 +259,7 @@ impl RegistryStore {
             );
         }
         fs::remove_file(plan)?;
+        warnings.extend(migrate_legacy_claude_md(&w.path));
         drop(_locks);
         drop(_workspace);
         warnings.extend(self.refresh_warning(id));
@@ -266,6 +267,49 @@ impl RegistryStore {
             workspace,
             warnings,
         })
+    }
+}
+
+/// Renames a legacy workspace `CLAUDE.md` to `AGENTS.md` when safe so Claude Code
+/// does not skip parent space guidance, or returns a warning when manual cleanup is needed.
+fn migrate_legacy_claude_md(workspace: &Path) -> Option<String> {
+    let claude = workspace.join("CLAUDE.md");
+    let meta = match claude.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            return Some(format!(
+                "could not inspect {}: {e}; rename CLAUDE.md to AGENTS.md so Claude Code loads space guidance",
+                claude.display()
+            ));
+        }
+    };
+    let agents = workspace.join("AGENTS.md");
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Some(format!(
+            "{} is not a regular file; replace it with {} so Claude Code loads space guidance",
+            claude.display(),
+            agents.display()
+        ));
+    }
+    match agents.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match fs::rename(&claude, &agents) {
+            Ok(()) => None,
+            Err(e) => Some(format!(
+                "could not rename {} to {}: {e}; rename it so Claude Code loads space guidance",
+                claude.display(),
+                agents.display()
+            )),
+        },
+        Ok(_) => Some(format!(
+            "workspace has both {} and {}; merge CLAUDE.md into AGENTS.md and remove CLAUDE.md so Claude Code loads space guidance",
+            claude.display(),
+            agents.display()
+        )),
+        Err(e) => Some(format!(
+            "could not inspect {}: {e}; ensure only AGENTS.md exists so Claude Code loads space guidance",
+            agents.display()
+        )),
     }
 }
 

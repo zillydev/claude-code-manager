@@ -194,13 +194,20 @@ fn concurrent_spaces_keep_client_layers_local_and_swap_complete_plugins() {
     );
     for dir in [&north, &s.root.join("north")] {
         assert!(!dir.join("CLAUDE.md").exists());
-        for client in [".agents", ".claude"] {
-            assert_eq!(
-                fs::read_to_string(dir.join(client).join("skills/helper/SKILL.md")).unwrap(),
-                "alpha"
-            );
-        }
+        assert_eq!(
+            fs::read_to_string(dir.join(".agents/skills/helper/SKILL.md")).unwrap(),
+            "alpha"
+        );
     }
+    assert_eq!(
+        fs::read_to_string(north.join(".claude/skills/helper/SKILL.md")).unwrap(),
+        "alpha"
+    );
+    assert!(!s.root.join("north/.claude/skills").exists());
+    assert_eq!(
+        north.join(".claude/skills").canonicalize().unwrap(),
+        plugin.join("skills").canonicalize().unwrap()
+    );
     assert!(!plugin.join("skills/helper/SKILL.md").is_symlink());
     assert_eq!(
         fs::read_link(north.join(".agents/skills")).unwrap(),
@@ -535,5 +542,36 @@ for line in sys.stdin:
         .run(&["space", "doctor"], 0)
         .contains("cannot read Codex hook status"));
     fs::remove_file(bin).unwrap();
+    assert_eq!(s.run(&["space", "doctor"], 0), "dev: ok");
+}
+
+#[test]
+fn sync_omits_duplicate_space_claude_skills_and_cleans_stale_managed_link() {
+    let s = Sandbox::new();
+    let space = s.add("dev", &s.harness("kit", "alpha"));
+    let workspace = s.make_workspace("dev");
+    let harness = space["harness"].as_str().unwrap();
+    let space_claude_skills = s.root.join("dev/.claude/skills");
+    assert!(!space_claude_skills.exists());
+    assert!(s.root.join("dev/.agents/skills/helper/SKILL.md").is_file());
+    assert_eq!(
+        workspace.join(".claude/skills").canonicalize().unwrap(),
+        workspace.join(".agents/plugins/dev/skills").canonicalize().unwrap()
+    );
+    // Simulate a pre-fix synced space that had a managed <space>/.claude/skills link.
+    fs::create_dir_all(space_claude_skills.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(
+        format!("../repos/{harness}/skills"),
+        &space_claude_skills,
+    )
+    .unwrap();
+    let state_path = s.root.join(format!("config/delivery/{harness}.json"));
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    manifest[".claude/skills"] = manifest[".agents/skills"].clone();
+    fs::write(&state_path, manifest.to_string()).unwrap();
+    assert!(s.error(&["space", "doctor"]).contains("stale generated output"));
+    s.ok(&["space", "sync"]);
+    assert!(!space_claude_skills.exists());
+    assert!(s.root.join("dev/.agents/skills/helper/SKILL.md").is_file());
     assert_eq!(s.run(&["space", "doctor"], 0), "dev: ok");
 }
