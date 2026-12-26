@@ -570,3 +570,15 @@ fn known_tool_completion_does_not_reopen_an_ended_text_call() {
     let done = t.on_line(&tool("tool_call_update", "c1", "completed", None), 3);
     assert_eq!(labels(&done), [Some("requesting".into())], "a tool finishing after usage leaves the model between calls");
 }
+
+#[test]
+fn session_info_update_emits_named_only_when_live_and_non_empty() {
+    let title = |s: &str| update(json!({"sessionUpdate": "session_info_update", "title": s}));
+    let mut pre = Translator::new(super::spec(std::path::Path::new("/work"), false));
+    pre.start();
+    assert!(pre.on_line(&title("Early"), 0).events.is_empty(), "pre-live updates wait until open");
+
+    let mut t = opened("1.5.27");
+    assert!(t.on_line(&title("   "), 0).events.is_empty(), "blank titles are ignored");
+    assert_eq!(t.on_line(&title("  Fix spike naming  "), 0).events, [ChatEvent::Named { name: "Fix spike naming".into() }]);
+}

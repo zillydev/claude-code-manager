@@ -469,7 +469,7 @@ pub fn strip_step_timestamps(content: &str) -> &str {
     }
 }
 
-/// The `title:"…"` of an `annotations/<uuid>.pbtxt`, which `/rename` writes.
+/// The `title:"…"` of an `annotations/<uuid>.pbtxt`, which `agy` writes for generated titles and `/rename`.
 pub fn annotation_title(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let quoted = text.lines().find_map(|l| l.trim().strip_prefix("title:"))?.trim();

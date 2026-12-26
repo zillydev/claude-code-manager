@@ -390,7 +390,7 @@ pub enum ChatEvent {
         info: ChatInfo,
     },
     /// The CLI holds `name` for the session in its own files now (Codex's `thread/name/updated`, Claude's answer to
-    /// `generate_session_title`), where the list reads it.
+    /// `generate_session_title`, Agy's `session_info_update`), where the list reads it.
     Named {
         name: String,
     },

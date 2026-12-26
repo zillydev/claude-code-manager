@@ -119,7 +119,14 @@ impl Translator {
                     out.events.push(ChatEvent::Info { info: self.info.clone() });
                 }
             }
-            // `session_info_update` (the title) is read from the store; `user_message_chunk` only replays history.
+            "session_info_update" => {
+                if self.live()
+                    && let Some(name) = str_at(update, "title").map(str::trim).filter(|t| !t.is_empty())
+                {
+                    out.events.push(ChatEvent::Named { name: name.to_owned() });
+                }
+            }
+            // `user_message_chunk` only replays history.
             _ => {}
         }
     }

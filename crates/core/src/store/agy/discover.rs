@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::payload::read_missing;
 use super::{
-    agy_step_uuid, annotation_title, api_error_progress, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
+    agy_step_uuid, api_error_progress, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
     read_meta, split_model_effort, stat,
     summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, StepLine, SummaryRow,
 };
@@ -65,8 +65,6 @@ struct Facts {
     tools: HashMap<String, usize>,
     /// The first prompt typed after the fork point.
     fork_label: Option<String>,
-    /// A `/rename` named it, which the summaries database does not tell from a generated title.
-    renamed: bool,
     /// Why the database could not be read.
     warning: Option<String>,
     /// Neither the database nor an export could be read: there is nothing to list.
@@ -122,7 +120,7 @@ impl From<StepLine> for Slim<'_> {
 }
 
 fn load_facts(files: &SessionFiles) -> Facts {
-    let mut facts = Facts { renamed: annotation_title(&files.annotation()).is_some(), ..Facts::default() };
+    let mut facts = Facts::default();
     let export = std::fs::read(files.transcript()).ok();
     let mut lines: Vec<Slim<'_>> = Vec::new();
     super::for_each_line(export.as_deref().unwrap_or_default(), |line| lines.push(line));
@@ -247,7 +245,7 @@ fn summary_of(
         cwd,
         git_branch: facts.meta.git_branch.clone(),
         title: truncate_title(pick_title(name, facts.latest_prompt.as_deref())),
-        has_generated_title: !facts.renamed && row.is_some_and(|r| !r.title.trim().is_empty()),
+        has_generated_title: row.is_some_and(|r| !r.title.trim().is_empty()),
         latest_prompt: facts.latest_prompt.clone().map(truncate_title),
         mtime,
         last_event_at: facts.last_event_at,
@@ -598,10 +596,10 @@ mod tests {
         assert_eq!(heading(renamed), pair("Its Own Name", "a renamed fork's question"), "its own /rename wins");
         assert_eq!(heading(unnamed_fork), pair("nor my parent", "nor my parent"), "no name up the chain: its prompt");
         let generated = |found: &Found| -> Vec<Uuid> { found.sessions.iter().filter(|s| s.has_generated_title).map(|s| s.id).collect() };
-        assert_eq!(generated(&found), [titled], "never a prompt, an inherited name or a rename");
-        // A `/rename` sets the summary row too, so its annotation is what tells the two apart.
+        assert_eq!(generated(&found), [titled], "never a prompt, an inherited name or an annotation-only fork rename");
+        // agy writes the same title to `annotations/<id>.pbtxt` for every generated title.
         std::fs::write(root.join("annotations").join(format!("{titled}.pbtxt")), "title:\"Backend Gaps\"\n").unwrap();
-        assert!(generated(&discover(&root).unwrap()).is_empty());
+        assert_eq!(generated(&discover(&root).unwrap()), [titled]);
         std::fs::remove_dir_all(&root).ok();
     }
 

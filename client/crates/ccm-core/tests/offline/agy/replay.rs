@@ -194,6 +194,7 @@ fn a_recorded_session_replays_turn_by_turn() {
     assert_eq!((ours.len(), ours), (10, recorded), "every request the translator writes is the one real agy was sent");
     let cancel = run.written.iter().find(|l| l["method"] == "session/cancel").unwrap_or_else(|| panic!("no cancel"));
     assert_eq!(cancel["params"], json!({"sessionId": "3ee1c1fb-3d5e-4153-97a1-812e39f37596"}));
+    assert!(run.events.contains(&ChatEvent::Named { name: "Ok Command Response".into() }));
     assert!(run.events.contains(&ChatEvent::Settings(Applied {
         model: Some("gemini-4-neon".into()),
         effort: Some("high".into()),

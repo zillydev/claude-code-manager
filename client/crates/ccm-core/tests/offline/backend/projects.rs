@@ -1,10 +1,11 @@
 //! Workspace changes and first-title naming through the desktop backend.
 use std::path::{Path, PathBuf};
 
+use ccm_domain::backend::chat::ChatCommand;
 use ccm_domain::backend::projects::{
     ArchiveBlocker, ProjectAction, ProjectActionOutcome, ProjectsCommand, ProjectsDoc, WorkspacePrep, WorkspaceRecord,
 };
-use ccm_domain::{Command, Event};
+use ccm_domain::{Command, Event, Provider};
 use claude_code_manager_core::registry::{RegistryStore, testkit};
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
 use claude_code_manager_core::todos::{Kind, NewTodo, Target, TodoStore};
@@ -332,6 +333,8 @@ fn a_title_generated_outside_the_app_names_its_workspace_and_a_prompt_never_does
     rig.backend.poll_now();
     assert!(!store(&dirs).load().unwrap_or_else(|e| panic!("{e:#}")).workspaces.values().any(|p| p.name.contains("hi there")));
     write_summaries(&root, &[SummaryFixture { id: cid, title: "Greeting flow", workspace: "/elsewhere", ..Default::default() }]);
+    std::fs::create_dir_all(root.join("annotations")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(root.join("annotations").join(format!("{cid}.pbtxt")), "title:\"Greeting flow\"\n").unwrap_or_else(|e| panic!("{e}"));
     rig.backend.poll_now();
     let doc = rig.projects_until("Agy's title", |doc| named(doc, &agy, "Greeting flow"));
     assert!(find(&doc, &agy).aliases.is_empty());
@@ -344,6 +347,23 @@ fn a_title_generated_outside_the_app_names_its_workspace_and_a_prompt_never_does
     rig.send(Command::Projects(ProjectsCommand::Load));
     let doc = rig.projects_until("the registry asked for", |_| true);
     assert!(named(&doc, &claude, "Fix login flow") && named(&doc, &agy, "By hand"), "a name is never replaced: {doc:?}");
+}
+
+#[test]
+fn a_live_agy_session_names_its_untitled_workspace_from_its_first_title() {
+    let mut rig = rig();
+    rig.window("main#1");
+    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()) });
+    let made = rig.prepared(1);
+    rig.send(Command::NewSession { cwd: made.path.clone(), ask: 2 });
+    let Event::SessionCreated { session, .. } = rig.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) else {
+        panic!("expected SessionCreated")
+    };
+    rig.chat(&session, ChatCommand::SetProvider { provider: Provider::Agy });
+    rig.prompt(&session, "Reply with exactly: ok");
+    let doc = rig.projects_until("Agy's live title", |doc| named(doc, &made.id, "Ok Command Response"));
+    let stored = find(&doc, &made.id);
+    assert_eq!((stored.kind.as_str(), stored.aliases.as_slice()), ("review", &[][..]));
 }
 
 #[test]
