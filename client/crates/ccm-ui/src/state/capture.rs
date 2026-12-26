@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use ccm_domain::appearance::Mode;
+use ccm_domain::backend::chat::ModelChoice;
 use ccm_domain::backend::transcript::Turn;
 use rune::{ClipboardContent, ClipboardImage, CopyError, Tx};
 
@@ -24,6 +25,7 @@ pub struct Job {
     pub theme: Theme,
     pub mode: &'static Mode,
     pub text_w: f32,
+    pub models: Vec<ModelChoice>,
 }
 
 /// Draws a job's turn as a picture for the clipboard, or says why it could not.
@@ -73,7 +75,7 @@ impl State {
             tr.bookmarked = false;
         }
         let theme = crate::tokens::theme(self.config(), look.dark);
-        Some(Job { row, turn, theme, mode: self.mode, text_w: look.text_w })
+        Some(Job { row, turn, theme, mode: self.mode, text_w: look.text_w, models: self.shown_models().to_vec() })
     }
 
     /// Whether a copy is running.

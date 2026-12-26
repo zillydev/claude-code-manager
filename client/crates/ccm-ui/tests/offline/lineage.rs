@@ -114,7 +114,8 @@ fn details_shows_the_transcripts_figures_and_the_note_in_its_band() {
     let stats = app.rt.state.transcript().map(|t| t.stats.clone()).unwrap_or_default();
     let tree = elements(&app.rt);
     let model = tree.text("model-0").unwrap_or_default().to_owned();
-    let first = stats.models.first().map(|m| ccm_domain::details::short_model(&m.model)).unwrap_or_default();
+    let listed = app.rt.state.shown_models();
+    let first = stats.models.first().map(|m| ccm_ui::chat::model::model_title(listed, &m.model)).unwrap_or_default();
     assert!(!first.is_empty() && model.starts_with(&format!("{first} ×")), "{model}");
     let life = ccm_domain::details::lifetime(&stats, ccm_domain::Provider::Claude);
     assert_eq!(tree.text("details-lifetime"), Some(life.processed.as_str()));

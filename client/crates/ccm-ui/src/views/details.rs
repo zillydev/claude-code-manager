@@ -4,13 +4,14 @@
 //! and event count from the transcript's stats), then the session's note in a band of its own. A press outside or
 //! Escape closes it.
 
-use ccm_domain::details::{compact_tokens, effort_summary, format_duration, lifetime, short_model};
+use ccm_domain::details::{compact_tokens, effort_summary, format_duration, lifetime};
 use rune::text::measure;
 use rune::{Align, El, Side, Span, Tx, col, rich, row, text};
 
 use super::parts::{menu_surface, mono_provider, small_button};
 use ccm_domain::MachineId;
 
+use crate::chat::model::model_title;
 use crate::list::paths::abbreviate;
 use crate::list::time::ago;
 use crate::state::catalog::Link;
@@ -59,10 +60,11 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     }
     if let Some(stats) = stats {
         if !stats.models.is_empty() {
+            let listed = s.shown_models();
             let models = stats.models.iter().enumerate().map(|(i, m)| {
-                let name = short_model(&m.model);
+                let name = model_title(listed, &m.model);
                 let says = format!("{name} ×{}{}", m.lines, effort_summary(m).map(|e| format!(" ({e})")).unwrap_or_default());
-                let spans = vec![Span::new(0, name.len()).mono().color(p.assistant)];
+                let spans = vec![Span::new(0, name.len()).weight(MEDIUM).color(p.assistant)];
                 rich(says, spans).key(format!("model-{i}")).font(t.font.control).color(p.muted)
             });
             lines.push(("model", row().key("details-models").w_full().flex_wrap().gap(t.space.md).children(models)));

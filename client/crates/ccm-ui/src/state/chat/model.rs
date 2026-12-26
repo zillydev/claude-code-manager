@@ -19,6 +19,13 @@ impl State {
         self.chat_info().map(|i| i.models.as_slice()).unwrap_or_default()
     }
 
+    /// The models listed for the shown session's CLI, including unhosted sessions and rewound branches.
+    pub fn shown_models(&self) -> &[ModelChoice] {
+        let own = self.chat().and_then(|c| c.info.as_ref());
+        let info = own.or_else(|| self.data.info_on(&self.active_machine(), self.shown_provider()?));
+        info.map(|i| i.models.as_slice()).unwrap_or_default()
+    }
+
     /// The panel's rows for the shown session, and what answers it now.
     pub fn model_rows(&self) -> (Vec<ModelRow>, Shown) {
         let shown = self.model_shown();

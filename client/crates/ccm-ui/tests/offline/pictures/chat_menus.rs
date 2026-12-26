@@ -16,7 +16,7 @@ use crate::chat::start_tabs::{ASTRA_EFFORTS, both_cached, three_cached};
 use crate::chat::{HOSTED, enter};
 use crate::support::{Replay, Seed, TestApp, click, cmd, elements, press, rect, settle, type_text};
 
-pub const CASES: [Case; 15] = [
+pub const CASES: [Case; 16] = [
     Case {
         name: "chat-start",
         seed: both_cached,
@@ -59,6 +59,13 @@ pub const CASES: [Case; 15] = [
         seed: agy,
         setup: model_agy,
         shows: &["model-menu", "model-row-0", "model-row-1", "model-strip", "model-default", "chip-text"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-agy-neon-minimal",
+        seed: agy_neon_minimal_seed,
+        setup: agy_neon_minimal,
+        shows: &["model-menu", "model-strip", "level-minimal", "chip-text"],
         sidebar: false,
     },
     Case {
@@ -378,4 +385,58 @@ pub(super) fn stash_narrow(app: &mut TestApp, _: (f32, f32)) {
     seed_three_stashes(app);
     assert_narrow(app);
     assert!(!elements(&app.rt).has("stash-label"));
+}
+
+fn agy_neon_minimal_seed() -> Seed {
+    use ccm_core::persist::InfoStore;
+    use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
+    use std::collections::BTreeMap;
+    const AGY_SID: &str = "44444444-5555-6666-7777-888888888888";
+    let model = |id: &str, label: &str, efforts: &[&str]| ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        description: None,
+        resolved: None,
+        default_effort: None,
+        fast_description: None,
+        default_fast: None,
+    };
+    let agy_info = ChatInfo {
+        provider: Provider::Agy,
+        models: vec![
+            model("gemini-4-neon", "Gemini Neon", &["low", "medium", "high", "xhigh"]),
+            model("gemini-helium", "Gemini Helium", &["minimal", "low", "medium", "high", "xhigh"]),
+        ],
+        default_model: Some("gemini-4-neon".into()),
+        ..ChatInfo::default()
+    };
+    Seed::new()
+        .copy(|root, ids| {
+            let store = ccm_core::real::agy_store(&root.join("agy-home"));
+            let batch = [ccm_core::testkit::AgyStep::Prompt("Hi"), ccm_core::testkit::AgyStep::Reply("Ready to help.")];
+            ccm_core::testkit::agy_appends(&store, AGY_SID, root, &[&batch]).unwrap_or_else(|e| panic!("{e}"));
+            ids.insert("agy-neon".into(), AGY_SID.into());
+        })
+        .files(move |config, _| {
+            let mut infos = BTreeMap::new();
+            infos.insert(Provider::Agy, agy_info.clone());
+            InfoStore::new(config.chat_info_json()).save(&infos).unwrap_or_else(|e| panic!("{e}"));
+        })
+}
+
+/// An Agy reply showing `Gemini Neon` in its header while the model picker selects `Gemini Helium` at `minimal`.
+fn agy_neon_minimal(app: &mut TestApp, _: (f32, f32)) {
+    app.pump_until("agy's cached models", |rt| rt.state.data().info_on(&ccm_domain::MachineId::Local, Provider::Agy).is_some());
+    crate::chat::show(app, "agy-neon");
+    app.pump_until("the agy reply", |rt| elements(rt).text_in("reading-column", "model") == Some("Gemini Neon"));
+    option_p(app);
+    settle(&mut app.rt);
+    click(&mut app.rt, "model-row-1");
+    settle(&mut app.rt);
+    option_p(app);
+    settle(&mut app.rt);
+    click(&mut app.rt, "level-minimal");
+    settle(&mut app.rt);
+    assert_levels_fit(app, &["minimal", "low", "medium", "high", "xhigh"]);
 }

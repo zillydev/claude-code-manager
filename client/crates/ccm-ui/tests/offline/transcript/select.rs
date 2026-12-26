@@ -43,7 +43,7 @@ fn a_drag_across_two_replies_copies_both_and_the_prompt_between() {
     for part in ["Alpha opens the first reply.", "Between the replies.", "Omega closes the second reply"] {
         assert!(copied.contains(part), "{part:?} missing from {copied:?}");
     }
-    assert!(!copied.contains("haiku-5-5"), "labels are not copied: {copied:?}");
+    assert!(!copied.contains("Haiku 5.5"), "labels are not copied: {copied:?}");
 }
 
 #[test]

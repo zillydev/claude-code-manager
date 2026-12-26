@@ -54,7 +54,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
     let tv = s.transcript_view();
     let c = t.chat();
     let shows_lane = !tv.lane().is_empty();
-    let cx = Rc::new(RowCtx::new(t, s.mode(), tv.text_w(t), tv.tables()));
+    let cx = Rc::new(RowCtx::new(t, s.mode(), tv.text_w(t), tv.tables(), s.shown_models()));
     let build = Rc::clone(&cx);
     let mut rows = col()
         .key(ROWS)

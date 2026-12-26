@@ -51,7 +51,7 @@ fn codex_models() -> Vec<ModelChoice> {
         default_effort: Some(default.into()),
         ..model(id, label, efforts)
     };
-    vec![codex("gpt-6.2-sol", "GPT-6.2-Sol", &EFFORTS[..6], "low"), codex("gpt-5.6-luna", "GPT-5.6-Luna", &CLAUDE_EFFORTS, "medium")]
+    vec![codex("gpt-6.2-sol", "GPT-6.2-Sol", &EFFORTS[1..7], "low"), codex("gpt-5.6-luna", "GPT-5.6-Luna", &CLAUDE_EFFORTS, "medium")]
 }
 
 /// agy 1.5.27's models, collapsed: one row per model, its levels as efforts.
@@ -92,8 +92,8 @@ fn the_chip_names_the_resolved_model_never_a_bare_alias() {
     let old_cache = vec![model("opus", "Opus", &CLAUDE_EFFORTS)];
     assert_eq!(chip_text(&old_cache, &opus, false), "Opus · medium", "a list from before `resolved`: its label");
     assert_eq!((CHIP_TOOLTIP, CHIP_NAME), ("Model and effort (⌥P)", "Model and effort"));
-    assert_eq!(EFFORTS, ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
-    assert_eq!(EFFORTS.iter().filter_map(|e| effort_glyph(e)).collect::<String>(), "○◐●◉◈❖∞");
+    assert_eq!(EFFORTS, ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+    assert_eq!(EFFORTS.iter().filter_map(|e| effort_glyph(e)).collect::<String>(), "◌○◐●◉◈❖∞");
     assert_eq!(effort_glyph("zany"), None, "a level outside EFFORTS draws no glyph");
 }
 
@@ -217,8 +217,14 @@ fn efforts_fit_and_step_within_what_a_model_takes() {
     assert_eq!(step_level(&all, None, true).as_deref(), Some("medium"));
     assert_eq!(step_level(&strs(&["low", "high"]), None, true).as_deref(), Some("low"), "no medium: the first");
     assert_eq!(step_level(&[], None, true), None);
-    let six = strs(&EFFORTS[..6]);
+    let six = strs(&EFFORTS[1..7]);
     let five = strs(&CLAUDE_EFFORTS);
+    let helium = strs(&["minimal", "low", "medium", "high", "xhigh"]);
+    assert_eq!(fit(&helium, Some("minimal")).as_deref(), Some("minimal"));
+    assert_eq!(fit(&five, Some("minimal")), None, "no level at or below minimal");
+    assert_eq!(step_level(&helium, Some("low"), false).as_deref(), Some("minimal"));
+    assert_eq!(step_level(&helium, Some("minimal"), false).as_deref(), Some("minimal"));
+    assert_eq!(step_level(&five, Some("minimal"), true).as_deref(), Some("low"));
     assert_eq!(fit(&six, Some("persistent")).as_deref(), Some("ultra"));
     assert_eq!(fit(&five, Some("persistent")).as_deref(), Some("max"));
     assert_eq!(fit(&five, Some("ultra")).as_deref(), Some("max"), "a five-level model takes ultra as max");

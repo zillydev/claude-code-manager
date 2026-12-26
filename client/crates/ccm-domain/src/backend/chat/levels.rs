@@ -3,15 +3,15 @@
 
 use super::ModelChoice;
 
-/// Effort levels, lowest first: Claude's `effort`, agy's `thought_level` and Codex's `effort` alike. Claude takes the
-/// first five (`CLAUDE_EFFORTS`); only Codex lists `ultra` and `persistent`.
-pub const EFFORTS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+/// Effort levels, lowest first: Claude's `effort`, agy's `thought_level` and Codex's `effort` alike. Claude takes
+/// `CLAUDE_EFFORTS`; agy's `minimal` sits below `low`; only Codex lists `ultra` and `persistent`.
+pub const EFFORTS: [&str; 8] = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 /// The levels Claude's `--effort` and `effortLevel` take.
 pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The thinking levels agy's leveled model ids end in.
-const AGY_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const AGY_LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// `gemini-4-neon-high` → (`gemini-4-neon`, `high`); an id with no agy level after its last `-` is itself with none.
 pub fn split_level(id: &str) -> (&str, Option<&'static str>) {
@@ -99,6 +99,9 @@ gemini-4-neon-low\tGemini 4 Neon (Low)
 gemini-4-carbon-medium\tGemini 4 Carbon (Medium)
 gemini-4-carbon-high\tGemini 4 Carbon (High)
 gemini-4-carbon-low\tGemini 4 Carbon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-minimal\tGemini Helium (Minimal)
+gemini-helium-low\tGemini Helium (Low)
 gemini-pro-orchestrator-neon\tOrchestrator (Neon)
 gemini-pro-orchestrator\tOrchestrator (Carbon)
 claude-opus-5-5-low\tClaude Opus 5.5 (Low)
@@ -111,6 +114,7 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)";
 
     #[test]
     fn levels_split_off_the_last_dash_only() {
+        assert_eq!(split_level("gemini-helium-minimal"), ("gemini-helium", Some("minimal")));
         assert_eq!(split_level("gemini-4-neon-high"), ("gemini-4-neon", Some("high")));
         assert_eq!(split_level("gemini-4-neon-xhigh"), ("gemini-4-neon", Some("xhigh")));
         assert_eq!(split_level("claude-opus-5-max"), ("claude-opus-5", Some("max")));
@@ -141,6 +145,7 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)";
             [
                 row("gemini-4-neon", "Gemini 4 Neon", &["low", "medium", "high", "xhigh"]),
                 row("gemini-4-carbon", "Gemini 4 Carbon", &["low", "medium", "high"]),
+                row("gemini-helium", "Gemini Helium", &["minimal", "low", "high"]),
                 row("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", &[]),
                 row("gemini-pro-orchestrator", "Orchestrator (Carbon)", &[]),
                 row("claude-opus-5-5", "Claude Opus 5.5", &["low", "medium", "high"]),

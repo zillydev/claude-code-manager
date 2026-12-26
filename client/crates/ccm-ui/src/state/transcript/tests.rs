@@ -327,8 +327,8 @@ fn a_width_change_rebuilds_only_the_rows_that_may_hold_a_table() {
     assert_eq!(tables, [false, false, true, true], "a `|` anywhere in a turn's text marks its row");
     let theme = crate::tokens::theme(&ccm_domain::backend::settings::Config::default(), true);
     let (narrow, wide) = (
-        RowCtx::new(&theme, appearance::by_id("default"), Some(600.0), Default::default()),
-        RowCtx::new(&theme, appearance::by_id("default"), Some(900.0), Default::default()),
+        RowCtx::new(&theme, appearance::by_id("default"), Some(600.0), Default::default(), &[]),
+        RowCtx::new(&theme, appearance::by_id("default"), Some(900.0), Default::default(), &[]),
     );
     let moved: Vec<bool> = tv.rows().iter().map(|r| narrow.version(r) != wide.version(r)).collect();
     assert_eq!(moved, tables, "only a row that may hold a table builds again at another width");

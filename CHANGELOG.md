@@ -53,6 +53,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Changed**
 
+- **Transcript reply headers and Session Details show each CLI's model display name, and the model picker supports `minimal` effort.** Reply headers, Copy as image, and Session Details resolve model IDs through the CLI's reported labels (`Gemini Neon`, `Opus 5.6`, `GPT-6.3-Astra`) instead of raw wire IDs like `gemini-4-neon`, matching the sidebar and composer chip. Effort parsing, sorting, and the model picker strip also support `minimal` (`◌ minimal`) below `low` whenever a CLI lists it.
 - **Idle session hosts stay warm for 30 minutes.** The daemon keeps idle Claude Code, Antigravity CLI, and Codex CLI hosts alive for 30 minutes before reaping them and resuming cold on the next prompt.
 - **↑ recalls your last prompt from anywhere in the chat pane.** With the transcript in front of you (after opening a session or clicking the transcript), ↑ moves the caret into the box and does what ↑ in the box does: queued prompts come back to edit, else your previous prompt. A draft you typed stays put. A question or permission card, a menu, the find bar, a dialog or the sidebar with focus keeps its own ↑.
 - **The message box reads just `Message <CLI>…` while a turn runs.** The `— Enter queues` hint is gone; once you type, the buttons beside the box show what a send does: Steer, Queue and Interrupt (or Queue and Interrupt where the CLI cannot steer).

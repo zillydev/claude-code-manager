@@ -53,7 +53,7 @@ fn a_prompt_sits_right_in_a_bubble_and_a_reply_runs_full_width_at_the_left() {
     let [mx, ..] = rect_in(rt, &reply_row, "model");
     assert!(mx > cx, "its head is indented");
     let says = texts_under(rt, &reply_row);
-    assert_eq!(says.first().map(String::as_str), Some("opus-5-5"), "model first: {says:?}");
+    assert_eq!(says.first().map(String::as_str), Some("Opus 5.5"), "model first: {says:?}");
 
     let mut app = opened(Seed::new(), "torture-formatting");
     let long_prompt = format!("turn:{}", prompt("torture-formatting", 0));

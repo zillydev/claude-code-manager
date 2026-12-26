@@ -61,7 +61,7 @@ fn a_drag_from_a_prompt_through_a_reply_and_a_card_into_the_next_prompt_copies_e
         let Some(at) = copied[from..].find(body) else { panic!("{body:?} missing after byte {from} of {copied:?}") };
         from += at + body.len();
     }
-    for label in ["AM", "PM", "haiku-5-5", "copy id", "▾"] {
+    for label in ["AM", "PM", "Haiku 5.5", "copy id", "▾"] {
         assert!(!copied.contains(label), "the label {label:?} was copied: {copied:?}");
     }
 }

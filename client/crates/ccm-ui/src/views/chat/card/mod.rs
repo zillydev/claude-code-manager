@@ -66,7 +66,7 @@ pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, raised: boo
 
 /// The context the transcript's builders draw a body with, for a permission's input and an option's preview.
 fn row_ctx(s: &State, t: &Theme) -> Rc<RowCtx> {
-    Rc::new(RowCtx::new(t, s.mode(), None, s.transcript_view().tables()))
+    Rc::new(RowCtx::new(t, s.mode(), None, s.transcript_view().tables(), s.shown_models()))
 }
 
 /// A row the card's keys choose and, with `press`, a press too: the highlighted one on the hover fill inside a hairline

@@ -41,7 +41,7 @@ fn drawn(text: &str, lifted: Vec<Slot>, mode: &'static Mode) -> Vec<String> {
         kind: TurnKind::System { text: String::new() },
     };
     let theme = crate::tokens::theme(&Config::default(), true);
-    let cx = RowCtx::new(&theme, mode, Some(600.0), Default::default());
+    let cx = RowCtx::new(&theme, mode, Some(600.0), Default::default(), &[]);
     let view = |s: &Drawn, _: &mut Cx<Drawn>| row::build(&s.row, &s.turn, &s.cx, s);
     let mut rt = Runtime::new(Drawn { row, turn, cx }, view, (640.0, 4000.0), Env::new(true, 1.0));
     rt.frame(0.0);

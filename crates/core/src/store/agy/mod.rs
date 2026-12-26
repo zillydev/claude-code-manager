@@ -445,7 +445,7 @@ pub fn typed_prompt(content: &str) -> Option<&str> {
 
 /// A model id split from the reasoning effort `agy` appends to it.
 pub fn split_model_effort(model: &str) -> (&str, Option<&str>) {
-    for effort in ["low", "medium", "high", "xhigh", "max"] {
+    for effort in ["minimal", "low", "medium", "high", "xhigh", "max"] {
         if let Some(base) = model.strip_suffix(effort).and_then(|m| m.strip_suffix('-')) {
             if !base.is_empty() {
                 return (base, Some(effort));
@@ -618,6 +618,7 @@ mod tests {
 
     #[test]
     fn a_model_id_gives_up_its_effort_suffix() {
+        assert_eq!(split_model_effort("gemini-helium-minimal"), ("gemini-helium", Some("minimal")));
         assert_eq!(split_model_effort("gemini-4-neon-high"), ("gemini-4-neon", Some("high")));
         assert_eq!(split_model_effort("gemini-4-neon-xhigh"), ("gemini-4-neon", Some("xhigh")));
         assert_eq!(split_model_effort("claude-opus-5-max"), ("claude-opus-5", Some("max")));

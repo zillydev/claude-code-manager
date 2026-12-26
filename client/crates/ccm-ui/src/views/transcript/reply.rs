@@ -2,7 +2,6 @@
 //! text, `∴` lines that open to the whole summary, Claude's narration with its `· summary`, and tool calls.
 
 use ccm_domain::backend::transcript::Block;
-use ccm_domain::details::short_model;
 use rune::{El, Span, col, row, text};
 
 use super::actions::{Hang, slot};
@@ -12,6 +11,7 @@ use super::ctx::RowCtx;
 use super::embed::Embed;
 use super::marks::{paint, paint_first_line};
 use super::prose::{inline_text, markdown, reply_text};
+use crate::chat::model::model_title;
 use crate::state::State;
 use crate::state::transcript::{FoldKey, Found, Part, Row, TurnRow};
 use crate::tokens::{Tone, radii, size};
@@ -25,7 +25,7 @@ pub fn reply(row_: &Row, tr: &TurnRow, model: Option<&str>, effort: Option<&str>
     let (f, p) = (&cx.t.font.t, cx.t.p);
     let mut head = row().key("head").gap(cx.c.head_gap).pl(cx.c.indent).pb(cx.c.head).center_y();
     if let Some(m) = model.filter(|m| !m.is_empty()) {
-        head = head.child(label(short_model(m), "model", f.meta_strong).color(p.assistant));
+        head = head.child(label(model_title(&cx.models, m), "model", f.meta_strong).color(p.assistant));
     }
     if let Some(e) = effort.filter(|e| !e.is_empty()) {
         head = head.child(label(e, "effort", f.meta).color(p.muted));

@@ -5,9 +5,12 @@
 //! sends it. A press outside the panel or on its chip closes it and still reaches what it lands on; a press inside, a
 //! wheel and the box's keys leave it open.
 
-use ccm_core::persist::ConfigStore;
+use std::collections::BTreeMap;
+
+use ccm_core::persist::{ConfigStore, InfoStore};
 use ccm_domain::Provider;
 use ccm_domain::SessionState::{Idle, Running};
+use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
 use ccm_domain::backend::composer::{Pick, default_key, session_key};
 use rune::{Key, Mods};
 
@@ -280,4 +283,64 @@ fn the_press_that_closes_the_panel_still_stops_the_turn_and_moves_the_caret() {
     assert!(!open(&app), "a press in the draft closes the panel");
     assert_eq!(caret(&app), "hello world".len(), "and puts the caret where it landed");
     assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER));
+}
+
+/// An Agy session whose transcript recorded `gemini-4-neon-high` shows the CLI's display name (`Gemini Neon`) in its
+/// reply header and Session Details, and selecting a model offering `minimal` shows `◌ minimal` in the effort strip.
+#[test]
+fn agy_reply_header_details_and_minimal_effort_use_cli_display_names() {
+    const AGY_SID: &str = "33333333-4444-5555-6666-777777777777";
+    let model = |id: &str, label: &str, efforts: &[&str]| ModelChoice {
+        id: id.into(),
+        label: label.into(),
+        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        description: None,
+        resolved: None,
+        default_effort: None,
+        fast_description: None,
+        default_fast: None,
+    };
+    let agy_info = ChatInfo {
+        provider: Provider::Agy,
+        models: vec![
+            model("gemini-4-neon", "Gemini Neon", &["low", "medium", "high", "xhigh"]),
+            model("gemini-helium", "Gemini Helium", &["minimal", "low", "medium", "high", "xhigh"]),
+        ],
+        default_model: Some("gemini-4-neon".into()),
+        ..ChatInfo::default()
+    };
+    let mut app = Seed::new()
+        .copy(|root, ids| {
+            let store = ccm_core::real::agy_store(&root.join("agy-home"));
+            let batch = [ccm_core::testkit::AgyStep::Prompt("Hi"), ccm_core::testkit::AgyStep::Reply("Hello back.")];
+            ccm_core::testkit::agy_appends(&store, AGY_SID, root, &[&batch]).unwrap_or_else(|e| panic!("{e}"));
+            ids.insert("agy-neon".into(), AGY_SID.into());
+        })
+        .files(move |config, _| {
+            let mut infos = BTreeMap::new();
+            infos.insert(Provider::Agy, agy_info.clone());
+            InfoStore::new(config.chat_info_json()).save(&infos).unwrap_or_else(|e| panic!("{e}"));
+        })
+        .start();
+    app.pump_until("agy's cached models", |rt| rt.state.data().info_on(&ccm_domain::MachineId::Local, Provider::Agy).is_some());
+    show(&mut app, "agy-neon");
+    app.pump_until("the agy reply", |rt| elements(rt).text_in("reading-column", "model").is_some());
+    settle(&mut app.rt);
+    assert_eq!(elements(&app.rt).text_in("reading-column", "model"), Some("Gemini Neon"), "reply header uses CLI display name");
+
+    click(&mut app.rt, "header-details");
+    settle(&mut app.rt);
+    assert_eq!(elements(&app.rt).text("model-0"), Some("Gemini Neon ×1 (high)"), "details popover uses CLI display name");
+    key(&mut app, Key::Escape);
+
+    click(&mut app.rt, COMPOSER);
+    option_p(&mut app);
+    click(&mut app.rt, &model_row(1));
+    settle(&mut app.rt);
+    option_p(&mut app);
+    assert!(elements(&app.rt).has("level-minimal"), "Helium's minimal level appears in the effort strip");
+    assert_eq!(elements(&app.rt).texts_under("level-minimal"), vec!["◌", "minimal"]);
+    click(&mut app.rt, "level-minimal");
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.chat_chip(false), "Gemini Helium · minimal");
 }

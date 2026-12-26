@@ -69,7 +69,7 @@ pub fn render(job: Job) -> Result<ClipboardImage, String> {
 /// `render` with a picture at most `max_px` device pixels down: a turn that would need less than half scale to fit
 /// is too tall to capture.
 pub fn render_within(job: Job, max_px: f32) -> Result<ClipboardImage, String> {
-    let cx = RowCtx::new(&job.theme, job.mode, Some(job.text_w), Rc::default());
+    let cx = RowCtx::new(&job.theme, job.mode, Some(job.text_w), Rc::default(), &job.models);
     let diffs =
         open_diffs(&job.row).into_iter().zip(1..).map(|((key, hunks), id)| (key, (id, DiffState::new(parse(&hunks.patch))))).collect();
     let width = job.text_w + CAPTURE_PAD + CAPTURE_PAD;
