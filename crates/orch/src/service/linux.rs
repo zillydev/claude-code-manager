@@ -1,10 +1,11 @@
-//! User units bind one foreground daemon and its workers to a shared memory budget.
+//! Linux systemd user unit (`ccm-daemon.service`) and memory-bounded slice (`ccm.slice`).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use super::{Owner, socket_pid, wait_for_owner};
 use crate::OrchConfig;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
 
 pub const SERVICE: &str = "ccm-daemon.service";
 pub const SLICE: &str = "ccm.slice";
@@ -32,6 +33,35 @@ pub fn start_installed(cfg: &OrchConfig) -> Result<bool, String> {
     Ok(true)
 }
 
+pub fn configured_executable(cfg: &OrchConfig) -> Option<PathBuf> {
+    let path = unit_dir(cfg)?.join(SERVICE);
+    let text = std::fs::read_to_string(path).ok()?;
+    parse_exec_start(&text)
+}
+
+fn parse_exec_start(unit: &str) -> Option<PathBuf> {
+    let value = unit
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("ExecStart="))?
+        .trim();
+    let raw = if let Some(rest) = value.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => out.push(chars.next()?),
+                '"' => break,
+                other => out.push(other),
+            }
+        }
+        out
+    } else {
+        value.split_whitespace().next()?.to_owned()
+    };
+    let unescaped = raw.replace("%%", "%").replace("$$", "$");
+    (!unescaped.is_empty()).then(|| PathBuf::from(unescaped))
+}
+
 pub fn systemctl(cfg: &OrchConfig, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("systemctl");
     if let Some(runtime) = cfg.runtime_dir.parent()
@@ -56,35 +86,6 @@ pub fn systemctl(cfg: &OrchConfig, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Owner {
-    Service(u32),
-    OnDemand(u32),
-}
-
-pub fn socket_pid(cfg: &OrchConfig) -> Result<Option<u32>, String> {
-    let socket = match crate::client::duplex(cfg) {
-        Ok(socket) => socket,
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(e) => return Err(format!("checking {}: {e}", cfg.socket().display())),
-    };
-    #[cfg(target_os = "linux")]
-    let pid = ccm_core::transport::local::peer_pid(&socket).map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "linux"))]
-    let pid = crate::journal::Journal::new(&cfg.state_dir)
-        .read_index()
-        .pid;
-    drop(socket);
-    Ok((pid != 0).then_some(pid))
-}
-
 fn property(cfg: &OrchConfig, name: &str) -> Result<String, String> {
     systemctl(
         cfg,
@@ -93,7 +94,7 @@ fn property(cfg: &OrchConfig, name: &str) -> Result<String, String> {
 }
 
 pub(crate) fn check_reload(cfg: &OrchConfig, daemon: Option<u32>) -> Result<(), String> {
-    if !cfg!(target_os = "linux") || (!cfg.timers.persist && !installed(cfg)?) {
+    if !cfg.timers.persist && !installed(cfg)? {
         return Ok(());
     }
     let pid = match daemon {
@@ -113,12 +114,12 @@ fn check_owner_mode(
             .parse::<u32>()
             .map_err(|e| format!("invalid MainPID: {e}"))
     });
-    if matches!(main,Ok(main) if main!=pid) {
+    if matches!(main, Ok(main) if main != pid) {
         return Ok(());
     }
     // An installed unit can predate the running binary. Only the manager knows the effective policy.
     let mode = main.and_then(|_| read("KillMode"));
-    if matches!(&mode, Ok(value) if value.trim()=="process") {
+    if matches!(&mode, Ok(value) if value.trim() == "process") {
         return Ok(());
     }
     let detail = match mode {
@@ -132,7 +133,7 @@ fn check_owner_mode(
 }
 
 pub fn verify_owner(cfg: &OrchConfig) -> Result<Owner, String> {
-    wait_for_owner(Duration::from_secs(2), || {
+    wait_for_owner(SERVICE, Duration::from_secs(2), || {
         let Some(pid) = socket_pid(cfg)? else {
             return Ok(None);
         };
@@ -141,22 +142,6 @@ pub fn verify_owner(cfg: &OrchConfig) -> Result<Owner, String> {
             .map_err(|e| format!("invalid service MainPID: {e}"))?;
         Ok(Some((pid, main)))
     })
-}
-
-fn wait_for_owner(
-    timeout: Duration,
-    mut probe: impl FnMut() -> Result<Option<(u32, u32)>, String>,
-) -> Result<Owner, String> {
-    let mut last = Ok(None);
-    ccm_core::timing::poll_every(timeout, Duration::from_millis(100), || {
-        last = probe();
-        matches!(last, Ok(Some((socket, main))) if socket == main && main != 0)
-    });
-    match last? {
-        Some((pid, main)) if pid == main && pid != 0 => Ok(Owner::Service(pid)),
-        Some((pid, _)) if pid != 0 => Ok(Owner::OnDemand(pid)),
-        _ => Err(format!("{SERVICE} enabled, but no daemon owns the socket")),
-    }
 }
 
 pub struct Units {
@@ -220,6 +205,7 @@ WantedBy=default.target
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn only_the_owning_services_effective_process_mode_allows_live_reload() {
         for mode in [
@@ -257,13 +243,15 @@ mod tests {
     #[test]
     fn a_unit_is_ready_only_when_it_owns_the_socket() -> Result<(), String> {
         let mut samples = [None, Some((71, 0)), Some((71, 72)), Some((72, 72))].into_iter();
-        let owner = wait_for_owner(Duration::from_secs(2), || Ok(samples.next().flatten()))?;
+        let owner = wait_for_owner(SERVICE, Duration::from_secs(2), || {
+            Ok(samples.next().flatten())
+        })?;
         assert_eq!(owner, Owner::Service(72));
         assert_eq!(
-            wait_for_owner(Duration::ZERO, || Ok(Some((71, 72))))?,
+            wait_for_owner(SERVICE, Duration::ZERO, || Ok(Some((71, 72))))?,
             Owner::OnDemand(71)
         );
-        assert!(wait_for_owner(Duration::ZERO, || Ok(None)).is_err());
+        assert!(wait_for_owner(SERVICE, Duration::ZERO, || Ok(None)).is_err());
         Ok(())
     }
 
@@ -277,6 +265,10 @@ mod tests {
         assert_eq!(
             units.service,
             "[Unit]\nDescription=Claude Code Manager daemon\n\n[Service]\nType=simple\nExecStart=\"/home/ccm tester/100%%/ccm\" _daemon --persist\nSlice=ccm.slice\nKillMode=process\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n"
+        );
+        assert_eq!(
+            parse_exec_start(&units.service),
+            Some(PathBuf::from("/home/ccm tester/100%/ccm"))
         );
         assert_eq!(
             units.slice,

@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Isolate the macOS session daemon in its own `launchd` LaunchAgent.** `ccm daemon install` on macOS installs and loads `~/Library/LaunchAgents/dev.zilly.ccm-daemon.plist` (`AbandonProcessGroup = true`, `KeepAlive` on crash, login-shell `PATH` resolution) and live-migrates any running on-demand daemon without interrupting active turns. Running the daemon under `launchd` keeps it and its hosted sessions out of `Claude Code Manager.app`'s process coalition so quitting, restarting, or stopping background apps from the Dock never terminates live sessions. `ccm daemon status` reports LaunchAgent state and `ccm daemon uninstall` cleanly unloads and removes it.
+
 - **Find existing work.** Search sessions by repo, workspace, type and space. Workspace listings show open repos, current activity and the last session time. Renames and new links apply to history immediately, and migrated folders keep their sessions. In the app's Find, `in:` takes a workspace's or repo's name or alias. The session cache rebuilds once for the new schema.
 
 - **Start a workspace from a type defined by its space.** Use `ccm workspace create --kind <kind>` to choose a starting template, or omit it to use the space’s default. Filter with `ls --kind` and switch in place with `set-kind`. Each type can supply agent guidance and require a completed section in `AGENTS.md` before archiving.

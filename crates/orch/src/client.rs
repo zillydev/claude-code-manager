@@ -118,8 +118,11 @@ pub fn request(
             protocol: PROTOCOL,
             build,
             ..
-        } if crate::config::is_newer_build(&cfg.build_id, &build) => {
-            replace(cfg, start, Some(build))?;
+        } if auto_reload_build(cfg)
+            .as_deref()
+            .is_some_and(|target| crate::config::is_newer_build(target, &build)) =>
+        {
+            replace(cfg, start, Some(build), auto_reload_build(cfg))?;
         }
         Response::Hello {
             checks_roots: true,
@@ -167,7 +170,7 @@ pub fn listing(
 }
 
 fn send(stream: UnixStream, cfg: &OrchConfig, request: &Request) -> Result<Responses, String> {
-    send_checked(stream, cfg, request, None)
+    send_checked(stream, cfg, request, None, None)
 }
 
 fn send_checked(
@@ -175,9 +178,10 @@ fn send_checked(
     cfg: &OrchConfig,
     request: &Request,
     expected_build: Option<String>,
+    build_override: Option<String>,
 ) -> Result<Responses, String> {
     let envelope = Envelope {
-        build: cfg.build_id.clone(),
+        build: build_override.unwrap_or_else(|| cfg.build_id.clone()),
         protocol_min: LINE_MIN,
         protocol_max: LINE_MAX,
         roots: Some(Box::new(cfg.session_roots())),
@@ -189,6 +193,15 @@ fn send_checked(
     Responses::send(stream, cfg, envelope)
 }
 
+/// Build stamp of the binary that `spawn_daemon` will launch: the installed service's configured
+/// executable when a user service applies, otherwise this caller's `build_id`.
+fn auto_reload_build(cfg: &OrchConfig) -> Option<String> {
+    match crate::service::configured_executable(cfg) {
+        Some(exe) => crate::config::build_id_for(&exe),
+        None => Some(cfg.build_id.clone()),
+    }
+}
+
 fn write_request(mut stream: &UnixStream, envelope: &Envelope) -> Result<(), String> {
     writeln!(stream, "{}", line(envelope)).map_err(|e| format!("writing to the daemon: {e}"))
 }
@@ -198,7 +211,7 @@ pub fn reload(cfg: &OrchConfig, start: Starter<'_>) -> Result<bool, String> {
     if !running(cfg)? {
         return Ok(false);
     }
-    replace(cfg, start, None)?;
+    replace(cfg, start, None, None)?;
     Ok(true)
 }
 
@@ -209,7 +222,12 @@ fn await_replacement(cfg: &OrchConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn replace(cfg: &OrchConfig, start: Starter<'_>, expected: Option<String>) -> Result<(), String> {
+fn replace(
+    cfg: &OrchConfig,
+    start: Starter<'_>,
+    expected: Option<String>,
+    reload_build: Option<String>,
+) -> Result<(), String> {
     let automatic = expected.is_some();
     let _transition = match crate::lock::replacing(cfg) {
         Ok(guard) => guard,
@@ -228,8 +246,14 @@ fn replace(cfg: &OrchConfig, start: Starter<'_>, expected: Option<String>) -> Re
         }
     }
     let reply = connect(cfg, None)
-        .and_then(|stream| send_checked(stream, cfg, &Request::Reload, expected))
-        .and_then(|mut replies| replies.next().transpose()?.ok_or_else(|| NO_ANSWER.into()));
+        .and_then(|stream| send_checked(stream, cfg, &Request::Reload, expected, reload_build))
+        .and_then(|replies| {
+            replies
+                .deadline(RACE)
+                .next()
+                .transpose()?
+                .ok_or_else(|| NO_ANSWER.into())
+        });
     match reply {
         Ok(Response::Reloading) => {}
         // An older daemon can reject an unknown verb or simply close this connection.
@@ -340,8 +364,8 @@ fn sandboxed(cfg: &OrchConfig, err: &io::Error) -> String {
 /// Starts a detached daemon with a clean session environment and waits for readiness or a competing daemon.
 pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String> {
     cfg.prepare_runtime()?;
-    if cfg!(target_os = "linux") && crate::service::start_installed(cfg)? {
-        // A failed unit start must never create a second daemon outside the managed slice.
+    if crate::service::start_installed(cfg)? {
+        // A failed service start must never create a second daemon outside the managed service.
         return Ok(());
     }
     ccm_core::persist::private_dir(&cfg.state_dir)
@@ -401,11 +425,53 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::relay_between;
+    use super::{auto_reload_build, relay_between};
+    use crate::OrchConfig;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn auto_reload_build_tracks_installed_service_binary_not_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = OrchConfig::in_dir(dir.path());
+        cfg.build_id = "9.9.9-1-ffffffffffffffff".into();
+        assert_eq!(
+            auto_reload_build(&cfg).as_deref(),
+            Some("9.9.9-1-ffffffffffffffff")
+        );
+
+        let svc_bin = dir.path().join("ccm-service-bin");
+        std::fs::write(&svc_bin, b"service-binary").unwrap();
+        let want = crate::config::build_id_for(&svc_bin).unwrap();
+
+        #[cfg(target_os = "macos")]
+        {
+            let plist_dir = crate::service::macos::agent_dir(&cfg).unwrap();
+            std::fs::create_dir_all(&plist_dir).unwrap();
+            let plist = crate::service::macos::render(&svc_bin, &dir.path().join("daemon.log"))
+                .unwrap();
+            std::fs::write(plist_dir.join(crate::service::macos::PLIST), plist).unwrap();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let unit_dir = crate::service::linux::unit_dir(&cfg).unwrap();
+            std::fs::create_dir_all(&unit_dir).unwrap();
+            let units = crate::service::linux::render(&svc_bin, None, None).unwrap();
+            std::fs::write(unit_dir.join(crate::service::SERVICE), units.service).unwrap();
+        }
+
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert_eq!(auto_reload_build(&cfg).as_deref(), Some(want.as_str()));
+            // Overriding roots bypasses the user service and falls back to caller's build_id.
+            cfg.custom_roots = true;
+            assert_eq!(
+                auto_reload_build(&cfg).as_deref(),
+                Some("9.9.9-1-ffffffffffffffff")
+            );
+        }
+    }
 
     /// Long enough for a busy machine, short enough that a stalled pipe fails the test instead of hanging it.
     const ROUND_TRIP: Duration = Duration::from_secs(5);

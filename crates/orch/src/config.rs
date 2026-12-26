@@ -32,6 +32,9 @@ pub struct OrchConfig {
     /// An embedding process can supply the ccm helper when its own executable has no _shim command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shim_exe: Option<PathBuf>,
+    /// True when the caller overrode runtime/state/session roots via env vars, so installed user services are skipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom_roots: bool,
     /// Diagnostic identity, independent of wire compatibility.
     pub build_id: String,
     pub timers: Timers,
@@ -108,6 +111,17 @@ impl OrchConfig {
             &std::env::temp_dir(),
         ))?;
         let state_dir = absolute(state_dir(var, &config_dir))?;
+        let custom_roots = [
+            "CCM_ORCH_RUNTIME_DIR",
+            "CCM_ORCH_STATE_DIR",
+            claude_code_manager_core::store::paths::CONFIG_DIR_VAR,
+            "CLAUDE_CONFIG_DIR",
+            "CCM_AGY_ROOT",
+            "CCM_AGY_HOME",
+            "CODEX_HOME",
+        ]
+        .into_iter()
+        .any(|key| var(key).is_some());
         Ok(OrchConfig {
             runtime_dir,
             state_dir,
@@ -121,6 +135,7 @@ impl OrchConfig {
             path: var("PATH"),
             desktop: false,
             shim_exe: None,
+            custom_roots,
             build_id: build_id(),
             timers: Timers::default(),
         })
@@ -141,6 +156,7 @@ impl OrchConfig {
             path: None,
             desktop: false,
             shim_exe: None,
+            custom_roots: false,
             build_id: "test".to_owned(),
             timers: Timers::default(),
         }
@@ -252,25 +268,25 @@ fn state_dir(var: impl Fn(&str) -> Option<String>, config_dir: &Path) -> PathBuf
     }
 }
 
+/// The identity stamp for `path` (version, file size, mtime), matching `build_id()`.
+pub fn build_id_for(path: &Path) -> Option<String> {
+    let version = env!("CARGO_PKG_VERSION");
+    let m = std::fs::metadata(path).ok()?;
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some(format!("{version}-{:x}-{modified:x}", m.len()))
+}
+
 /// This binary's identity: its version, then its file's size and modification time, so a rebuilt or reinstalled `ccm`
 /// reads as another build than the daemon an older one started.
 pub fn build_id() -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    let stamp = std::env::current_exe()
-        .and_then(std::fs::metadata)
+    std::env::current_exe()
         .ok()
-        .map(|m| {
-            let modified = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            format!("{:x}-{modified:x}", m.len())
-        });
-    format!(
-        "{version}-{}",
-        stamp.unwrap_or_else(|| "unknown".to_owned())
-    )
+        .and_then(|path| build_id_for(&path))
+        .unwrap_or_else(|| format!("{}-unknown", env!("CARGO_PKG_VERSION")))
 }
 
 /// Only comparable executable stamps authorize automatic replacement across installation paths.

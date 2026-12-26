@@ -95,14 +95,9 @@ enum Command {
     },
     #[command(name = "_bridge", hide = true)]
     Bridge,
-    /// The session daemon, foreground under systemd or detached on demand.
+    /// The session daemon, foreground under systemd/launchd or detached on demand.
     #[command(name = "_daemon", hide = true)]
-    Serve {
-        #[arg(long)]
-        config: Option<String>,
-        #[arg(long, conflicts_with = "config")]
-        persist: bool,
-    },
+    Serve(live::ServeArgs),
 }
 
 /// A range of the conversation. An address is a turn (its number, or 8+ hex digits of a
@@ -574,7 +569,7 @@ fn run() -> Result<ExitCode> {
         }
         Some(Command::Attach { probe }) => return live::attach(*probe),
         Some(Command::Daemon { op }) => return daemon::run(op),
-        Some(Command::Serve { config, persist }) => return live::daemon(config.as_deref(), *persist),
+        Some(Command::Serve(args)) => return live::daemon(args),
         Some(Command::Bridge) => return live::bridge(),
         Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op, &cli.root_flags()),
         _ => {}

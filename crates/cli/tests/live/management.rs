@@ -84,9 +84,54 @@ fn status_is_read_only_and_the_stdio_bridge_leaves_a_detached_session_leader() {
     assert_eq!(unsafe { libc::getsid(pid) }, pid);
     assert_eq!(report["socket"], json!(env.path("run/daemon.sock")));
     #[cfg(target_os = "macos")]
-    for verb in ["install", "uninstall"] {
-        assert!(ok(env.ccm(&["daemon", verb])).contains("on demand"));
+    {
+        assert_eq!(report["installed"], false);
+        assert_eq!(report["active"], false);
+        let stub = env.path("bin/launchctl");
+        let loaded = env.path("launchd.loaded");
+        let plist = env.path("home/Library/LaunchAgents/dev.zilly.ccm-daemon.plist");
+        fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$1\" in\n\
+                   print)\n\
+                     if [ -f '{loaded}' ]; then\n\
+                       echo 'gui/501/dev.zilly.ccm-daemon = {{'\n\
+                       echo '	path = {plist}'\n\
+                       echo '	pid = {pid}'\n\
+                       echo '}}'\n\
+                       exit 0\n\
+                     fi\n\
+                     exit 113\n\
+                     ;;\n\
+                   bootstrap) : > '{loaded}'; exit 0 ;;\n\
+                   bootout) rm -f '{loaded}'; exit 0 ;;\n\
+                   kickstart) [ -f '{loaded}' ] && exit 0 || exit 113 ;;\n\
+                 esac\n\
+                 exit 0\n",
+                loaded = loaded.display(),
+                plist = plist.display(),
+                pid = pid,
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let installed_out = ok(env.ccm(&["daemon", "install"]));
+        assert!(installed_out.contains("Enabled dev.zilly.ccm-daemon"), "{installed_out}");
+        assert!(plist.is_file());
         assert!(!env.path("home/.config/systemd").exists());
+        let after_install = status();
+        assert_eq!(after_install["installed"], true);
+        assert_eq!(after_install["active"], true);
+
+        let uninstalled_out = ok(env.ccm(&["daemon", "uninstall"]));
+        assert!(uninstalled_out.contains("Removed dev.zilly.ccm-daemon"), "{uninstalled_out}");
+        assert!(!plist.exists());
+        let after_uninstall = status();
+        assert_eq!(after_uninstall["installed"], false);
+        assert_eq!(after_uninstall["active"], false);
     }
 }
 

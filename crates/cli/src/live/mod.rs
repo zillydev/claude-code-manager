@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use claude_code_manager_orch::protocol::{code, line, LsSpec, Request, Response, WaitSpec};
 use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
 
@@ -202,13 +202,26 @@ pub fn config() -> Result<OrchConfig> {
     OrchConfig::from_env().map_err(|e| anyhow!(e))
 }
 
-pub fn daemon(serialized: Option<&str>, persist: bool) -> Result<ExitCode> {
-    if let Some(json) = serialized {
+#[derive(Args, Debug)]
+pub struct ServeArgs {
+    #[arg(long)]
+    pub config: Option<String>,
+    #[arg(long, conflicts_with = "config")]
+    pub persist: bool,
+    #[arg(long, conflicts_with = "config")]
+    pub login_env: bool,
+}
+
+pub fn daemon(args: &ServeArgs) -> Result<ExitCode> {
+    if let Some(json) = args.config.as_deref() {
         let cfg: OrchConfig = serde_json::from_str(json).context("the daemon's --config")?;
         daemon::serve_detached(cfg).map_err(|e| anyhow!(e))?;
     } else {
         let mut cfg = config()?;
-        cfg.timers.persist = persist;
+        cfg.timers.persist = args.persist;
+        if args.login_env {
+            cfg.desktop = true;
+        }
         daemon::serve(cfg, |_| {}).map_err(|e| anyhow!(e))?;
     }
     Ok(ExitCode::SUCCESS)
