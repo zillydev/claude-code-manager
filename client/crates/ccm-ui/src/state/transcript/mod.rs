@@ -26,6 +26,7 @@ pub mod scroll;
 pub mod shots;
 #[cfg(test)]
 mod tests;
+pub mod unread;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -109,6 +110,11 @@ pub struct TranscriptView {
     land: Option<Land>,
     /// A landing has scrolled this view, so a missed jump leaves the reader where they are.
     landed: bool,
+    /// The last landing's number, counted across views, and whether `scroll` has said where it left this one.
+    landing: u64,
+    settled: bool,
+    /// The finished replies the user has not read, as ↓ counts them.
+    unread: unread::Unread,
     /// The row a jump landed on, flashed for a moment.
     flash: Option<Moment<String>>,
     miss: Option<Miss>,
@@ -283,9 +289,14 @@ impl TranscriptView {
         if self.scroll.at_bottom() || self.land.is_some() {
             return;
         }
-        let (Some(place), Some(view)) = (self.place(), self.scroll.viewport()) else { return };
-        let Some(row) = self.rows.get(place.row) else { return };
-        self.land = Some(Land::Keep { key: row.key.clone(), turn: row.turn, at: place.y - view[1] });
+        self.land = self.here();
+    }
+
+    /// The row at the top of the view, as a landing that puts it back there.
+    fn here(&self) -> Option<Land> {
+        let (place, view) = (self.place()?, self.scroll.viewport()?);
+        let row = self.rows.get(place.row)?;
+        Some(Land::Keep { key: row.key.clone(), turn: row.turn, at: place.y - view[1] })
     }
 
     /// Saves where the closing view is scrolled: its top row, or nothing at the bottom. A rewound branch's rows are not
@@ -293,9 +304,7 @@ impl TranscriptView {
     /// scroll's bottom is the last view's, as Rune reports where a landing left the view only on the next frame.
     fn remember_scroll(&mut self) {
         let Some(session) = self.session.clone().filter(|_| !self.branched && self.land.is_none()) else { return };
-        let (Some(place), Some(view)) = (self.place(), self.scroll.viewport()) else { return };
-        let Some(row) = self.rows.get(place.row) else { return };
-        let land = Land::Keep { key: row.key.clone(), turn: row.turn, at: place.y - view[1] };
+        let Some(land) = self.here() else { return };
         self.memory.save(&session, (!self.scroll.at_bottom()).then_some(land));
     }
 
@@ -319,24 +328,32 @@ impl TranscriptView {
         images.clear();
         let mut diffs = std::mem::take(&mut self.diffs);
         diffs.clear();
-        let (version, estimates_version, next_rev) = (self.version + 1, self.estimates_version + 1, self.next_rev);
+        let (version, estimates_version) = (self.version + 1, self.estimates_version + 1);
+        let (next_rev, landing) = (self.next_rev, self.landing);
         let old = self.view.take();
-        *self = TranscriptView { version, estimates_version, next_rev, scroll, images, diffs, memory, ..TranscriptView::default() };
+        *self =
+            TranscriptView { version, estimates_version, next_rev, landing, scroll, images, diffs, memory, ..TranscriptView::default() };
         old
     }
 
-    /// The backend's answer to `view`; dropped unless it is the live one. True when it landed.
+    /// The backend's answer to `view`; dropped unless it is the live one. True when it landed. A reconnect answers a view
+    /// already open again, which stays where the reader is.
     fn opened(&mut self, view: u64, transcript: Transcript) -> bool {
         if self.view != Some(view) || self.session.as_ref() != Some(&transcript.session) {
             return false;
         }
+        let land = match (self.landed, self.scroll.at_bottom()) {
+            (true, false) => self.here(),
+            (true, true) => Some(Land::Bottom),
+            (false, _) if self.branched => Some(Land::Bottom),
+            (false, _) => Some(self.session.as_ref().and_then(|s| self.memory.get(s)).unwrap_or(Land::Newest)),
+        };
         self.keys = row_keys(&transcript.turns);
         self.revs = transcript.turns.iter().map(|turn| TurnRev::next(&mut self.next_rev, turn)).collect();
         self.parts.renamed(&transcript.turns);
         self.pictures.saw(&transcript.turns);
         self.transcript = Some(transcript);
-        let kept = self.session.as_ref().filter(|_| !self.branched).and_then(|s| self.memory.get(s));
-        self.land.get_or_insert(kept.unwrap_or(Land::Bottom));
+        self.land = self.land.take().or(land);
         true
     }
 

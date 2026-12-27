@@ -92,6 +92,10 @@ fn ssh_loss_preserves_the_driver_and_reconnects_to_the_unread_reply() {
     backend.send(Cmd::WindowOpened { key: key.clone(), window_number: None });
     backend.send_to(&machine, Cmd::OpenTranscript { session: session.clone(), branch: None, view: 17 });
     inbox.until(&backend, |e| matches!(e, Event::Transcript { view: 17, .. }));
+    // The window is at the session's bottom without focus, having read all that is there.
+    let read = row.last_event_ms.unwrap();
+    backend.send_to(&machine, Cmd::WindowShows { key: key.clone(), session: Some(session.clone()) });
+    backend.send_to(&machine, Cmd::WindowReading { key: key.clone(), session: session.clone(), at_bottom: true, seen_ms: read });
     backend.chat(
         &SessionKey { machine: machine.clone(), id: session.clone() },
         key,
@@ -108,6 +112,7 @@ fn ssh_loss_preserves_the_driver_and_reconnects_to_the_unread_reply() {
     let before = index();
     let watermarks = || serde_json::from_slice::<Value>(&fs::read(root.join("config/viewed.json")).unwrap()).unwrap();
     let seen = watermarks()[session.as_str()].as_i64().unwrap();
+    assert_eq!(seen, read, "a prompt reads nothing");
     fs::write(root.join("offline"), "").unwrap();
     let pid = fs::read_to_string(root.join("ssh.pid")).unwrap().parse::<i32>().unwrap();
     assert!(pid > 1);

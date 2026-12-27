@@ -116,6 +116,8 @@ pub struct Fleet {
     machines: Vec<Machine>,
     pending: Mutex<Vec<Event>>,
     wakers: Mutex<Vec<Waker>>,
+    /// This Mac's session lists kept back (`Seed::late_list`), as when its first one is still being read.
+    late: Mutex<Option<Vec<Event>>>,
     /// Every command sent to a machine by name (This Mac's included), in order.
     pub sent: Mutex<Vec<(MachineId, Command)>>,
     _dirs: Vec<tempfile::TempDir>,
@@ -140,6 +142,7 @@ impl Fleet {
             machines,
             pending: Mutex::new(Vec::new()),
             wakers: Mutex::new(Vec::new()),
+            late: Mutex::new(None),
             sent: Mutex::new(Vec::new()),
             _dirs: dirs,
         });
@@ -153,6 +156,23 @@ impl Fleet {
             }
         }
         fleet
+    }
+
+    /// `event` as if This Mac's daemon sent it.
+    pub fn push_local(&self, event: Event) {
+        lock(&self.pending).push(event);
+        self.wake();
+    }
+
+    /// Keeps This Mac's session lists back from now on.
+    pub fn hold_lists(&self) {
+        *lock(&self.late) = Some(Vec::new());
+    }
+
+    /// The lists kept back arrive, and later ones as they come.
+    pub fn release_lists(&self) {
+        lock(&self.pending).extend(lock(&self.late).take().unwrap_or_default());
+        self.wake();
     }
 
     fn snapshot(&self, m: &Machine) -> MachineSnapshot {
@@ -365,7 +385,11 @@ impl Backend for Fleet {
 
     fn drain(&self) -> Vec<Event> {
         let mut out = std::mem::take(&mut *lock(&self.pending));
-        out.extend(self.local.drain());
+        let mut local = self.local.drain();
+        if let Some(late) = lock(&self.late).as_mut() {
+            late.extend(local.extract_if(.., |e| matches!(e, Event::Sessions(_))));
+        }
+        out.extend(local);
         for m in &self.machines {
             let lost = *lock(&m.severed);
             for event in m.backend.drain().into_iter().filter(|_| !lost) {

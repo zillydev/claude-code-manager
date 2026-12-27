@@ -22,6 +22,7 @@ mod moment;
 mod names;
 mod overlays;
 pub mod projects;
+mod reading;
 pub mod rename;
 pub mod row_menu;
 pub mod session_list;
@@ -86,6 +87,10 @@ pub struct State {
     window_number: Option<u32>,
     /// The native window has focus: only then is what it shows being read.
     window_focused: bool,
+    /// The user is reading the open session: this window has focus and shows its bottom.
+    reading: bool,
+    /// What the open session's daemon was last told of it.
+    reported: Option<reading::Reported>,
     /// The project filter seeded from Settings' default, until the list says whether that project still has sessions.
     default_unchecked: bool,
     /// A default project on a remote this window does not know by name yet.
@@ -141,7 +146,7 @@ pub struct State {
     /// How many sessions the list holds with no filter on: all but the registry's hidden ones.
     listed: usize,
     list_version: u64,
-    /// The open session, unread when it opened or its window came to the front: reading it leaves it among the unread.
+    /// The open session, unread when the window came to its bottom: reading it leaves it among the unread.
     held: Option<Held>,
     pub list_scroll: session_list::ListScroll,
     /// The open session's transcript: its view, turns, rows, folds and scroll.
@@ -228,6 +233,8 @@ impl State {
             key,
             window_number: None,
             window_focused: false,
+            reading: false,
+            reported: None,
             default_unchecked: false,
             default_pending: None,
             filters_restored,
@@ -420,6 +427,7 @@ impl State {
     /// What this window shows, which the backend's link router and status file follow; a refused link's notice goes.
     fn show(&mut self, session: Option<SessionId>) {
         if self.active != session {
+            self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
             self.overlays.close_surface(&Surface::Details);
@@ -427,33 +435,15 @@ impl State {
             self.link_refused = None;
             self.shut_find();
             self.shared.send(Command::WindowShows { key: self.key.to_string(), session });
+            self.reported = None;
             self.open_transcript();
             if self.follow_mode() {
                 self.rebuild_rows();
             }
             self.chat_shown(was);
             self.held = None;
-            self.hold_active();
-            self.seen_active();
+            self.follow_reading();
             self.regroup();
-        }
-    }
-
-    /// The open session is read up to its last turn, in every window, while this window has focus: a reply landing in
-    /// a window behind another app or on another Space stays unread until the user comes back to it. A new session no
-    /// list holds yet is read up to now, so its first reply has a mark to be newer than.
-    fn seen_active(&mut self) {
-        if !self.window_focused {
-            return;
-        }
-        let Some(id) = self.active.clone() else { return };
-        let at = match self.data.row(&id) {
-            Some(row) => last_turn_ms(row),
-            None if self.data.created.contains_key(&id) => self.shared.now_ms(),
-            None => return,
-        };
-        if self.data.view(&id, at) {
-            self.shared.viewed(&self.key, &id, at);
         }
     }
 
@@ -534,13 +524,6 @@ impl State {
         self.selection.retain(|id| shown.contains(id));
         self.visible = visible;
         self.list_version += 1;
-    }
-
-    /// Holds the open session among the unread while it reads as unread, before it is marked read.
-    fn hold_active(&mut self) {
-        if let Some(id) = self.active.as_ref().filter(|id| self.data.row(id).is_some_and(|r| self.status_tier(r) == Tier::Unread)) {
-            self.held = Some(Held { id: id.clone(), mark: self.turn_mark(id) });
-        }
     }
 
     /// A turn on the held session since it was held, which may have run whole between this window's frames.

@@ -150,7 +150,7 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     WindowClosed {
         key: String,
     },
-    /// The window took focus: a link with no better window goes to it, and what it shows is being read.
+    /// The window took focus: a link with no better window goes to it, and what it shows is read once it is at its bottom.
     WindowFocused {
         key: String,
     },
@@ -158,10 +158,19 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     WindowBlurred {
         key: String,
     },
-    /// The window `key` shows `session` (or nothing), for link routing and the status file.
+    /// The window `key` shows `session` (or nothing), for link routing and the status file. Nothing it shows counts as
+    /// read until its `WindowReading`.
     WindowShows {
         key: String,
         session: Option<SessionId>,
+    },
+    /// Whether window `key` shows the bottom of `session`'s newest transcript, where focus reads what lands, and how far
+    /// the user has read it (epoch ms). Only a daemon that offers `wire::READ_AT_BOTTOM` takes it.
+    WindowReading {
+        key: String,
+        session: SessionId,
+        at_bottom: bool,
+        seen_ms: i64,
     },
     /// Re-homes live hosts in `sessions` to the open window `key` after an update restart so status badges stay mapped.
     ClaimHosts {

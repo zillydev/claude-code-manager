@@ -277,8 +277,8 @@ fn only_a_remote_reports_its_last_clock_offset() {
 }
 
 #[test]
-fn a_daemon_that_offers_no_usage_is_never_sent_a_refresh_it_cannot_decode() -> Result<(), String> {
-    for offered in [Vec::new(), vec![USAGE.to_owned()]] {
+fn a_daemon_is_never_sent_a_refresh_or_a_read_report_it_does_not_offer_to_take() -> Result<(), String> {
+    for offered in [Vec::new(), vec![USAGE.to_owned(), READ_AT_BOTTOM.to_owned()]] {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let runtime = dir.path().join("run");
         crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
@@ -302,6 +302,8 @@ fn a_daemon_that_offers_no_usage_is_never_sent_a_refresh_it_cannot_decode() -> R
         });
         let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
         backend.send(Command::RefreshUsage { provider: None });
+        let session = SessionId::new("test").map_err(|e| e.to_string())?;
+        backend.send(Command::WindowReading { key: "main#1".into(), session, at_bottom: true, seen_ms: 5 });
         backend.send(Command::LoadSettings);
         backend.ping()?;
         backend.detach();
@@ -309,6 +311,8 @@ fn a_daemon_that_offers_no_usage_is_never_sent_a_refresh_it_cannot_decode() -> R
         assert_eq!(attach.capabilities, desktop_capabilities(), "this desktop declares its wire capabilities");
         let refreshes = heard.iter().filter(|c| matches!(c, Command::RefreshUsage { .. })).count();
         assert_eq!(refreshes, usize::from(!offered.is_empty()), "offered {offered:?}: heard {heard:?}");
+        let reports = heard.iter().filter(|c| matches!(c, Command::WindowReading { .. })).count();
+        assert_eq!(reports, usize::from(!offered.is_empty()), "offered {offered:?}: heard {heard:?}");
         assert!(heard.iter().any(|c| matches!(c, Command::LoadSettings)), "the rest still goes: {heard:?}");
     }
     Ok(())
@@ -516,7 +520,7 @@ fn a_new_session_asked_for_while_disconnected_waits_for_the_connection() {
     let offline = unconnected(MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() }, 4);
     offline.shared.queue(ask());
     assert!(offline.drain().is_empty());
-    let again = lock(&offline.shared.state).replay.commands(&[]);
+    let again = lock(&offline.shared.state).replay.commands(&[], 0);
     assert!(matches!(again.as_slice(), [Command::NewSession { cwd, ask: 7 }] if cwd == "/work"), "{again:?}");
     lock(&offline.shared.state).ended = true;
     offline.shared.queue(ask());
@@ -585,4 +589,74 @@ fn a_fork_or_title_with_no_answer_to_come_is_refused_under_its_ask() -> Result<(
     assert!(both_refused(&events), "the connection died before an answer: {events:?}");
     backend.detach();
     server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
+}
+
+#[test]
+fn what_was_read_while_disconnected_reaches_the_daemon_after_its_window_moved_on() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let runtime = dir.path().join("run");
+    crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+    let path = runtime.join("test.sock");
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let (resume, paused) = mpsc::channel::<()>();
+    let (first_mark, second_mark) = (id("read")?, id("closed-on")?);
+    let marks = BTreeMap::from([(first_mark.clone(), 9), (second_mark.clone(), 11)]);
+    let holds = marks.clone();
+    let server = std::thread::spawn(move || -> io::Result<Vec<Command>> {
+        drop(accept_offering(&listener, 1, vec![READ_AT_BOTTOM.into()])?);
+        paused.recv_timeout(NEVER).map_err(io::Error::other)?;
+        let (mut second, _) = accept_offering(&listener, 2, vec![READ_AT_BOTTOM.into()])?;
+        let mut heard = Vec::new();
+        loop {
+            match framing::read(&mut second)? {
+                ClientFrame::Command { command, .. } => heard.push(command.0),
+                ClientFrame::Ping(nonce) => {
+                    framing::write(&mut second, &ServerFrame::Viewed(holds.clone()))?;
+                    framing::write(&mut second, &ServerFrame::Pong(nonce))?;
+                }
+                ClientFrame::Detach => {
+                    framing::write(&mut second, &ServerFrame::Detached)?;
+                    return Ok(heard);
+                }
+                _ => {}
+            }
+        }
+    });
+    let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+    assert!(timing::poll_until(NEVER, || lock(&backend.shared.state).link.is_none()));
+    let (kept, closed) = ("main#1".to_owned(), "main#2".to_owned());
+    let shows = |key: &String, session: &SessionId| Command::WindowShows { key: key.clone(), session: Some(session.clone()) };
+    let read = |key: &String, session: &SessionId, seen_ms| {
+        backend.send(Command::WindowOpened { key: key.clone(), window_number: None });
+        backend.send(shows(key, session));
+        backend.send(Command::WindowReading { key: key.clone(), session: session.clone(), at_bottom: true, seen_ms });
+    };
+    read(&kept, &first_mark, 9);
+    read(&closed, &second_mark, 11);
+    let now = id("now")?;
+    backend.send(shows(&kept, &now));
+    backend.send(Command::WindowClosed { key: closed });
+    resume.send(()).map_err(|e| e.to_string())?;
+    assert!(timing::poll_until(NEVER, || backend.welcome().client_id == 2));
+    backend.ping()?;
+    assert!(timing::poll_until(NEVER, || backend.viewed() == marks));
+    let again = lock(&backend.shared.state).replay.commands(&[READ_AT_BOTTOM.into()], 0);
+    assert!(!again.iter().any(|c| matches!(c, Command::WindowReading { .. })), "the daemon holds them now: {again:?}");
+    backend.detach();
+    let heard = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
+    let said: Vec<(SessionId, i64)> = heard
+        .iter()
+        .filter_map(|c| match c {
+            Command::WindowReading { session, at_bottom: false, seen_ms, .. } => Some((session.clone(), *seen_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.into_iter().collect::<BTreeMap<_, _>>(), marks);
+    let last = heard.iter().rev().find(|c| matches!(c, Command::WindowShows { .. }));
+    assert_eq!(last, Some(&shows(&kept, &now)), "the window ends on what it shows: {heard:?}");
+    Ok(())
+}
+
+fn id(session: &str) -> Result<SessionId, String> {
+    SessionId::new(session).map_err(|e| e.to_string())
 }

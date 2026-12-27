@@ -269,7 +269,7 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
 }
 
 /// Whether `a` and `b` may cross on purpose: one holds the other, only one floats, one is a highlight, the pace tick
-/// marks a usage bar's fill, or both are inline runs of one text and one wraps.
+/// marks a usage bar's fill, ↓'s count sits on its rim, or both are inline runs of one text and one wraps.
 fn may_cross(a: &Node, b: &Node) -> bool {
     holds(a, b)
         || holds(b, a)
@@ -277,6 +277,7 @@ fn may_cross(a: &Node, b: &Node) -> bool {
         || highlight(a)
         || highlight(b)
         || pace_tick_on_fill(a, b)
+        || count_on_its_rim(a, b)
         || wrapped_in_one_text(a, b)
 }
 
@@ -286,6 +287,13 @@ fn pace_tick_on_fill(a: &Node, b: &Node) -> bool {
         (a.key.as_deref(), b.key.as_deref()),
         (Some("usage-fill"), Some("usage-pace-tick")) | (Some("usage-pace-tick"), Some("usage-fill"))
     )
+}
+
+/// ↓'s unread count over the button's top right rim, where the arrow's box ends in empty room round the arrow.
+fn count_on_its_rim(a: &Node, b: &Node) -> bool {
+    let on = |n: &Node, key: &str| n.path.split('/').any(|part| part == key);
+    let count = |n: &Node| on(n, "jump-unread-badge");
+    on(a, "jump-latest") && on(b, "jump-latest") && count(a) != count(b)
 }
 
 /// A wrapped run's union spans its text's width on every line it touches, so it crosses every other run of that text

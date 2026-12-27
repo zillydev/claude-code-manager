@@ -200,6 +200,8 @@ pub struct Data {
     pub failure: Option<Failure>,
     /// What every window has shown of each session (`list::unread`), seeded by the first list.
     pub viewed: Arc<Viewed>,
+    /// The call of the last card the user read in each session, whose live reply may carry no time to hold to `viewed`.
+    pub(super) seen_calls: Arc<BTreeMap<SessionId, String>>,
     /// Last home window key reported for each session, so update restarts preserve cold unread Space badges.
     pub last_home: BTreeMap<SessionId, String>,
     /// Each session's regenerated title while out or failed (`retitle`).
@@ -422,6 +424,9 @@ impl Data {
                 for id in &sessions {
                     self.last_home.remove(id);
                 }
+                if sessions.iter().any(|id| self.seen_calls.contains_key(id)) {
+                    Arc::make_mut(&mut self.seen_calls).retain(|id, _| !sessions.contains(id));
+                }
                 let deleted = Arc::make_mut(&mut self.deleted);
                 let number = deleted.back().map_or(1, |(n, _)| n + 1);
                 deleted.push_back((number, Arc::new(Deleted { sessions, refused, warnings })));
@@ -468,6 +473,12 @@ impl Data {
                         viewed.insert(to.clone(), seen);
                     }
                     self.versions.viewed += 1;
+                }
+                if self.seen_calls.contains_key(&from) {
+                    let seen = Arc::make_mut(&mut self.seen_calls);
+                    if let Some(call) = seen.remove(&from) {
+                        seen.insert(to.clone(), call);
+                    }
                 }
                 if let Some(window) = self.last_home.remove(&from) {
                     self.last_home.insert(to.clone(), window);
@@ -700,6 +711,16 @@ impl Data {
             return false;
         }
         Arc::make_mut(&mut self.viewed).insert(session.clone(), at_ms);
+        self.versions.viewed += 1;
+        true
+    }
+
+    /// The user read the card `call` waits on in `session`; false when that was known.
+    pub(super) fn see_call(&mut self, session: &SessionId, call: &str) -> bool {
+        if self.seen_calls.get(session).is_some_and(|seen| seen == call) {
+            return false;
+        }
+        Arc::make_mut(&mut self.seen_calls).insert(session.clone(), call.to_owned());
         self.versions.viewed += 1;
         true
     }

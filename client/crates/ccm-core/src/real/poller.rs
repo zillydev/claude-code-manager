@@ -2,8 +2,8 @@
 //! re-discovers when the roots' signature moves, reads the project registry again when its file does, sends the list
 //! with each session's state laid over it (its host's, else core's verdict on the probe), follows a new session's view
 //! once its file is listed, and publishes the status file when Settings ask for it. It wakes every
-//! `RealConfig::poll_interval` and at once when a host's state changes or a window shows another session or takes
-//! focus; it never sleeps.
+//! `RealConfig::poll_interval` and at once when a host's state changes or a window shows another session, takes
+//! focus or reaches or leaves its transcript's bottom; it never sleeps.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -50,6 +50,16 @@ impl Status {
         if let Err(e) = crate::persist::write_json(&self.path, &self.last_viewed) {
             eprintln!("ccm-core: writing {}: {e}", self.path.display());
         }
+    }
+
+    /// Marks `session` read up to `at_ms` and saves; false when it was already.
+    fn advance(&mut self, session: SessionId, at_ms: i64) -> bool {
+        if self.last_viewed.get(&session).is_some_and(|seen| *seen >= at_ms) {
+            return false;
+        }
+        self.last_viewed.insert(session, at_ms);
+        self.save();
+        true
     }
 
     pub(super) fn new(publisher: StatusPublisher, path: std::path::PathBuf) -> Status {
@@ -138,19 +148,18 @@ impl Shared {
         status.outside.clone()
     }
 
-    /// The sessions in `sessions` were looked at until now.
-    pub(super) fn viewed(&self, sessions: &[SessionId]) {
-        let now = self.now_ms();
-        let mut status = lock(&self.status);
-        let mut changed = false;
-        for session in sessions {
-            if status.last_viewed.get(session).is_none_or(|t| *t < now) {
-                status.last_viewed.insert(session.clone(), now);
-                changed = true;
-            }
+    /// The user has read `session` up to `at_ms`.
+    pub(super) fn viewed(&self, session: SessionId, at_ms: i64) {
+        if lock(&self.status).advance(session, at_ms) {
+            (self.wake)();
         }
-        if changed {
-            status.save();
+    }
+
+    /// A prompt goes to `session`: one no list holds yet and no window showed counts as read until now, so its first
+    /// reply has a mark to be newer than.
+    pub(super) fn prompted(&self, session: &SessionId) {
+        if self.listed(session).is_none() && !lock(&self.status).last_viewed.contains_key(session) {
+            self.viewed(session.clone(), self.now_ms());
         }
     }
 
@@ -195,13 +204,13 @@ impl Shared {
             let start = hosted_info.get(&a.session).and_then(|(_, _, start)| *start).unwrap_or(now);
             status.started.entry(a.session.clone()).or_insert(start);
         }
-        // The session a focused window shows never turns unread under the user's eyes; one in a window nobody is
-        // looking at (behind another app, on another Space) does.
+        let outside = self.outside(&mut status);
+        // Marked before the file is written, so a turn ending under the user's eyes is never published as unread; and only
+        // up to that turn, so one written since stays unread if the user leaves first.
         for session in read {
-            let t = rows.iter().find(|r| r.id == session).map_or(now, |r| r.last_event_ms.unwrap_or(r.mtime_ms));
-            if status.last_viewed.get(&session).is_none_or(|seen| *seen < t) {
-                status.last_viewed.insert(session, now.max(t));
-                status.save();
+            let row = rows.iter().find(|r| r.id == session);
+            let seen = row.map(|r| outside.seen_ms(r)).or_else(|| status.started.get(&session).copied());
+            if seen.is_some_and(|at| status.advance(session, at)) {
                 (self.wake)();
             }
         }
@@ -226,7 +235,6 @@ impl Shared {
                 }
             })
             .collect();
-        let outside = self.outside(&mut status);
         let status = &mut *status;
         let inputs = StatusInputs {
             publish,

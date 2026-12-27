@@ -39,6 +39,7 @@ pub fn setup(s: &mut State, waker: rune::Waker) {
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.chat.focus_free = tx.focused().is_none();
     let mut changed = s.refresh();
+    changed |= s.place_unread();
     changed |= s.flush_transcript(now, tx);
     changed |= s.flush_find(now, tx);
     changed |= s.flush_copied(now, tx);
@@ -65,7 +66,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.follow_relaunch_hosts();
     s.follow_list(tx);
     s.follow_inline(tx);
-    changed
+    changed | s.follow_reading()
 }
 
 impl State {
@@ -210,7 +211,7 @@ impl State {
         }
         if now.sessions != was.sessions {
             self.children = child_counts(&self.data.rows);
-            self.seen_active();
+            self.follow_reading();
         }
         if let Some(row) = highlighted.filter(|_| self.menu.picker.inline.is_none()) {
             self.follow_highlighted(&row);

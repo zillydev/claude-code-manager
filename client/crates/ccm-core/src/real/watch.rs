@@ -100,36 +100,47 @@ impl HostWatch {
     }
 }
 
-/// The open windows as the status file's read tracking needs them: the session each shows, and which one has focus.
-/// Only the focused window's session is being read: one behind another app or on another Space is not. Window numbers
-/// are the hosts' router's, read with each host's home window.
+/// The open windows as the status file's read tracking needs them: the session each shows, whether it is at that
+/// session's bottom, and which one has focus. Only a session the focused window shows the bottom of is being read.
+/// Window numbers are the hosts' router's, read with each host's home window.
 #[derive(Default)]
 pub(super) struct Windows {
-    shows: BTreeMap<String, SessionId>,
+    shows: BTreeMap<String, Shown>,
     focused: Option<String>,
+    /// The desktop never sends `WindowReading`: what its focused window shows is being read.
+    pub(super) reads_on_focus: bool,
+}
+
+struct Shown {
+    session: SessionId,
+    at_bottom: bool,
 }
 
 impl Windows {
     pub(super) fn rekey(&mut self, from: &SessionId, to: &SessionId) {
-        for id in self.shows.values_mut() {
-            if id == from {
-                *id = to.clone();
-            }
+        for shown in self.shows.values_mut().filter(|s| s.session == *from) {
+            shown.session = to.clone();
         }
     }
 
-    /// The session the focused window shows.
+    /// The session being read.
     pub(super) fn read(&self) -> Option<&SessionId> {
-        self.shows.get(self.focused.as_ref()?)
+        let shown = self.shows.get(self.focused.as_ref()?)?;
+        (shown.at_bottom || self.reads_on_focus).then_some(&shown.session)
     }
 
-    /// Applies a window command; the sessions read until now: the one read before it and the one read after.
-    pub(super) fn apply(&mut self, command: &ccm_domain::Command) -> Vec<SessionId> {
+    /// Applies a window command; the session it says was read, and up to when.
+    pub(super) fn apply(&mut self, command: &ccm_domain::Command) -> Option<(SessionId, i64)> {
         use ccm_domain::Command;
-        let before = self.read().cloned();
         match command {
             Command::WindowShows { key, session: Some(session) } => {
-                self.shows.insert(key.clone(), session.clone());
+                self.shows.insert(key.clone(), Shown { session: session.clone(), at_bottom: false });
+            }
+            Command::WindowReading { key, session, at_bottom, seen_ms } => {
+                // A report the window's next `WindowShows` or a rekey overtook says nothing of what it shows now.
+                let shown = self.shows.get_mut(key).filter(|s| s.session == *session)?;
+                shown.at_bottom = *at_bottom;
+                return Some((session.clone(), *seen_ms));
             }
             Command::WindowShows { key, session: None } => {
                 self.shows.remove(key);
@@ -144,7 +155,7 @@ impl Windows {
             }
             _ => {}
         }
-        before.into_iter().chain(self.read().cloned()).collect()
+        None
     }
 }
 
@@ -156,6 +167,36 @@ mod tests {
 
     use super::*;
     use crate::hosts::wall_clock;
+
+    #[test]
+    fn only_the_bottom_of_what_a_focused_window_shows_is_read() {
+        use ccm_domain::Command;
+        let sid = |id: &str| SessionId::new(id).unwrap_or_else(|e| panic!("{e}"));
+        let (key, a, b) = ("main#1".to_owned(), sid("a"), sid("b"));
+        let shows = |s: &SessionId| Command::WindowShows { key: key.clone(), session: Some(s.clone()) };
+        let reading = |s: &SessionId, at_bottom| Command::WindowReading { key: key.clone(), session: s.clone(), at_bottom, seen_ms: 7 };
+        let mut windows = Windows::default();
+        windows.apply(&Command::WindowFocused { key: key.clone() });
+        windows.apply(&shows(&a));
+        assert_eq!(windows.read(), None, "nothing is read before the window says it landed at the bottom");
+        assert_eq!(windows.apply(&reading(&a, true)), Some((a.clone(), 7)));
+        assert_eq!(windows.read(), Some(&a));
+        windows.apply(&Command::WindowBlurred { key: key.clone() });
+        assert_eq!(windows.read(), None);
+        windows.apply(&Command::WindowFocused { key: key.clone() });
+        assert_eq!(windows.read(), Some(&a), "still at the bottom when focus comes back");
+        windows.apply(&shows(&b));
+        assert_eq!(windows.read(), None, "A's bottom says nothing of B");
+        assert_eq!(windows.apply(&reading(&a, true)), None, "a late report of A leaves B alone");
+        assert_eq!(windows.read(), None);
+        windows.apply(&reading(&b, true));
+        windows.rekey(&b, &a);
+        assert_eq!(windows.read(), Some(&a), "a rekeyed session stays read");
+        windows.apply(&reading(&a, false));
+        assert_eq!(windows.read(), None, "scrolled up");
+        windows.reads_on_focus = true;
+        assert_eq!(windows.read(), Some(&a), "a desktop that reports no scroll reads by focus");
+    }
 
     #[test]
     fn a_session_its_cli_named_wakes_the_poller_and_another_chat_event_does_not() {

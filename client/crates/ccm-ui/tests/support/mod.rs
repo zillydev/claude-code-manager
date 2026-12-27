@@ -114,6 +114,8 @@ pub struct Seed {
     mounted: bool,
     draw: Option<ccm_ui::state::capture::Draw>,
     remotes: Vec<fleet::Remote>,
+    fleet: bool,
+    late_list: bool,
     update: Option<Arc<dyn ccm_ui::UpdateHost>>,
     /// Windows to reopen on startup, as `--relaunch-windows` asks after an update restart.
     relaunch: Vec<SeedRelaunch>,
@@ -145,6 +147,8 @@ impl Seed {
             mounted: true,
             draw: None,
             remotes: Vec::new(),
+            fleet: false,
+            late_list: false,
             update: None,
             relaunch: Vec::new(),
         }
@@ -318,8 +322,39 @@ impl Seed {
         self
     }
 
+    /// Runs on a `Fleet` even with no remotes, so a case can have This Mac's daemon say more than its replays do.
+    pub fn on_fleet(mut self) -> Seed {
+        self.fleet = true;
+        self
+    }
+
+    /// No session list arrives until `Fleet::release_lists`, and the app starts without waiting for one.
+    pub fn late_list(mut self) -> Seed {
+        self.late_list = true;
+        self.fleet = true;
+        self.mounted = false;
+        self
+    }
+
     pub fn start(self) -> TestApp {
-        let Seed { size, dark, store, settings, meta, files, plays, login, clock, mounted, draw, remotes, update, relaunch } = self;
+        let Seed {
+            size,
+            dark,
+            store,
+            settings,
+            meta,
+            files,
+            plays,
+            login,
+            clock,
+            mounted,
+            draw,
+            remotes,
+            fleet,
+            late_list,
+            update,
+            relaunch,
+        } = self;
         let appends = plays.iter().any(|(_, play)| play.appends());
         assert!(
             !(appends && matches!(store, Store::Shared { .. })),
@@ -415,7 +450,7 @@ impl Seed {
         backend.add_waker(Arc::new(move || {
             tx.send(()).ok();
         }));
-        let fleet = (!remotes.is_empty()).then(|| {
+        let fleet = (fleet || !remotes.is_empty()).then(|| {
             let clock = Arc::clone(&clock);
             fleet::Fleet::new(
                 Arc::clone(&backend),
@@ -424,6 +459,9 @@ impl Seed {
                 Arc::new(move || clock.load(Ordering::Relaxed)),
             )
         });
+        if let Some(fleet) = fleet.as_ref().filter(|_| late_list) {
+            fleet.hold_lists();
+        }
         let serving: Arc<dyn ccm_core::Backend> = match &fleet {
             Some(fleet) => fleet.clone(),
             None => backend.clone(),
@@ -598,6 +636,29 @@ impl TestApp {
         append(&file, &format!("{reply}\n"));
         let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
         self.poll_until(&format!("{name}'s newer turn"), |rt| last(rt) == Some(now));
+        self.settle();
+    }
+
+    /// A prompt and `text`, its finished reply, land in fixture `name`'s file while the app runs, a minute after the last
+    /// (`exchange`). Only on a copy of the fixtures.
+    pub fn land_exchange(&mut self, name: &str, text: &str) {
+        self.land_answer(name, None, text);
+    }
+
+    /// `land_exchange` for `prompt`, which a host here was sent, as its CLI writes it under the id it was sent with.
+    pub fn land_answer(&mut self, name: &str, prompt: Option<&PromptId>, text: &str) {
+        assert!(self._copy.is_some(), "land_exchange writes to the store: start the app on Seed::copy");
+        self.advance_clock(60_000);
+        let (id, now) = (self.id(name).to_owned(), self.now_ms());
+        exchange(&self.root, &id, now, prompt, text);
+        let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
+        self.poll_until(&format!("{name}'s newer exchange"), |rt| last(rt) == Some(now));
+        let landed = |rt: &Runtime<State>| {
+            let tv = rt.state.transcript_view();
+            let open = tv.session().is_some_and(|s| s.as_str() == id);
+            !open || tv.transcript().is_none_or(|t| t.branch.is_some() || t.turns.last().is_some_and(|t| t.at_ms == Some(now)))
+        };
+        self.pump_until(&format!("{name}'s newer exchange drawn"), landed);
         self.settle();
     }
 
@@ -814,6 +875,29 @@ impl Drop for TestApp {
     fn drop(&mut self) {
         self.backend.shutdown();
     }
+}
+
+/// Appends a prompt (`sent`'s own line, when given) and `text`, its finished reply, to session `id`'s file under `root`,
+/// both written at `at_ms`.
+pub fn exchange(root: &Path, id: &str, at_ms: i64, sent: Option<&PromptId>, text: &str) {
+    let file = session_file(root, id);
+    let old = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let last = old.lines().rev().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["uuid"].is_string());
+    let Some(last) = last else { panic!("{id} holds no turn") };
+    let uuid = |n: u32| format!("{:08x}-{n:04}-4000-8000-{:012x}", at_ms & 0xffff_ffff, at_ms & 0xffff_ffff_ffff);
+    let prompt = sent.map_or_else(|| uuid(1), |p| p.0.clone());
+    let line = |uuid: &str, parent: serde_json::Value, kind: &str, message: serde_json::Value| {
+        serde_json::json!({
+            "type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": id, "cwd": last["cwd"], "isSidechain": false,
+            "timestamp": fixtures::iso(at_ms), "userType": "external", "version": last["version"], "message": message,
+        })
+    };
+    let asked = line(&prompt, last["uuid"].clone(), "user", serde_json::json!({ "role": "user", "content": "And then?" }));
+    let said = serde_json::json!({
+        "id": format!("msg_{at_ms}"), "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_reason": "end_turn",
+        "content": [{ "type": "text", "text": text }], "usage": { "input_tokens": 1_000, "output_tokens": 40 },
+    });
+    append(&file, &format!("{asked}\n{}\n", line(&uuid(2), prompt.as_str().into(), "assistant", said)));
 }
 
 /// Moves session `id`'s file under `root` to the folder `cwd` (made on disk), as if it had been run there: a second

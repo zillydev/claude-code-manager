@@ -16,13 +16,14 @@ pub const LANE_TICK: f32 = 10.0;
 pub const LANE_DOT: f32 = 4.0;
 pub const LANE_ICON: f32 = 10.0;
 /// Where the lane sits: its right edge this far in from the scroll's (just left of the bar), a tick this far in from
-/// its left, a bookmarked fork's dot this far past the tick's top right corner, a mode-hidden tick's outline dashes
-/// (dash, gap), and the most a merged tick counts before it says `9+`.
+/// its left, a bookmarked fork's dot this far past the tick's top right corner, and a mode-hidden tick's outline dashes
+/// (dash, gap).
 pub const LANE_RIGHT: f32 = 12.0;
 pub const LANE_TICK_LEFT: f32 = 1.0;
 pub const LANE_DOT_OUT: f32 = -1.75;
 pub const LANE_DASH: (f32, f32) = (2.0, 2.0);
-pub const LANE_COUNT_MAX: usize = 9;
+/// The most a merged tick or ↓'s unread badge counts before it says `9+`.
+pub const COUNT_MAX: usize = 9;
 /// The find ruler over the scroll's right edge: its strip, another match's tick and the current one's (w, h), and how
 /// far in from the edge another match's tick sits.
 pub const RULER_W: f32 = 10.0;
@@ -41,6 +42,12 @@ pub const JUMP_ICON: f32 = 16.0;
 pub const JUMP_BOTTOM: f32 = 14.0;
 pub const JUMP_RIGHT: f32 = 17.5;
 pub const JUMP_OUTSIDE: f32 = 44.0;
+/// The unread count on ↓'s rim: its height and narrowest width, how far its left edge sits from the button's and its top
+/// above the button's, and the halo of background round it.
+pub const JUMP_BADGE: f32 = 14.0;
+pub const JUMP_BADGE_LEFT: f32 = 17.0;
+pub const JUMP_BADGE_RISE: f32 = 4.5;
+pub const JUMP_BADGE_HALO: f32 = 1.5;
 /// The shadow under a jump button (`shadow-md`'s first layer).
 pub const JUMP_SHADOW: (f32, f32) = (4.0, 6.0);
 

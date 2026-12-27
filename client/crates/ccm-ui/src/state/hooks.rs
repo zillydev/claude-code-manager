@@ -21,38 +21,41 @@ pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
 
 pub fn on_close(s: &mut State, _tx: &mut Tx) {
     s.chat_closing();
+    s.stop_reading();
     s.close_transcript();
     s.shared.send(Command::WindowClosed { key: s.key.to_string() });
     s.shared.close_window(&s.key);
 }
 
 /// `App::on_focus`: a link with no better window goes to the window focused last, and so does a blocked quit's dialog.
-/// Only a focused window reads what it shows, so taking focus marks its session read. A window losing focus closes its
-/// menus, as native menus do.
+/// Only a focused window reads what it shows, so taking focus at a session's bottom marks it read. A window losing focus
+/// closes its menus, as native menus do.
 pub fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     if !s.shared.accept_focus(&s.key, focused) {
         tx.live_only();
         return;
     }
+    let read = if focused { false } else { s.stop_reading() };
     s.window_focused = focused;
     if focused {
         s.shared.focused(&s.key);
         s.shared.send(Command::WindowFocused { key: s.key.to_string() });
         s.chat_refocused();
-        s.hold_active();
-        s.seen_active();
         s.follow_update(true, tx);
     } else {
         s.shared.send(Command::WindowBlurred { key: s.key.to_string() });
         s.close_menu();
     }
-    tx.live_only();
+    if !(read | s.follow_reading()) {
+        tx.live_only();
+    }
 }
 
 /// Rune visits every main window. The final draft must enter the queue before the single shutdown.
 pub fn on_quit(s: &mut State, _tx: &mut Tx) {
     s.shared.stop_first_sends();
     s.chat_closing();
+    s.stop_reading();
     if !s.shared.last_flush(&s.key) {
         return;
     }

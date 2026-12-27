@@ -11,6 +11,7 @@ use ccm_domain::backend::chat::ModelChoice;
 
 use crate::state::transcript::Row;
 use crate::tokens::markdown::{Styles, styles};
+use crate::tokens::transcript::COUNT_MAX;
 use crate::tokens::{Chat, Theme};
 use crate::transcript::tables::Tables;
 
@@ -47,4 +48,9 @@ impl RowCtx {
     pub fn version(&self, row: &Row) -> (u64, u64, Option<u32>) {
         (row.rev, self.rev, self.text_w.filter(|_| row.tables).map(|w| w.to_bits()))
     }
+}
+
+/// A small badge's count: past `COUNT_MAX` it says only that there are more.
+pub fn count_label(n: usize) -> String {
+    if n > COUNT_MAX { format!("{COUNT_MAX}+") } else { n.to_string() }
 }

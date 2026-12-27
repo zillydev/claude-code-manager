@@ -70,6 +70,17 @@ impl Outside {
         verdict(&state, secs(now_ms))
     }
 
+    /// Reading `row` up to this time (epoch milliseconds) reads its newest turn and any wait an outside process is in.
+    pub(crate) fn seen_ms(&self, row: &SessionRow) -> i64 {
+        let probed = self.probed.get(&row.id);
+        let parked = probed.and_then(|p| match p.holder {
+            Some(Holder::Parked { since_ms }) => Some(since_ms),
+            _ => None,
+        });
+        let last = row.last_event_ms.unwrap_or(row.mtime_ms);
+        [probed.and_then(|p| p.last_event_ms), parked].into_iter().flatten().fold(last, i64::max)
+    }
+
     /// The state `row` shows while no host here runs it.
     pub fn state(&self, row: &SessionRow, now_ms: i64) -> SessionState {
         match self.verdict(row, None, now_ms).indicator {

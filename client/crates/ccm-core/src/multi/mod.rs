@@ -236,8 +236,11 @@ impl Backend for MultiBackend {
                     continue;
                 }
                 // Cached rows are already on this Mac's clock, so a replay is never converted twice.
-                if let Event::Sessions(rows) = &mut event {
-                    clock::localize_rows(id, offset, rows);
+                match &mut event {
+                    Event::Sessions(rows) => clock::localize_rows(id, offset, rows),
+                    Event::Transcript { transcript, .. } => clock::localize_turns(offset, &mut transcript.turns),
+                    Event::TranscriptDelta { delta, .. } => clock::localize_turns(offset, &mut delta.turns),
+                    _ => {}
                 }
                 self.cache.observe(id, &event, self.now_ms());
                 out.push(scoped(id, op, event));

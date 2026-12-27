@@ -51,6 +51,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             CLAIM_HOSTS.into(),
             MEDIA_SNAPSHOTS.into(),
             PROJECTS.into(),
+            READ_AT_BOTTOM.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),
@@ -67,7 +68,7 @@ pub struct Peer {
     socket: UnixStream,
     pub home: BTreeSet<SessionId>,
     requests: BTreeMap<(SessionId, String), String>,
-    /// What the desktop declared in its `Attach`: an older one cannot decode the events they name.
+    /// What the desktop declared in its `Attach`: an older one cannot decode the events, or send the commands, they name.
     capabilities: Vec<String>,
 }
 
@@ -98,6 +99,9 @@ impl Peer {
         self.capabilities = attach.capabilities;
         if attach.local_preferences {
             self.client.use_local_preferences();
+        }
+        if !self.decodes(READ_AT_BOTTOM) {
+            self.client.read_on_focus();
         }
         let projects = attach.local_preferences && self.decodes(PROJECTS);
         self.send(ServerFrame::Viewed(engine.viewed()));

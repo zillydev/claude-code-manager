@@ -21,6 +21,14 @@ impl State {
 }
 
 impl ConnectionSupervisor {
+    /// What a measured `server_now - local_now` stands for here: This Mac's daemon shares its clock.
+    pub(super) fn skew(&self, measured_ms: i64) -> i64 {
+        match self.endpoint {
+            Endpoint::Local(_) => 0,
+            Endpoint::Remote { .. } => clock::skew(measured_ms),
+        }
+    }
+
     pub(super) fn retry(self: Arc<Self>, mut first: bool) {
         loop {
             let mut s = lock(&self.state);
@@ -106,10 +114,7 @@ impl DaemonBackend {
         s.link.as_ref().map(|_| s.generation)
     }
     pub(in crate::multi) fn clock_offset_ms(&self) -> i64 {
-        match self.shared.endpoint {
-            Endpoint::Local(_) => 0,
-            Endpoint::Remote { .. } => super::super::clock::skew(lock(&self.shared.state).clock_offset_ms),
-        }
+        self.shared.skew(lock(&self.shared.state).clock_offset_ms)
     }
     /// Restarts a retrying remote's offline grace from the wake, then probes the link the sleep left suspect.
     pub(in crate::multi) fn woke(self: &Arc<Self>, now_ms: i64) {

@@ -203,7 +203,7 @@ impl Shared {
             | Command::Fork { session, .. }
             | Command::RegenerateTitle { session, .. }
             | Command::Lineage { session } => session,
-            Command::WindowShows { session: Some(session), .. } => session,
+            Command::WindowShows { session: Some(session), .. } | Command::WindowReading { session, .. } => session,
             Command::CloseTranscript { view } => return lock(&self.registry).view_machines.get(view).cloned(),
             _ => return None,
         };
@@ -244,6 +244,13 @@ impl Shared {
     /// `by` showed `session` up to its turn at `at_ms`: it reads as read in every window, the others woken to redraw.
     pub(super) fn viewed(&self, by: &WindowKey, session: &SessionId, at_ms: i64) {
         if lock(&self.catalog).view(session, at_ms) {
+            self.wake_all(Some(by));
+        }
+    }
+
+    /// `by` showed the card `call` waits on in `session`: no window counts it, the others woken to redraw.
+    pub(super) fn saw_call(&self, by: &WindowKey, session: &SessionId, call: &str) {
+        if lock(&self.catalog).see_call(session, call) {
             self.wake_all(Some(by));
         }
     }

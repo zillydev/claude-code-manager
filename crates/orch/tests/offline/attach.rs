@@ -385,6 +385,12 @@ fn watermark_machine_id_and_unacknowledged_prompts_survive_daemon_restart() {
     first.backend.send(Command::WindowFocused {
         key: "main#1".into(),
     });
+    first.backend.send(Command::WindowReading {
+        key: "main#1".into(),
+        session: id.clone(),
+        at_bottom: true,
+        seen_ms: 42,
+    });
     let store = ReturnedStore::new(rig.cfg.config_dir.join("returned.json"));
     store
         .keep(&id, vec![ReturnedPrompt::from("recover".to_owned())])
@@ -956,4 +962,47 @@ fn usage_and_projects_reach_only_a_desktop_that_declared_them() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn a_desktop_that_cannot_say_where_it_is_scrolled_reads_by_focus() {
+    let rig = Rig::start();
+    let mut ui = Ui::open(&rig, None);
+    let id = "33333333-3333-4333-8333-333333333333";
+    verbs::claude_session_file(&rig.cfg, &rig.work(), id);
+    let session = SessionId::new(id).unwrap();
+    ui.backend.send(Command::LoadSessions);
+    let Event::Sessions(rows) =
+        ui.until(|e| matches!(e, Event::Sessions(rows) if rows.iter().any(|r| r.id == session)))
+    else {
+        panic!()
+    };
+    let last = rows
+        .iter()
+        .find(|r| r.id == session)
+        .and_then(|r| r.last_event_ms);
+    let key = || "main#1".to_owned();
+    let looks_at_it = [
+        Command::WindowOpened {
+            key: key(),
+            window_number: None,
+        },
+        Command::WindowShows {
+            key: key(),
+            session: Some(session.clone()),
+        },
+        Command::WindowFocused { key: key() },
+    ];
+    for command in &looks_at_it[1..] {
+        ui.backend.send(command.clone());
+    }
+    ui.backend.ping().unwrap();
+    assert_eq!(ui.backend.viewed().get(&session), None);
+    let mut older = older_desktop(&rig);
+    for (op_id, command) in (1..).zip(looks_at_it) {
+        let command = Box::new(WireCommand(command));
+        framing::write(&mut older, &ClientFrame::Command { op_id, command }).unwrap();
+    }
+    let read = || ui.backend.viewed().get(&session).copied();
+    assert!(ccm_core::timing::poll_until(NEVER, || read() == last && last.is_some()));
 }

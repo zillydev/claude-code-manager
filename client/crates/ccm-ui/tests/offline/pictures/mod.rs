@@ -73,7 +73,7 @@ const fn fresh_spec(cases: &'static [Case], sizes: &'static [(f32, f32)]) -> Spe
 
 const GROUP_CASES: &[Spec] = &[spec(&cases::CASES, &SIZES)];
 const GROUP_SIDEBAR_STATES: &[Spec] = &[spec(&sidebar_states::CASES, &SIZES)];
-// Split the 35-case transcript suite into three balanced slices so libtest runs them in parallel.
+// Split the 36-case transcript suite into three balanced slices so libtest runs them in parallel.
 const TRANSCRIPT_SPLIT: (&[Case], &[Case], &[Case]) = {
     let (a, rest) = transcript::CASES.split_at(7);
     let (b, c) = rest.split_at(13);

@@ -34,7 +34,7 @@ mod user;
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rune::{El, PointerPress, ScrollFade, ScrollSpec, Tx, col, memo};
+use rune::{El, PointerPress, ScrollFade, ScrollSpec, Tx, col, el, memo};
 
 use crate::state::State;
 use crate::state::row_menu::MenuAnchor;
@@ -97,7 +97,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .children(banners::fork_failed(s, t).map(|b| fork_slot(b, t)))
         .child(rows);
     let pane_w = tv.scroll.viewport().map_or(size::ZERO, |v| v[2]);
-    let jump = jump::buttons(tv.scroll.buttons(), t.jump_right(pane_w, shows_lane), &cx);
+    let jump = jump::buttons(tv.scroll.buttons(), tv.unread(), t.jump_right(pane_w, shows_lane), &cx);
     let ruler = tv.scroll.viewport().and_then(|_| ruler::ruler(tv, &cx));
     let lane = lane::lane(tv, s.find_bar.is_open(), &cx);
     col()
@@ -106,9 +106,17 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .grow(size::FILL)
         .min_h(size::ZERO)
         .child(transcript_scrolling(viewport, ScrollSpec::stick_bottom(), t))
+        .child(landing_mark(tv.landing()))
         .children(lane)
         .children(ruler)
         .children(jump)
+}
+
+/// Nothing drawn, keyed anew by each landing: Rune reports a new element's layout wherever it is, while rows a landing
+/// leaves where they stood report nothing.
+fn landing_mark(landing: u64) -> El {
+    let mark = el().key(format!("landing:{landing}")).size(size::ZERO, size::ZERO).absolute(size::ZERO, size::ZERO);
+    mark.on_layout_tx(move |s: &mut State, _, tx: &mut Tx| s.transcript_landed(landing, tx))
 }
 
 /// The fork's failure as the reading column's first piece, above the rows' own top padding.

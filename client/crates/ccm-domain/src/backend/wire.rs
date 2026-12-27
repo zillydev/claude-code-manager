@@ -21,9 +21,12 @@ pub const MEDIA_SNAPSHOTS: &str = "media_snapshots";
 /// A daemon that takes `Command::Projects`, or a desktop that decodes `Event::Projects` and `Event::ProjectAction`.
 pub const PROJECTS: &str = "projects";
 
-/// What this desktop decodes beyond `PROTOCOL`, declared in every `Attach`.
+/// A daemon that takes `Command::WindowReading`, or a desktop that sends it: without it, focus alone reads a session.
+pub const READ_AT_BOTTOM: &str = "read_at_bottom";
+
+/// What this desktop decodes or sends beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
-    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into()]
+    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), READ_AT_BOTTOM.into()]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

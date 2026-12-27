@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **See how many replies wait below.** When a reply finishes while you are scrolled up, the ↓ button turns blue and counts the unread replies (`1` to `9+`). Press it to go to the top of the first one, and again to go to the bottom. An unread session you open starts at its first unread reply, unless the window remembers where you left it.
+
 - **Isolate the macOS session daemon in its own `launchd` LaunchAgent.** `ccm daemon install` on macOS installs and loads `~/Library/LaunchAgents/dev.zilly.ccm-daemon.plist` (`AbandonProcessGroup = true`, `KeepAlive` on crash, login-shell `PATH` resolution) and live-migrates any running on-demand daemon without interrupting active turns. Running the daemon under `launchd` keeps it and its hosted sessions out of `Claude Code Manager.app`'s process coalition so quitting, restarting, or stopping background apps from the Dock never terminates live sessions. `ccm daemon status` reports LaunchAgent state and `ccm daemon uninstall` cleanly unloads and removes it.
 
 - **Find existing work.** Search sessions by repo, workspace, type and space. Workspace listings show open repos, current activity and the last session time. Renames and new links apply to history immediately, and migrated folders keep their sessions. In the app's Find, `in:` takes a workspace's or repo's name or alias. The session cache rebuilds once for the new schema.
@@ -56,6 +58,8 @@ What changed in each release, written for people using the app. Build-time detai
 - **The sidebar's filter box has its own ×.** While it holds text, a × at its right edge empties it and keeps the project, tag, time and provider filters set; the box keeps focus so you can type a new name straight away.
 
 **Changed**
+
+- **A session is read when you reach its bottom.** Opening a session, sending it a prompt or having it open while scrolled up no longer marks its replies read. It turns read once the end of the transcript shows in the window you are using, in the sidebar and in `session-status.json` alike. A remote machine whose `ccm` is older keeps marking a session read as soon as its window has focus.
 
 - **Transcript reply headers and Session Details show each CLI's model display name, and the model picker supports `minimal` effort.** Reply headers, Copy as image, and Session Details resolve model IDs through the CLI's reported labels (`Gemini Neon`, `Opus 5.6`, `GPT-6.3-Astra`) instead of raw wire IDs like `gemini-4-neon`, matching the sidebar and composer chip. Effort parsing, sorting, and the model picker strip also support `minimal` (`◌ minimal`) below `low` whenever a CLI lists it.
 - **Idle session hosts stay warm for 30 minutes.** The daemon keeps idle Claude Code, Antigravity CLI, and Codex CLI hosts alive for 30 minutes before reaping them and resuming cold on the next prompt.

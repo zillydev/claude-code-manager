@@ -1,9 +1,10 @@
-//! Where an opened transcript lands and where a jump lands: the bottom of a session just opened, a jumped-to message
-//! or lane mark's row (or the banner saying why the drawn rows miss it), and the row a mode switch keeps in place.
+//! Where an opened transcript lands and where a jump lands: the first unread reply of a session just opened (its bottom
+//! when all is read), a jumped-to message or lane mark's row (or the banner saying why the drawn rows miss it), and the row a mode switch keeps in place.
 
 use ccm_domain::jump::{self, Located};
 
 use super::{Land, Miss, RowKind, TranscriptView};
+use crate::tokens::transcript::JUMP_TOP;
 
 impl TranscriptView {
     /// Asks to land on `message` once the rows draw (now, when they already do).
@@ -47,8 +48,12 @@ impl TranscriptView {
         let t = self.transcript.as_ref()?;
         let land = self.land.take()?;
         let first = !std::mem::replace(&mut self.landed, true);
+        self.landing += 1;
+        // Held at the bottom it already shows, the scroll has nothing new to say.
+        self.settled &= land == Land::Bottom && self.scroll.at_bottom();
         let message = match land {
             Land::Bottom => return Some(Landing::Bottom),
+            Land::Newest => return Some(self.newest()),
             Land::Keep { key, turn, at } => {
                 if self.rows.iter().any(|r| r.key == key) {
                     return Some(Landing::Keep(key, at));
@@ -71,9 +76,14 @@ impl TranscriptView {
             }
             located => {
                 self.miss = Some(Miss { message, located });
-                Some(if first { Landing::Bottom } else { Landing::Stay })
+                Some(if first { self.newest() } else { Landing::Stay })
             }
         }
+    }
+
+    /// The first unread reply's top, which Rune holds at the bottom when what follows fits the view.
+    fn newest(&self) -> Landing {
+        self.unread.first.as_ref().map_or(Landing::Bottom, |(_, key)| Landing::Keep(key.clone(), JUMP_TOP))
     }
 }
 

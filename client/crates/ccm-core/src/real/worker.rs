@@ -67,23 +67,24 @@ impl Shared {
             command,
             Command::WindowOpened { .. }
                 | Command::WindowShows { .. }
+                | Command::WindowReading { .. }
                 | Command::WindowClosed { .. }
                 | Command::WindowFocused { .. }
                 | Command::WindowBlurred { .. }
                 | Command::ClaimHosts { .. }
         );
         if window_change {
-            let looked_at = lock(&self.windows).apply(&command);
-            self.viewed(&looked_at);
+            let read = lock(&self.windows).apply(&command);
+            if let Some((session, at_ms)) = read {
+                self.viewed(session, at_ms);
+            }
         }
         // `RealBackend::send` gave the router a close already.
         let routed = if matches!(command, Command::WindowClosed { .. }) { None } else { self.hosts.handle(command) };
-        let Some(command) = routed else {
-            if window_change {
-                self.watch.wake(super::watch::Wake::Poke);
-            }
-            return;
-        };
+        if window_change {
+            self.watch.wake(super::watch::Wake::Poke);
+        }
+        let Some(command) = routed else { return };
         // Once the quit began, only what writes the user's own data still runs.
         if self.stopping()
             && !matches!(
@@ -205,7 +206,7 @@ impl Shared {
                 self.push([Event::StashBlobRead { blob, read }]);
             }
             // Only what is read changes, which `Windows` took above.
-            Command::WindowBlurred { .. } => {}
+            Command::WindowBlurred { .. } | Command::WindowReading { .. } => {}
             other => self.failed(&format!("{other:?}"), "the host manager did not take it"),
         }
     }

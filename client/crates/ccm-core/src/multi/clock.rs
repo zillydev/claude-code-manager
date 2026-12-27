@@ -1,6 +1,7 @@
 //! Remote times on this Mac's clock, and waking every connection after the Mac slept.
 use super::DaemonBackend;
 use crate::hosts::Clock;
+use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::{MachineId, SessionId, SessionRow};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -31,6 +32,27 @@ pub(super) fn localize_rows(machine: &MachineId, offset_ms: i64, rows: &mut [Ses
 
 pub(super) fn localize_marks(offset_ms: i64, marks: BTreeMap<SessionId, i64>) -> BTreeMap<SessionId, i64> {
     marks.into_iter().map(|(id, ms)| (id, ms.saturating_sub(offset_ms))).collect()
+}
+
+/// A transcript's times, on the clock its session's row and read mark are on.
+pub(super) fn localize_turns(offset_ms: i64, turns: &mut [Turn]) {
+    if offset_ms == 0 {
+        return;
+    }
+    for turn in turns {
+        let blocks = match &mut turn.kind {
+            TurnKind::Assistant { block_times, .. } => block_times.as_mut_slice(),
+            _ => &mut [],
+        };
+        for ms in blocks.iter_mut().chain([&mut turn.at_ms]).flatten() {
+            *ms = ms.saturating_sub(offset_ms);
+        }
+    }
+}
+
+/// `localize_marks` the other way: a time on this Mac's clock as the machine's own reads it.
+pub(super) fn remote_ms(offset_ms: i64, local_ms: i64) -> i64 {
+    local_ms.saturating_add(offset_ms)
 }
 
 /// `FindOnMachine` bounds are epoch seconds, so the offset rounds to the nearest second.
@@ -108,9 +130,40 @@ mod tests {
     }
 
     #[test]
+    fn a_transcripts_every_time_moves_to_this_macs_clock() {
+        use ccm_domain::backend::Transcript;
+        use ccm_domain::backend::transcript::Block;
+        for (offset, moved) in [(3_000, [7_000, 8_000]), (-3_000, [13_000, 14_000])] {
+            let kind = TurnKind::Assistant {
+                model: None,
+                effort: None,
+                fast: None,
+                blocks: vec![Block::Text { text: "x".into() }; 2],
+                context_tokens: None,
+                block_times: vec![Some(11_000), None],
+            };
+            let mut turns = Transcript::fresh(SessionId::new("s").unwrap(), None).turns;
+            turns.push(Turn {
+                uuid: "u".into(),
+                uuids: vec![],
+                sent_as: None,
+                merged_uuids: vec![],
+                message_ids: vec![],
+                fork_uuid: None,
+                at_ms: Some(10_000),
+                kind,
+            });
+            localize_turns(offset, &mut turns);
+            assert_eq!(turns[0].at_ms, Some(moved[0]));
+            assert!(matches!(&turns[0].kind, TurnKind::Assistant { block_times, .. } if *block_times == [Some(moved[1]), None]));
+        }
+    }
+
+    #[test]
     fn read_marks_and_find_bounds_convert_in_opposite_directions() {
         let id = SessionId::new("s").unwrap();
         assert_eq!(localize_marks(2_000, BTreeMap::from([(id.clone(), 10_000)])), BTreeMap::from([(id, 8_000)]));
+        assert_eq!(remote_ms(2_000, 8_000), 10_000);
         assert_eq!(remote_secs(2_400, Some(100)), Some(102));
         assert_eq!(remote_secs(2_600, Some(100)), Some(103));
         assert_eq!(remote_secs(-2_600, Some(100)), Some(97));

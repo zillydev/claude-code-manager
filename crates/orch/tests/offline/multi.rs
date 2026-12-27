@@ -68,6 +68,10 @@ struct Desktop {
 }
 impl Desktop {
     fn new(local: &Rig, connector: Arc<dyn TransportConnector>) -> Self {
+        Self::at(local, connector, 100_000)
+    }
+    /// The desktop whose clock stands at `now_ms`, where a rig's starts at 0.
+    fn at(local: &Rig, connector: Arc<dyn TransportConnector>, now_ms: i64) -> Self {
         let daemon = DaemonBackend::connect(
             &LocalSocketTransport(local.socket()),
             "app".into(),
@@ -78,7 +82,7 @@ impl Desktop {
         )
         .unwrap();
         let timing = Timing {
-            now: Arc::new(|| 100_000),
+            now: Arc::new(move || now_ms),
             delay: Arc::new(|_| Duration::from_millis(100)),
             probe_timeout: Duration::from_millis(80),
         };
@@ -147,6 +151,94 @@ impl Desktop {
         };
         page.hits.into_iter().map(|hit| hit.machine).collect()
     }
+}
+
+/// The session's row, its turns and its read mark agree on this Mac's clock, and the remote (`offset` ahead) stores the
+/// mark on its own.
+fn reads_on_one_clock(app: &mut Desktop, remote: &Rig, id: &MachineId, offset: i64) {
+    let session = SessionId::new(ID).unwrap();
+    let Event::Sessions(rows) = app.until(
+        id,
+        |e| matches!(e,Event::Sessions(rows) if rows.iter().any(|r|r.id==session)),
+    ) else {
+        panic!()
+    };
+    let last = rows.iter().find(|r| r.id == session).unwrap();
+    let last = last.last_event_ms.unwrap();
+    let skew = last - WRITTEN_MS + offset;
+    assert!(skew.abs() < 1000, "the row is {skew} ms off");
+    app.backend.send_to(
+        id,
+        Command::OpenTranscript {
+            view: 7,
+            session: session.clone(),
+            branch: None,
+        },
+    );
+    let Event::Transcript { transcript, .. } =
+        app.until(id, |e| matches!(e, Event::Transcript { view: 7, .. }))
+    else {
+        panic!()
+    };
+    let reply = transcript.turns.last().unwrap();
+    assert_eq!(reply.at_ms, Some(last), "the turn and its row agree");
+    let backend::transcript::TurnKind::Assistant { block_times, .. } = &reply.kind else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(block_times, &[Some(last)]);
+
+    let key = "main#1".to_owned();
+    app.backend.send(Command::WindowOpened {
+        key: key.clone(),
+        window_number: None,
+    });
+    for command in [
+        Command::WindowShows {
+            key: key.clone(),
+            session: Some(session.clone()),
+        },
+        Command::WindowReading {
+            key,
+            session: session.clone(),
+            at_bottom: false,
+            seen_ms: last,
+        },
+    ] {
+        app.backend.send_to(id, command);
+    }
+    let read = || app.backend.viewed_on(id).get(&session).copied();
+    assert!(ccm_core::timing::poll_until(NEVER, || read() == Some(last)));
+    let file = fs::read(remote.cfg.config_dir.join("viewed.json")).unwrap();
+    let stored: std::collections::BTreeMap<String, i64> = serde_json::from_slice(&file).unwrap();
+    assert_eq!(
+        stored[ID], WRITTEN_MS,
+        "converted once, back to the remote's"
+    );
+}
+
+/// When `verbs::claude_session_file` says its turns were written.
+const WRITTEN_MS: i64 = 1_797_156_000_000;
+
+/// Reads a remote whose clock is `offset` ahead of the desktop's.
+fn read_across_clocks(offset: i64) {
+    let (local, remote) = pair();
+    let mut app = Desktop::at(&local, sockets(&remote), -offset);
+    let Event::Machine(online) = app.until(&MachineId::Local, |e| {
+        matches!(e, Event::Machine(m) if m.label == "Linux" && matches!(m.status, MachineStatus::Connected { .. }))
+    }) else {
+        panic!()
+    };
+    reads_on_one_clock(&mut app, &remote, &online.id.unwrap(), offset);
+}
+
+#[test]
+fn a_remote_whose_clock_is_ahead_reads_on_this_macs() {
+    read_across_clocks(400_000);
+}
+
+#[test]
+fn a_remote_whose_clock_is_behind_reads_on_this_macs() {
+    read_across_clocks(-400_000);
 }
 
 #[test]

@@ -5,13 +5,11 @@
 
 use rune::{El, Icon, Tx, col, el, row, text};
 
-use super::ctx::RowCtx;
+use super::ctx::{RowCtx, count_label};
 use crate::state::State;
 use crate::state::transcript::{LaneMark, LaneTick, TranscriptView};
 use crate::tokens::glyphs::{FLAG, FORK_LANE, UNDO};
-use crate::tokens::transcript::{
-    LANE_COUNT_MAX, LANE_DASH, LANE_DOT, LANE_DOT_OUT, LANE_ICON, LANE_RIGHT, LANE_TICK, LANE_TICK_LEFT, LANE_W,
-};
+use crate::tokens::transcript::{LANE_DASH, LANE_DOT, LANE_DOT_OUT, LANE_ICON, LANE_RIGHT, LANE_TICK, LANE_TICK_LEFT, LANE_W};
 use crate::tokens::{opacity, radii, size};
 use crate::views::parts::{button, glyph};
 
@@ -65,9 +63,7 @@ fn tick(tv: &TranscriptView, i: usize, tick: &LaneTick, cx: &RowCtx) -> El {
             c
         }
         many => {
-            let n = many.len();
-            let count = if n > LANE_COUNT_MAX { format!("{LANE_COUNT_MAX}+") } else { n.to_string() };
-            b = b.fill(p.accent).child(text(count).font(cx.t.font.t.tick).color(p.bg));
+            b = b.fill(p.accent).child(text(count_label(many.len())).font(cx.t.font.t.tick).color(p.bg));
             p.bg
         }
     };

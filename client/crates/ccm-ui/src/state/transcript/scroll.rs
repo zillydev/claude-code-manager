@@ -5,11 +5,15 @@
 //! would stand until the next change. Rune's geometry handlers have no `Tx`, so a landing the transcript owes (a new
 //! session's bottom, a bookmark's message) waits for the next poll.
 
+use std::ops::Range;
+
 use crate::tokens::transcript::{AT_TOP, SCROLLS_PAST};
 
 /// Where an opened transcript lands once its rows draw.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Land {
+    /// The first unread reply, else the newest turn.
+    Newest,
     /// The newest turn.
     Bottom,
     /// The turn holding this message uuid, flashed.
@@ -36,13 +40,13 @@ pub struct Scroll {
     content: Option<[f32; 4]>,
     /// The window's height, which bounds the viewport's before the scroll first lays out.
     window_h: Option<f32>,
-    /// The first row the viewport shows.
-    first: Option<usize>,
+    /// The rows the viewport shows.
+    shown: Option<Range<usize>>,
 }
 
 impl Default for Scroll {
     fn default() -> Scroll {
-        Scroll { at_bottom: true, viewport: None, content: None, window_h: None, first: None }
+        Scroll { at_bottom: true, viewport: None, content: None, window_h: None, shown: None }
     }
 }
 
@@ -63,12 +67,16 @@ impl Scroll {
     }
 
     pub fn first_visible(&self) -> Option<usize> {
-        self.first
+        self.shown.as_ref().map(|r| r.start)
+    }
+
+    pub fn shown(&self) -> Option<Range<usize>> {
+        self.shown.clone()
     }
 
     /// The list's report of the rows the viewport shows.
-    pub fn showing(&mut self, rows: std::ops::Range<usize>) {
-        self.first = Some(rows.start);
+    pub fn showing(&mut self, rows: Range<usize>) {
+        self.shown = Some(rows);
     }
 
     pub fn window_at(&mut self, h: f32) {

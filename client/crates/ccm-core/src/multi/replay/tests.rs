@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, sync_channel};
 
-use ccm_domain::backend::wire::ClientFrame;
-use ccm_domain::{Command, Event};
+use ccm_domain::backend::wire::{ClientFrame, READ_AT_BOTTOM};
+use ccm_domain::{Command, Event, SessionId};
 
 use super::{ImageKey, Replay};
 
@@ -39,12 +40,83 @@ fn a_read_asked_while_the_same_one_is_out_runs_again_after_its_answer() {
     assert!(sent(&rx).is_empty(), "an answered read is not asked again");
 }
 
+type Said = Result<(), Box<dyn std::error::Error>>;
+
+fn opened(key: &str) -> Command {
+    Command::WindowOpened { key: key.into(), window_number: None }
+}
+
+fn shows(key: &str, session: &SessionId) -> Command {
+    Command::WindowShows { key: key.into(), session: Some(session.clone()) }
+}
+
+fn reading(key: &str, session: &SessionId, at_bottom: bool, seen_ms: i64) -> Command {
+    Command::WindowReading { key: key.into(), session: session.clone(), at_bottom, seen_ms }
+}
+
+/// What a reconnect says of the windows to a daemon that takes read reports, whose clock is `offset_ms` ahead.
+fn told(replay: &Replay, offset_ms: i64) -> Vec<Command> {
+    let window = |c: &Command| !matches!(c, Command::Chat { .. });
+    replay.commands(&[READ_AT_BOTTOM.to_owned()], offset_ms).into_iter().filter(window).collect()
+}
+
+const W: &str = "main#1";
+
+#[test]
+fn a_reconnect_says_again_where_each_window_reads_to_a_daemon_that_takes_it() -> Said {
+    let (a, b) = (SessionId::new("a")?, SessionId::new("b")?);
+    let mut replay = Replay::default();
+    for cmd in [opened(W), shows(W, &a), reading(W, &a, true, 5)] {
+        replay.observe(&cmd);
+    }
+    assert_eq!(told(&replay, 0), [opened(W), shows(W, &a), reading(W, &a, true, 5)]);
+    assert_eq!(told(&replay, 90), [opened(W), shows(W, &a), reading(W, &a, true, 95)], "on the machine's clock");
+    let older = replay.commands(&[], 0);
+    assert!(!older.iter().any(|c| matches!(c, Command::WindowReading { .. })), "an older daemon cannot decode it");
+    replay.settled(&BTreeMap::from([(a.clone(), 5)]), 0);
+    replay.observe(&shows(W, &b));
+    replay.observe(&reading(W, &a, true, 5));
+    assert_eq!(told(&replay, 0), [opened(W), shows(W, &b)], "a late report of the session shown before says nothing");
+    replay.observe(&reading(W, &b, false, 7));
+    replay.rekey(&b, &a);
+    assert_eq!(told(&replay, 0), [opened(W), shows(W, &a), reading(W, &a, false, 7)], "under the session's new id");
+    Ok(())
+}
+
+#[test]
+fn a_mark_made_while_away_outlives_the_switch_or_close_of_the_window_that_read_it() -> Said {
+    let (a, b) = (SessionId::new("a")?, SessionId::new("b")?);
+    let mut replay = Replay::default();
+    for cmd in [opened(W), shows(W, &a), reading(W, &a, true, 5), shows(W, &b), reading(W, &b, true, 7)] {
+        replay.observe(&cmd);
+    }
+    let current = [shows(W, &b), reading(W, &b, true, 7)];
+    let with_mark = [vec![opened(W), shows(W, &a), reading(W, &a, false, 5)], current.to_vec()].concat();
+    assert_eq!(told(&replay, 0), with_mark, "the mark first, then what the window shows");
+    replay.settled(&BTreeMap::from([(a.clone(), 94), (b.clone(), 97)]), 90);
+    assert_eq!(told(&replay, 0), with_mark, "the daemon's marks stop short of it");
+    let mut settled = Replay::default();
+    std::mem::swap(&mut settled, &mut replay);
+    settled.settled(&BTreeMap::from([(a.clone(), 95)]), 90);
+    assert_eq!(told(&settled, 0), [vec![opened(W)], current.to_vec()].concat(), "held by the daemon, it is not said again");
+
+    for cmd in [opened(W), shows(W, &a), reading(W, &a, true, 5), Command::WindowClosed { key: W.into() }] {
+        replay.observe(&cmd);
+    }
+    let aside = super::NO_WINDOW;
+    let alone = [opened(aside), shows(aside, &a), reading(aside, &a, false, 5), Command::WindowClosed { key: aside.into() }];
+    assert_eq!(told(&replay, 0), alone, "no window is left to say it through");
+    replay.observe(&opened(W));
+    let none = Command::WindowShows { key: W.into(), session: None };
+    assert_eq!(told(&replay, 0), [opened(W), shows(W, &a), reading(W, &a, false, 5), none], "a window showing nothing shows nothing after");
+    replay.deleted(std::slice::from_ref(&a));
+    assert_eq!(told(&replay, 0), [opened(W)]);
+    Ok(())
+}
+
 #[test]
 fn only_advertised_claims_follow_the_latest_local_home_and_canonical_id() -> Result<(), Box<dyn std::error::Error>> {
-    use ccm_domain::{
-        SessionId,
-        backend::{SessionActivity, wire::CLAIM_HOSTS},
-    };
+    use ccm_domain::backend::{SessionActivity, wire::CLAIM_HOSTS};
     let mut replay = Replay::default();
     let first = Command::WindowOpened { key: "main#1".into(), window_number: Some(8) };
     let other = Command::WindowOpened { key: "other#2".into(), window_number: Some(9) };
@@ -63,29 +135,33 @@ fn only_advertised_claims_follow_the_latest_local_home_and_canonical_id() -> Res
     replay.rekey(&id, &canonical);
     let caps = [CLAIM_HOSTS.to_owned()];
     let claim = Command::ClaimHosts { key: "main#1".into(), sessions: vec![canonical.clone()] };
-    assert_eq!(replay.commands(&caps), [first.clone(), claim.clone(), other.clone()], "claim only the host's latest home after opening it");
-    assert_eq!(replay.commands(&[]), [first.clone(), other.clone()], "an older peer cannot decode ClaimHosts");
+    assert_eq!(
+        replay.commands(&caps, 0),
+        [first.clone(), claim.clone(), other.clone()],
+        "claim only the host's latest home after opening it"
+    );
+    assert_eq!(replay.commands(&[], 0), [first.clone(), other.clone()], "an older peer cannot decode ClaimHosts");
     replay.activity(&[]);
     assert_eq!(
-        replay.commands(&caps),
+        replay.commands(&caps, 0),
         [first.clone(), claim.clone(), other.clone()],
         "an ended host stays remembered on its last window across reconnects"
     );
     replay.deleted(std::slice::from_ref(&canonical));
-    assert_eq!(replay.commands(&caps), [first.clone(), other.clone()], "a deleted session is forgotten");
+    assert_eq!(replay.commands(&caps, 0), [first.clone(), other.clone()], "a deleted session is forgotten");
 
     // ClaimHosts sent on restart (even for a cold session with no Event::Activity) is recorded for reconnect/hot-swap.
     let cold = SessionId::new("cold-unread")?;
     let cold_claim = Command::ClaimHosts { key: "main#1".into(), sessions: vec![cold.clone()] };
     replay.observe(&cold_claim);
-    assert_eq!(replay.commands(&caps), [first, cold_claim, other.clone()], "observed ClaimHosts survives reconnect");
+    assert_eq!(replay.commands(&caps, 0), [first, cold_claim, other.clone()], "observed ClaimHosts survives reconnect");
 
     // Closing main#1 migrates its live and remembered homes to the surviving window; closing the last drops them.
     replay.activity(&[activity(&canonical, Some("main#1"))]);
     replay.observe(&Command::WindowClosed { key: "main#1".into() });
     let migrated = Command::ClaimHosts { key: "other#2".into(), sessions: vec![cold, canonical] };
-    assert_eq!(replay.commands(&caps), [other, migrated], "a closed window hands its claims to the surviving window");
+    assert_eq!(replay.commands(&caps, 0), [other, migrated], "a closed window hands its claims to the surviving window");
     replay.observe(&Command::WindowClosed { key: "other#2".into() });
-    assert!(replay.commands(&caps).is_empty(), "closing the last window drops all claims");
+    assert!(replay.commands(&caps, 0).is_empty(), "closing the last window drops all claims");
     Ok(())
 }

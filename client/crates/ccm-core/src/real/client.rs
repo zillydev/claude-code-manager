@@ -83,6 +83,11 @@ impl EngineClient {
         self.local_preferences = true;
     }
 
+    /// The desktop never says where its transcripts are scrolled (`wire::READ_AT_BOTTOM`), so focus reads them.
+    pub fn read_on_focus(&mut self) {
+        lock(&self.shared.windows).reads_on_focus = true;
+    }
+
     pub fn primary_window(&self) -> Option<String> {
         self.windows
             .iter()
@@ -115,7 +120,7 @@ impl EngineClient {
     }
     fn enqueue(&mut self, mut command: Command, charge: Option<Charge>) {
         if let Command::Chat { session, command: ChatCommand::Send { .. }, .. } = &command {
-            self.shared.viewed(std::slice::from_ref(session));
+            self.shared.prompted(session);
         }
         if let Command::Delete { sessions } = command {
             let reservation = self.shared.hosts.reserve_delete(sessions);
@@ -131,6 +136,7 @@ impl EngineClient {
             | Command::WindowBlurred { key }
             | Command::WindowListening { key }
             | Command::WindowShows { key, .. }
+            | Command::WindowReading { key, .. }
             | Command::ClaimHosts { key, .. }
             | Command::Chat { window: key, .. } => {
                 if opened {

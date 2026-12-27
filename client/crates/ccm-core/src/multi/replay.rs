@@ -1,19 +1,25 @@
 //! Subscriptions and unanswered file reads survive reconnect. A queued send can already be ambiguous.
+use super::clock::remote_ms;
 use ccm_domain::{
     Command, Event, SessionId,
     backend::{
         ChatCommand, ChatEnvelope, ChatEvent, ProjectsCommand, SessionActivity, TitleFailure, TurnImageKey,
         chat::{PromptId, PromptStage, ReturnedPrompt},
-        wire::{Attach, CLAIM_HOSTS, ClientFrame, WireCommand},
+        wire::{Attach, CLAIM_HOSTS, ClientFrame, READ_AT_BOTTOM, WireCommand},
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Stands in for a window while marks are said and none is open.
+const NO_WINDOW: &str = "marks#0";
 
 #[derive(Default)]
 struct Window {
     number: Option<i64>,
     listening: bool,
     showing: Option<SessionId>,
+    /// `WindowReading`'s last word on `showing`: whether it is at the bottom, and read up to when.
+    reading: Option<(bool, i64)>,
     hosted: BTreeSet<SessionId>,
     /// Ended hosts last homed in this window, re-claimed on reconnect so cold unread badges keep their Space.
     remembered: BTreeSet<SessionId>,
@@ -25,6 +31,9 @@ pub(super) struct Replay {
     views: BTreeMap<u64, (SessionId, Option<String>)>,
     waiting: BTreeMap<ImageKey, u64>,
     active: BTreeMap<u64, ImageKey>,
+    /// How far each session was read (on this Mac's clock) until the daemon's own marks reach that far, whatever became
+    /// of the window that read it.
+    marks: BTreeMap<SessionId, i64>,
     /// The folders of the `NewSession` asks not answered yet. One asked twice only mints an ID nobody uses.
     asks: BTreeMap<u64, String>,
 }
@@ -108,7 +117,18 @@ impl Replay {
                 entry.number = window_number.or(entry.number);
             }
             Command::WindowListening { key } => self.windows.entry(key.clone()).or_default().listening = true,
-            Command::WindowShows { key, session } => self.windows.entry(key.clone()).or_default().showing.clone_from(session),
+            Command::WindowShows { key, session } => {
+                let window = self.windows.entry(key.clone()).or_default();
+                window.showing.clone_from(session);
+                window.reading = None;
+            }
+            Command::WindowReading { key, session, at_bottom, seen_ms } => {
+                if let Some(window) = self.windows.get_mut(key).filter(|w| w.showing.as_ref() == Some(session)) {
+                    window.reading = Some((*at_bottom, *seen_ms));
+                    let mark = self.marks.entry(session.clone()).or_insert(*seen_ms);
+                    *mark = (*mark).max(*seen_ms);
+                }
+            }
             Command::WindowFocused { key } => self.focused = Some(key.clone()),
             Command::WindowBlurred { key } | Command::WindowClosed { key } => {
                 self.focused.take_if(|k| k == key);
@@ -190,7 +210,13 @@ impl Replay {
         }
     }
 
+    /// The daemon's marks are `viewed`, on its own clock.
+    pub(super) fn settled(&mut self, viewed: &BTreeMap<SessionId, i64>, offset_ms: i64) {
+        self.marks.retain(|session, at| viewed.get(session).is_none_or(|seen| *seen < remote_ms(offset_ms, *at)));
+    }
+
     pub(super) fn deleted(&mut self, sessions: &[SessionId]) {
+        self.marks.retain(|session, _| !sessions.contains(session));
         for window in self.windows.values_mut() {
             for session in sessions {
                 window.remembered.remove(session);
@@ -207,6 +233,10 @@ impl Replay {
                 window.remembered.insert(to.clone());
             }
         }
+        if let Some(at) = self.marks.remove(from) {
+            let mark = self.marks.entry(to.clone()).or_insert(at);
+            *mark = (*mark).max(at);
+        }
         for id in self.windows.values_mut().filter_map(|w| w.showing.as_mut()).chain(self.views.values_mut().map(|(id, _)| id)) {
             if id == from {
                 id.clone_from(to);
@@ -214,10 +244,38 @@ impl Replay {
         }
     }
 
-    pub(super) fn commands(&self, capabilities: &[String]) -> Vec<Command> {
-        let can_claim = capabilities.iter().any(|c| c == CLAIM_HOSTS);
+    /// The marks no window's current report covers, said through window `key`, which shows each session in turn.
+    fn unsaid(&self, key: &str, offset_ms: i64) -> Vec<Command> {
+        let covered = |session: &SessionId, at: i64| {
+            let shows = |w: &Window| w.showing.as_ref() == Some(session) && w.reading.is_some_and(|(_, seen)| seen >= at);
+            self.windows.values().any(shows)
+        };
+        let left = self.marks.iter().filter(|(session, at)| !covered(session, **at));
+        left.flat_map(|(session, at)| {
+            let (key, session) = (key.to_owned(), session.clone());
+            let seen_ms = remote_ms(offset_ms, *at);
+            [
+                Command::WindowShows { key: key.clone(), session: Some(session.clone()) },
+                Command::WindowReading { key, session, at_bottom: false, seen_ms },
+            ]
+        })
+        .collect()
+    }
+
+    /// `offset_ms` is the machine's `server_now - local_now`.
+    pub(super) fn commands(&self, capabilities: &[String], offset_ms: i64) -> Vec<Command> {
+        let offers = |capability: &str| capabilities.iter().any(|c| c == capability);
+        let (can_claim, reads_at_bottom) = (offers(CLAIM_HOSTS), offers(READ_AT_BOTTOM));
         let mut out = Vec::new();
         let mut visible = BTreeSet::new();
+        let teller = self.windows.keys().next().map_or(NO_WINDOW, String::as_str);
+        let mut unsaid = if reads_at_bottom { self.unsaid(teller, offset_ms) } else { Vec::new() };
+        if self.windows.is_empty() && !unsaid.is_empty() {
+            let key = NO_WINDOW.to_owned();
+            out.push(Command::WindowOpened { key: key.clone(), window_number: None });
+            out.append(&mut unsaid);
+            out.push(Command::WindowClosed { key });
+        }
         for (key, w) in &self.windows {
             out.push(Command::WindowOpened { key: key.clone(), window_number: w.number });
             if can_claim {
@@ -229,9 +287,18 @@ impl Replay {
             if w.listening {
                 out.push(Command::WindowListening { key: key.clone() });
             }
+            let told = !unsaid.is_empty();
+            out.append(&mut unsaid);
+            if told && w.showing.is_none() {
+                out.push(Command::WindowShows { key: key.clone(), session: None });
+            }
             if let Some(id) = &w.showing {
                 visible.insert(id);
                 out.push(Command::WindowShows { key: key.clone(), session: Some(id.clone()) });
+                if let Some((at_bottom, seen_ms)) = w.reading.filter(|_| reads_at_bottom) {
+                    let seen_ms = remote_ms(offset_ms, seen_ms);
+                    out.push(Command::WindowReading { key: key.clone(), session: id.clone(), at_bottom, seen_ms });
+                }
             }
         }
         if let Some(key) = &self.focused {

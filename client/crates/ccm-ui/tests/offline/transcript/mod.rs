@@ -29,6 +29,7 @@ mod rows;
 mod scroll;
 mod select;
 mod tables;
+pub mod unread;
 mod widths;
 
 use ccm_ui::State;

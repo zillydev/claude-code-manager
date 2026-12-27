@@ -14,7 +14,7 @@ use ccm_domain::marks::{RefKind, derived_refs};
 use ccm_domain::{MachineId, SessionId, SessionRow};
 use rune::Tx;
 
-use super::{EstimateMetrics, FoldKey, Landing, Sources, TranscriptView};
+use super::{EstimateMetrics, FoldKey, Land, Landing, Sources, TranscriptView};
 use crate::list::projects::Folder;
 use crate::search::calendar::clock;
 use crate::state::catalog::SessionChat;
@@ -222,7 +222,9 @@ impl State {
             self.rebuild_rows();
             changed = true;
         }
-        match self.transcript.take_landing() {
+        // The first unread reply is known only once the list says how far the session was read.
+        let waits = matches!(self.transcript.land, Some(Land::Newest)) && !self.knows_reading();
+        match if waits { None } else { self.transcript.take_landing() } {
             Some(Landing::Bottom) => {
                 tx.scroll_to_bottom_instant(SCROLL);
                 changed = true;
@@ -265,7 +267,7 @@ impl State {
 
     /// The scroll's report of whether it shows its bottom.
     pub fn transcript_at_bottom(&mut self, at: bool) -> bool {
-        self.transcript.scroll.bottom(at)
+        self.transcript.scroll.bottom(at) | self.follow_reading()
     }
 
     pub fn transcript_viewport(&mut self, rect: [f32; 4], tx: &mut Tx) {
@@ -290,7 +292,16 @@ impl State {
                 tx.request_poll();
             }
         }
-        tx.live_only();
+        if !(self.transcript.is_first_unread(key) && self.transcript.unread_moved()) {
+            tx.live_only();
+        }
+    }
+
+    /// Landing `landing`'s mark laid out: the scroll has said where that landing left it.
+    pub fn transcript_landed(&mut self, landing: u64, tx: &mut Tx) {
+        if !(self.transcript.settle(landing) && self.follow_reading()) {
+            tx.live_only();
+        }
     }
 
     /// The mark lane's strip laid out at `rect`: its ticks down its height, the view run only when they merge anew.
@@ -307,10 +318,11 @@ impl State {
         }
     }
 
-    /// The list's report of the rows the viewport shows, which a ⌘]/⌘[ step measures the view's top by.
+    /// The list's report of the rows the viewport shows, which a ⌘]/⌘[ step measures the view's top by and ↓ finds the
+    /// first unread reply by.
     pub fn transcript_showing(&mut self, rows: std::ops::Range<usize>) -> bool {
         self.transcript.scroll.showing(rows);
-        false
+        self.transcript.unread_moved()
     }
 
     /// ↑: to the very top.
@@ -318,9 +330,13 @@ impl State {
         tx.scroll_to_instant(SCROLL, size::ZERO, size::ZERO);
     }
 
-    /// ↓: to the newest turn, which the scroll follows from there.
+    /// ↓: to the first unread reply's top while that is still below, else to the newest turn, which the scroll follows
+    /// from there.
     pub fn jump_latest(&mut self, tx: &mut Tx) {
-        tx.scroll_to_bottom_instant(SCROLL);
+        match &self.transcript.unread.first {
+            Some((_, key)) if self.transcript.unread.ahead => tx.scroll_key_to(key.clone(), JUMP_TOP),
+            _ => tx.scroll_to_bottom_instant(SCROLL),
+        }
     }
 
     /// The reader opened or closed a part; closing one find holds open keeps it closed while find's active match

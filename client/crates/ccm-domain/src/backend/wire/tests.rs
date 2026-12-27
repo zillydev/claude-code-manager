@@ -47,6 +47,7 @@ fn every_command() {
         WindowFocused { key: s() },
         WindowBlurred { key: s() },
         WindowShows { key: s(), session: Some(id()) },
+        WindowReading { key: s(), session: id(), at_bottom: true, seen_ms: 5 },
         ClaimHosts { key: s(), sessions: vec![id()] },
         OpenUrl { url: s() },
         OpenInZed { dir: s() },
@@ -190,5 +191,5 @@ fn frames_and_machine_states() {
 fn an_older_desktops_attach_declares_no_capabilities() {
     let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(older.capabilities, Vec::<String>::new());
-    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS]);
+    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, READ_AT_BOTTOM]);
 }

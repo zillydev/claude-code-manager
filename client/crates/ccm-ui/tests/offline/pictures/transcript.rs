@@ -1,5 +1,5 @@
 //! The transcript's picture cases: the 2,000-turn session at its newest turn (↑ alone over it) and scrolled up (both jump
-//! buttons), `torture-formatting` at its end and scrolled to each stress row (its RTL and emoji lines, the wide table,
+//! buttons), a session scrolled up over two unread replies (↓ counting them), `torture-formatting` at its end and scrolled to each stress row (its RTL and emoji lines, the wide table,
 //! the nested quotes and lists, the unbroken token and long link, the code block, the RTL prompt, the empty-looking line
 //! and the ten-thousand-line Bash output), the captured Claude and Agy card sessions at their end and part way up, the
 //! generated screenshots session at its prompt's images and at its tool result's, the thumbnails of the image files a
@@ -21,9 +21,16 @@ use crate::test_app::screenshots::{
 use crate::test_app::tool_tokens::{self, with_tool_tokens};
 use crate::test_app::turn_context::{self, with_turn_context};
 
-pub const CASES: [Case; 35] = [
+pub const CASES: [Case; 36] = [
     Case { name: "transcript-long", seed: long_seed, setup: long, shows: &["transcript-scroll", "jump-top"], sidebar: false },
     Case { name: "transcript-scrolled", seed: long_seed, setup: long_scrolled, shows: &["jump-top", "jump-latest"], sidebar: false },
+    Case {
+        name: "transcript-scrolled-unread",
+        seed: crate::transcript::unread::seed,
+        setup: scrolled_unread,
+        shows: &["jump-top", "jump-latest", "jump-unread-badge"],
+        sidebar: false,
+    },
     Case { name: "transcript-torture", seed: plain, setup: torture, shows: &["transcript-scroll"], sidebar: false },
     torture_at("transcript-torture-output", |app, _| at_top(app, TORTURE)),
     torture_at("transcript-torture-rtl", |app, _| at(app, TORTURE, "مرحبا بالعالم")),
@@ -183,6 +190,15 @@ const MERMAID: &str = "shapes/mermaid";
 
 const fn torture_at(name: &'static str, setup: fn(&mut TestApp, (f32, f32))) -> Case {
     Case { name, seed: plain, setup, shows: &["transcript-scroll"], sidebar: false }
+}
+
+/// Two replies landed under a reader scrolled up.
+fn scrolled_unread(app: &mut TestApp, _: (f32, f32)) {
+    open(app, crate::transcript::unread::READ);
+    up(app, 600.0);
+    for _ in 0..2 {
+        app.land_exchange(crate::transcript::unread::READ, "Moved the watermark to the scroll.");
+    }
 }
 
 /// The shared fixtures holding the generated 2,000-turn session, `long`.

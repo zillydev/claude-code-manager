@@ -175,6 +175,11 @@ fn wait_for_window_commands(rig: &mut Rig, what: &str) {
     rig.until(what, |e| matches!(e, Event::Settings(_)));
 }
 
+/// The window keyed `key` saying whether it is at the bottom of `session`, read up to `seen_ms`.
+fn reading(key: &str, session: &SessionId, at_bottom: bool, seen_ms: i64) -> Command {
+    Command::WindowReading { key: key.into(), session: session.clone(), at_bottom, seen_ms }
+}
+
 fn state_of(doc: &Value, session: &SessionId) -> Option<String> {
     doc["sessions"][session.as_str()]["state"].as_str().map(str::to_owned)
 }
@@ -320,7 +325,8 @@ fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_
     rig.window(OTHER);
     rig.send(Command::WindowFocused { key: MAIN.into() });
     rig.send(Command::WindowShows { key: MAIN.into(), session: Some(s.clone()) });
-    assert_eq!(state(&mut rig, "read while shown with focus"), None, "{:?}", status(&path));
+    rig.send(reading(MAIN, &s, true, at(0)));
+    assert_eq!(state(&mut rig, "read while its bottom shows with focus"), None, "{:?}", status(&path));
 
     rig.send(Command::WindowFocused { key: OTHER.into() });
     reply(&mut rig, 3, 120);
@@ -340,6 +346,52 @@ fn a_session_a_window_without_focus_shows_stays_unread_in_the_status_file_until_
     assert_eq!(state(&mut rig, "the app in the background"), Some(("unread".to_owned(), Some(42))));
     rig.send(Command::WindowFocused { key: MAIN.into() });
     assert_eq!(state(&mut rig, "the app back"), None);
+
+    // Scrolled up in the focused window: what lands below is unread, and neither a prompt nor leaving reads it.
+    rig.send(reading(MAIN, &s, false, at(240)));
+    reply(&mut rig, 5, 360);
+    clock.store(at(420), Ordering::Relaxed);
+    let unread = Some(("unread".to_owned(), Some(42)));
+    assert_eq!(state(&mut rig, "scrolled up"), unread);
+    rig.send(Command::WindowBlurred { key: MAIN.into() });
+    rig.send(Command::WindowFocused { key: MAIN.into() });
+    rig.send(Command::WindowShows { key: MAIN.into(), session: Some(s.clone()) });
+    assert_eq!(state(&mut rig, "shown again, not landed yet"), unread);
+    rig.send(reading(MAIN, &s, true, at(240)));
+    assert_eq!(state(&mut rig, "scrolled to the bottom"), None);
+    assert_eq!(ccm_core::Backend::viewed(&rig.backend).get(&s), Some(&at(360)), "read up to its newest turn, not up to now");
+}
+
+#[test]
+fn a_turn_ending_at_the_focused_windows_bottom_is_never_published_unread() {
+    let clock = Arc::new(AtomicI64::new(LINES_FROM_MS + 60_000));
+    let ticks = Arc::clone(&clock);
+    let mut rig = Rig::with(|dirs, config| {
+        write_session(&dirs.claude, "-work-app", LIVE, &exchange(1, None, "first"));
+        let store = ConfigStore::new(dirs.config.join("config.json"));
+        let mut settings = store.load();
+        settings.integrations.publish_status = true;
+        store.save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
+        config.clock = Arc::new(move || ticks.load(Ordering::Relaxed));
+    });
+    let path = rig.dirs().config.join("session-status.json");
+    let file = rig.dirs().claude.join("projects/-work-app").join(format!("{LIVE}.jsonl"));
+    let s = sid(LIVE);
+    rig.window(MAIN);
+    rig.send(Command::WindowFocused { key: MAIN.into() });
+    rig.send(Command::WindowShows { key: MAIN.into(), session: Some(s.clone()) });
+    rig.send(reading(MAIN, &s, true, LINES_FROM_MS));
+    wait_for_window_commands(&mut rig, "the window at the bottom");
+    for n in 3..9u8 {
+        let second = u32::from(n) * 60;
+        clock.store(LINES_FROM_MS + i64::from(second) * 1_000, Ordering::Relaxed);
+        append(&file, &line(text_reply(&format!("msg_{n}"), "more"), LIVE, n, Some(n - 1), second));
+        // One pass of the poller: what it writes first already holds the reply as read.
+        rig.backend.poll_now();
+        let (_, doc) = status(&path).unwrap_or_else(|| panic!("no status file"));
+        assert_eq!(state_of(&doc, &s), None, "reply {n}");
+        assert_eq!(ccm_core::Backend::viewed(&rig.backend).get(&s), Some(&(LINES_FROM_MS + i64::from(second) * 1_000)), "reply {n}");
+    }
 }
 
 #[test]
@@ -363,6 +415,7 @@ fn an_unread_session_keeps_its_window_in_the_status_file_after_its_host_exits() 
     rig.send(Command::WindowFocused { key: MAIN.into() });
     let s = rig.new_session(Provider::Claude);
     rig.send(Command::WindowShows { key: MAIN.into(), session: Some(s.clone()) });
+    rig.send(reading(MAIN, &s, true, at(60)));
     rig.prompt(&s, "rivers");
     rig.host_state(&s, SessionState::Running);
 
@@ -397,8 +450,9 @@ fn an_unread_session_keeps_its_window_in_the_status_file_after_its_host_exits() 
     rig.send(Command::WindowClosed { key: MAIN.into() });
     assert_eq!(entry(&mut rig), Some(("unread".to_owned(), false, Some(22))));
 
-    // Focusing OTHER on the session clears unread.
+    // Focusing OTHER at the session's bottom clears unread.
     rig.send(Command::WindowShows { key: OTHER.into(), session: Some(s.clone()) });
+    rig.send(reading(OTHER, &s, true, at(60)));
     rig.send(Command::WindowFocused { key: OTHER.into() });
     assert_eq!(entry(&mut rig), None);
     rig.backend.shutdown();

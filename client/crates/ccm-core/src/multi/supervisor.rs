@@ -2,7 +2,7 @@ mod documents;
 mod link;
 mod retry;
 use super::{
-    ConnectError, Timing, TransportConnector,
+    ConnectError, Timing, TransportConnector, clock,
     replay::{Ask, ImageKey, Pending, Replay},
 };
 use crate::transport::{Connection, Transport, framing};
@@ -105,6 +105,12 @@ impl ConnectionSupervisor {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The daemon holds these marks: a reconnect need not say them again.
+    fn settle_marks(&self, s: &mut State) {
+        let offset_ms = self.skew(s.clock_offset_ms);
+        s.replay.settled(&s.viewed, offset_ms);
+    }
+
     fn receive(&self, generation: u64, frame: ServerFrame) -> bool {
         let mut s = lock(&self.state);
         if s.generation != generation || s.link.is_none() {
@@ -159,6 +165,7 @@ impl ConnectionSupervisor {
             ServerFrame::Viewed(viewed) => {
                 s.viewed = viewed;
                 s.viewed_changed = true;
+                self.settle_marks(&mut s);
             }
             ServerFrame::Pong(0) => s.retries = 0,
             ServerFrame::Pong(nonce) | ServerFrame::Ack { op_id: nonce } => {
@@ -244,11 +251,15 @@ impl ConnectionSupervisor {
         notify(wakers);
     }
 
-    fn queue(self: &Arc<Self>, frame: ClientFrame) -> u64 {
+    fn queue(self: &Arc<Self>, mut frame: ClientFrame) -> u64 {
         let mut s = lock(&self.state);
         let generation = s.generation;
-        if let ClientFrame::Command { op_id, command } = &frame {
+        if let ClientFrame::Command { op_id, command } = &mut frame {
             s.replay.observe(&command.0);
+            if let Command::WindowReading { seen_ms, .. } = &mut command.0 {
+                *seen_ms = clock::remote_ms(self.skew(s.clock_offset_ms), *seen_ms);
+                self.settle_marks(&mut s);
+            }
             if s.link.is_some() {
                 s.documents.sent(*op_id, &command.0);
             }
@@ -276,6 +287,7 @@ impl ConnectionSupervisor {
                         | Command::WindowFocused { .. }
                         | Command::WindowBlurred { .. }
                         | Command::WindowShows { .. }
+                        | Command::WindowReading { .. }
                         | Command::ClaimHosts { .. }
                         | Command::OpenTranscript { .. }
                         | Command::CloseTranscript { .. }
@@ -359,6 +371,11 @@ impl DaemonBackend {
         let op_id = self.shared.id();
         // An older daemon cannot decode it and would drop the connection.
         if matches!(command, Command::RefreshUsage { .. }) && !self.offers(USAGE) {
+            return op_id;
+        }
+        // Kept for the replay: the daemon may be a newer one after a reconnect.
+        if matches!(command, Command::WindowReading { .. }) && !self.offers(READ_AT_BOTTOM) {
+            lock(&self.shared.state).replay.observe(&command);
             return op_id;
         }
         if let Command::Projects(projects) = &command
