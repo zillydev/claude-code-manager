@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 fn ccm(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ccm"));
+    c.env("CLAUDE_CODE_MANAGER_CONFIG_DIR", dir.join("config"));
     c.arg("--root").arg(dir.join("claude"));
     c.arg("--agy-root").arg(dir.join("agy"));
     c.arg("--codex-root").arg(dir.join("codex"));

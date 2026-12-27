@@ -1,7 +1,7 @@
 //! What a command reads: the views over the stored rows, narrowed to a scope. What relates one session to
 //! another (which turn is a copy, where a fork came from, the short ids) is worked out here and never stored.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use claude_code_manager_core::registry::{Registry, WorkFilter};
 use claude_code_manager_core::store::paths::label_from_cwd;
@@ -15,6 +15,7 @@ use claude_code_manager_core::store::paths::short_id;
 use crate::derive::head;
 use crate::out::commas;
 use crate::rows::iso;
+use crate::workers;
 
 /// The sessions and the span of time a command reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,6 +31,8 @@ pub struct Scope {
     pub exclude: Vec<String>,
     /// Include turns copied from another session.
     pub copies: bool,
+    /// Include the sessions agents spawned as workers; one named in `sessions` is included either way.
+    pub workers: bool,
 }
 
 /// `7d`, `36h`, `90m`, `2w`: an age.
@@ -123,12 +126,13 @@ pub const PROVIDER_ORDER: &str = "case provider when 'claude' then 0 when 'agy' 
 
 const VIEWS: &[&str] = &[
     "board", "swarms", "workflows", "children", "failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns",
-    "sessions", "x_window",
+    "sessions", "x_window", "x_workers", "x_worker_failures",
 ];
 
 /// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`, `commands`,
-/// `failures`, `children`, `workflows`, `swarms` and `board` on `conn`, narrowed to `scope`.
-pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<()> {
+/// `failures`, `children`, `workflows`, `swarms` and `board` on `conn`, narrowed to `scope`. `parents` maps each
+/// spawned worker's id to the id of the session that spawned it.
+pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &BTreeMap<String, String>) -> Result<()> {
     let mut stored: Vec<Stored> = Vec::new();
     {
         let mut q = conn.prepare("select key, id, birth_ns, stamp, cwd from s_sessions")?;
@@ -145,12 +149,8 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
     if let Some(p) = scope.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
         bail!("--provider must be claude, agy or codex, got '{p}'");
     }
-    let mut filters = String::new();
-    for (prefixes, flag, op) in [(&scope.sessions, "--session", "in"), (&scope.exclude, "--exclude-session", "not in")] {
-        if prefixes.is_empty() {
-            continue;
-        }
-        let mut keys = std::collections::BTreeSet::new();
+    let keys_of = |prefixes: &[String], flag: &str| -> Result<String> {
+        let mut keys = BTreeSet::new();
         for prefix in prefixes {
             let p = prefix.to_ascii_lowercase();
             let mut matches = stored.iter().filter(|s| s.id.starts_with(&p)).peekable();
@@ -159,7 +159,15 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
             }
             keys.extend(matches.map(|s| s.key.to_string()));
         }
-        filters.push_str(&format!(" and s.key {op} ({})", keys.into_iter().collect::<Vec<_>>().join(",")));
+        Ok(keys.into_iter().collect::<Vec<_>>().join(","))
+    };
+    let (named, excluded) = (keys_of(&scope.sessions, "--session")?, keys_of(&scope.exclude, "--exclude-session")?);
+    let mut filters = String::new();
+    if !named.is_empty() {
+        filters.push_str(&format!(" and s.key in ({named})"));
+    }
+    if !excluded.is_empty() {
+        filters.push_str(&format!(" and s.key not in ({excluded})"));
     }
 
     for view in VIEWS {
@@ -168,8 +176,10 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
     conn.execute_batch(
         "drop table if exists temp.x_copy; drop table if exists temp.x_sessions;
          create temp table x_copy(session int, n int, primary key(session, n)) without rowid;
-         create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, workspace text, repos text, kind text, space text, label text, in_scope int not null);
+         create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, workspace text, repos text, kind text, space text, label text, in_scope int not null,
+           spawned_by text, spawn_root text, spawn_root_key int, skipped int not null default 0);
          create index temp.x_sessions_sid on x_sessions(sid);
+         create index temp.x_sessions_root on x_sessions(spawn_root_key);
          begin;",
     )?;
 
@@ -217,12 +227,13 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
 
     {
         let by_id: HashMap<&str, &Stored> = stored.iter().map(|s| (s.id.as_str(), s)).collect();
-        let mut insert = conn.prepare("insert into x_sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")?;
+        // A session not stored is named as far as no stored id shares, so the name never opens another session.
+        let name_of = |id: &str| by_id.get(id).map_or_else(|| short_id(id, stored.iter().map(|s| s.id.as_str())), |p| sids[&p.id].clone());
+        let mut insert = conn.prepare("insert into x_sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)")?;
         for s in &stored {
             // The stamp names the session it was forked from; without one, the owner of its first copied turn.
             let from = match &s.stamp {
-                // A parent not stored is named as far as no stored id shares, so the name never opens another session.
-                Some(id) => Some(by_id.get(id.as_str()).map_or_else(|| short_id(id, stored.iter().map(|s| s.id.as_str())), |p| sids[&p.id].clone())),
+                Some(id) => Some(name_of(id)),
                 None => first_copy.get(&s.key).and_then(|(_, owner)| by_key.get(owner)).map(|p| sids[&p.id].clone()),
             };
             let folder = s.cwd.as_deref().map(Path::new);
@@ -231,8 +242,11 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
             let work = owner.map(|id| &index.work[&id]);
             let name = work.map(|w|w.name.clone()).or_else(||s.cwd.as_deref().map(label_from_cwd));
             let label = work.map(|w|w.label.as_str()).or(name.as_deref());
+            let worker = workers::resolve(&s.id, parents);
             insert.execute(params![s.key, sids[&s.id], from, copied.get(&s.key).copied().unwrap_or(0),
-                name, work.map(|w|w.repos.join(",")),work.map(|w|&w.workspace.kind),work.map(|w|&w.workspace.space),label,keep])?;
+                name, work.map(|w|w.repos.join(",")),work.map(|w|&w.workspace.kind),work.map(|w|&w.workspace.space),label,keep,
+                worker.as_ref().map(|w| name_of(w.parent)), worker.as_ref().map(|w| name_of(w.root)),
+                worker.and_then(|w| by_id.get(w.root)).map(|r| r.key)])?;
         }
     }
 
@@ -256,6 +270,8 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
            select s.key from s_sessions s where 1 {filters} and (s.error is not null or exists (
              select 1 from s_turns t left join x_copy cp on cp.session = t.session and cp.n = t.n
              where t.session = s.key {turn_window} {not_copy})));
+         {detach_excluded}
+         {skip_workers}
          commit;
 
          create temp view x_window as
@@ -267,12 +283,15 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
          create temp view sessions as
          select x.sid, s.id, s.provider, x.workspace, x.repos, x.kind, x.space, x.label, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
                 s.failed, s.compactions, s.abandoned, s.subagents, s.workflows, {rollup} s.in_tok, s.out_tok, s.cache_write,
-                s.cache_read, s.read_chars, x.forked_from, s.versions, s.error
+                s.cache_read, s.read_chars, x.forked_from, x.spawned_by, x.spawn_root, s.versions, s.error
          from x_sessions x cross join s_sessions s on s.key = x.session
-         left join (select session, sum(calls) calls, sum(failed) failed, sum(in_tok) in_tok, sum(out_tok) out_tok
-                    from s_children group by session) k on k.session = s.key
+         left join (select session, sum(worker) workers, sum(calls) calls, sum(failed) failed, sum(in_tok) in_tok, sum(out_tok) out_tok
+                    from (select session, 0 worker, calls, failed, in_tok, out_tok from s_children union all {worker_sums})
+                    group by session) k on k.session = s.key
          left join (select session, count(*) n from s_swarms where not inherited group by session) w on w.session = s.key
          where x.in_scope;
+
+         {worker_views}
 
          create temp view turns as
          select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.kind, x.space, t.kind as turn_kind, t.text, t.chars, (cp.n is not null) as copy,
@@ -331,7 +350,8 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
          create temp view children as
          select x.sid, x.sid || '/' || c.child as addr, s.provider, x.workspace, x.repos, x.kind, x.space, c.child, c.kind as child_kind, c.parent, c.workflow, c.call_at, c.name,
                 c.role, c.model, c.state, c.turns, c.calls, c.failed, c.in_tok, c.out_tok, c.cache_write, c.cache_read, c.duration_ms
-         from x_sessions x cross join s_children c on c.session = x.session join s_sessions s on s.key = c.session where x.in_scope;
+         from x_sessions x cross join s_children c on c.session = x.session join s_sessions s on s.key = c.session where x.in_scope
+         union all {worker_children};
 
          create temp view workflows as
          select x.sid, x.sid || '/' || w.wf as addr, x.workspace, x.repos, x.kind, x.space, w.wf, w.call_at, w.name, w.status, w.summary, w.model, w.phases, w.agents,
@@ -358,6 +378,11 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
         event_window = window("e.ts"),
         board_window = window("b.ts"),
         rollup = rollup(),
+        detach_excluded = workers::detach(&excluded),
+        skip_workers = if scope.workers { String::new() } else { workers::skip(&named) },
+        worker_sums = workers::SUMS,
+        worker_children = workers::CHILDREN,
+        worker_views = workers::views(not_copy),
     );
     conn.execute_batch(&sql)?;
     Ok(())
@@ -365,7 +390,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry) -> Result<(
 
 /// What a session's children add up to, beside its own counts; a session that failed to load has none recorded.
 fn rollup() -> String {
-    let sums = [("k.calls", "child_calls"), ("k.failed", "child_failed"), ("k.in_tok", "child_in_tok"), ("k.out_tok", "child_out_tok"), ("w.n", "swarms")];
+    let sums = [("k.workers", "workers"), ("k.calls", "child_calls"), ("k.failed", "child_failed"), ("k.in_tok", "child_in_tok"), ("k.out_tok", "child_out_tok"), ("w.n", "swarms")];
     sums.map(|(sum, name)| format!("iif(s.error is null, coalesce({sum}, 0), null) as {name}, ")).concat()
 }
 
@@ -382,6 +407,14 @@ pub struct Header {
     /// The child conversations of the sessions in scope.
     pub subagents: usize,
     pub workflows: usize,
+    /// The spawned workers that are rows of the children view.
+    pub spawned_workers: usize,
+    /// Spawned workers inside every other filter, left out of all views but children.
+    pub excluded_workers: usize,
+    /// Those of `excluded_workers` no session in scope owns, which a tree search does not reach.
+    pub unreached_workers: usize,
+    /// Sessions in scope that are spawned workers themselves.
+    pub included_workers: usize,
     pub unreadable: usize,
 }
 
@@ -397,6 +430,16 @@ pub fn header(conn: &Connection) -> Result<Header> {
     if h.providers.len() < 2 {
         h.providers.clear();
     }
+    h.spawned_workers = conn.query_row("select count(*) from x_workers", [], |r| n(r, 0))?;
+    h.included_workers = conn.query_row("select sum(error is null and spawned_by is not null) from sessions", [], |r| n(r, 0))?;
+    let skipped_unreadable: usize;
+    (h.excluded_workers, h.unreached_workers, skipped_unreadable) = conn.query_row(
+        "select sum(s.error is null), sum(s.error is null and coalesce(o.in_scope, 0) = 0), sum(s.error is not null)
+         from x_sessions x join s_sessions s on s.key = x.session left join x_sessions o on o.session = x.spawn_root_key where x.skipped",
+        [],
+        |r| Ok((n(r, 0)?, n(r, 1)?, n(r, 2)?)),
+    )?;
+    h.unreadable += skipped_unreadable;
     h.prompts = conn.query_row("select count(*) from prompts", [], |r| n(r, 0))?;
     (h.calls, h.failed) = conn.query_row("select count(*), sum(is_error = 1 and rejected = 0) from calls", [], |r| Ok((n(r, 0)?, n(r, 1)?)))?;
     Ok(h)
@@ -416,12 +459,20 @@ impl Header {
         let mut out = String::new();
         if tree {
             out.push_str("Time filters apply to parents. Owned child documents are searched in full.\n");
-        } else if self.subagents + self.workflows > 0 {
-            out.push_str(&format!(
-                "children: {}, {} in the children and workflows views · their turns: ccm session find <s> <regex> --tree\n",
-                plural(self.subagents, "agent", "agents"),
-                plural(self.workflows, "workflow run", "workflow runs")
-            ));
+            if self.unreached_workers > 0 {
+                out.push_str(&format!(
+                    "not searched: {} whose owner is outside the scope · include them: --workers\n",
+                    plural(self.unreached_workers, "spawned worker", "spawned workers")
+                ));
+            }
+        } else {
+            out.push_str(&self.children());
+            if self.excluded_workers > 0 {
+                out.push_str(&format!(
+                    "top-level views skip {} · include them: --workers\n",
+                    plural(self.excluded_workers, "spawned worker", "spawned workers")
+                ));
+            }
         }
         if self.unreadable > 0 {
             out.push_str(&format!(
@@ -432,9 +483,33 @@ impl Header {
         out
     }
 
+    fn children(&self) -> String {
+        if self.subagents + self.spawned_workers + self.workflows == 0 {
+            return String::new();
+        }
+        // `ccm session find --tree` stops at the children a CLI records itself; only `ccm sessions` knows spawned workers.
+        let (workers, search) = if self.spawned_workers > 0 {
+            (format!(", {}", plural(self.spawned_workers, "spawned worker", "spawned workers")), "ccm sessions find <regex> --tree")
+        } else {
+            (String::new(), "ccm session find <s> <regex> --tree")
+        };
+        format!(
+            "children: {}{workers}, {} in the children and workflows views · their turns: {search}\n",
+            plural(self.subagents, "agent", "agents"),
+            plural(self.workflows, "workflow run", "workflow runs")
+        )
+    }
+
     pub fn text(&self, copies: bool) -> String {
         let by: Vec<String> = self.providers.iter().map(|(p, n)| format!("{} {p}", commas(*n))).collect();
-        let by = if by.is_empty() { String::new() } else { format!(" ({})", by.join(" · ")) };
+        let mut parts: Vec<String> = Vec::new();
+        if !by.is_empty() {
+            parts.push(by.join(" · "));
+        }
+        if self.included_workers > 0 {
+            parts.push(plural(self.included_workers, "spawned worker", "spawned workers"));
+        }
+        let by = if parts.is_empty() { String::new() } else { format!(" ({})", parts.join("; ")) };
         let mut line = format!(
             "{}{by} · {} · {}, {} failed",
             plural(self.sessions, "session", "sessions"),
@@ -470,6 +545,29 @@ pub fn sessions_in_scope(conn: &Connection) -> Result<Vec<InScope>> {
     let rows = q.query_map([], |r| {
         Ok(InScope { id: r.get(5)?, key: r.get(0)?, sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, label: r.get(4)? })
     })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Each spawned worker a tree search reads as a document of its owner, with its own stored key: those of the sessions
+/// in scope that are not in scope themselves. `key`, `id` and `label` stay the owner's, so a match selects the owner.
+pub fn workers_in_tree(conn: &Connection) -> Result<Vec<(i64, InScope)>> {
+    let mut q = conn.prepare(
+        "select w.worker, o.id, w.owner, w.sid, s.provider, s.path, w.label from x_workers w
+         join s_sessions s on s.key = w.worker join s_sessions o on o.key = w.owner
+         where not w.in_scope order by w.owner, s.started, w.sid",
+    )?;
+    let rows = q.query_map([], |r| {
+        Ok((r.get(0)?, InScope { id: r.get(1)?, key: r.get(2)?, sid: r.get(3)?, provider: r.get(4)?, path: r.get(5)?, label: r.get(6)? }))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The ordinals of all of a session's turns, each with whether it is a copy.
+pub fn all_turns(conn: &Connection, key: i64) -> Result<Vec<(usize, bool)>> {
+    let mut q = conn.prepare_cached(
+        "select t.n, cp.n is not null from s_turns t left join x_copy cp on cp.session = t.session and cp.n = t.n where t.session = ? order by t.n",
+    )?;
+    let rows = q.query_map([key], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, bool>(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 

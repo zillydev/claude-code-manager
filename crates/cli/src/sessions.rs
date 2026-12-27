@@ -9,6 +9,7 @@ use serde_json::json;
 
 use claude_code_manager_core::session::reader::{chars_for, find as reader_find, fmt_tok};
 use claude_code_manager_core::store::paths::{self, Roots};
+use claude_code_manager_core::store::spawn_parents;
 use claude_code_manager_query::out::{self, commas, Entry, Zone};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Scope, Sessions, Store};
 
@@ -56,6 +57,10 @@ pub struct ScopeArgs {
     /// Include the turns a fork or resume copied from another session.
     #[arg(long)]
     copies: bool,
+    /// Include the sessions agents spawned as workers with `ccm session spawn`. Without it they are rows of the
+    /// children view and part of their owner's rollups; one named by --session is always included.
+    #[arg(long)]
+    workers: bool,
 }
 
 impl ScopeArgs {
@@ -85,6 +90,7 @@ impl ScopeArgs {
             sessions,
             exclude: self.exclude.clone(),
             copies: self.copies,
+            workers: self.workers,
         })
     }
 
@@ -116,11 +122,14 @@ impl ScopeArgs {
         if self.copies {
             out.push_str(" --copies");
         }
+        if self.workers {
+            out.push_str(" --workers");
+        }
         out
     }
 
     fn json(&self, scope: &Scope) -> serde_json::Value {
-        json!({ "repo": self.repo, "workspace": self.workspace, "kind": self.kind, "space": self.space, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies })
+        json!({ "repo": self.repo, "workspace": self.workspace, "kind": self.kind, "space": self.space, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies, "workers": self.workers })
     }
 }
 
@@ -377,7 +386,8 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
     let open = |args: &ScopeArgs| {
         let scope = args.scope()?;
         let registry = crate::registry::session_registry(scope.work != Default::default())?;
-        Sessions::open_in(roots, &cache_dir(cache)?, scope, &registry)
+        let parents = spawn_parents::load(&paths::spawn_parents_json(&paths::default_config_dir()));
+        Sessions::open_with(roots, &cache_dir(cache)?, scope, &registry, &parents)
     };
     match op {
         SessionsOp::List { scope, out, sort, json, ids, page } => {
@@ -478,6 +488,7 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
                 let not_read = json!({
                     "subagents": s.header.subagents,
                     "workflows": s.header.workflows,
+                    "spawned_workers": s.header.excluded_workers,
                     "failed_to_load": s.header.unreadable + unread,
                 });
                 println!("{}", serde_json::to_string_pretty(&pack::plan_json(view, scope.json(&s.scope), not_read, &chunks, &files))?);
@@ -501,9 +512,9 @@ mod tests {
 
     #[test]
     fn a_cut_page_ends_with_the_command_that_continues_it() {
-        let scope = ScopeArgs { repo: Some("my app".into()), since: Some("7d".into()), sessions: vec!["59a0dc6a".into()], copies: true, ..Default::default() };
+        let scope = ScopeArgs { repo: Some("my app".into()), since: Some("7d".into()), sessions: vec!["59a0dc6a".into()], copies: true, workers: true, ..Default::default() };
         let command = format!("ccm sessions list{}", scope.flags());
-        assert_eq!(command, "ccm sessions list --repo 'my app' --since 7d --session 59a0dc6a --copies");
+        assert_eq!(command, "ccm sessions list --repo 'my app' --since 7d --session 59a0dc6a --copies --workers");
 
         let out = OutArgs { budget: Some("8".into()), out: None };
         let first = paged("head\n", &entries(5), &Page::default(), &out, "sessions", &command).unwrap();

@@ -10,6 +10,7 @@ use serde_json::Value;
 fn invoke(root: &Root, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ccm"))
         .current_dir(&root.dir)
+        .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", root.dir.join("config"))
         .args(["--root", "claude", "--agy-root", "agy", "--codex-root", ".", "--cache-dir", "cache", "sessions"])
         .args(args)
         .output()
@@ -102,4 +103,60 @@ fn batch_citations_include_only_verified_addresses() {
     let show = records(&run(&root, &["show", at, "01a24c05 2.1", "--jsonl"]));
     assert_eq!(show.len(), 2);
     assert!(show[0]["text"].as_str().unwrap().contains("Review git diff main"));
+}
+
+#[test]
+fn spawned_workers_are_read_from_the_config_dir_and_fold_into_their_owner() {
+    let root = Root::of(&["commands", "resume", "mixed"]);
+    let ids: Vec<String> = run(&root, &["list", "--ids"]).lines().map(str::to_string).collect();
+    let [owner, worker, orphan] = ids.as_slice() else { panic!("{ids:?}") };
+    std::fs::create_dir_all(root.dir.join("config")).unwrap();
+    let record = |parents: Value| {
+        let doc = serde_json::json!({"version": 1, "parents": parents});
+        std::fs::write(root.dir.join("config/spawn-parents.json"), doc.to_string()).unwrap();
+    };
+    record(serde_json::json!({(worker.as_str()): owner, (orphan.as_str()): "ffffffff-0000-0000-0000-000000000000"}));
+
+    let listed = records(&run(&root, &["list", "--jsonl"]));
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!((&listed[0]["id"], &listed[0]["workers"], &listed[0]["spawned_by"]), (&Value::from(owner.as_str()), &Value::from(1), &Value::Null));
+    let all = records(&run(&root, &["list", "--workers", "--jsonl"]));
+    assert_eq!(all.len(), 3);
+    let row = |id: &str| all.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row(worker)["spawned_by"], listed[0]["sid"]);
+    assert_eq!(row(orphan)["spawn_root"], "ffffffff", "a parent no longer on disk is still named");
+
+    std::fs::write(root.dir.join("selected"), worker).unwrap();
+    for cmd in [vec!["list", "--session-file", "selected", "--ids"], vec!["list", "--session", worker, "--ids"]] {
+        assert_eq!(run(&root, &cmd).trim(), worker, "a worker named outright needs no --workers");
+    }
+    let rows = |cmd: &str, extra: &[&str]| {
+        records(&run(&root, &[&[cmd, "--jsonl"], extra].concat())).iter().map(|r| r["sid"].clone()).collect::<std::collections::HashSet<_>>().len()
+    };
+    for cmd in ["prompts", "compare"] {
+        assert_eq!((rows(cmd, &[]), rows(cmd, &["--workers"])), (1, 3), "{cmd}");
+    }
+    let pack = |extra: &[&str]| -> Value {
+        serde_json::from_str(&run(&root, &[&["pack", "--view", "prompts", "--dir", "pack", "--json"], extra].concat())).unwrap()
+    };
+    let plan = pack(&[]);
+    assert_eq!((&plan["totals"]["sessions"], &plan["totals"]["not_read"]["spawned_workers"]), (&Value::from(1), &Value::from(2)));
+    assert_eq!((&pack(&["--workers"])["totals"]["sessions"], &pack(&["--workers"])["scope"]["workers"]), (&Value::from(3), &Value::from(true)));
+    let retro = records(&run(&root, &["retro", "--jsonl"]));
+    let delegated = retro.iter().find(|r| r["section"] == "delegation").unwrap();
+    assert_eq!(delegated["rows"][0]["child_kind"], "spawned_worker");
+    assert!(run(&root, &["retro", "--workers"]).contains("ccm sessions report failures --workers"));
+
+    let hits = |extra: &[&str]| records(&run(&root, &[&["find", ".", "--tree", "--jsonl"], extra].concat()));
+    let documents = hits(&[]);
+    assert_eq!(documents.len(), 2, "the owner and its worker: {documents:?}");
+    assert!(documents.iter().all(|d| d["id"] == owner.as_str()), "a selection from a tree search names owners");
+    assert_eq!(run(&root, &["find", ".", "--tree", "--ids"]).trim(), owner);
+    assert_eq!(hits(&["--workers"]).len(), 3, "a worker in scope is not searched again under its owner");
+
+    record(serde_json::json!({(owner.as_str()): "ffffffff", (worker.as_str()): "ffffffff", (orphan.as_str()): "ffffffff"}));
+    let text = run(&root, &["list", "--provider", "codex"]);
+    assert!(text.starts_with("0 sessions ·") && text.contains("top-level views skip 3 spawned workers · include them: --workers\n"), "{text}");
+    std::fs::write(root.dir.join("config/spawn-parents.json"), "{").unwrap();
+    assert_eq!(run(&root, &["list", "--ids"]).lines().count(), 3, "an unreadable record leaves every session listed");
 }

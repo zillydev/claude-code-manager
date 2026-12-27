@@ -18,7 +18,9 @@ pub mod rows;
 pub mod scope;
 pub mod sql;
 pub mod store;
+mod workers;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
@@ -42,10 +44,15 @@ impl Sessions {
     }
 
     pub fn open_in(roots: &Roots, cache_dir: &Path, scope: Scope, registry: &Registry) -> Result<Sessions> {
+        Self::open_with(roots, cache_dir, scope, registry, &BTreeMap::new())
+    }
+
+    /// `parents` maps each spawned worker's id to the id of the session that spawned it.
+    pub fn open_with(roots: &Roots, cache_dir: &Path, scope: Scope, registry: &Registry, parents: &BTreeMap<String, String>) -> Result<Sessions> {
         let mut store = Store::open(roots, cache_dir)?;
         store.sync()?;
         sql::register_functions(&store.conn)?;
-        scope::attach(&store.conn, &scope, registry)?;
+        scope::attach(&store.conn, &scope, registry, parents)?;
         let header = scope::header(&store.conn)?;
         Ok(Sessions { store, scope, header })
     }

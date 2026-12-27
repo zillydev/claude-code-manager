@@ -517,10 +517,10 @@ fn list_prompts_and_find_print_the_fixture() {
     let listed: String = entries.iter().map(|e| e.text.as_str()).collect();
     insta::assert_snapshot!(format!("{}{columns}{listed}", s.header.text(false)), @r"
         3 sessions · 9 prompts · 11 calls, 3 failed · 1 holds copied turns
-        sid       provider  last active  prompts  calls  failed  read        workspace  title
-        cccccccc  claude    03-05 09:22        5      3       1  ~272 tok    site  merge
-        bbbbbbbb  claude    03-01 11:25        1      2       0  ~149 tok    app  merge
-        aaaaaaaa  claude    03-01 10:16        3      6       2  ~288 tok    app  run the whole suite first, then ask me how to commit
+        sid       provider  last active  prompts  calls  failed  workers  read        workspace  title
+        cccccccc  claude    03-05 09:22        5      3       1        0  ~272 tok    site  merge
+        bbbbbbbb  claude    03-01 11:25        1      2       0        0  ~149 tok    app  merge
+        aaaaaaaa  claude    03-01 10:16        3      6       2        0  ~288 tok    app  run the whole suite first, then ask me how to commit
         ");
     let by_failed: Vec<String> = list::rows(s.conn(), list::Sort::Failed).unwrap().into_iter().map(|r| r.sid).collect();
     assert_eq!(by_failed, ["aaaaaaaa", "cccccccc", "bbbbbbbb"]);
@@ -976,6 +976,7 @@ proptest! {
             sessions: only.iter().map(|s| s.to_string()).collect(),
             exclude: vec![],
             copies,
+            workers: false,
         };
         let rows = |s: &Sessions, query: &str| -> Vec<Vec<String>> {
             let t = sql::query(s.conn(), query, sql::TIME_LIMIT).unwrap();

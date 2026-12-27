@@ -40,6 +40,11 @@ pub struct Row {
     pub prompts: usize,
     pub calls: usize,
     pub failed: usize,
+    /// The spawned workers it owns.
+    pub workers: usize,
+    /// For a spawned worker, the session that spawned it and the one its chain of spawns starts from.
+    pub spawned_by: Option<String>,
+    pub spawn_root: Option<String>,
     pub read_chars: usize,
 }
 
@@ -47,7 +52,8 @@ pub struct Row {
 pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
     let mut q = conn.prepare(
         "select s.sid, s.id, s.label, coalesce(s.title, ''), t.last, coalesce(t.prompts, 0), coalesce(t.calls, 0),
-                coalesce(t.failed, 0), coalesce(s.read_chars, 0), s.provider
+                coalesce(t.failed, 0), coalesce(s.read_chars, 0), s.provider,
+                coalesce(s.workers, 0), s.spawned_by, s.spawn_root
          from sessions s
          left join (select sid, max(ts) as last, sum(turn_kind in ('user', 'command', 'bash')) as prompts, sum(calls) as calls,
                            sum(failed) as failed from turns group by sid) t on t.sid = s.sid
@@ -66,6 +72,9 @@ pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
                 prompts: n(r, 5)?,
                 calls: n(r, 6)?,
                 failed: n(r, 7)?,
+                workers: n(r, 10)?,
+                spawned_by: r.get(11)?,
+                spawn_root: r.get(12)?,
                 read_chars: n(r, 8)?,
             })
         })?
@@ -82,21 +91,29 @@ pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// The column header and one entry per row.
+/// The column header and one entry per row. `spawned by` is a column only when a row is a spawned worker.
 pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
     let sid = rows.iter().map(|r| r.sid.len()).max().unwrap_or(8).max(8);
-    let head = format!("{:<sid$}  provider  last active  prompts  calls  failed  read        workspace  title\n", "sid");
+    let by = rows.iter().filter_map(|r| r.spawned_by.as_ref()).map(|s| s.len().max("spawned by".len())).max();
+    let spawned = |cell: &str| by.map_or_else(String::new, |width| format!("{cell:<width$}  "));
+    let head = format!(
+        "{:<sid$}  provider  last active  prompts  calls  failed  workers  {}read        workspace  title\n",
+        "sid",
+        spawned("spawned by")
+    );
     let entries = rows
         .iter()
         .map(|r| Entry {
             text: format!(
-                "{:<sid$}  {:<8}  {:<11}  {:>7}  {:>5}  {:>6}  {:<10}  {}  {}\n",
+                "{:<sid$}  {:<8}  {:<11}  {:>7}  {:>5}  {:>6}  {:>7}  {}{:<10}  {}  {}\n",
                 r.sid,
                 r.provider,
                 zone.stamp(r.last_active.as_deref(), "%m-%d %H:%M"),
                 r.prompts,
                 r.calls,
                 r.failed,
+                r.workers,
+                spawned(r.spawned_by.as_deref().unwrap_or("-")),
                 fmt_tok(r.read_chars),
                 r.label.as_deref().unwrap_or("-"),
                 one_line(&r.title, 60)
@@ -120,6 +137,9 @@ pub fn json(rows: &[Row]) -> Value {
                 "prompts": r.prompts,
                 "calls": r.calls,
                 "failed": r.failed,
+                "workers": r.workers,
+                "spawned_by": r.spawned_by,
+                "spawn_root": r.spawn_root,
                 "read_tokens": tok(r.read_chars),
             })
         })

@@ -59,6 +59,10 @@ pub fn registry_json(config_dir: &Path) -> PathBuf {
     config_dir.join("registry.json")
 }
 
+pub fn spawn_parents_json(config_dir: &Path) -> PathBuf {
+    config_dir.join("spawn-parents.json")
+}
+
 pub fn todos_json(config_dir: &Path) -> PathBuf {
     config_dir.join("todos.json")
 }

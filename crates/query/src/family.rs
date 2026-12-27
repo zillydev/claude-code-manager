@@ -1,6 +1,6 @@
 //! On-demand access to the owned descendants of each selected session.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use claude_code_manager_core::session::reader::{about::Kin, family::Child, Doc, DocKind, Kind};
@@ -45,11 +45,15 @@ fn child_calls(child: &Child, provider: Provider) -> Result<(Doc, facts::Facts)>
 /// The failures report can read child calls without storing their transcripts in the shared cache.
 pub fn failures(conn: &Connection) -> Result<usize> {
     conn.execute_batch("drop table if exists temp.child_errors; create temp table child_errors (sid, ts, at, tool, program, signature)")?;
+    conn.execute_batch("insert into child_errors select sid, ts, at, tool, program, signature from x_worker_failures")?;
     let mut insert = conn.prepare("insert into child_errors values (?,?,?,?,?,?)")?;
-    let mut query = conn.prepare("select distinct sid from children")?;
+    let mut query = conn.prepare("select distinct x.sid from x_sessions x join s_children c on c.session = x.session")?;
     let parents = query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
     let mut unread = 0;
-    for session in scope::sessions_in_scope(conn)?.into_iter().filter(|s| parents.contains(&s.sid)) {
+    let in_scope = scope::sessions_in_scope(conn)?;
+    let owners: HashMap<i64, String> = in_scope.iter().map(|s| (s.key, s.sid.clone())).collect();
+    let workers = scope::workers_in_tree(conn)?.into_iter().map(|(_, worker)| worker);
+    for session in in_scope.into_iter().chain(workers).filter(|s| parents.contains(&s.sid)) {
         let Some(doc) = find::open(&session.path) else {
             unread += 1;
             continue;
@@ -65,7 +69,7 @@ pub fn failures(conn: &Connection) -> Result<usize> {
                     let row = rows::call_row(turn, call, facts.calls.get(&call.id));
                     if !row.rejected {
                         let at = format!("{}/{} {}.{}", session.sid, child.short, turn.addr(), call.k);
-                        insert.execute(params![session.sid, row.ts, at, row.tool, row.program, row.signature])?;
+                        insert.execute(params![owners.get(&session.key), row.ts, at, row.tool, row.program, row.signature])?;
                     }
                 }
             }

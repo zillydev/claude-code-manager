@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **`ccm sessions` groups spawned workers under the session that owns them.** Sessions an agent starts with `ccm session spawn` no longer crowd `list`, `prompts`, reports and packs. Each owner shows a `workers` count, its workers appear in the `children` view and `report delegation`, and `find --tree` and `report failures --tree` search them too. The header says how many workers were skipped. Add `--workers` to include them, or name one with `--session`.
+
 - **See how many replies wait below.** When a reply finishes while you are scrolled up, the ↓ button turns blue and counts the unread replies (`1` to `9+`). Press it to go to the top of the first one, and again to go to the bottom. An unread session you open starts at its first unread reply, unless the window remembers where you left it.
 
 - **Spawned workers group under the session that spawned them.** Sessions an agent starts with `ccm session spawn` no longer fill the sidebar: their owner's row counts them (`4/86` while some work, `1 waiting` once one needs you, a quiet `27` when all are done). `⌘J` or the header's new button opens the **Workers** popover, matching the project selector's layout with sections for what waits and runs, foldable orchestrator trees, arrow keys and **Delete finished**. An open worker keeps its owner selected in the sidebar (`viewing <name>`), and messaging it or picking **Keep in sidebar** from its header menu gives it a row of its own until **Return to workers**. A worker's finished turn never reads as unread, the Open tab folds live workers into their owner's card, and deleting a session takes its attached workers with it.

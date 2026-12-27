@@ -1,7 +1,7 @@
 //! `sessions find`: the reader's search over every session in scope. Each session is rendered
 //! and searched whole, so a hit means what it means in `ccm session find`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::Result;
@@ -117,10 +117,18 @@ fn matches(doc: &Doc, session: InScope, slices: &[Slice], q: &Query, opts: &Opti
 }
 
 pub fn search_with(conn: &Connection, q: &Query, copies: bool, opts: &Options) -> Result<Found> {
+    let mut workers: HashMap<i64, Vec<_>> = HashMap::new();
+    if opts.tree {
+        for (key, worker) in scope::workers_in_tree(conn)? {
+            workers.entry(worker.key).or_default().push((worker, scope::all_turns(conn, key)?));
+        }
+    }
     let mut work = Vec::new();
     for session in scope::sessions_in_scope(conn)? {
         let window = scope::turns_in_window(conn, session.key)?;
+        let owned = workers.remove(&session.key).unwrap_or_default();
         work.push((session, window));
+        work.extend(owned);
     }
     let searched: Vec<Found> = work
         .into_par_iter()

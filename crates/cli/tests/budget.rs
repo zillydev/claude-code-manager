@@ -11,6 +11,7 @@ const HUGE: [&str; 3] = ["4611686018427387904", "18446744073709551615", "1e30k"]
 fn run(root: &Root, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_ccm"))
         .current_dir(&root.dir)
+        .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", root.dir.join("config"))
         .args(["--root", "claude", "--agy-root", "agy", "--codex-root", ".", "--cache-dir", "cache"])
         .args(args)
         .output()

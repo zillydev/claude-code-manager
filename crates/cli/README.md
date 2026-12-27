@@ -139,6 +139,8 @@ Combine `--repo <repo>`, `--workspace <ref>`, `--kind <kind>` and `--space <spac
 
 SQL views include `workspace` (name or outside folder), `repos` (comma-separated), `kind` (workspace type) and `space`. `sessions.cwd` retains the recorded folder. Use `turn_kind` on turns and prompts, `child_kind` on children and `post_kind` on board posts. Try `ccm sessions sql "select workspace, repos, kind, space from sessions" --repo my-repo` or `ccm sessions find 'retry' --by workspace`.
 
+Sessions an agent started with `ccm session spawn` are `spawned_worker` rows in `children` and count under the session at the top of their chain of spawns. The other views leave them out unless you pass `--workers` or name one with `--session`.
+
 `ccm sessions schema` prints the views a query can read, `ccm sessions report` lists the saved queries, and `ccm sessions cache --drop` removes the cache.
 
 ## Run live sessions

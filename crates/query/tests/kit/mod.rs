@@ -199,6 +199,12 @@ impl Root {
         Sessions::open(&self.roots(), &self.cache(), scope).unwrap()
     }
 
+    /// Open with `(worker, the session that spawned it)` pairs, as `spawn-parents.json` records them.
+    pub fn open_spawned(&self, scope: Scope, pairs: &[(&str, &str)]) -> Sessions {
+        let parents = pairs.iter().map(|(child, parent)| (child.to_string(), parent.to_string())).collect();
+        Sessions::open_with(&self.roots(), &self.cache(), scope, &Default::default(), &parents).unwrap()
+    }
+
     pub fn all(&self) -> Sessions {
         self.open(Scope::default())
     }

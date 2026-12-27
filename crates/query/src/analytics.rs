@@ -51,7 +51,7 @@ pub const COMPARE: &str = "with t as (
 )
 select s.sid, s.provider, t.models, t.efforts, t.prompts, coalesce(r.replies,0) replies, r.timed, r.reply_min,
  t.calls, t.failed, t.stops, coalesce(e.compactions,0) compactions, t.in_tok, t.out_tok,
- s.subagents, s.workflows, s.child_calls, s.child_failed, s.child_in_tok, s.child_out_tok,
+ s.subagents, s.workflows, s.workers, s.child_calls, s.child_failed, s.child_in_tok, s.child_out_tok,
  (select at from prompts where sid=s.sid order by n limit 1) first_at,
  (select text from prompts where sid=s.sid order by n limit 1) first_prompt,
  (select closing from replies where sid=s.sid and closing is not null order by n desc limit 1) closing

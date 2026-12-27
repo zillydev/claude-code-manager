@@ -7,6 +7,7 @@ pub(crate) mod json_file;
 pub mod lineage;
 pub(crate) mod par;
 pub mod paths;
+pub mod spawn_parents;
 pub(crate) mod turn_find;
 pub mod watcher;
 

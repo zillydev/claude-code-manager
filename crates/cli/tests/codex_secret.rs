@@ -20,6 +20,7 @@ impl Drop for Dir {
 fn ccm(dir: &Path, args: &[&str]) -> String {
     let codex = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/testdata/codex/secret");
     let out = Command::new(env!("CARGO_BIN_EXE_ccm"))
+        .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", dir.join("config"))
         .arg("--root")
         .arg(dir.join("claude"))
         .arg("--agy-root")

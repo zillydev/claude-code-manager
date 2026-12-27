@@ -192,7 +192,7 @@ order by blocked desc, errors desc, runs desc, hook, event",
 
 /// The views, the conventions, the functions and worked queries.
 pub const SCHEMA: &str = r#"Views (scope flags narrow every one; copied turns are left out unless --copies)
-sessions   sid id provider workspace repos kind space label cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows child_calls child_failed child_in_tok child_out_tok swarms in_tok out_tok cache_write cache_read read_chars forked_from versions error
+sessions   sid id provider workspace repos kind space label cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows workers child_calls child_failed child_in_tok child_out_tok swarms in_tok out_tok cache_write cache_read read_chars forked_from spawned_by spawn_root versions error
 turns      sid n id at ts provider workspace repos kind space turn_kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
 prompts    sid n at ts provider workspace repos kind space turn_kind source after_interrupt text chars reply_to last_call
 replies    sid n at ts provider workspace repos kind space trigger turns calls failed out_tok duration_ms closing
@@ -214,7 +214,8 @@ Conventions
 - Flags are 0/1, NULL unrecorded. is_error includes tool_failed and nonzero shell exits. See report silent for pipelines.
 - JSON columns include input, programs, options, versions, meta and data. Input strings stop at 500 characters. Results retain 300 characters or the first 1,200 and last 600 on failure. Use show for the rest.
 - turn_kind in turns includes user command bash assistant task recap error system summary interrupt. prompts keeps user command bash. interrupted marks a stopped turn. reply_n is its trigger.
-- children.child_kind is subagent, teammate, workflow_agent or swarm_worker. Open addr with ccm session. call_at uses #n.k for `ccm session show <sid> n.k`, `#n` for a forked skill, `#p.k` in its run, empty when no call names it. board.post_kind describes the post.
+- Workers agents spawned (ccm session spawn) are only in children unless --workers or --session names them. spawned_by is the parent, spawn_root the top owner, whose workers and child_* cover all below it.
+- children.child_kind is subagent, teammate, workflow_agent, swarm_worker or spawned_worker (addr is its own sid). Open addr with ccm session. call_at uses #n.k for `ccm session show <sid> n.k`, `#n` for a forked skill, `#p.k` in its run, empty when no call names it. board.post_kind describes the post.
 
 Functions
 x REGEXP 'pattern' (case-insensitive) · regexp_substr(text, 'pattern') (first match or group) · one_line(text, n) · tok(chars) · ago('14d') · percentile(value, 0..100)
@@ -230,6 +231,7 @@ select at, one_line(text, 100) from prompts where after_interrupt and ts >= ago(
 select skill, sum(calls) calls, sum(failed) failed from turns where skill is not null group by 1 order by 2 desc
 select p.at, one_line(p.text, 80), r.duration_ms / 60000 min from prompts p join replies r using (sid, n) order by r.duration_ms desc limit 10
 select child_kind, model, count(*) n, sum(failed) failed, sum(out_tok) out_tok from children group by 1, 2 order by out_tok desc
+select sid, addr, model, calls, failed, one_line(name, 60) from children where child_kind = 'spawned_worker' order by out_tok desc
 
 Saved queries to adapt: ccm sessions report, and ccm sessions report <name> --sql
 "#;

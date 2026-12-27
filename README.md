@@ -169,6 +169,8 @@ ccm sessions report failures --provider agy        # one CLI's sessions only
 
 Save matching session IDs with `ccm sessions find 'force-push' --conversation --ids -o /absolute/path/selection`. Use `ccm sessions compare --session-file /absolute/path/selection --jsonl` to compare those sessions, or pass the same file to a report. Add `--tree` to `find` or `report failures` to include the selected sessions’ own child documents in full.
 
+Sessions an agent started with `ccm session spawn` count under the session that owns them. Add `--workers` to list and query them as sessions of their own.
+
 `ccm sessions schema` prints the views a query can read, and `ccm sessions report` lists the saved queries. The store is a cache of the transcripts: `ccm sessions cache --drop` removes it and the next command builds it again.
 
 ## Architecture
