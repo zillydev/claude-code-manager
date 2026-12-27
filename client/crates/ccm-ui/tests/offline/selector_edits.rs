@@ -6,7 +6,7 @@ use ccm_ui::state::projects::Inline;
 use rune::{Key, PhysicalKeyCode};
 use serde_json::json;
 
-use crate::projects::{act, has, key, labels, open_picker, pill, row_key, says};
+use crate::projects::{act, has, key, labels, open_picker, pill, row_key, says, unfold};
 use crate::registry::{edit_entry, is_archived, newer_session, open_todos, pid, put_away, registry_seed, start, stored};
 use crate::support::{TestApp, click, cmd, elements, escape, key_down, settle, type_text};
 
@@ -31,6 +31,7 @@ fn the_highlight_stays_on_its_row_as_sessions_move_the_rows() {
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     walk_to(&mut app, "Selector Redesign");
     newer_session(&mut app, "todo");
     settle(&mut app.rt);
@@ -38,10 +39,11 @@ fn the_highlight_stays_on_its_row_as_sessions_move_the_rows() {
     cmd(&mut app.rt, 'k');
     assert_eq!(app.rt.state.menu.picker.inline.as_ref().map(|(id, _)| id.clone()), Some(pid("selector")), "⌘K opens its actions");
 
-    // One in another repo folds the first repo away around it, so its repo stays open.
+    // One in another repo moves its whole repo down.
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     walk_to(&mut app, "Selector Redesign");
     newer_session(&mut app, "audit");
     settle(&mut app.rt);
@@ -72,6 +74,7 @@ fn the_highlight_stays_on_its_row_as_others_fold_and_goes_to_the_first_once_it_i
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     let fold = row_key(&app, "claude-manager").replace("menu-item", "project-fold");
     walk_to(&mut app, "Shared Hooks");
     for _ in 0..2 {
@@ -99,6 +102,7 @@ fn an_edit_refused_after_a_press_outside_closed_the_popover_is_said_in_a_notice(
         let mut app = start(registry_seed());
         open_picker(&mut app);
         pill(&mut app, "personal");
+        unfold(&mut app, "claude-manager");
         act(&mut app, "Selector Redesign");
         click(&mut app.rt, action);
         type_text(&mut app.rt, "proj-todo");
@@ -137,6 +141,7 @@ fn a_held_backspace_clears_the_alias_field_and_stops_there() {
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-aliases");
     type_text(&mut app.rt, "ab");
@@ -159,6 +164,7 @@ fn a_refused_rename_keeps_its_field_and_what_was_typed() {
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-rename");
     type_text(&mut app.rt, "proj-todo");
@@ -191,6 +197,7 @@ fn a_rename_says_whether_the_old_name_stays_an_alias() {
     edit_entry(&mut app, "rune", |w| w["name"] = json!("selector redesign"));
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-rename");
     assert_eq!(says(&app, "project-name-note"), "Drops Selector Redesign, as another workspace goes by it");

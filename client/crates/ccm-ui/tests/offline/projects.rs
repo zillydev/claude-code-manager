@@ -10,7 +10,7 @@ use ccm_domain::backend::settings::FONT_SIZE_RANGE;
 use ccm_ui::State;
 use ccm_ui::list::ProjectPick;
 use ccm_ui::list::projects::Folder;
-use ccm_ui::list::registry::PickerRow;
+use ccm_ui::list::registry::{PickerRow, RowKind};
 use ccm_ui::state::chat::lazy::{LazyStep, LazyTarget};
 use ccm_ui::state::menus::item_key;
 use ccm_ui::state::{Menu, Pick, Tab};
@@ -35,6 +35,14 @@ pub fn open_picker(app: &mut TestApp) {
 /// Presses the pill of `space` (`all` for every one).
 pub fn pill(app: &mut TestApp, space: &str) {
     click(&mut app.rt, &format!("space-{space}"));
+    settle(&mut app.rt);
+}
+
+/// Opens `repo`'s row by its chevron.
+pub fn unfold(app: &mut TestApp, repo: &str) {
+    assert_eq!(rows(app).iter().find(|r| r.label.name == repo).and_then(|r| r.open), Some(false), "{repo} is folded");
+    let fold = row_key(app, repo).replace("menu-item", "project-fold");
+    click(&mut app.rt, &fold);
     settle(&mut app.rt);
 }
 
@@ -273,6 +281,7 @@ fn cmd_p_opens_the_selector_from_any_tab_and_closes_it() {
     settle(&mut app.rt);
     assert_eq!((app.rt.state.open_menu_kind(), labels(&app)[0].as_str()), (Some(Menu::Project), "All spaces"), "afresh");
     let before = all_stored(&app);
+    unfold(&mut app, "claude-manager");
     for edit in ["project-rename", "project-aliases"] {
         act(&mut app, "Selector Redesign");
         click(&mut app.rt, edit);
@@ -393,6 +402,7 @@ fn cmd_shift_a_toggles_archived_and_an_open_edit_keeps_its_row() {
     assert!(!app.rt.state.menu.picker.archived, "only the open selector hears it");
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     assert_eq!(help(&app, "projects-archived").as_deref(), Some("Show archived work (⌘⇧A)"));
     assert!(elements(&app.rt).texts_under("projects-legend").contains(&"⌘⇧A archived"));
     cmd_shift(&mut app.rt, 'a');
@@ -593,13 +603,48 @@ fn a_long_name_and_alias_give_way_to_the_check_and_the_time() {
     }
 }
 
+/// The repos whose workspaces the selector lists.
+fn unfolded(app: &TestApp) -> Vec<String> {
+    rows(app).into_iter().filter(|r| r.kind == RowKind::Repo && r.open == Some(true)).map(|r| r.label.text()).collect()
+}
+
+#[test]
+fn the_selector_opens_unfolded_around_the_picked_repo_alone() {
+    let mut app = start(registry_seed());
+    let reopen = |app: &mut TestApp| {
+        escape(&mut app.rt);
+        open_picker(app);
+        unfolded(app)
+    };
+    open_picker(&mut app);
+    assert!(unfolded(&app).is_empty(), "nothing is picked");
+    let repo = row_key(&app, "workbench");
+    click(&mut app.rt, &repo);
+    settle(&mut app.rt);
+    open_picker(&mut app);
+    assert_eq!(unfolded(&app), ["workbench"], "though claude-manager has newer sessions");
+    newer_session(&mut app, "selector");
+    settle(&mut app.rt);
+    assert_eq!(unfolded(&app), ["workbench"], "nor does a new one open its repo");
+
+    let fold = row_key(&app, "workbench").replace("menu-item", "project-fold");
+    click(&mut app.rt, &fold);
+    settle(&mut app.rt);
+    assert!(reopen(&mut app).is_empty(), "closed by hand, it stays closed");
+    start_on(&mut app, project("selector"));
+    assert_eq!(reopen(&mut app), ["claude-manager"], "around a picked workspace");
+    start_on(&mut app, project("wb"));
+    assert_eq!(reopen(&mut app), ["workbench"], "picked again, it opens again");
+}
+
 #[test]
 fn arrows_fold_repos_and_the_toggle_resets_when_the_popover_reopens() {
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
-    assert!(labels(&app).contains(&"UUID Projects".into()) && !labels(&app).contains(&"Proj KB Audit".into()), "the newest repo is open");
     key(&mut app, Key::Down);
+    key(&mut app, Key::Right);
+    assert!(labels(&app).contains(&"UUID Projects".into()) && !labels(&app).contains(&"Proj KB Audit".into()));
     key(&mut app, Key::Left);
     assert!(!labels(&app).contains(&"UUID Projects".into()));
     key(&mut app, Key::Down);
@@ -759,6 +804,7 @@ fn a_rename_keeps_the_old_name_as_an_alias_and_an_empty_or_unchanged_one_does_no
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     let before = all_stored(&app);
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-rename");
@@ -799,6 +845,7 @@ fn aliases_add_and_go_by_key_or_press_and_another_project_s_is_refused_in_place(
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-aliases");
     assert!(says(&app, "project-folder").ends_with(&pid("selector")));
@@ -869,6 +916,7 @@ fn a_checkout_opened_under_another_name_says_whose_it_is() {
     assert!(moved.unwrap().success());
     std::fs::write(renamed.join("draft.txt"), "unsaved").unwrap();
     open_picker(&mut app);
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     app.pump_until("the refusal", |rt| elements(rt).has("project-blocked"));
@@ -881,6 +929,7 @@ fn open_todos_refuse_an_archive_until_it_is_forced() {
     open_todos(&app, "selector", &[("2e41aa", "Workspace UX"), ("7c0abb", "Search ranking")]);
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     let refuse = |app: &mut TestApp| {
         act(app, "Selector Redesign");
         click(&mut app.rt, "project-archive");
@@ -910,6 +959,7 @@ fn a_session_still_working_refuses_an_archive_that_nothing_forces() {
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "UUID Projects");
     click(&mut app.rt, "project-archive");
     settle(&mut app.rt);
@@ -944,6 +994,7 @@ fn refused_after(then: impl FnOnce(&mut State) + 'static) -> TestApp {
     open_todos(&app, "selector", &[("2e41aa", "Workspace UX")]);
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     app.rt.update(move |s, _| {
         s.archive_project(&pid("selector"), false);
         then(s);
@@ -959,6 +1010,7 @@ fn refused() -> TestApp {
     open_todos(&app, "selector", &[("2e41aa", "Workspace UX")]);
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     app.pump_until("the refusal", |rt| elements(rt).has("project-blocked"));
@@ -989,6 +1041,7 @@ fn a_refusal_that_lands_once_the_popover_closed_is_said_in_a_notice() {
     let held = hold_repo(&app, "cm");
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     escape(&mut app.rt);
@@ -1007,6 +1060,7 @@ fn a_late_refusal_leaves_another_row_s_open_edit_alone() {
     let held = hold_repo(&app, "cm");
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     act(&mut app, "Rune Virtualizer");
@@ -1051,20 +1105,21 @@ fn an_open_edit_follows_its_row_as_sessions_move_it_and_closes_when_the_row_goes
     app.pump_until("the visible card's archive", |rt| elements(rt).has("archive-undo"));
     assert_eq!((is_archived(&app, "selector"), is_archived(&app, "uuid")), (true, false));
 
-    // A newer repo takes the first place, and one nobody unfolded closes when it loses it.
+    // A newer session in another repo moves the card's repo down, still open.
     let mut app = refused();
     newer_session(&mut app, "audit");
     settle(&mut app.rt);
-    assert!(!labels(&app).contains(&"Selector Redesign".to_owned()), "{:#?}", labels(&app));
-    assert!(app.rt.state.menu.picker.inline.is_none() && !has(&app, "project-blocked"));
-    key(&mut app, Key::Tab);
-    assert_eq!(app.rt.state.menu.picker.space, None, "the keys are the popover's again");
-    assert!(!is_archived(&app, "selector"));
+    assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Selector Redesign");
+    assert!(has(&app, "project-blocked"));
 
     let mut app = refused();
     let repo = row_key(&app, "claude-manager");
     click(&mut app.rt, &repo.replace("menu-item", "project-fold"));
-    assert!(app.rt.state.menu.picker.inline.is_none(), "folded away under it");
+    settle(&mut app.rt);
+    assert!(app.rt.state.menu.picker.inline.is_none() && !has(&app, "project-blocked"), "folded away under it");
+    key(&mut app, Key::Tab);
+    assert_eq!(app.rt.state.menu.picker.space, None, "the keys are the popover's again");
+    assert!(!is_archived(&app, "selector"));
 }
 
 #[test]
@@ -1478,8 +1533,6 @@ fn the_first_send_makes_the_workspace_opens_its_repo_and_starts_the_session_ther
     assert!(!app.rt.state.shared().composer_doc().drafts.keys().any(|k| k.starts_with("lazy:")), "its draft is spent");
     assert_eq!(says(&app, "session-project"), "New feature", "under its repo's filter the repo goes unsaid");
     open_picker(&mut app);
-    let fold = row_key(&app, "switchboard").replace("menu-item", "project-fold");
-    click(&mut app.rt, &fold);
     let at = labels(&app).iter().position(|l| l == "switchboard").unwrap();
     assert_eq!((labels(&app)[at + 1].as_str(), rows(&app)[at + 1].child), ("New feature", true), "listed under its repo");
 }
@@ -1544,6 +1597,7 @@ fn a_checkout_with_unsaved_work_refuses_an_archive_that_nothing_forces() {
     open_todos(&app, "selector", &[("2e41aa", "Workspace UX")]);
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     let refuse = |app: &mut TestApp| {
         act(app, "Selector Redesign");
         click(&mut app.rt, "project-archive");
@@ -1580,6 +1634,7 @@ fn an_archive_under_way_says_so_and_its_answer_finds_the_user_once_the_popover_c
     let held = hold_repo(&app, "cm");
     open_picker(&mut app);
     pill(&mut app, "personal");
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     settle(&mut app.rt);
@@ -1973,7 +2028,7 @@ fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
     assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
 
     let before = app.rt.state.menu.cursor;
-    newer_session(&mut app, "audit");
+    newer_session(&mut app, "blank");
     settle(&mut app.rt);
     assert_ne!(app.rt.state.menu.cursor, before, "the new session moved the highlighted row's index");
     assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Rune Virtualizer");

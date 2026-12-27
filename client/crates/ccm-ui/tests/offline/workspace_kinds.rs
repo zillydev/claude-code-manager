@@ -6,7 +6,7 @@ use ccm_ui::state::Menu;
 use rune::{Key, Mods};
 use serde_json::json;
 
-use crate::projects::{act, has, key, labels, made, new_under, open_picker, pill, playing, project, row_key, rows, says, went};
+use crate::projects::{act, has, key, labels, made, new_under, open_picker, pill, playing, project, row_key, rows, says, unfold, went};
 use crate::registry::{
     edit_entry, folder, hold_repo, is_archived, open_todos, pid, put_away, registry_seed, start, stored, three_kinds_seed,
 };
@@ -294,6 +294,7 @@ fn only_an_active_workspace_changes_type() {
     put_away(&mut app, "rune");
     open_picker(&mut app);
     click(&mut app.rt, "projects-archived");
+    unfold(&mut app, "claude-manager");
     for (label, offered) in [("Rune Virtualizer", false), ("claude-manager", false), ("Selector Redesign", true)] {
         act(&mut app, label);
         assert_eq!(has(&app, "project-kind"), offered, "{label}");

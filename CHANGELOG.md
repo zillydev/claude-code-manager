@@ -61,6 +61,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Changed**
 
+- **The project selector opens the repo you have selected.** It unfolds only the repo you filter by, or the one your selected workspace is under. The repo with the newest session no longer opens by itself.
 - **A session is read when you reach its bottom.** Opening a session, sending it a prompt or having it open while scrolled up no longer marks its replies read. It turns read once the end of the transcript shows in the window you are using, in the sidebar and in `session-status.json` alike. A remote machine whose `ccm` is older keeps marking a session read as soon as its window has focus.
 
 - **Transcript reply headers and Session Details show each CLI's model display name, and the model picker supports `minimal` effort.** Reply headers, Copy as image, and Session Details resolve model IDs through the CLI's reported labels (`Gemini Neon`, `Opus 5.6`, `GPT-6.3-Astra`) instead of raw wire IDs like `gemini-4-neon`, matching the sidebar and composer chip. Effort parsing, sorting, and the model picker strip also support `minimal` (`◌ minimal`) below `low` whenever a CLI lists it.

@@ -216,6 +216,14 @@ impl State {
         self.menu.picker.reveal = self.menu.cursor > 0;
     }
 
+    /// A new pick opens its repo again, even one closed by hand before.
+    pub(super) fn forget_picked_fold(&mut self) {
+        let Some(ProjectPick::Project(id)) = &self.filters.project else { return };
+        let doc = &self.data.projects;
+        let repo = doc.workspace(id).and_then(|w| doc.repo_of(w)).map_or(id, |r| &r.id);
+        self.projects.folds.repos.remove(repo);
+    }
+
     /// A pill: the popover browses `space` alone, its own row highlighted; the list behind keeps its filter.
     pub fn browse_space(&mut self, space: Option<String>) {
         self.leave_inline();

@@ -81,6 +81,7 @@ impl State {
 
     pub fn set_project(&mut self, project: Option<ProjectPick>) {
         self.filters.project = project;
+        self.forget_picked_fold();
         self.dismiss_refused_start();
         self.default_unchecked = false;
         self.default_pending = None;

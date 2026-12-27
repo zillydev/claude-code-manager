@@ -92,7 +92,7 @@ impl Tallies {
 /// Which foldable rows the user opened or closed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folds {
-    /// By repo id; one never touched opens when it is the newest of its space or holds the pick.
+    /// By repo id; one never touched opens when it is the pick or holds it.
     pub repos: BTreeMap<String, bool>,
     /// The repos without workspaces, by space; one never touched opens when it holds the pick.
     pub more: BTreeMap<String, bool>,
@@ -358,8 +358,8 @@ impl<'a> Build<'a> {
             Project::listed(doc).filter(shown).partition(|p| self.has_workspace(*p));
         self.order(&mut listed);
         self.order(&mut idle);
-        for (at, repo) in listed.into_iter().enumerate() {
-            self.group(repo, at == 0, section);
+        for repo in listed {
+            self.group(repo, section);
         }
         idle
     }
@@ -387,14 +387,13 @@ impl<'a> Build<'a> {
     }
 
     /// The repo `p`'s row and, while it is open, the workspaces listed under it.
-    fn group(&mut self, p: Project<'_>, first: bool, section: &str) {
+    fn group(&mut self, p: Project<'_>, section: &str) {
         let under = self.linked.get(p.id()).into_iter().flatten();
         let mut under: Vec<Project<'_>> =
             under.filter(|w| self.scope.archived || w.archived_at_ms.is_none()).map(|w| Project::Workspace(w)).collect();
         let open = (!under.is_empty()).then(|| {
-            let holds = |pick: &ProjectPick| matches!(pick, ProjectPick::Project(id) if under.iter().any(|w| w.id() == id));
-            let untouched = first || self.scope.picked.is_some_and(holds);
-            self.scope.folds.repos.get(p.id()).copied().unwrap_or(untouched)
+            let holds = |pick: &ProjectPick| matches!(pick, ProjectPick::Project(id) if p.id() == id || under.iter().any(|w| w.id() == id));
+            self.scope.folds.repos.get(p.id()).copied().unwrap_or_else(|| self.scope.picked.is_some_and(holds))
         });
         let section = Some(section.to_owned());
         self.rows.push(PickerRow { section: section.clone(), open, ..self.row(p) });

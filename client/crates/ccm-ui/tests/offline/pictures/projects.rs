@@ -9,16 +9,17 @@ use ccm_ui::list::ProjectPick;
 use rune::{Key, Mods};
 
 use super::Case;
-use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_to, send_first};
+use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_to, send_first, unfold};
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 36] = [
+pub const CASES: [Case; 37] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-fold", seed: registry_seed, setup: |app, _| over(app, "fold"), shows: &["menu"], sidebar: false },
     Case { name: "projects-picked", seed: registry_seed, setup: picked, shows: &["check", "open-in-zed"], sidebar: true },
+    Case { name: "projects-repo-reopened", seed: registry_seed, setup: repo_reopened, shows: &["menu", "check"], sidebar: false },
     Case { name: "projects-long-names", seed: registry_seed, setup: long_names, shows: &["check", "alias"], sidebar: false },
     Case { name: "projects-space", seed: registry_seed, setup: browsed, shows: &["menu", "filter-hint"], sidebar: true },
     Case { name: "projects-case-repo", seed: registry_seed, setup: acme, shows: &["menu"], sidebar: false },
@@ -71,6 +72,7 @@ fn at_home(app: &mut TestApp) {
 
 fn hovered(app: &mut TestApp, _: (f32, f32)) {
     open_picker(app);
+    unfold(app, "claude-manager");
     let row = row_key(app, "Selector Redesign");
     hover(&mut app.rt, &row);
 }
@@ -86,6 +88,12 @@ fn over(app: &mut TestApp, button: &str) {
 /// The selector reopened while it filters by a workspace, whose row is checked and highlighted.
 fn picked(app: &mut TestApp, _: (f32, f32)) {
     start_on(app, ProjectPick::Project(pid("selector")));
+    open_picker(app);
+}
+
+/// The selector reopened while it filters by a repo that is not the newest, the only one unfolded.
+fn repo_reopened(app: &mut TestApp, _: (f32, f32)) {
+    start_on(app, ProjectPick::Project(pid("wb")));
     open_picker(app);
 }
 
@@ -137,6 +145,7 @@ fn personal(app: &mut TestApp) {
 
 fn row_menu(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
+    unfold(app, "claude-manager");
     act(app, "Selector Redesign");
 }
 
@@ -163,6 +172,7 @@ fn link_search(app: &mut TestApp, at: (f32, f32)) {
 
 fn renaming(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
+    unfold(app, "claude-manager");
     act(app, "Selector Redesign");
     click(&mut app.rt, "project-rename");
     type_text(&mut app.rt, "Project Selector");
@@ -178,6 +188,7 @@ fn naming(app: &mut TestApp, _: (f32, f32)) {
 
 fn aliases(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
+    unfold(app, "claude-manager");
     act(app, "Selector Redesign");
     click(&mut app.rt, "project-aliases");
     type_text(&mut app.rt, "CCM TODO");
@@ -188,6 +199,7 @@ fn aliases(app: &mut TestApp, _: (f32, f32)) {
 fn blocked(app: &mut TestApp, _: (f32, f32)) {
     open_todos(app, "selector", &[("2e41aa", "Project selector & workspace UX"), ("7c0abb", "Alias-aware search ranking")]);
     personal(app);
+    unfold(app, "claude-manager");
     act(app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     app.pump_until("the refusal", |rt| crate::support::elements(rt).has("project-blocked"));
@@ -219,6 +231,7 @@ fn unsafe_copy(app: &mut TestApp, _: (f32, f32)) {
     let checkout = open_in(app, "cm", "selector");
     std::fs::write(checkout.join("draft.txt"), "unsaved").unwrap();
     personal(app);
+    unfold(app, "claude-manager");
     act(app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     app.pump_until("the refusal", |rt| crate::support::elements(rt).has("project-blocked"));
@@ -226,6 +239,7 @@ fn unsafe_copy(app: &mut TestApp, _: (f32, f32)) {
 
 fn working(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
+    unfold(app, "claude-manager");
     act(app, "UUID Projects");
     click(&mut app.rt, "project-archive");
     settle(&mut app.rt);
@@ -233,6 +247,7 @@ fn working(app: &mut TestApp, _: (f32, f32)) {
 
 fn archived(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
+    unfold(app, "claude-manager");
     act(app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     app.pump_until("the undo", |rt| crate::support::elements(rt).has("archive-undo"));

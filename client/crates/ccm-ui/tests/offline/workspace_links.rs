@@ -6,7 +6,7 @@ use ccm_ui::state::projects::{Inline, repo_key};
 use rune::{Key, Mods};
 use serde_json::{Value, json};
 
-use crate::projects::{act, has, key, labels, open_picker, pill, project, row_key, rows, says, scroll_to};
+use crate::projects::{act, has, key, labels, open_picker, pill, project, row_key, rows, says, scroll_to, unfold};
 use crate::registry::{crowded_features_seed, crowded_seed, edit_entry, pid, put_away, registry_seed, start, stored};
 use crate::support::{TestApp, click, elements, escape, focused, press, rect, settle, type_text};
 
@@ -52,6 +52,8 @@ fn each_row_offers_only_the_links_it_can_change() {
     put_away(&mut app, "backlog");
     open_picker(&mut app);
     click(&mut app.rt, "projects-archived");
+    unfold(&mut app, "claude-manager");
+    unfold(&mut app, "acme-core");
     for (label, shown) in [
         ("Selector Redesign", [false, true, true]),
         ("Shared Hooks", [true, false, false]),
@@ -142,7 +144,9 @@ fn linking_by_keys_moves_the_row_its_labels_and_its_sessions_under_the_repo_and_
     app.rt.update(|s, _| s.set_project(Some(project("cm"))));
     assert!(!shown(&app).contains(&"Shared Hooks".to_owned()), "though it has that one open too");
     app.rt.update(|s, _| s.set_project(None));
+    settle(&mut app.rt);
 
+    unfold(&mut app, "workbench");
     act(&mut app, "Shared Hooks");
     assert_eq!(elements(&app.rt).label("project-unlink"), Some("Unlink from repo"));
     click(&mut app.rt, "project-unlink");
@@ -157,6 +161,7 @@ fn linking_by_keys_moves_the_row_its_labels_and_its_sessions_under_the_repo_and_
 fn a_press_on_a_repo_far_down_a_long_list_links_to_it() {
     let mut app = start(crowded_seed());
     personal(&mut app);
+    unfold(&mut app, "claude-manager");
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-relink");
     settle(&mut app.rt);
