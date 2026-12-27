@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use ccm_domain::workers::WorkerGraph;
 use ccm_domain::{Provider, SessionId, SessionRow};
 
 use crate::persist::{Holder, HostedSession, Outside, Probed, StatusInputs, StatusPublisher};
@@ -180,6 +181,15 @@ impl Shared {
     /// Writes the status file when publishing is on and what it says changed; removes this process's file when off.
     pub(super) fn publish(&self, rows: &[SessionRow]) {
         let publish = self.config().integrations.publish_status;
+        let workers = if publish && rows.iter().any(|r| r.spawned_by.is_some()) {
+            let meta = self.meta.load().map(|stored| stored.doc).unwrap_or_else(|err| {
+                eprintln!("ccm-core: reading worker promotions: {err}");
+                Default::default()
+            });
+            WorkerGraph::new(rows, &meta)
+        } else {
+            WorkerGraph::default()
+        };
         let snapshot = self.hosts.status_snapshot();
         let (activity, numbers): (Vec<_>, Vec<_>) = snapshot.hosted.into_iter().unzip();
         let windows = snapshot.unhosted_windows;
@@ -239,6 +249,7 @@ impl Shared {
         let inputs = StatusInputs {
             publish,
             rows,
+            workers: &workers,
             hosted: &hosted,
             outside: &outside,
             windows: &windows,

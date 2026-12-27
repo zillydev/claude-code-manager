@@ -7,6 +7,7 @@ mod infos;
 mod meta;
 mod meta_merge;
 mod meta_props;
+mod parents;
 mod pending;
 mod returned;
 mod status;

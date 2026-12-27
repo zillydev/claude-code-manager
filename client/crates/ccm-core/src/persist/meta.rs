@@ -149,6 +149,7 @@ pub fn edited(current: &MetaDoc, command: MetaCommand) -> MetaDoc {
                 None => e.bookmarks.push(message),
             })
         }
+        MetaCommand::SetPromoted { session, promoted } => with_entry(current, session.as_str(), |e| e.promoted = promoted),
         MetaCommand::SetMode { session, mode } => with_entry(current, session.as_str(), |e| e.mode = mode),
         MetaCommand::Rekey { from, to } => rekeyed(current, from.as_str(), to.as_str()),
     };
@@ -171,6 +172,7 @@ fn rekeyed(doc: &MetaDoc, from: &str, to: &str) -> MetaDoc {
     let mut doc = doc.clone();
     let Some(moved) = doc.sessions.remove(from) else { return doc };
     let e = doc.sessions.entry(to.to_owned()).or_default();
+    e.promoted |= moved.promoted;
     e.alias = e.alias.take().or(moved.alias);
     e.note = e.note.take().or(moved.note);
     e.mode = e.mode.take().or(moved.mode);

@@ -4,12 +4,24 @@ use super::{Entry, Histories, Journal, Millis, Record, Recovered};
 use crate::{OrchConfig, lock};
 
 impl Journal {
-    pub(crate) fn startup(&self, cfg: &OrchConfig, now: Millis) -> Vec<Recovered> {
+    pub(crate) fn startup(
+        &self,
+        cfg: &OrchConfig,
+        now: Millis,
+        backfill: impl FnOnce(BTreeMap<&str, &str>) -> std::io::Result<()>,
+    ) -> Vec<Recovered> {
         let mut plan = Retention {
             cutoff: now.saturating_sub(cfg.timers.journal_ttl_ms),
             ..Default::default()
         };
         let mut histories = self.scan(Some(&mut plan));
+        let parents = histories.spawn_parents();
+        if !parents.is_empty()
+            && let Err(err) = backfill(parents)
+        {
+            eprintln!("ccm-orch: keeping journals until spawn parents can be saved: {err}");
+            return histories.resolve();
+        }
         // An unreadable journal can hide a parent or alias reference.
         if !plan.incomplete && !plan.expired.is_empty() {
             plan.prune(self, cfg, &mut histories);
@@ -152,14 +164,14 @@ mod tests {
         let mut text = std::fs::read_to_string(&damaged).unwrap();
         text.push('{');
         std::fs::write(damaged, text).unwrap();
-        journal.startup(&cfg, week + 4);
+        journal.startup(&cfg, week + 4, |_| Ok(()));
         assert!(!journal.file("older").exists());
         assert!(journal.file("native").exists());
         let held = lock::sessions(&cfg).acquire("first").unwrap();
-        journal.startup(&cfg, week + 5);
+        journal.startup(&cfg, week + 5, |_| Ok(()));
         assert!(journal.file("native").exists());
         drop(held);
-        journal.startup(&cfg, week + 5);
+        journal.startup(&cfg, week + 5, |_| Ok(()));
         assert!(!journal.file("native").exists());
         assert!(journal.file("damaged").exists());
     }
@@ -191,7 +203,7 @@ mod tests {
             }],
         })
         .unwrap();
-        let sessions = j.startup(&cfg, 20);
+        let sessions = j.startup(&cfg, 20, |_| Ok(()));
         let native = sessions.iter().find(|r| r.session == "native").unwrap();
         assert_eq!(native.aliases, ["first", "minted", "recent"]);
         assert!(!j.file("lost").exists());
@@ -200,7 +212,7 @@ mod tests {
         ] {
             assert!(j.file(id).exists(), "{id}");
         }
-        j.startup(&cfg, 26);
+        j.startup(&cfg, 26, |_| Ok(()));
         for id in ["minted", "native", "recent", "fresh", "old", "live"] {
             assert!(!j.file(id).exists(), "{id}");
         }

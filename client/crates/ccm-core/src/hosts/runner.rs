@@ -96,6 +96,7 @@ impl Hosts {
             pgid: s.driver.as_ref().and_then(|d| d.pgid()),
             phase,
             state: s.state(),
+            waiting_since_ms: s.waiting_since_ms,
             started_ms,
             last_wire_ms: started_ms,
             parent: s.env.last().map(|(_, value)| value.clone()),

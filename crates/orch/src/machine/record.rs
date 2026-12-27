@@ -202,6 +202,33 @@ impl Histories {
         }
     }
 
+    fn canonical<'a>(&'a self, id: &'a str) -> &'a str {
+        let to = super::current(&self.forwards, id);
+        if self.sessions.contains_key(to) {
+            to
+        } else {
+            id
+        }
+    }
+
+    /// A forwarding source can hold the only Spawned entry when the destination already had a journal.
+    pub fn spawn_parents(&self) -> BTreeMap<&str, &str> {
+        let mut parents = BTreeMap::new();
+        for (id, session) in &self.sessions {
+            if let Some(parent) = &session.parent {
+                let child = self.canonical(id);
+                if child == id {
+                    parents.insert(child, self.canonical(parent));
+                } else {
+                    parents
+                        .entry(child)
+                        .or_insert_with(|| self.canonical(parent));
+                }
+            }
+        }
+        parents
+    }
+
     // A child can precede its parent on disk.
     pub fn resolve(self) -> Vec<Recovered> {
         let Self {

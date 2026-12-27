@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ccm_domain::backend::chat::{ChatEvent, RunState};
-use ccm_domain::{Command, Event, Provider, SessionId};
+use ccm_domain::{Command, Event, Provider, SessionId, SessionRow};
 use claude_code_manager_core::registry::{RegistryStore, testkit};
 use serde_json::{Value, json};
 
@@ -105,7 +105,10 @@ fn a_new_codex_session_s_first_prompt_names_its_thread_and_the_row_reads_the_nam
     let ask = lines.iter().find(|l| asked(l, "generate_session_title")).map(|l| l["request"].clone());
     assert_eq!(ask, Some(json!({"subtype": "generate_session_title", "description": PROMPT, "persist": false})));
 
-    let rows = rig.sessions_until("the row by Codex's name", |rows| rows.iter().any(|r| r.id == thread && r.title == RECORDED));
+    // The rekey's own refresh can list the name ahead of Codex's word that it keeps it, first as a prompt.
+    rig.rewind(0);
+    let named = |r: &SessionRow| r.id == thread && r.title == RECORDED && r.has_generated_title;
+    let rows = rig.sessions_until("the row by Codex's name", |rows| rows.iter().any(named));
     let row = rows.iter().find(|r| r.id == thread).unwrap_or_else(|| panic!("listed"));
     assert_eq!((row.provider, row.has_generated_title), (Provider::Codex, true));
     rig.rewind(0);

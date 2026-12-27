@@ -199,6 +199,7 @@ impl Step<'_> {
         if let Some(s) = self.st.sessions.get_mut(canonical) {
             if let Some(remote) = &mut s.remote {
                 remote.state = hello.state;
+                s.waiting_since_ms = hello.waiting_since_ms.or(s.waiting_since_ms);
             }
             s.wants = hello.wants.clone().into();
             s.settings = hello.snapshot.settings.clone();

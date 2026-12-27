@@ -678,3 +678,48 @@ fn project_commands_reach_only_this_macs_registry_whatever_machine_they_name() {
         "the remote keeps its registry"
     );
 }
+
+#[test]
+fn remote_promotion_stays_on_its_machine_and_waiting_uses_the_viewers_clock() {
+    let (local, remote) = pair();
+    let mut app = Desktop::new(&local, sockets(&remote));
+    let machine = app.online();
+    let (id, worker) = remote.spawn(Provider::Claude, None);
+    let session = worker.spec.session.clone();
+    app.backend.send_to(
+        &machine,
+        Command::Meta(MetaCommand::SetPromoted {
+            session: session.clone(),
+            promoted: true,
+        }),
+    );
+    app.until(&machine, |e| matches!(e, Event::Meta { doc, .. } if doc.sessions.get(&id).is_some_and(|m| m.promoted)));
+    let local_meta =
+        ccm_core::persist::MetaStore::new(local.cfg.config_dir.join("session-meta.json"));
+    assert!(!local_meta.load().unwrap().doc.sessions.contains_key(&id));
+    worker.say(ChatEvent::Run {
+        run: RunState::RequiresAction,
+    });
+    let Event::Activity(hosts) = app.until(&machine, |e| {
+        let Event::Activity(hosts) = e else {
+            return false;
+        };
+        hosts
+            .iter()
+            .any(|h| h.session == session && h.state == SessionState::AwaitingInput)
+    }) else {
+        panic!()
+    };
+    let start = hosts
+        .iter()
+        .find(|h| h.session == session)
+        .unwrap()
+        .waiting_since_ms
+        .unwrap();
+    assert!(
+        start.abs_diff(100_000) < 1000,
+        "wait start {start} must use the desktop clock"
+    );
+    worker.turn_ended("done");
+    app.backend.detach();
+}

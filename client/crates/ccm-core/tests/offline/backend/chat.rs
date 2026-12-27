@@ -336,3 +336,39 @@ fn a_retrys_deadline_is_on_the_backends_clock() {
     let deadline = at(&retry.event).unwrap_or_default();
     assert!((PINNED..=PINNED + 60_000).contains(&deadline), "593 ms after the pinned clock, not the wall's: {deadline}");
 }
+
+#[test]
+fn a_busy_worker_protects_only_its_selected_family_and_releases_their_reservations() {
+    let [owner, branch, sibling, unrelated] = [1, 2, 3, 4].map(crate::store::u);
+    let mut rig = Rig::with(|dirs, config| {
+        config.claude_binary = Some(claude(dirs, "turn-interrupt-text", &[]));
+        for id in [&owner, &branch, &sibling, &unrelated] {
+            write_session(&dirs.claude, "-work-app", id, &RICH.replace(RICH_ID, id));
+        }
+    });
+    rig.window(MAIN);
+    rig.sessions_until("the four files", |rows| rows.len() == 4);
+    let busy = rig.new_session(Provider::Claude);
+    rig.prompt(&busy, "sleep");
+    rig.chat_until(&busy, "half a reply", |e| matches!(e, ChatEvent::Delta { .. }));
+    let parents = ccm_core::persist::ParentsStore::new(rig.dirs().config.join("spawn-parents.json"));
+    parents.record_many([(busy.as_str(), branch.as_str()), (&branch, &owner), (&sibling, &owner)]).unwrap();
+    let family = vec![sid(&sibling), sid(&owner), sid(&branch)];
+    let mut targets = family.clone();
+    targets.extend([sid(&unrelated), busy.clone()]);
+    rig.send(Command::Delete { sessions: targets });
+    let Event::Deleted { sessions, refused, .. } = rig.until("the partial delete", |e| matches!(e, Event::Deleted { .. })) else {
+        panic!()
+    };
+    assert_eq!(sessions, [sid(&unrelated)]);
+    assert!(refused.contains(&(busy, BUSY.to_owned())));
+    assert_eq!(refused.len(), family.len() + 1);
+    for id in &family {
+        assert!(refused.iter().any(|(s, _)| s == id));
+        assert!(rig.dirs().claude.join(format!("projects/-work-app/{id}.jsonl")).is_file());
+    }
+    rig.send(Command::Delete { sessions: family.clone() });
+    let Event::Deleted { sessions, refused, .. } = rig.until("the retry", |e| matches!(e, Event::Deleted { .. })) else { panic!() };
+    assert_eq!(sessions, family, "the refused request must release its own deleting marks");
+    assert!(refused.is_empty());
+}

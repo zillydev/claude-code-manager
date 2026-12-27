@@ -113,6 +113,7 @@ mod tests {
             total_tokens: 0,
             model: None,
             effort: None,
+            spawned_by: None,
             lineage: LineageRefs::default(),
         }
     }

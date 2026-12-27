@@ -18,6 +18,7 @@ const CHIP_BORDER_ALPHA: f32 = 0.45;
 const TOKEN_CHIP_FILL_ALPHA: f32 = 0.10;
 /// An answered question's picked row and a question body's picked line.
 const PICKED_ALPHA: f32 = 0.14;
+const WAITING_ALPHA: f32 = 0.14;
 const ASK_LINE_ALPHA: f32 = 0.12;
 /// The ★ Insight callout's rules.
 const INSIGHT_RULE_ALPHA: f32 = 0.5;
@@ -43,6 +44,16 @@ impl Palette {
             ChipTone::Completed => self.assistant,
             ChipTone::Other => self.muted,
         }
+    }
+
+    /// A count of the workers at work, amber once one of them waits.
+    pub fn at_work(&self, waiting: bool) -> Color {
+        if waiting { self.warning } else { self.working_text }
+    }
+
+    /// A worker's line in the popover while it waits for the user.
+    pub fn waiting_row(&self) -> Color {
+        self.warning.alpha(WAITING_ALPHA)
     }
 
     /// The composer's Interrupt pill: its border, as a failed chip's, and its fill under the pointer.

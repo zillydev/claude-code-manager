@@ -312,6 +312,7 @@ impl Data {
                 docs.rows = Arc::new(rows);
                 docs.listed = true;
                 self.merge_lists();
+                self.merge_docs();
                 self.place_rows();
                 let v = &mut self.versions;
                 v.sessions += 1;
@@ -613,6 +614,7 @@ impl Data {
             | MetaCommand::SetNote { session, .. }
             | MetaCommand::SetTags { session, .. }
             | MetaCommand::ToggleBookmark { session, .. }
+            | MetaCommand::SetPromoted { session, .. }
             | MetaCommand::SetMode { session, .. }
             | MetaCommand::Rekey { to: session, .. } => self.machine_of(session),
             MetaCommand::Save { base, next } => {

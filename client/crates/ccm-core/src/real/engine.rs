@@ -79,6 +79,9 @@ impl Shared {
             match event {
                 Event::SessionRekeyed { from, to } => {
                     self.rekey_read(from, to);
+                    if let Err(e) = self.parents.rekey(from.as_str(), to.as_str()) {
+                        self.failed("rekey spawn parent", e.to_string());
+                    }
                     if let Err(e) = self.media.rekey_session(from, to) {
                         eprintln!("ccm-core: rekeying media {from} -> {to}: {e}");
                     }
@@ -118,7 +121,11 @@ impl Shared {
             }
         }
         self.push(events);
+        let rekeyed = keys.is_some();
         drop(keys);
+        if rekeyed {
+            self.refresh(false);
+        }
     }
 }
 
@@ -188,6 +195,18 @@ impl HostEngine {
     pub fn paths(&self) -> &DataPaths {
         &self.paths
     }
+    pub fn record_spawn_parents(&self, pairs: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>) -> std::io::Result<()> {
+        self.shared.parents.record_many(pairs)?;
+        self.shared.refresh(false);
+        Ok(())
+    }
+
+    pub fn rekey_spawn_parent(&self, from: &str, to: &str) -> std::io::Result<()> {
+        self.shared.parents.rekey(from, to)?;
+        self.shared.refresh(false);
+        Ok(())
+    }
+
     pub fn pending(&self) -> bool {
         self.shared.pending_work.load(Ordering::SeqCst) > 0
     }

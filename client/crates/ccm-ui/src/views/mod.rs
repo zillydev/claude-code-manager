@@ -19,6 +19,7 @@ mod sidebar;
 pub mod transcript;
 mod update;
 mod usage;
+mod workers;
 
 use rune::{Anim, Cursor, Cx, El, col, el};
 
@@ -54,6 +55,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Surface::RowMenu(menu) => sessions::row_menu(s, menu, &t),
         Surface::TurnMenu(menu) => transcript::turn_menu::turn_menu(s, menu, &t),
         Surface::Details => details::details(s, &t).into_iter().collect(),
+        Surface::Workers => workers::popover(s, &t).into_iter().collect(),
         Surface::Editor(editor) => vec![sessions::editor(s, editor, &t)],
         Surface::ConfirmDelete(ids) => vec![sessions::confirm(s, ids, &t)],
         Surface::Lightbox(id, source) => transcript::lightbox::lightbox(s, *id, *source, cx, &t).into_iter().collect(),

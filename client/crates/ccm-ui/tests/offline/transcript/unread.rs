@@ -506,7 +506,13 @@ fn says(app: &mut TestApp, state: SessionState, activity: Activity) {
     for event in [ChatEvent::Run { run: RunState::Running }, ChatEvent::Activity { activity }].into_iter().zip(seq..) {
         fleet.push_local(Event::Chat(ChatEnvelope { session: session.clone(), host, seq: event.1, event: event.0 }));
     }
-    fleet.push_local(Event::Activity(vec![SessionActivity { session, state, phase: HostPhase::Live, window: None }]));
+    fleet.push_local(Event::Activity(vec![SessionActivity {
+        session,
+        state,
+        phase: HostPhase::Live,
+        window: None,
+        waiting_since_ms: None,
+    }]));
     settle(&mut app.rt);
 }
 

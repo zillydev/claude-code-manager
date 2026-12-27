@@ -61,6 +61,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.follow_links(tx);
+    changed |= s.follow_escalation(tx);
     changed |= s.follow_zed_fallback(tx);
     changed |= s.follow_update(false, tx);
     s.follow_relaunch_hosts();
@@ -197,6 +198,9 @@ impl State {
         let highlighted = (now.projects != was.projects || now.sessions != was.sessions).then(|| self.highlighted_row()).flatten();
         self.data = data;
         self.seen = now;
+        if now.sessions != was.sessions || now.meta != was.meta {
+            self.follow_workers();
+        }
         let seeded = self.data.settings.clone().filter(|_| was.settings == 0);
         if let Some(config) = &seeded {
             self.seed(&config.ui);

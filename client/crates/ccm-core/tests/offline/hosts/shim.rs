@@ -98,6 +98,8 @@ fn rekeys_replays_a_card_accepts_its_answer_and_reaps_after_detached_completion(
     assert_eq!(second.hosts.pgid(&to), Some(pgid));
     assert_eq!(hello.phase, HostPhase::Live);
     assert_eq!(second.hosts.activity()[0].state, SessionState::AwaitingInput);
+    assert!(hello.waiting_since_ms.is_some());
+    assert_eq!(second.hosts.activity()[0].waiting_since_ms, hello.waiting_since_ms);
     let [card] = hello.snapshot.requests.as_slice() else { panic!("{hello:?}") };
     let asked = ChatEvent::Request { card: card.clone() };
     assert!(hello.buffered.contains(&asked));
@@ -122,6 +124,8 @@ fn rekeys_replays_a_card_accepts_its_answer_and_reaps_after_detached_completion(
     assert_eq!(hello.buffered.iter().filter(|e| ended(e)).count(), 1);
     assert_eq!(third.chats(&to).iter().filter(|e| ended(e)).count(), 1);
     assert_eq!(hello.state, SessionState::Idle);
+    assert_eq!(hello.waiting_since_ms, None);
+    assert_eq!(third.hosts.activity()[0].waiting_since_ms, None);
     assert!(hello.snapshot.requests.is_empty());
     assert_eq!(locks.holder(to.as_str()), Some(holder));
     third.hosts.detach_for_reload();

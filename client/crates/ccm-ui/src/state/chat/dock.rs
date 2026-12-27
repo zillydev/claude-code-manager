@@ -139,9 +139,12 @@ impl State {
         }
     }
 
-    /// The box's placeholder: a waiting card's words, else who answers.
+    /// The box's placeholder: a waiting card's words, else what a message does to an attached worker, else who answers.
     pub fn chat_placeholder(&self) -> String {
         let Some(provider) = self.chat_provider() else { return String::new() };
+        if self.chat_answering().is_none() && self.viewing_worker().is_some() {
+            return "Message this worker (sending keeps it in sidebar)…".to_owned();
+        }
         placeholder(provider, self.chat_answering().as_ref())
     }
 

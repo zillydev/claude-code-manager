@@ -2,7 +2,9 @@
 //! state laid over its row (its host's, else core's verdict on the poller's last probe), and only when what the windows
 //! would see changed (a `LoadSessions` always answers).
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::{Event, SessionId, SessionRow};
@@ -26,9 +28,29 @@ struct Listing {
     warnings: Vec<String>,
     /// Every tool the sessions called, most used first.
     tools: Vec<(String, u64)>,
+    parent_stamp: Option<(SystemTime, u64, u64)>,
+    parents: BTreeMap<String, SessionId>,
     sent_rows: Option<Vec<SessionRow>>,
     sent_warnings: Option<Vec<String>>,
     sent_tools: Option<Vec<(String, u64)>>,
+}
+
+impl Listing {
+    fn refresh_parents(&mut self, store: &crate::persist::ParentsStore, answer: bool) -> std::io::Result<bool> {
+        let stamp = store.stamp()?;
+        if !answer && stamp == self.parent_stamp {
+            return Ok(false);
+        }
+        self.parents = store.load()?.into_iter().filter_map(|(id, parent)| Some((id, SessionId::new(parent).ok()?))).collect();
+        self.parent_stamp = stamp;
+        Ok(true)
+    }
+
+    fn apply_parents(&mut self) {
+        for row in &mut self.rows {
+            row.spawned_by = self.parents.get(row.id.as_str()).cloned();
+        }
+    }
 }
 
 impl Shared {
@@ -38,7 +60,8 @@ impl Shared {
     pub(super) fn refresh(&self, answer: bool) {
         let mut listing = lock(&self.catalog.listing);
         let signature = self.store.signature();
-        if answer || listing.signature != Some(signature) {
+        let rediscover = answer || listing.signature != Some(signature);
+        if rediscover {
             match self.store.discover() {
                 Ok(found) => {
                     self.hosts.learn(&found.rows);
@@ -50,6 +73,13 @@ impl Shared {
                 Err(error) if answer => return self.failed("load sessions", error),
                 Err(error) => eprintln!("ccm-core: discovering sessions: {error}"),
             }
+        }
+        let changed = listing.refresh_parents(&self.parents, answer).unwrap_or_else(|error| {
+            eprintln!("ccm-core: loading spawn parents: {error}");
+            false
+        });
+        if changed || rediscover {
+            listing.apply_parents();
         }
         let activity = self.hosts.activity();
         let outside = self.outside(&mut lock(&self.status));

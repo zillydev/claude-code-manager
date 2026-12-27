@@ -8,7 +8,7 @@ use super::{idle_hosts, is_live};
 
 fn host(id: &str, state: SessionState, phase: HostPhase) -> SessionActivity {
     let session = SessionId::new(id).unwrap_or_else(|e| panic!("{e}"));
-    SessionActivity { session, state, phase, window: Some("main#1".into()) }
+    SessionActivity { waiting_since_ms: None, session, state, phase, window: Some("main#1".into()) }
 }
 
 #[test]

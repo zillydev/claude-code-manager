@@ -382,11 +382,16 @@ impl<'a> Step<'a> {
             .st
             .registry
             .slots()
-            .map(|(id, slot)| SessionActivity {
-                session: id.clone(),
-                state: self.st.sessions.get(id).map(|s| s.state()).unwrap_or_default(),
-                phase: slot.phase,
-                window: self.st.router.home_window(id).map(ToString::to_string),
+            .map(|(id, slot)| {
+                let (state, waiting_since_ms) =
+                    self.st.sessions.get_mut(id).map(|s| s.timed_state(&self.inner.stores.clock)).unwrap_or_default();
+                SessionActivity {
+                    session: id.clone(),
+                    state,
+                    waiting_since_ms,
+                    phase: slot.phase,
+                    window: self.st.router.home_window(id).map(ToString::to_string),
+                }
             })
             .collect();
         for a in &now {

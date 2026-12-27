@@ -17,6 +17,7 @@ pub mod hosts;
 pub mod keys;
 pub mod lightbox;
 pub mod lineage;
+mod listing;
 pub mod menus;
 mod moment;
 mod names;
@@ -36,6 +37,7 @@ pub mod turn_menu;
 pub mod update;
 pub mod usage;
 mod windows;
+pub mod workers;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -44,7 +46,6 @@ use ccm_core::Command;
 use ccm_domain::appearance::{self, Mode};
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::meta::MetaCommand;
-use ccm_domain::backend::projects::Place;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::{SessionId, SessionRow, WindowKey};
@@ -72,10 +73,7 @@ pub use turn_menu::{TurnAction, TurnMenu};
 pub use update::{Holdup, Update};
 pub use windows::{poll, setup};
 
-use crate::list::filter::last_turn_ms;
-use crate::list::tier::{self, Tier};
 use crate::list::{Filters, Sort};
-use crate::tokens::glyphs::Status;
 
 /// `Event::Failed`'s `what` for Open in Zed.
 pub const ZED_FAILURE: &str = "open in zed";
@@ -141,13 +139,13 @@ pub struct State {
     /// The in-session find bar.
     pub find_bar: FindBar,
     focus: KeyFocus,
-    /// `data.rows`' indices the filters admit, in list order, and a count of its changes for the virtual list.
+    /// The rows the filters admit (`row_at`), in list order, and a count of its changes for the virtual list.
     visible: Vec<usize>,
     /// How many sessions the list holds with no filter on: all but the registry's hidden ones.
     listed: usize,
     list_version: u64,
     /// The open session, unread when the window came to its bottom: reading it leaves it among the unread.
-    held: Option<Held>,
+    held: Option<listing::Held>,
     pub list_scroll: session_list::ListScroll,
     /// The open session's transcript: its view, turns, rows, folds and scroll.
     transcript: TranscriptView,
@@ -177,12 +175,8 @@ pub struct State {
     usage: usage::UsagePeek,
     /// Live hosted sessions to re-claim for this window once its machine's capabilities arrive.
     relaunch_hosted: Vec<ccm_domain::SessionKey>,
-}
-
-/// The session `State::held` keeps among the unread, and its `turn_mark` when held: any turn since lets it go.
-struct Held {
-    id: SessionId,
-    mark: (u64, Option<i64>),
+    /// Who spawned whom, what each owner's workers do, and the Workers popover.
+    pub workers: workers::Workers,
 }
 
 impl State {
@@ -284,6 +278,7 @@ impl State {
             relaunch_extras,
             usage: usage::UsagePeek::default(),
             relaunch_hosted,
+            workers: workers::Workers::default(),
         };
         state.refresh();
         state
@@ -313,7 +308,7 @@ impl State {
 
     /// The rows the filters admit, in list order.
     pub fn visible(&self) -> impl Iterator<Item = &SessionRow> {
-        self.visible.iter().filter_map(|&at| self.data.rows.get(at))
+        self.visible.iter().filter_map(|&at| self.row_at(at))
     }
 
     /// How many sessions there are to show with no filter on.
@@ -326,7 +321,7 @@ impl State {
     }
 
     pub fn visible_row(&self, at: usize) -> Option<&SessionRow> {
-        self.data.rows.get(*self.visible.get(at)?)
+        self.row_at(*self.visible.get(at)?)
     }
 
     pub fn list_version(&self) -> u64 {
@@ -430,7 +425,7 @@ impl State {
             self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
-            self.overlays.close_surface(&Surface::Details);
+            self.overlays.close_where(|s| matches!(s, Surface::Details | Surface::Workers));
             self.scroll_target = None;
             self.link_refused = None;
             self.shut_find();
@@ -449,143 +444,5 @@ impl State {
 
     pub fn shutdown(&mut self) {
         self.shared.backend().shutdown();
-    }
-
-    /// The rows the filters admit, grouped by tier in the sort's order; a picked row the filters hide leaves the
-    /// selection. With a time filter set, the list is due again when the first listed row ages out of it.
-    fn relist(&mut self) {
-        self.list(true);
-    }
-
-    /// `relist` after a status moved: an unchanged order leaves the list as drawn.
-    fn regroup(&mut self) {
-        self.list(false);
-    }
-
-    /// A user's re-sort or filter: the open session leaves the unread for its true tier.
-    fn resort(&mut self) {
-        self.held = None;
-        self.sync_relaunch_filters();
-        self.relist();
-    }
-
-    pub(super) fn sync_relaunch_filters(&self) {
-        self.shared.filters(
-            &self.key,
-            crate::update::RelaunchFilters {
-                text: self.filters.text.text.clone(),
-                project: self.filters.project.clone(),
-                provider: self.filters.provider,
-                machine: self.filters.machine.clone(),
-                tags: self.filters.tags.clone(),
-                window: self.filters.window,
-                sort: self.sort,
-            },
-        );
-    }
-
-    fn list(&mut self, always: bool) {
-        let unheld = |held: &Held| {
-            Some(&held.id) != self.active.as_ref()
-                || self.turn_mark(&held.id) != held.mark
-                || self.data.row(&held.id).is_some_and(|r| matches!(self.status_tier(r), Tier::Waiting | Tier::Running | Tier::Background))
-        };
-        if self.held.as_ref().is_some_and(unheld) {
-            self.held = None;
-        }
-        let (rows, meta, now) = (&self.data.rows, &self.data.meta, self.shared.now_ms());
-        let labels: BTreeMap<&ccm_domain::MachineId, String> = if self.data.has_remotes() {
-            rows.iter().map(|r| &r.machine).collect::<BTreeSet<_>>().into_iter().map(|m| (m, self.data.label_of(m))).collect()
-        } else {
-            BTreeMap::new()
-        };
-        let projects = &self.data.projects;
-        let admits =
-            |r: &SessionRow| self.filters.admits(r, self.place_of(r), meta, projects, labels.get(&r.machine).map(String::as_str), now);
-        let mut visible: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| admits(r)).map(|(at, _)| at).collect();
-        self.relist_at = self
-            .filters
-            .window
-            .and_then(|w| visible.iter().filter_map(|&at| rows.get(at)).map(|r| last_turn_ms(r) + w.span_ms() + 1).min());
-        self.sort.order(&mut visible, rows, meta, |r| self.project_name(r));
-        tier::group(&mut visible, |at| rows.get(at).map_or(Tier::Other, |r| self.tier_of(r)));
-        self.listed = rows
-            .iter()
-            .filter(|r| match self.place_of(r) {
-                Place::Hidden => false,
-                Place::Workspace(w) => !projects.tucked(w),
-                Place::Stray => true,
-            })
-            .count();
-        if !always && visible == self.visible {
-            return;
-        }
-        let shown: BTreeSet<&SessionId> = visible.iter().filter_map(|&at| rows.get(at)).map(|r| &r.id).collect();
-        self.selection.retain(|id| shown.contains(id));
-        self.visible = visible;
-        self.list_version += 1;
-    }
-
-    /// A turn on the held session since it was held, which may have run whole between this window's frames.
-    fn held_turned(&self) -> bool {
-        self.held.as_ref().is_some_and(|held| self.turn_mark(&held.id) != held.mark)
-    }
-
-    /// Moves with every turn `id` takes: its fold's count of prompts sent and turns started anywhere in the app, and its
-    /// row's last turn, which a CLI outside the app moves too.
-    fn turn_mark(&self, id: &SessionId) -> (u64, Option<i64>) {
-        (self.data.chat_of(id).map_or(0, |c| c.turns), self.data.row(id).map(last_turn_ms))
-    }
-
-    fn tier_of(&self, row: &SessionRow) -> Tier {
-        match self.status_tier(row) {
-            Tier::Other if self.held.as_ref().is_some_and(|held| held.id == row.id) => Tier::Unread,
-            live => live,
-        }
-    }
-
-    fn status_tier(&self, row: &SessionRow) -> Tier {
-        Tier::of(self.row_status(row))
-    }
-
-    /// A row's dot: an offline machine's last-known Running or Waiting session is a ring in the rest, an unread reply
-    /// still unread.
-    pub fn row_status(&self, row: &SessionRow) -> Status {
-        let live = status(row, self.data.activity_of(&row.id), self.data.unread(row));
-        match live {
-            Status::Running | Status::Background | Status::Waiting if self.offline(&row.machine) => {
-                if self.data.unread(row) {
-                    Status::Unread
-                } else {
-                    Status::Offline
-                }
-            }
-            live => live,
-        }
-    }
-
-    /// How `machine` reads in this window; This Mac is always up.
-    pub fn link_of(&self, machine: &ccm_domain::MachineId) -> catalog::Link {
-        self.links.get(machine).copied().unwrap_or(catalog::Link::Up)
-    }
-
-    pub fn offline(&self, machine: &ccm_domain::MachineId) -> bool {
-        self.link_of(machine) == catalog::Link::Offline
-    }
-
-    /// Takes each remote's link at the backend's clock; true when one moved, so the list regroups. The next change on
-    /// its own is when the window wakes again.
-    fn follow_links(&mut self, tx: &mut rune::Tx) -> bool {
-        let now = self.shared.now_ms();
-        let links: BTreeMap<_, _> = self.data.remotes().filter_map(|m| Some((m.id.clone()?, m.link(now)))).collect();
-        if let Some(next) = self.data.remotes().filter_map(|m| m.next_change(now)).min() {
-            tx.wake_after(std::time::Duration::from_millis((next - now).unsigned_abs()));
-        }
-        if links == self.links {
-            return false;
-        }
-        self.links = links;
-        self.relist();
-        true
     }
 }

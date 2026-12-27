@@ -2,25 +2,28 @@
 //! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, an unsent
 //! draft mark on unselected sessions whose composer holds a draft, and how long
 //! since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under it and
-//! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out);
-//! `mt-0.5` lower the model and effort, the context size, the fork count and the note mark; then, `mt-1` apart, the
+//! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out), the
+//! open worker it spawned or how many of its workers a filter found;
+//! `mt-0.5` lower the model and effort, the context size, the workers count, the fork count and the note mark; then, `mt-1` apart, the
 //! tag chips and where it was forked or copied from, each on a line of its own. The open row is tinted with the accent
 //! and edged in it on the left, a picked one tinted more faintly. Names and prompts lay out in their own direction, so
 //! a Hebrew or Arabic title never mirrors the row around it. A right-click or the ⋯ a hover reveals over the row's
 //! right edge opens the session's actions; the ⋯ takes no width from the row.
 
 use ccm_domain::lineage::parent_of;
-use ccm_domain::{MachineId, SessionRow};
+use ccm_domain::{MachineId, SessionId, SessionRow};
 use rune::{El, Tx, col, el, row, text};
 
 use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_provider, name_text, project_label};
+use super::super::workers::{badge, row_count};
 use super::editors::rename_field;
+use crate::list::Admission;
 use crate::list::filter::last_turn_ms;
 use crate::list::time::ago;
 use crate::state::row_menu::more_key;
 use crate::state::session_list::row_key;
 use crate::state::{MenuAnchor, State, TitleStatus, display_name, row_model_label, row_tokens_label, title_status};
-use crate::tokens::glyphs::{CIRCLE_CHECK, DRAFT, FORK, FORKED_FROM, MORE, NOTE, Status};
+use crate::tokens::glyphs::{CIRCLE_CHECK, DRAFT, FORK, FORKED_FROM, MORE, NOTE, Status, WORKERS};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, Tone, opacity, radii, size};
 
@@ -29,7 +32,8 @@ const MACHINE_GIVES_WAY: f32 = 1000.0;
 
 pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     let (name, prompt) = display_name(r, s.data().meta.sessions.get(r.id.as_str()));
-    let (open, picked) = (s.active_id() == Some(&r.id), s.is_picked(&r.id));
+    // An open worker is read under its owner's row.
+    let (open, picked) = (s.active_id().is_some_and(|id| s.row_for(id) == r.id), s.is_picked(&r.id));
     let status = s.row_status(r);
     if s.renaming() == Some(&r.id) {
         return renaming_row(s, r, name, status, (open, picked), t);
@@ -39,10 +43,13 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     let dim = retitle.as_ref().is_some_and(|r| !r.failed) || s.offline(&r.machine);
     let ink = if dim { t.p.muted } else { t.p.text };
     let body = col().w_full().pl(t.space.lg).child(row().w_full().child(name_text(name.clone(), "title", font).color(ink)));
-    let body = match (retitle, prompt) {
-        (Some(retitle), _) => body.child(title_status_line(retitle, t)),
-        (None, Some(prompt)) => body.child(prompt_line(prompt, t)),
-        (None, None) => body,
+    let viewing = s.viewing_worker().filter(|_| open);
+    let body = match (retitle, viewing, s.workers.admission(&r.id).and_then(Admission::says), prompt) {
+        (Some(retitle), ..) => body.child(title_status_line(retitle, t)),
+        (None, Some(worker), ..) => body.child(viewing_line(s.worker_name(worker), t)),
+        (None, None, Some(says), _) => body.child(admitted_line(s, &r.id, says, t)),
+        (None, None, None, Some(prompt)) => body.child(prompt_line(prompt, t)),
+        (None, None, None, None) => body,
     };
     let lines = col()
         .grow(size::FILL)
@@ -51,7 +58,7 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
         .pr(t.space.md)
         .gap(t.space.xxs)
         .child(head(s, r, status, (open, picked), t))
-        .child(body.child(facts(s, r, t)).children(tags(s, r, t)).children(origin(s, r, t)));
+        .child(body.child(facts(s, r, t)).children(tags(s, r, t)).children(origin(s, r, t)).children(spawned(s, r, t)));
     let rail = el().w(size::ROW_RAIL).self_stretch();
     let content = row().w_full().child(if open { rail.fill(t.p.accent) } else { rail }).child(lines);
     let (id, menu_id) = (r.id.clone(), r.id.clone());
@@ -135,6 +142,24 @@ fn gutter(status: Status, picked: bool, t: &Theme) -> El {
     }
 }
 
+/// The open worker's name in its owner's prompt line.
+fn viewing_line(worker: String, t: &Theme) -> El {
+    let says = name_text(format!("viewing {worker}"), "viewing", t.font.detail).color(t.p.accent);
+    row().key("viewing-line").w_full().gap(t.space.xs).center_y().child(glyph(&WORKERS, size::META_ICON).color(t.p.accent)).child(says)
+}
+
+/// How many workers brought the row into a filtered list, in place of its prompt; a press shows the ones the name box
+/// matches.
+fn admitted_line(s: &State, id: &SessionId, says: String, t: &Theme) -> El {
+    let named = matches!(s.workers.admission(id), Some(Admission::Matching(_)));
+    let query = if named { s.filters.text.text.trim().to_owned() } else { String::new() };
+    let id = id.clone();
+    let line = row().key("admitted-line").label(says.clone()).gap(t.space.xs).center_y().radius(radii::CONTROL).hover_group();
+    let line = button(line).self_start().on_press(move |s: &mut State, tx: &mut Tx| s.show_workers(&id, &query, tx));
+    line.child(glyph(&WORKERS, size::META_ICON).color(t.p.accent_soft).group_color(t.p.accent))
+        .child(name_text(says, "admitted", t.font.detail).color(t.p.accent_soft).group_color(t.p.accent))
+}
+
 fn prompt_line(prompt: String, t: &Theme) -> El {
     let marker = text("›").font(t.font.detail).color(t.p.muted);
     row()
@@ -166,13 +191,17 @@ fn more(s: &State, r: &SessionRow, t: &Theme) -> El {
 }
 
 /// The facts line: the model and effort on the left (giving way, and yielding on a row too narrow for every floor), and
-/// the fork count, note mark and context size aligned to the right edge under the timestamp.
+/// the fork count, note mark, workers count and context size aligned to the right edge under the timestamp.
 fn facts(s: &State, r: &SessionRow, t: &Theme) -> El {
     let context = s.live_context(&r.id).unwrap_or(r.total_tokens);
     let tokens = text(row_tokens_label(context)).key("tokens").font(t.font.caption).color(t.p.muted);
-    let forks = s.children_of(&r.id);
+    let workers = s.workers.tally(&r.id);
+    let counted = workers.map_or(0, |tally| row_count(tally).0.len());
     let note = s.data().meta.sessions.get(r.id.as_str()).is_some_and(|m| m.note.is_some());
-    let room = t.row_model(points(s.sidebar.width()), forks > 0, note);
+    let width = points(s.sidebar.width());
+    let tight = !t.row_forks(width, note, counted);
+    let forks = if tight { 0 } else { s.children_of(&r.id) };
+    let room = t.row_model(width, forks > 0, note, counted);
     let model = row_model_label(s.data(), r).filter(|_| room);
     let has_model = model.is_some();
     let model = model.map(|m| giving_way(text(m.clone()), &m, t).key("model").font(t.font.caption).color(t.p.muted));
@@ -185,8 +214,10 @@ fn facts(s: &State, r: &SessionRow, t: &Theme) -> El {
     if note {
         right = right.child(glyph(&NOTE, size::META_ICON).color(t.p.muted).key("note").label("Has a note"));
     }
+    right = right.children(workers.map(|tally| badge(&r.id, tally, tight, t)));
     right = right.child(tokens);
     let spacer = el().grow(size::FILL).min_w(if has_model { t.space.sm } else { size::ZERO });
+    let right = if tight { right.shrink().min_w(size::ZERO) } else { right };
     row().w_full().pt(t.space.xxs).center_y().children(model).child(spacer).child(right)
 }
 
@@ -208,14 +239,30 @@ fn tags(s: &State, r: &SessionRow, t: &Theme) -> Option<El> {
 /// pointer); otherwise the badge is dimmed and does nothing.
 fn origin(s: &State, r: &SessionRow, t: &Theme) -> Option<El> {
     let parent = parent_of(r)?;
-    let listed = s.data().row(parent).is_some();
     let how = if r.lineage.forked_from.is_some() { "Forked" } else { "Copied" };
+    let listed = s.data().row(parent).is_some();
+    let says = if listed { format!("{how} from this session: open it") } else { format!("{how} from {parent} (not in list)") };
+    Some(came_from(s, "origin", parent, s.data().name_of(parent), says, t))
+}
+
+/// Which session spawned a worker kept in the sidebar.
+fn spawned(s: &State, r: &SessionRow, t: &Theme) -> Option<El> {
+    let parent = r.spawned_by.as_ref().filter(|_| s.workers.graph().is_promoted_worker(&r.id))?;
+    let name = s.worker_name(parent);
+    let says = format!("Spawned by {name}");
+    Some(came_from(s, "spawned-by", parent, name, says, t))
+}
+
+/// The badge `key` naming the session a row came from, `says` telling assistive tools how.
+fn came_from(s: &State, key: &str, parent: &SessionId, name: String, says: String, t: &Theme) -> El {
+    let listed = s.data().row(parent).is_some();
     // Without its own group the badge's text would follow the row's hover.
     let lit = |el: El| if listed { el.group_color(t.p.accent) } else { el };
-    let from = lit(name_text(format!("from {}", s.data().name_of(parent)), "from", t.font.caption).color(t.p.muted));
+    let from = lit(name_text(format!("from {name}"), "from", t.font.caption).color(t.p.muted));
     let mark = lit(glyph(&FORKED_FROM, size::META_ICON).color(t.p.muted));
     let badge = lineage(mark, from, t)
-        .key("origin")
+        .key(key.to_owned())
+        .label(says)
         .px(t.space.xs + t.space.xxs)
         .py(t.space.xxs)
         .radius(radii::CONTROL)
@@ -224,14 +271,11 @@ fn origin(s: &State, r: &SessionRow, t: &Theme) -> Option<El> {
         .min_w(size::ZERO);
     let badge = if listed {
         let parent = parent.clone();
-        button(badge.label(format!("{how} from this session: open it")))
-            .hover_group()
-            .hover_border(t.p.accent)
-            .on_press(move |s: &mut State| s.select(&parent))
+        button(badge).hover_group().hover_border(t.p.accent).on_press(move |s: &mut State| s.select(&parent))
     } else {
-        badge.label(format!("{how} from {parent} (not in list)")).opacity(opacity::DISABLED)
+        badge.opacity(opacity::DISABLED)
     };
-    Some(row().key("origin-line").w_full().pt(t.space.xs).child(badge))
+    row().key(format!("{key}-line")).w_full().pt(t.space.xs).child(badge)
 }
 
 /// A lineage fact: its glyph (drawn, as fonts lack ⮌ and ⑂) before its text.

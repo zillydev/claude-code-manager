@@ -342,3 +342,105 @@ fn restart_keeps_the_same_longest_failed_session_first_online_and_offline() {
     );
     shutdown(&mut rig);
 }
+
+fn parents(rig: &Rig) -> serde_json::Value {
+    let path = rig.cfg.config_dir.join("spawn-parents.json");
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(doc["version"], 1);
+    doc["parents"].clone()
+}
+
+#[test]
+fn spawn_parents_follow_both_handshakes_and_survive_shutdown() {
+    let mut rig = Rig::start();
+    let spawn = |parent| {
+        rig.open(Request::Spawn {
+            provider: Provider::Codex,
+            cwd: rig.work(),
+            prompt: "go".into(),
+            model: None,
+            effort: None,
+            parent,
+        })
+    };
+    let mut root = spawn(None);
+    let parent = script::next(&rig.started);
+    let minted = parent.spec.session.to_string();
+    let mut pending = spawn(Some(minted.clone()));
+    let child = script::next(&rig.started);
+    let key = child.spec.session.to_string();
+    assert_eq!(parents(&rig), serde_json::json!({(key): minted}));
+    child.handshake(Some("worker"));
+    assert!(
+        matches!(pending.next(), Some(Ok(Response::Spawned { session, .. })) if session == "worker")
+    );
+    assert_eq!(parents(&rig), serde_json::json!({"worker": minted}));
+    parent.handshake(Some("root"));
+    assert!(
+        matches!(root.next(), Some(Ok(Response::Spawned { session, .. })) if session == "root")
+    );
+    assert_eq!(parents(&rig), serde_json::json!({"worker":"root"}));
+    parent.turn_ended("done");
+    child.turn_ended("done");
+    shutdown(&mut rig);
+    assert_eq!(parents(&rig), serde_json::json!({"worker":"root"}));
+}
+
+#[test]
+fn spawn_parents_backfill_before_seven_day_pruning_and_survive_an_empty_restart() {
+    let mut rig = Rig::start();
+    shutdown(&mut rig);
+    let j = Journal::new(&rig.cfg.state_dir);
+    j.append("root-launch", 1, spawned(None)).unwrap();
+    j.append("child-launch", 2, spawned(Some("root-launch")))
+        .unwrap();
+    let leaf = "aabbccdd-0000-4000-8000-000000000025";
+    crate::verbs::claude_session_file(&rig.cfg, &rig.work(), leaf);
+    j.append(leaf, 3, spawned(Some("child-launch"))).unwrap();
+    j.rekey("root-launch", "native", 4).unwrap();
+    j.rekey("native", "root", 5).unwrap();
+    j.append(
+        "child",
+        6,
+        Entry::Known {
+            provider: Provider::Agy,
+            cwd: "/w".into(),
+        },
+    )
+    .unwrap();
+    j.rekey("child-launch", "child", 7).unwrap();
+    rig.clock.advance(7 * 86_400_000);
+    restart(&mut rig);
+    let expected = serde_json::json!({"child":"root", (leaf):"child"});
+    assert_eq!(parents(&rig), expected);
+    assert!(
+        std::fs::read_dir(rig.cfg.state_dir.join("journal"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    shutdown(&mut rig);
+    restart(&mut rig);
+    assert_eq!(parents(&rig), expected);
+    crate::attach::check_listed_parent(&rig, leaf, "child");
+    shutdown(&mut rig);
+}
+
+#[test]
+fn a_failed_backfill_keeps_the_only_copy_for_retry() {
+    let mut rig = Rig::start();
+    shutdown(&mut rig);
+    let j = Journal::new(&rig.cfg.state_dir);
+    j.append("worker", 1, spawned(Some("parent"))).unwrap();
+    rig.clock.advance(7 * 86_400_000);
+    let blocked = rig.cfg.config_dir.join("spawn-parents.json");
+    std::fs::create_dir(&blocked).unwrap();
+    restart(&mut rig);
+    assert!(!j.records("worker").is_empty());
+    shutdown(&mut rig);
+    std::fs::remove_dir(blocked).unwrap();
+    restart(&mut rig);
+    assert_eq!(parents(&rig), serde_json::json!({"worker":"parent"}));
+    assert!(j.records("worker").is_empty());
+    shutdown(&mut rig);
+}

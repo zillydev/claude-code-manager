@@ -33,20 +33,22 @@ impl State {
     /// from the open session.
     pub fn press_row(&mut self, id: &SessionId, mods: Mods) {
         if mods.shift {
-            let anchor = self.anchor.clone().or_else(|| self.active.clone());
+            let anchor = self.anchor.clone().or_else(|| self.active.as_ref().map(|open| self.row_for(open)));
             let order: Vec<&SessionId> = self.visible().map(|r| &r.id).collect();
             let picked = range(&order, anchor.as_ref(), id);
             self.selection.extend(picked);
         } else if mods.cmd {
             if self.selection.is_empty()
-                && let Some(open) = self.active.clone().filter(|a| a != id && self.visible().any(|r| r.id == *a))
+                && let Some(open) = self.active.as_ref().map(|open| self.row_for(open))
+                && open != *id
+                && self.visible().any(|r| r.id == open)
             {
                 self.selection.insert(open);
             }
             self.toggle_selected(id);
         } else {
             self.selection.clear();
-            self.select(id);
+            self.select(&self.opened_by(id));
         }
         self.anchor = Some(id.clone());
     }

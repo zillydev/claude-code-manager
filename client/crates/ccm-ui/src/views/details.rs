@@ -82,11 +82,7 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let label_w = lines.iter().map(|(label, _)| measure(label, &[], t.font.control, None).0).fold(size::ZERO, |w, l| w.max(l));
     let lines = lines.into_iter().map(|(label, value)| fact(label, value, label_w, t));
     let panel = col().key("details-facts").w_full().px(t.space.lg).py(t.space.md).gap(t.space.xs).children(lines);
-    let surface = col().key("details").role("dialog").label("Session details").w(s
-        .transcript_view()
-        .scroll
-        .viewport()
-        .map_or(size::DETAILS_W, |v| size::DETAILS_W.min(v[2] - size::DETAILS_INSET)));
+    let surface = col().key("details").role("dialog").label("Session details").w(hung_w(s));
     let surface = menu_surface(surface, t).py(size::ZERO).radius(radii::CARD).on_key_preview(keys::on_preview).child(panel);
     let note = s.data().meta.sessions.get(r.id.as_str()).and_then(|m| m.note.as_deref()).filter(|n| !n.trim().is_empty());
     let surface = match note {
@@ -98,10 +94,19 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
         }
         None => surface,
     };
-    // `right-3` in from the header's edge, past the mark lane: Rune holds the hanger `ANCHOR_INSET` inside the window,
-    // which the header's edge is, and its padding takes the rest.
-    let hang = col().key("details-hang").anchored_fit(HEADER, Side::Bottom, Align::End, size::MENU_GAP);
-    Some(hang.pr(size::DETAILS_RIGHT - size::ANCHOR_INSET).child(surface))
+    Some(hung("details-hang", surface))
+}
+
+/// The width of a popover hung under the header: `DETAILS_W`, or what a narrower pane leaves.
+pub(super) fn hung_w(s: &State) -> f32 {
+    s.transcript_view().scroll.viewport().map_or(size::DETAILS_W, |v| size::DETAILS_W.min(v[2] - size::DETAILS_INSET))
+}
+
+/// `surface` hung under the header, `right-3` in from its edge, past the mark lane: Rune holds the hanger `ANCHOR_INSET`
+/// inside the window, which the header's edge is, and its padding takes the rest.
+pub(super) fn hung(key: &str, surface: El) -> El {
+    let hang = col().key(key).anchored_fit(HEADER, Side::Bottom, Align::End, size::MENU_GAP);
+    hang.pr(size::DETAILS_RIGHT - size::ANCHOR_INSET).child(surface)
 }
 
 /// A remote session's machine and how its connection stands: connected with its round trip in the accent, else

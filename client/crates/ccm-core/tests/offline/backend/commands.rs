@@ -117,6 +117,8 @@ fn delete_trashes_claude_removes_agy_with_its_meta_and_refuses_the_unknown() {
         session.write();
     });
     let agy = sid(&cid.to_string());
+    let parents = ccm_core::persist::ParentsStore::new(rig.dirs().config.join("spawn-parents.json"));
+    parents.record_many([(RICH_ID, "root"), (agy.as_str(), RICH_ID), ("survivor", agy.as_str())]).unwrap();
     rig.send(Command::LoadSessions);
     rig.sessions_until("both sessions", |rows| rows.len() == 2 && rows.iter().any(|r| r.id == agy && r.provider == Provider::Agy));
     for session in [sid(RICH_ID), agy.clone()] {
@@ -127,6 +129,7 @@ fn delete_trashes_claude_removes_agy_with_its_meta_and_refuses_the_unknown() {
     rig.send(Command::Delete { sessions: vec![sid(RICH_ID), agy.clone(), stranger.clone()] });
     let Event::Deleted { sessions, refused, .. } = rig.until("the delete", |e| matches!(e, Event::Deleted { .. })) else { panic!() };
     assert_eq!(sessions, [sid(RICH_ID), agy.clone()]);
+    assert_eq!(parents.load().unwrap(), [(RICH_ID.into(), "root".into()), ("survivor".into(), agy.to_string())].into());
     assert_eq!(refused.iter().map(|(s, _)| s).collect::<Vec<_>>(), [&stranger]);
     let meta = rig.seen.iter().rev().find_map(|e| if let Event::Meta { doc, .. } = e { Some(doc.clone()) } else { None });
     let meta = meta.unwrap_or_else(|| panic!("no meta"));
@@ -344,4 +347,19 @@ fn a_turn_image_pins_per_turn_survives_overwrite_and_deletion_and_prunes_on_dele
     rig.send(Command::Delete { sessions: vec![session] });
     rig.until("deleted", |e| matches!(e, Event::Deleted { sessions, .. } if sessions.len() == 1));
     assert_eq!(std::fs::read_dir(&blobs_dir).unwrap_or_else(|e| panic!("{e}")).count(), 0, "blobs pruned on delete");
+}
+
+#[test]
+fn a_spawn_parent_change_alone_republishes_the_cached_catalog() {
+    let mut rig = rich();
+    let path = rig.dirs().config.join("spawn-parents.json");
+    let store = ccm_core::persist::ParentsStore::new(&path);
+    for parent in ["first", "other"] {
+        store.record(RICH_ID, parent).unwrap();
+        rig.backend.poll_now();
+        rig.sessions_until("the new parent", |rows| rows.iter().any(|r| r.id.as_str() == RICH_ID && r.spawned_by == Some(sid(parent))));
+    }
+    std::fs::remove_file(path).unwrap();
+    rig.backend.poll_now();
+    rig.sessions_until("the removed parent", |rows| rows.iter().any(|r| r.id.as_str() == RICH_ID && r.spawned_by.is_none()));
 }

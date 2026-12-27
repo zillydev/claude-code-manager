@@ -131,6 +131,26 @@ fn a_rows_soft_accent_and_the_running_badge_read_at_aa_contrast() {
 }
 
 #[test]
+fn a_count_of_running_workers_reads_at_aa_contrast_on_every_ground_it_sits_on() {
+    for dark in [true, false] {
+        let p = palette(dark);
+        let row = |tint: rune::Color| drawn_over(tint, p.surface);
+        let grounds = [
+            (p.raised, "popover"),
+            (p.surface, "surface"),
+            (row(p.selection), "open row"),
+            (row(p.picked), "picked row"),
+            (p.hover, "hover"),
+            (p.highlight, "highlight"),
+        ];
+        for (ground, what) in grounds {
+            let ratio = contrast(p.at_work(false), ground);
+            assert!(ratio >= AA_TEXT, "dark: {dark}: a running count on the {what} reads at {ratio:.2}: darken working_text");
+        }
+    }
+}
+
+#[test]
 fn tag_names_details_labels_and_find_ruler_ticks_read_at_aa_contrast() {
     // The palette's tags, every team colour and colours users store (GitHub Dark's and Light's own).
     let stored = ["#f85149", "#3fb950", "#58a6ff", "#d29922", "#a371f7", "#ffffff", "#000000", "#ffff00", "#0d1117"];
@@ -168,14 +188,17 @@ fn a_rows_model_yields_only_where_its_floor_and_the_rest_of_the_line_would_not_f
     let (min, max) = (SIDEBAR_MIN as f32, Config::default().ui.sidebar_width as f32);
     let (normal, large) = (theme(&Config::default(), true), theme(&config(|c| c.typography.font_size = 18), true));
     let compact = theme(&config(|c| (c.typography.font_size, c.typography.density) = (18, "compact".into())), true);
-    assert!(normal.row_model(min, true, true), "default type keeps it at the narrowest beside a fork count and a note");
-    assert!(compact.row_model(min, true, true), "so does the largest type, compact: a note costs only its glyph");
-    assert!(!large.row_model(min, true, true), "the largest type at the default density drops it there");
+    assert!(normal.row_model(min, true, true, 0), "default type keeps it at the narrowest beside a fork count and a note");
+    assert!(compact.row_model(min, true, true, 0), "so does the largest type, compact: a note costs only its glyph");
+    assert!(!large.row_model(min, true, true, 0), "the largest type at the default density drops it there");
     for t in [&normal, &large, &compact] {
-        assert!(t.row_model(min, true, false) && t.row_model(min, false, true), "one mark never drops it");
-        assert!(t.row_model(max, true, true), "the default width holds every fact");
-        let widths: Vec<bool> = (SIDEBAR_MIN..=SIDEBAR_MAX).map(|w| t.row_model(w as f32, true, true)).collect();
+        assert!(t.row_model(min, true, false, 0) && t.row_model(min, false, true, 0), "one mark never drops it");
+        assert!(t.row_model(max, true, true, 5), "the default width holds every fact");
+        let widths: Vec<bool> = (SIDEBAR_MIN..=SIDEBAR_MAX).map(|w| t.row_model(w as f32, true, true, 5)).collect();
         assert!(widths.windows(2).all(|w| w[0] <= w[1]), "a wider sidebar never drops it");
+        assert!(t.row_forks(min, true, 0), "with no workers a fork count always shows");
+        assert!(t.row_forks(max, true, 9), "the default width holds it beside `1 waiting`");
+        assert!(!t.row_forks(min, true, 9), "the narrowest gives the room to the workers");
     }
 }
 

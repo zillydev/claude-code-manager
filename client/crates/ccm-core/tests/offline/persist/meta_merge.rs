@@ -182,3 +182,26 @@ fn a_sessions_mode_is_its_own_survives_a_restart_and_a_stale_window_and_follows_
     let doc = apply(&store, set("a2", None));
     assert!(!doc.sessions.contains_key("a2"), "a cleared mode leaves an empty entry, which is dropped");
 }
+
+#[test]
+fn promotion_merges_independently_and_follows_either_side_of_a_rekey() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let promote = |id, promoted| MetaCommand::SetPromoted { session: sid(id), promoted };
+    let promoted = apply(&store, promote("mint", true));
+    let empty = MetaDoc::default();
+    let with_note = save(&store, &empty, alias(&empty, "mint", "name")).doc;
+    assert!(with_note.sessions["mint"].promoted);
+    assert!(!save(&store, &promoted, empty).doc.sessions["mint"].promoted);
+    apply(&store, promote("mint", true));
+    let moved = apply(&store, MetaCommand::Rekey { from: sid("mint"), to: sid("native") });
+    assert!(!moved.sessions.contains_key("mint"));
+    assert!(moved.sessions["native"].promoted);
+    apply(&store, MetaCommand::SetNote { session: sid("another"), note: Some("kept".into()) });
+    let combined = apply(&store, MetaCommand::Rekey { from: sid("another"), to: sid("native") });
+    assert!(combined.sessions["native"].promoted);
+    let returned = apply(&store, promote("native", false));
+    assert!(!returned.sessions["native"].promoted);
+    assert_eq!(returned.sessions["native"].alias.as_deref(), Some("name"));
+    assert_eq!(returned.sessions["native"].note.as_deref(), Some("kept"));
+}

@@ -55,5 +55,6 @@ mod transcript_gates;
 mod update;
 mod usage;
 mod windows;
+mod workers;
 mod workspace_kinds;
 mod workspace_links;

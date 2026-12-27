@@ -8,7 +8,6 @@ use super::State;
 use super::catalog::SessionChat;
 use super::transcript::unread::{Move, Read};
 use crate::list::filter::last_turn_ms;
-use crate::list::tier::Tier;
 
 /// The last `WindowReading` this window sent since its last `WindowShows`.
 #[derive(Debug, PartialEq, Eq)]
@@ -121,12 +120,5 @@ impl State {
         self.transcript
             .session()
             .is_none_or(|id| self.data.created.contains_key(id) || self.data.docs_of(&self.data.machine_of(id)).is_some_and(|d| d.listed))
-    }
-
-    /// Holds the open session among the unread while it reads as unread, before it is marked read.
-    fn hold_active(&mut self) {
-        if let Some(id) = self.active.as_ref().filter(|id| self.data.row(id).is_some_and(|r| self.status_tier(r) == Tier::Unread)) {
-            self.held = Some(super::Held { id: id.clone(), mark: self.turn_mark(id) });
-        }
     }
 }

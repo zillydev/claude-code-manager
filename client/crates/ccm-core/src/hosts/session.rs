@@ -31,6 +31,7 @@ pub(super) struct Session {
     /// The file's uuid for each of the current turn's prompts `PromptSettled` named (Agy's user steps), for snapshots:
     /// `live` holds no prompts to carry them.
     pub(super) named: Vec<(PromptId, String)>,
+    pub(super) waiting_since_ms: Option<i64>,
     pub(super) run: RunState,
     pub(super) activity: Activity,
     /// The driver's last row before the host stamped it: a re-stamp starts from it, since a stamped row's
@@ -75,6 +76,7 @@ impl Session {
             lock: RequestLock::new(),
             live: LiveTurn::new(),
             named: Vec::new(),
+            waiting_since_ms: None,
             run: RunState::Idle,
             activity: Activity::default(),
             step: Activity::default(),
@@ -156,6 +158,7 @@ impl Session {
         self.closing = self.closing.take().filter(|(generation, _)| *generation != host);
         self.end_turn();
         self.run = RunState::Idle;
+        self.waiting_since_ms = None;
         self.activity = Activity::default();
         self.step = Activity::default();
         self.clock = TurnClock::new();
@@ -186,6 +189,16 @@ impl Session {
             RunState::Idle if self.activity.background > 0 => SessionState::Background,
             RunState::Idle => SessionState::Idle,
         }
+    }
+
+    pub(super) fn timed_state(&mut self, clock: &super::Clock) -> (SessionState, Option<i64>) {
+        let state = self.state();
+        if state == SessionState::AwaitingInput {
+            self.waiting_since_ms.get_or_insert_with(|| clock());
+        } else {
+            self.waiting_since_ms = None;
+        }
+        (state, self.waiting_since_ms)
     }
 
     /// Whether the user is asked something: Close without `force` is refused then.

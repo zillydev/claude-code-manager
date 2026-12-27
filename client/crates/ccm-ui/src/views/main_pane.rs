@@ -1,5 +1,5 @@
-//! The main pane on the canvas: the notices a refused link or a failed command left, then the open session's header
-//! bar, its find bar and banners over the reading column its transcript draws in and the chat dock under it, a new
+//! The main pane on the canvas: the notices a refused link or a failed command left, then an attached worker's path to
+//! what spawned it, the open session's header bar, its find bar and banners over the reading column its transcript draws in and the chat dock under it, a new
 //! session's bar over its start screen (or, once its first prompt went, its live transcript and dock), or the empty
 //! state when no session is open. A new workspace's start screen stands there until its first send.
 

@@ -65,6 +65,17 @@ impl Ui {
                 .unwrap_or_else(|e| panic!("{e}: {:?}", self.queue));
         }
     }
+    fn listed_parent(&mut self, session: &str, parent: Option<&str>) {
+        self.until(|e| {
+            let Event::Sessions(rows) = e else {
+                return false;
+            };
+            rows.iter().any(|r| {
+                r.id.as_str() == session && r.spawned_by.as_ref().map(SessionId::as_str) == parent
+            })
+        });
+    }
+
     fn chat(&self, s: &SessionId, command: ChatCommand) {
         self.backend.send(Command::Chat {
             session: s.clone(),
@@ -1005,4 +1016,117 @@ fn a_desktop_that_cannot_say_where_it_is_scrolled_reads_by_focus() {
     }
     let read = || ui.backend.viewed().get(&session).copied();
     assert!(ccm_core::timing::poll_until(NEVER, || read() == last && last.is_some()));
+}
+
+#[test]
+fn an_attached_peer_receives_spawn_ancestry_on_rekey_and_continuous_wait_times() {
+    let mut rig = Rig::start();
+    let native = "aabbccdd-0000-4000-8000-000000000024";
+    verbs::claude_session_file(&rig.cfg, &rig.work(), native);
+    let mut ui = Ui::open(&rig, None);
+    ui.listed_parent(native, None);
+    let mut pending = rig.open(Request::Spawn {
+        provider: Provider::Agy,
+        cwd: rig.work(),
+        prompt: "go".into(),
+        model: None,
+        effort: None,
+        parent: Some("root".into()),
+    });
+    let worker = script::next(&rig.started);
+    worker.handshake(Some(native));
+    assert!(matches!(pending.next(), Some(Ok(Response::Spawned { .. }))));
+    ui.listed_parent(native, Some("root"));
+
+    let wait_for = |ui: &mut Ui, state, since| {
+        ui.until(|e| {
+            let Event::Activity(hosts) = e else {
+                return false;
+            };
+            hosts.iter().any(|h| {
+                h.session.as_str() == native && h.state == state && h.waiting_since_ms == since
+            })
+        });
+    };
+    wait_for(&mut ui, SessionState::Running, None);
+    rig.clock.advance_wall(500);
+    worker.say(ChatEvent::Run {
+        run: RunState::RequiresAction,
+    });
+    wait_for(&mut ui, SessionState::AwaitingInput, Some(500));
+    rig.clock.advance_wall(700);
+    worker.say(ChatEvent::Run {
+        run: RunState::RequiresAction,
+    });
+    rig.sync();
+    let mut peer = Ui::open(&rig, None);
+    wait_for(&mut peer, SessionState::AwaitingInput, Some(500));
+    worker.say(ChatEvent::Run {
+        run: RunState::Running,
+    });
+    wait_for(&mut ui, SessionState::Running, None);
+    worker.say(ChatEvent::Run {
+        run: RunState::RequiresAction,
+    });
+    wait_for(&mut ui, SessionState::AwaitingInput, Some(1200));
+    worker.turn_ended("done");
+    peer.backend.detach();
+    ui.backend
+        .stop_sessions(&[SessionId::new(native).unwrap()])
+        .unwrap();
+    ui.backend.detach();
+    rig.advance(rig.cfg.timers.daemon_idle_ms);
+    rig.exited();
+}
+
+pub(super) fn check_listed_parent(rig: &Rig, session: &str, parent: &str) {
+    let mut ui = Ui::open(rig, None);
+    ui.listed_parent(session, Some(parent));
+    ui.backend.detach();
+}
+
+#[test]
+fn a_worker_that_does_not_exit_in_time_keeps_its_owner_out_of_the_trash() {
+    let rig = Rig::start();
+    let (id, host) = rig.spawn(Provider::Claude, None);
+    let worker = SessionId::new(id).unwrap();
+    let owner = SessionId::new("aaaabbbb-0000-4000-8000-000000000111").unwrap();
+    for session in [&owner, &worker] {
+        verbs::claude_session_file(&rig.cfg, &rig.work(), session.as_str());
+    }
+    ccm_core::persist::ParentsStore::new(rig.cfg.config_dir.join("spawn-parents.json"))
+        .record(worker.as_str(), owner.as_str())
+        .unwrap();
+    host.turn_ended("done");
+    rig.sync();
+    let mut ui = Ui::open(&rig, None);
+    ui.listed_parent(worker.as_str(), Some(owner.as_str()));
+    let release = host.hold_exit();
+    let family = vec![owner.clone(), worker.clone()];
+    ui.backend.send(Command::Delete {
+        sessions: family.clone(),
+    });
+    let Event::Deleted {
+        sessions, refused, ..
+    } = ui.until(|e| matches!(e, Event::Deleted { .. }))
+    else {
+        panic!()
+    };
+    release.send(()).unwrap();
+    host.await_closed();
+    assert!(sessions.is_empty());
+    assert_eq!(refused.len(), 2);
+    assert!(refused.contains(&(worker, "its CLI did not exit in time".into())));
+    assert!(refused.iter().any(|(id, _)| id == &owner));
+    ui.backend.send(Command::Delete {
+        sessions: family.clone(),
+    });
+    let Event::Deleted {
+        sessions, refused, ..
+    } = ui.until(|e| matches!(e, Event::Deleted { .. }))
+    else {
+        panic!()
+    };
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(sessions, family);
 }

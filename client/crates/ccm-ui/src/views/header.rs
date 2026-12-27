@@ -1,6 +1,6 @@
 //! The main pane's header bar on the surface: the provider's mark, the
 //! project in the accent, the session's name and its latest prompt (when that says more) on one line, then at the right
-//! `⑂ Tree` (when the session has a fork or copy family), the appearance mode's menu (⇧⌘D steps through the modes) and
+//! the workers' count (when it, or what it works for, spawned any), `⑂ Tree` (when it has a fork or copy family), the appearance mode's menu (⇧⌘D steps through the modes) and
 //! the Details button, whose popover is `details`. A right-click on it opens the session's actions. While a regenerated
 //! title is out the name is muted and its state stands in the prompt's place, as on the row. A new session's bar names
 //! its folder.
@@ -11,6 +11,7 @@ use rune::{El, Icon, row, text};
 
 use super::details::{DETAILS, HEADER};
 use super::parts::{button, glyph, mono_provider, name_text, project_label, short};
+use super::workers;
 use crate::list::registry::Label;
 use crate::state::{Menu, MenuAnchor, State, TitleStatus, display_name, title_status};
 use crate::tokens::glyphs::FORK_THIN;
@@ -22,6 +23,7 @@ pub(super) fn header(s: &State, r: &SessionRow, t: &Theme) -> El {
     let mode = s.mode();
     let changed = mode.id != appearance::default_mode().id;
     let mut controls = row().gap(t.space.sm).center_y();
+    controls = controls.children(workers::header_button(s, t));
     if s.has_lineage() {
         let focus = id.clone();
         let tree = bordered("header-tree", "View this session's fork/copy lineage", Some(&FORK_THIN), "Tree", false, t);

@@ -11,7 +11,9 @@ use crate::Event;
 use crate::driver::DriverFactory;
 use crate::hosts::{Cli, Clock, EventSink, HostStores, Hosts, Launch};
 use crate::outbox::Outbox;
-use crate::persist::{ComposerStore, ConfigStore, InfoStore, MediaStore, MetaStore, Opener, PendingStore, ReturnedStore, StatusPublisher};
+use crate::persist::{
+    ComposerStore, ConfigStore, InfoStore, MediaStore, MetaStore, Opener, ParentsStore, PendingStore, ReturnedStore, StatusPublisher,
+};
 use crate::session_lock::LockDir;
 use crate::store::{DiscoverCache, Roots, Store, branch_of};
 use crate::util::lock;
@@ -36,6 +38,7 @@ pub(super) struct Runtime {
     pub(super) wake: crate::Waker,
     pub(super) store: Store,
     pub(super) hosts: Hosts,
+    pub(super) parents: ParentsStore,
     pub(super) meta: MetaStore,
     pub(super) media: MediaStore,
     pub(super) media_jobs: Sender<MediaJob>,
@@ -112,6 +115,7 @@ impl Shared {
             wake,
             store,
             hosts,
+            parents: ParentsStore::new(cfg.config_dir.spawn_parents_json()),
             meta: MetaStore::new(cfg.config_dir.meta_json()),
             media: MediaStore::new(cfg.config_dir.media_dir()),
             media_jobs,

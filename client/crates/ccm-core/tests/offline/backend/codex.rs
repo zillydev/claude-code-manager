@@ -134,6 +134,8 @@ fn archive_flags() -> Vec<String> {
 #[test]
 fn delete_has_codex_archive_the_rollout_and_the_row_leaves() {
     let (mut rig, rollout) = archiving("one-shot-archive-0.175.0", |_| archive_flags());
+    let parents = ccm_core::persist::ParentsStore::new(rig.dirs().config.join("spawn-parents.json"));
+    parents.record(COMMANDS, PARENT).unwrap();
     let returned = ccm_core::persist::ReturnedStore::new(rig.dirs().config.join("returned.json"));
     let ids = |id: &str| vec![ccm_domain::backend::chat::PromptId(id.into())];
     returned.give_back([(sid(COMMANDS), ids("handed-back")), (sid(PARENT), ids("elsewhere"))]).unwrap_or_else(|e| panic!("{e}"));
@@ -143,6 +145,7 @@ fn delete_has_codex_archive_the_rollout_and_the_row_leaves() {
     assert_eq!((sessions, refused), (vec![sid(COMMANDS)], Vec::new()));
     let name = rollout.file_name().unwrap_or_default();
     assert!(rig.dirs().codex_root.join("archived_sessions").join(name).is_file(), "in Codex's archive, where it can be restored");
+    assert_eq!(parents.load().unwrap()[COMMANDS], PARENT, "a restored rollout keeps its supervisor");
     let noted = |s: &str| returned.given_back(&sid(s)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((noted(COMMANDS), noted(PARENT)), (Vec::new(), ids("elsewhere")), "a deleted session's handed-back ids go with it");
     rig.rewind(deleting);

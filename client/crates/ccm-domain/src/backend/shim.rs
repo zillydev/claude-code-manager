@@ -35,6 +35,9 @@ pub struct ShimHello {
     pub cwd: String,
     pub pid: u32,
     pub pgid: Option<i32>,
+    /// Start of the current continuous wait, in epoch milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since_ms: Option<i64>,
     pub phase: HostPhase,
     pub state: SessionState,
     pub started_ms: i64,
@@ -94,6 +97,7 @@ mod tests {
             cwd: "project".into(),
             pid: 10,
             pgid: Some(11),
+            waiting_since_ms: None,
             phase: HostPhase::Live,
             state: SessionState::Running,
             started_ms: 1,

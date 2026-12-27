@@ -23,6 +23,8 @@ pub enum Action {
     Settings,
     /// ⌘P: opens the project selector, or closes it.
     ProjectPicker,
+    /// ⌘J: opens the session's Workers popover, or closes it.
+    Workers,
     /// ⌘N.
     NewWindow,
     /// ⌘.: stops the window's running turn.
@@ -63,6 +65,7 @@ pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
         ('b', false) => Action::ToggleSidebar,
         (',', false) => Action::Settings,
         ('p', false) => Action::ProjectPicker,
+        ('j', false) => Action::Workers,
         ('n', false) => Action::NewWindow,
         ('.', false) => Action::Stop,
         ('f', false) => Action::FindInSession,
@@ -113,6 +116,7 @@ impl State {
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::Settings => self.toggle_settings(),
             Action::ProjectPicker => return self.toggle_project_picker(),
+            Action::Workers => return self.toggle_workers(tx),
             Action::NewWindow => {
                 self.open_window();
             }

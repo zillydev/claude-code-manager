@@ -99,6 +99,10 @@ fn session_header(s: &State, hit: &FindHit, t: &Theme) -> El {
     let mut title = col().grow(size::FILL).min_w(size::ZERO).gap(t.space.xs).child(row().w_full().child(name));
     let header = row().w_full().pb(t.space.xs).gap(t.space.xs + t.space.xxs);
     let Some(r) = data.row(&hit.session) else { return header.child(hash).child(title) };
+    if s.workers.graph().is_attached(&r.id) {
+        let owner = format!("worker of {}", s.worker_name(&s.row_for(&r.id)));
+        title = title.child(name_text(owner, "worker-of", t.font.caption).color(t.p.muted));
+    }
     if let Some(meta) = data.meta.sessions.get(r.id.as_str()).filter(|m| !m.tags.is_empty()) {
         let chips = meta.tags.iter().map(|tag| chip(tag, data.tag_color(tag), t));
         title = title.child(row().key("tags").w_full().flex_wrap().gap(t.space.xs).children(chips));

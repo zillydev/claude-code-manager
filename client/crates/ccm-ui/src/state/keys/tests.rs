@@ -21,6 +21,7 @@ fn every_shortcut_maps_to_its_action() {
         ('b', false, Action::ToggleSidebar),
         (',', false, Action::Settings),
         ('p', false, Action::ProjectPicker),
+        ('j', false, Action::Workers),
         ('n', false, Action::NewWindow),
         ('.', false, Action::Stop),
         ('f', false, Action::FindInSession),

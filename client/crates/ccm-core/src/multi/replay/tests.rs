@@ -125,6 +125,7 @@ fn only_advertised_claims_follow_the_latest_local_home_and_canonical_id() -> Res
     let id = SessionId::new("launch")?;
     let canonical = SessionId::new("thread")?;
     let activity = |session: &SessionId, window: Option<&str>| SessionActivity {
+        waiting_since_ms: None,
         session: session.clone(),
         state: Default::default(),
         phase: Default::default(),

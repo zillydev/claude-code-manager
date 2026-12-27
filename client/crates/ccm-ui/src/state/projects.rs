@@ -165,8 +165,14 @@ impl State {
     pub(super) fn tallies(&self) -> Tallies {
         let mut tallies = Tallies::default();
         let provider = self.filters.provider;
-        for row in self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider)) {
+        let rows = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider));
+        let (workers, sessions): (Vec<_>, Vec<_>) = rows.partition(|r| self.workers.graph().is_attached(&r.id));
+        for row in sessions {
             tallies.add(row, self.place_of(row), last_turn_ms(row), self.row_status(row));
+        }
+        // Workers light only the folders sessions already listed, so they go last.
+        for row in workers {
+            tallies.add_worker(row, self.place_of(row), self.worker_status(row));
         }
         tallies
     }

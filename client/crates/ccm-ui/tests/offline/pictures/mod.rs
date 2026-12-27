@@ -31,6 +31,7 @@ mod tasks;
 mod transcript;
 mod update;
 mod usage;
+mod workers;
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -99,6 +100,7 @@ const GROUP_MARKS_SELECT: &[Spec] = &[spec(&marks::CASES, &SIZES), spec(&select:
 const GROUP_TASKS_REMOTE: &[Spec] =
     &[spec(&tasks::CASES, &SIZES), spec(&tasks::NARROW_PANE, &NARROW_PANE_SIZES), spec(&remote::CASES, &SIZES)];
 const GROUP_SIDEBAR_EXTRAS: &[Spec] = &[spec(&retitle::CASES, &SIZES), spec(&update::CASES, &SIZES), spec(&usage::CASES, &SIZES)];
+const GROUP_WORKERS: &[Spec] = &[spec(&workers::CASES, &SIZES)];
 // Two balanced halves, which libtest runs side by side.
 const PROJECTS_SPLIT: (&[Case], &[Case]) = projects::CASES.split_at(13);
 const GROUP_PROJECTS_EDITS: &[Spec] = &[fresh_spec(PROJECTS_SPLIT.0, &SIZES)];
@@ -122,6 +124,7 @@ const ALL_GROUPS: &[&[Spec]] = &[
     GROUP_MARKS_SELECT,
     GROUP_TASKS_REMOTE,
     GROUP_SIDEBAR_EXTRAS,
+    GROUP_WORKERS,
     GROUP_PROJECTS_EDITS,
     GROUP_PROJECTS_NEW,
 ];
@@ -491,6 +494,11 @@ fn tasks_and_remote_render_and_keep_their_layout() {
 #[test]
 fn sidebar_extras_render_and_keep_their_layout() {
     run_group(GROUP_SIDEBAR_EXTRAS, false, None);
+}
+
+#[test]
+fn workers_render_and_keep_their_layout() {
+    run_group(GROUP_WORKERS, false, None);
 }
 
 #[test]

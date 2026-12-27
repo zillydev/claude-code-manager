@@ -84,15 +84,17 @@ impl State {
         order != std::mem::replace(&mut self.list_scroll.order, order.clone())
     }
 
-    /// The shown session's row once the Sessions tab lists it; a session the filters leave out owes nothing, and one not
+    /// The shown session's row (an attached worker's owner's) once the Sessions tab lists it; a session the filters leave out owes nothing, and one not
     /// listed yet (just created) waits for the list.
     fn owed_reveal(&mut self) -> Option<SessionId> {
         let id = self.list_scroll.reveal.as_ref()?;
-        let listed = self.visible().any(|r| r.id == *id);
+        let row = self.row_for(id);
+        let listed = self.visible().any(|r| r.id == row);
         if !listed && self.data.row(id).is_none() {
             return None;
         }
-        self.list_scroll.reveal.take().filter(|_| listed)
+        self.list_scroll.reveal = None;
+        listed.then_some(row)
     }
 
     /// The row to hold where it was drawn, and its offset from the viewport's top: an animated reorder skips Rune's own

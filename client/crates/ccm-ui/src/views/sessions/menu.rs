@@ -125,7 +125,7 @@ fn new_hints(t: &Theme) -> El {
 }
 
 /// A popover's keys, each in the text colour with what it does muted after it; a line too narrow wraps between hints.
-pub(super) fn key_hints(key: &str, hints: &[(&str, &str)], t: &Theme) -> El {
+pub(in crate::views) fn key_hints(key: &str, hints: &[(&str, &str)], t: &Theme) -> El {
     let hints = hints.iter().enumerate().map(|(at, (name, does))| {
         let says = text(format!("{name} {does}")).spans([Span::new(0, name.len()).color(t.p.text)]);
         says.key(format!("hint-{at}")).font(t.font.caption).color(t.p.muted)
@@ -140,7 +140,7 @@ fn filter_row_w(s: &State, t: &Theme) -> f32 {
 
 /// A section's name over its rows, ruled off from the rows above (`mt-1 border-t px-3 pt-1.5 pb-0.5 text-[10px]`); the
 /// first row's needs no rule, as the search field's or the surface's edge sits right above it.
-pub(super) fn section_head(at: usize, name: &str, t: &Theme) -> El {
+pub(in crate::views) fn section_head(at: usize, name: &str, t: &Theme) -> El {
     let name = text(name.to_uppercase()).key("section-name").truncate().font(t.font.section).color(t.p.muted);
     let head = row().w_full().px(t.space.md).pt(t.space.xs + t.space.xxs).pb(t.space.xxs).child(name);
     let section = col().key(format!("menu-section-{at}")).w_full();
@@ -253,6 +253,6 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
 }
 
 /// A picked item's check, or an empty slot as wide.
-pub(super) fn check(on: bool, t: &Theme) -> El {
+pub(in crate::views) fn check(on: bool, t: &Theme) -> El {
     if on { glyph(&CHECK, size::META_ICON).color(t.p.accent) } else { el().size(size::META_ICON, size::META_ICON) }
 }

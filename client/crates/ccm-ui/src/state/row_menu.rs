@@ -1,5 +1,5 @@
 //! A session's actions menu, opened by a right-click on its row or the open session's header, or by the row's ⋯: Rename,
-//! Regenerate title, Tags…, Note…, Copy link and Delete. On a row inside a pick of several, Delete takes the whole pick,
+//! Regenerate title, Tags…, Note…, Copy link, a worker's Keep in sidebar or Return to workers, and Delete. On a row inside a pick of several, Delete takes the whole pick,
 //! as Finder does; the others name the one row. Opening it reads a failed title's line away.
 
 use ccm_domain::SessionId;
@@ -53,6 +53,10 @@ pub enum RowAction {
     Tags,
     Note,
     CopyLink,
+    /// An attached worker becomes a row of its own.
+    Keep,
+    /// A worker kept in the sidebar goes back under the session that spawned it.
+    Return,
     Delete(Vec<SessionId>),
 }
 
@@ -64,6 +68,8 @@ impl RowAction {
             RowAction::Tags => "action-tags",
             RowAction::Note => "action-note",
             RowAction::CopyLink => "action-copy-link",
+            RowAction::Keep => "action-keep",
+            RowAction::Return => "action-return",
             RowAction::Delete(_) => "action-delete",
         }
     }
@@ -76,6 +82,8 @@ impl RowAction {
             RowAction::Tags => "Tags…".to_owned(),
             RowAction::Note => "Note…".to_owned(),
             RowAction::CopyLink => "Copy link".to_owned(),
+            RowAction::Keep => "Keep in sidebar".to_owned(),
+            RowAction::Return => "Return to workers".to_owned(),
             RowAction::Delete(sessions) if sessions.len() > 1 => format!("Delete {} sessions…", sessions.len()),
             RowAction::Delete(_) => "Delete…".to_owned(),
         }
@@ -105,8 +113,15 @@ impl State {
     pub fn row_actions(&self, session: &SessionId) -> Vec<RowAction> {
         let pick = self.selection.len() > 1 && self.selection.contains(session);
         let deleting = if pick { self.selection.iter().cloned().collect() } else { vec![session.clone()] };
+        let graph = self.workers.graph();
+        let moved = match (graph.is_attached(session), graph.is_promoted_worker(session)) {
+            (true, _) => Some(RowAction::Keep),
+            (false, true) => Some(RowAction::Return),
+            (false, false) => None,
+        };
         let regenerate = RowAction::RegenerateTitle { out: self.data.retitling(session) };
-        vec![RowAction::Rename, regenerate, RowAction::Tags, RowAction::Note, RowAction::CopyLink, RowAction::Delete(deleting)]
+        let actions = [RowAction::Rename, regenerate, RowAction::Tags, RowAction::Note, RowAction::CopyLink];
+        actions.into_iter().chain(moved).chain([RowAction::Delete(deleting)]).collect()
     }
 
     /// Takes `action` on `session` and closes the menu; a disabled one does nothing.
@@ -126,6 +141,8 @@ impl State {
             RowAction::Tags => self.open_editor(session, Edit::Tags),
             RowAction::Note => self.open_editor(session, Edit::Note),
             RowAction::CopyLink => tx.copy(DeepLink::Session(session).to_url()),
+            RowAction::Keep => self.set_promoted(session, true),
+            RowAction::Return => self.set_promoted(session, false),
             RowAction::Delete(sessions) => {
                 self.overlays.open(Surface::ConfirmDelete(sessions));
             }

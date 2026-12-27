@@ -34,6 +34,8 @@ pub struct TagDef {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMeta {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub promoted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -79,8 +81,11 @@ pub enum MetaCommand {
         session: SessionId,
         mode: Option<String>,
     },
-    /// The CLI renamed `from` (`Event::SessionRekeyed`): its alias, note, tags, bookmarks and mode move to `to`,
-    /// filling in what `to` lacks.
+    SetPromoted {
+        session: SessionId,
+        promoted: bool,
+    },
+    /// A CLI rename carries session metadata to the new id, filling in what it lacks.
     Rekey {
         from: SessionId,
         to: SessionId,

@@ -162,6 +162,7 @@ pub(in crate::state) fn row(id: &str) -> SessionRow {
         total_tokens: 0,
         model: None,
         effort: None,
+        spawned_by: None,
         lineage: LineageRefs::default(),
     }
 }

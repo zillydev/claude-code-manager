@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::backend::projects::Place;
 use ccm_domain::backend::{MetaDoc, ProjectsDoc};
+use ccm_domain::workers::WorkerTally;
 use ccm_domain::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 
-use super::filter::{Column, Filters, Sort, range};
+use super::filter::{Admission, Candidate, Column, Filters, Reads, Sort, range};
 use super::lineage::child_counts;
 use super::paths::{abbreviate, absolute, expand, recent_folders, recent_matching};
 use super::projects::{Folder, Places, ProjectChoice, ProjectGroup, ProjectPick, choices, groups, matching, offered, pick_label};
@@ -43,6 +44,7 @@ pub(super) fn row(n: u32, project: &str, cwd: Option<&str>, provider: Provider, 
         total_tokens: u64::from(n) * 1000,
         model: None,
         effort: None,
+        spawned_by: None,
         lineage: LineageRefs::default(),
     }
 }
@@ -56,11 +58,17 @@ fn rows() -> Vec<SessionRow> {
     ]
 }
 
+/// Why `f` shows `owner` with `workers` under it, every folder in no workspace.
+fn admission(f: &Filters, owner: &SessionRow, workers: &[SessionRow], meta: &MetaDoc) -> Option<Admission> {
+    fn stray(row: &SessionRow) -> Candidate<'_> {
+        Candidate { row, place: Place::Stray, machine: None }
+    }
+    let projects = ProjectsDoc::default();
+    f.admission(&stray(owner), || workers.iter().map(stray), &Reads { meta, projects: &projects, now_ms: NOW })
+}
+
 fn admitted(f: &Filters, rows: &[SessionRow], meta: &MetaDoc) -> Vec<u32> {
-    rows.iter()
-        .filter(|r| f.admits(r, Place::Stray, meta, &ProjectsDoc::default(), None, NOW))
-        .filter_map(|r| r.id.as_str()[1..].parse().ok())
-        .collect()
+    rows.iter().filter(|r| admission(f, r, &[], meta).is_some()).filter_map(|r| r.id.as_str()[1..].parse().ok()).collect()
 }
 
 #[test]
@@ -114,7 +122,7 @@ fn sorts_order_the_admitted_rows_and_ties_stay_newest_first() {
     meta.sessions.insert("s4".into(), SessionMeta { alias: Some("Alpha".into()), ..SessionMeta::default() });
     let order = |sort: Sort| {
         let mut at: Vec<usize> = (0..rows.len()).rev().collect();
-        sort.order(&mut at, &rows, &meta, |r| r.project.clone());
+        sort.order(&mut at, &rows.iter().collect::<Vec<_>>(), &meta, |r| r.project.clone());
         at.iter().map(|i| i + 1).collect::<Vec<_>>()
     };
     let by = |column: Column, descending: bool| order(Sort { column, descending });
@@ -147,7 +155,7 @@ fn rows_group_by_tier_and_every_sort_orders_them_within_each_tier() {
         for descending in [true, false] {
             let sort = Sort { column, descending };
             let mut sorted: Vec<usize> = (0..rows.len()).collect();
-            sort.order(&mut sorted, &rows, &meta, |r| r.project.clone());
+            sort.order(&mut sorted, &rows.iter().collect::<Vec<_>>(), &meta, |r| r.project.clone());
             let mut grouped = sorted.clone();
             tier::group(&mut grouped, tier_of);
             let tiers: Vec<Tier> = grouped.iter().map(|&at| tier_of(at)).collect();
@@ -160,7 +168,7 @@ fn rows_group_by_tier_and_every_sort_orders_them_within_each_tier() {
     }
     let updated = |descending: bool| {
         let mut at: Vec<usize> = (0..rows.len()).collect();
-        Sort { column: Column::Updated, descending }.order(&mut at, &rows, &meta, |r| r.project.clone());
+        Sort { column: Column::Updated, descending }.order(&mut at, &rows.iter().collect::<Vec<_>>(), &meta, |r| r.project.clone());
         tier::group(&mut at, tier_of);
         at.iter().map(|i| i + 1).collect::<Vec<_>>()
     };
@@ -365,7 +373,69 @@ fn a_tag_filter_admits_a_session_tagged_in_another_case() {
     let mut meta = MetaDoc::default();
     meta.sessions.insert(id(1).to_string(), SessionMeta { tags: vec!["Bug".into()], ..SessionMeta::default() });
     let f = Filters { tags: ["bug".to_owned()].into(), ..Filters::default() };
-    assert!(f.admits(&row(1, "web", None, Provider::Claude, 0), Place::Stray, &meta, &ProjectsDoc::default(), None, NOW));
+    assert_eq!(admission(&f, &row(1, "web", None, Provider::Claude, 0), &[], &meta), Some(Admission::Own));
+}
+
+#[test]
+fn workers_admit_their_owner_by_name_or_work_and_never_by_the_other_filters() {
+    let meta = MetaDoc::default();
+    let owner = row(1, "web", Some("/w/web"), Provider::Claude, HOUR_MS);
+    let workers = [row(2, "api", Some("/w/api"), Provider::Agy, 0), row(3, "api", Some("/w/api"), Provider::Agy, 0)];
+    let why = |f: &Filters| admission(f, &owner, &workers, &meta);
+    let named = |text: &str| Filters { text: rune::TextEdit::new(text), ..Filters::default() };
+    assert_eq!(why(&named("session 1")), Some(Admission::Own));
+    assert_eq!(why(&named("session")), Some(Admission::Own), "the owner's own match needs no worker");
+    assert_eq!(why(&named("session 2")).and_then(Admission::says).as_deref(), Some("1 worker matches"));
+    assert_eq!(why(&named("api")).and_then(Admission::says).as_deref(), Some("2 workers match"));
+    assert_eq!(why(&named("nothing")), None);
+    let at = |name: &str| Filters { project: Some(ProjectPick::Name(name.into())), ..Filters::default() };
+    assert_eq!(why(&at("web")), Some(Admission::Own));
+    assert_eq!(why(&at("api")).and_then(Admission::says).as_deref(), Some("2 workers here"));
+    assert_eq!(why(&at("docs")), None);
+    assert_eq!(why(&Filters { provider: Some(Provider::Agy), ..Filters::default() }), None, "the owner runs on Claude");
+    assert_eq!(why(&Filters { provider: Some(Provider::Agy), ..named("api") }), None);
+}
+
+#[test]
+fn the_name_and_the_work_together_need_one_worker_that_is_both() {
+    let meta = MetaDoc::default();
+    let owner = row(1, "web", Some("/w/web"), Provider::Claude, HOUR_MS);
+    let (named, there) = (row(2, "docs", None, Provider::Claude, 0), row(3, "api", None, Provider::Claude, 0));
+    let both = SessionRow { title: "Session 2 again".into(), ..row(4, "api", None, Provider::Claude, 0) };
+    let filters = |text: &str, project: &str| Filters {
+        text: rune::TextEdit::new(text),
+        project: Some(ProjectPick::Name(project.into())),
+        ..Filters::default()
+    };
+    let apart = [named, there];
+    assert_eq!(admission(&filters("session 2", "api"), &owner, &apart, &meta), None, "one has the name, the other the work");
+    let with = [apart[0].clone(), apart[1].clone(), both];
+    assert_eq!(admission(&filters("session 2", "api"), &owner, &with, &meta), Some(Admission::Matching(1)), "only the one that is both");
+    assert_eq!(admission(&filters("session 1", "api"), &owner, &with, &meta), Some(Admission::Here(2)), "the owner has the name");
+    assert_eq!(admission(&filters("session 2", "web"), &owner, &with, &meta), Some(Admission::Matching(2)), "the owner is there");
+}
+
+#[test]
+fn an_owner_rolls_up_its_workers_under_its_own_news() {
+    let tally =
+        |running, background, waiting, escalated| WorkerTally { total: 5, running, background, waiting, escalated, escalated_id: None };
+    let (none, some, asks, held) = (tally(0, 0, 0, 0), tally(1, 0, 0, 0), tally(0, 0, 1, 1), tally(0, 0, 1, 0));
+    let cases = [
+        (Status::Idle, &none, Status::Idle),
+        (Status::Idle, &some, Status::Background),
+        (Status::Idle, &tally(0, 1, 0, 0), Status::Background),
+        (Status::Idle, &held, Status::Background),
+        (Status::Unread, &some, Status::Unread),
+        (Status::Running, &held, Status::Running),
+        (Status::Background, &none, Status::Background),
+        (Status::Waiting, &none, Status::Waiting),
+        (Status::Offline, &none, Status::Offline),
+        (Status::Unread, &asks, Status::Waiting),
+        (Status::Running, &asks, Status::Waiting),
+    ];
+    for (own, workers, want) in cases {
+        assert_eq!(tier::roll_up(own, workers), want, "{own:?} over {workers:?}");
+    }
 }
 
 #[test]

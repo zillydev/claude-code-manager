@@ -98,7 +98,7 @@ fn the_model_keeps_the_narrowest_row_beside_every_other_fact() {
         let key = app.row("inbox/long-names");
         let rt = &app.rt;
         let t = ccm_ui::tokens::theme(rt.state.config(), true);
-        assert_eq!(t.row_model(ccm_ui::tokens::layout::SIDEBAR_MIN as f32, true, true), shown, "{font_size}pt: the theme's budget");
+        assert_eq!(t.row_model(ccm_ui::tokens::layout::SIDEBAR_MIN as f32, true, true, 0), shown, "{font_size}pt: the theme's budget");
         let [rx, _, rw, _] = crate::support::rect(rt, &key);
         let [ux, _, uw, _] = rect_in(rt, &key, "updated");
         let [nx, _, nw, _] = rect_in(rt, &key, "note");

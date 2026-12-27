@@ -73,6 +73,7 @@ mod tests {
     fn doc() -> MetaDoc {
         let mut doc = MetaDoc::default();
         let meta = |alias: Option<&str>, tags: &[&str], marks: &[&str]| SessionMeta {
+            promoted: false,
             alias: alias.map(str::to_owned),
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             note: None,

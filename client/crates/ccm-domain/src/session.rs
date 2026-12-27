@@ -173,6 +173,9 @@ pub struct SessionRow {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The direct supervisor of a spawned worker, independent of fork and copy lineage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<SessionId>,
     pub lineage: LineageRefs,
 }
 

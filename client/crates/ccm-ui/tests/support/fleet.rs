@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ccm_core::persist::{ComposerStore, ConfigDir, MetaStore, RecordingOpener};
+use ccm_core::persist::{ComposerStore, ConfigDir, MetaStore, ParentsStore, RecordingOpener};
 use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_store};
 use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
@@ -35,6 +35,8 @@ struct RemoteSession {
     alias: &'static str,
     ago_ms: i64,
     state: Option<SessionState>,
+    /// The place of the session that spawned it.
+    parent: Option<usize>,
 }
 
 impl Remote {
@@ -46,7 +48,7 @@ impl Remote {
     /// A session in `~/my/Dev/<project>`, named `alias`, whose newest turn was `ago_ms` before the clock's start.
     pub fn session(mut self, project: &'static str, alias: &'static str, ago_ms: i64) -> Remote {
         let template = "inbox/store";
-        self.sessions.push(RemoteSession { template, project, alias, ago_ms, state: None });
+        self.sessions.push(RemoteSession { template, project, alias, ago_ms, state: None, parent: None });
         self
     }
 
@@ -54,6 +56,14 @@ impl Remote {
     pub fn live(mut self, state: SessionState) -> Remote {
         if let Some(last) = self.sessions.last_mut() {
             last.state = Some(state);
+        }
+        self
+    }
+
+    /// The last session added, spawned by the `at`th.
+    pub fn spawned_by(mut self, at: usize) -> Remote {
+        if let Some(last) = self.sessions.last_mut() {
+            last.parent = Some(at);
         }
         self
     }
@@ -297,6 +307,8 @@ fn machine(remote: &Remote, root: &Path, now_ms: i64, clock: Arc<dyn Fn() -> i64
     let config = ConfigDir::new(root.join(".config/claude-code-manager"));
     std::fs::create_dir_all(config.path()).unwrap_or_else(|e| panic!("{e}"));
     MetaStore::new(config.meta_json()).save(&MetaDoc::default(), meta).unwrap_or_else(|e| panic!("{e}"));
+    let spawned = remote.sessions.iter().zip(&ids).filter_map(|(s, id)| Some((id.as_str(), ids[s.parent?].as_str())));
+    ParentsStore::new(config.spawn_parents_json()).record_many(spawned).unwrap_or_else(|e| panic!("{e}"));
     let composer = ComposerStore::new(config.composer_json());
     for (at, text) in &remote.drafts {
         let draft = ComposerCommand::SetDraft { key: ids[*at].to_string(), text: (*text).into() };
@@ -324,7 +336,9 @@ fn machine(remote: &Remote, root: &Path, now_ms: i64, clock: Arc<dyn Fn() -> i64
     })
     .unwrap_or_else(|e| panic!("remote backend: {e}"));
     let live = remote.sessions.iter().zip(&ids).filter_map(|(s, id)| Some((s.state?, id)));
-    let activity = live.map(|(state, id)| SessionActivity { session: id.clone(), state, phase: HostPhase::Live, window: None }).collect();
+    let activity = live
+        .map(|(state, id)| SessionActivity { waiting_since_ms: None, session: id.clone(), state, phase: HostPhase::Live, window: None })
+        .collect();
     Machine {
         id: remote.id(),
         label: remote.label.into(),

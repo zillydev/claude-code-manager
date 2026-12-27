@@ -22,6 +22,7 @@ pub mod rows;
 pub mod session;
 pub mod usage;
 pub mod window;
+pub mod workers;
 
 pub use backend::machine::*;
 pub use backend::{Command, Event};

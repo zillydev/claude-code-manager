@@ -39,6 +39,9 @@ pub use transcript::{ImageSource, Transcript, TranscriptDelta, TurnImage, TurnIm
 pub struct SessionActivity {
     pub session: SessionId,
     pub state: crate::session::SessionState,
+    /// Start of the current continuous wait, in epoch milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since_ms: Option<i64>,
     pub phase: chat::HostPhase,
     /// The host's home window key: the window that last sent to it or answered it, while one is open.
     pub window: Option<String>,

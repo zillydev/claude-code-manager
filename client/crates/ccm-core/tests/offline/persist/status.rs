@@ -5,8 +5,10 @@
 use std::collections::BTreeMap;
 
 use ccm_core::persist::{Holder, HostedSession, Outside, Probed, Published, StatusInputs, StatusPublisher, status_doc};
+use ccm_domain::backend::MetaDoc;
 use ccm_domain::backend::status::{Indicator, StatusDoc};
 use ccm_domain::session::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
+use ccm_domain::workers::WorkerGraph;
 
 use super::{names_in, read, temp, write};
 use crate::sid;
@@ -32,6 +34,7 @@ fn row(id: &str, last_event_ms: Option<i64>, awaiting_input: bool) -> SessionRow
         total_tokens: 0,
         model: None,
         effort: None,
+        spawned_by: None,
         lineage: LineageRefs::default(),
     }
 }
@@ -47,11 +50,21 @@ fn host(id: &str, state: SessionState, window_number: Option<i64>) -> HostedSess
     }
 }
 
+static NO_WORKERS: std::sync::LazyLock<WorkerGraph> = std::sync::LazyLock::new(WorkerGraph::default);
 static NOTHING_OUTSIDE: std::sync::LazyLock<Outside> = std::sync::LazyLock::new(Outside::default);
 static NO_WINDOWS: std::sync::LazyLock<BTreeMap<SessionId, i64>> = std::sync::LazyLock::new(BTreeMap::new);
 
 fn inputs<'a>(rows: &'a [SessionRow], hosted: &'a [HostedSession], viewed: &'a BTreeMap<SessionId, i64>) -> StatusInputs<'a> {
-    StatusInputs { publish: true, rows, hosted, outside: &NOTHING_OUTSIDE, windows: &NO_WINDOWS, last_viewed: viewed, now_ms: NOW_MS }
+    StatusInputs {
+        publish: true,
+        rows,
+        workers: &NO_WORKERS,
+        hosted,
+        outside: &NOTHING_OUTSIDE,
+        windows: &NO_WINDOWS,
+        last_viewed: viewed,
+        now_ms: NOW_MS,
+    }
 }
 
 fn states(doc: &StatusDoc) -> Vec<(&str, Indicator, bool)> {
@@ -267,4 +280,48 @@ fn a_file_another_writer_replaced_since_this_process_wrote_is_left_alone() {
     write(&path, "another instance's newer file");
     assert!(!publisher.unpublish().unwrap_or_else(|e| panic!("{e}")), "the exit leaves it too");
     assert_eq!(read(&path), "another instance's newer file");
+}
+
+#[test]
+fn attached_workers_publish_live_activity_but_only_promoted_workers_can_be_unread() {
+    let t = NOW_MS - 1_000;
+    let worker = |id: &str, finished| SessionRow { spawned_by: Some(sid("owner")), ..row(id, Some(t), finished) };
+    let rows = [
+        row("owner", Some(t), true),
+        worker("cold", true),
+        worker("warm", true),
+        worker("running", false),
+        worker("outside", false),
+        worker("asking", true),
+        worker("background", true),
+        worker("kept-cold", true),
+        worker("kept-warm", true),
+    ];
+    let viewed = rows.iter().map(|r| (r.id.clone(), t - 1)).collect();
+    let hosted = [
+        host("warm", SessionState::Idle, None),
+        host("running", SessionState::Running, None),
+        host("asking", SessionState::AwaitingInput, None),
+        host("background", SessionState::Background, None),
+        host("kept-warm", SessionState::Idle, None),
+    ];
+    let mut meta = MetaDoc::default();
+    for id in ["kept-cold", "kept-warm"] {
+        meta.sessions.entry(id.into()).or_default().promoted = true;
+    }
+    let workers = WorkerGraph::new(&rows, &meta);
+    let doc = status_doc(&StatusInputs { workers: &workers, ..inputs(&rows, &hosted, &viewed) });
+    assert_eq!(
+        states(&doc),
+        [
+            ("asking", Indicator::Waiting, true),
+            ("background", Indicator::Background, true),
+            ("kept-cold", Indicator::Unread, false),
+            ("kept-warm", Indicator::Unread, true),
+            ("outside", Indicator::Running, false),
+            ("owner", Indicator::Unread, false),
+            ("running", Indicator::Running, true),
+            ("warm", Indicator::Idle, true),
+        ]
+    );
 }

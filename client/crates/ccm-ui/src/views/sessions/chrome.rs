@@ -8,6 +8,7 @@ use super::super::parts::{button, hairline};
 use super::super::usage::{FOOTER, usage_button};
 use crate::list::Column;
 use crate::state::State;
+use crate::state::workers::workers;
 use crate::tokens::{Theme, radii, size};
 
 pub(super) fn sort_bar(s: &State, t: &Theme) -> El {
@@ -36,11 +37,13 @@ pub(super) fn sort_bar(s: &State, t: &Theme) -> El {
     col().w_full().child(header).child(hairline(t))
 }
 
-/// "N/M sessions" and the Usage button, or "N selected · Delete · Clear" while rows are picked.
+/// "N/M sessions · K workers" and the Usage button, or "N selected · Delete · Clear" while rows are picked.
 pub(super) fn footer(s: &State, t: &Theme) -> El {
     let n = s.selection().len();
     let line = if n == 0 {
-        let says = format!("{}/{} sessions", s.visible_len(), s.listed_len());
+        let attached = s.workers.listed_attached();
+        let more = if attached == 0 { String::new() } else { format!(" · {}", workers(attached)) };
+        let says = format!("{}/{} sessions{more}", s.visible_len(), s.listed_len());
         row()
             .key("list-count")
             .w_full()

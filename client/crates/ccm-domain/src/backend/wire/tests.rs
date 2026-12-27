@@ -31,6 +31,7 @@ fn every_command() {
         Chat { session: id(), window: s(), command: ChatCommand::Snapshot },
         GlobalFind { query: s(), page: 0 },
         Meta(MetaCommand::Load),
+        Meta(MetaCommand::SetPromoted { session: id(), promoted: true }),
         Composer(ComposerCommand::Load),
         Projects(ProjectsCommand::Load),
         Projects(ProjectsCommand::Act { ask: 9, action: ProjectAction::Archive { workspace: s(), force: true } }),
@@ -192,4 +193,23 @@ fn an_older_desktops_attach_declares_no_capabilities() {
     let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(older.capabilities, Vec::<String>::new());
     assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, READ_AT_BOTTOM]);
+}
+
+#[test]
+fn older_daemons_omit_worker_fields() -> serde_json::Result<()> {
+    let row = crate::appearance::testkit::row("child", Default::default());
+    let json = serde_json::to_value(&row)?;
+    assert!(json.get("spawned_by").is_none());
+    assert_eq!(serde_json::from_value::<SessionRow>(json)?.spawned_by, None);
+    let old = serde_json::json!({"session": "child", "state": "awaiting_input", "phase": HostPhase::Live, "window": null});
+    let mut activity = serde_json::from_value::<SessionActivity>(old.clone())?;
+    assert_eq!(activity.waiting_since_ms, None);
+    assert_eq!(serde_json::to_value(&activity)?, old);
+    activity.waiting_since_ms = Some(42);
+    check(WireEvent(Event::Activity(vec![activity])));
+    check(WireEvent(Event::Sessions(vec![SessionRow { spawned_by: Some(crate::appearance::testkit::sid("parent")), ..row }])));
+    let meta: meta::SessionMeta = serde_json::from_str("{}")?;
+    assert!(!meta.promoted);
+    assert_eq!(serde_json::to_string(&meta)?, "{}");
+    Ok(())
 }

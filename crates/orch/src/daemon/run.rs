@@ -17,7 +17,7 @@ use crate::clock::Clock;
 use crate::config::OrchConfig;
 use crate::journal::{Index, Journal};
 use crate::lock::DaemonLocks;
-use crate::machine::{ConnId, Effect, Input, Machine, UiChat};
+use crate::machine::{ConnId, Effect, Entry, Input, Machine, UiChat};
 use crate::protocol::{Response, WatchLine, line};
 
 mod reload;
@@ -419,11 +419,23 @@ impl Daemon {
                 Effect::Host(cmd) => self.host.execute(cmd),
                 Effect::Journal { session, entry } => {
                     self.gap.record(&session, now, &entry);
+                    if let Entry::Spawned {
+                        parent: Some(parent),
+                        ..
+                    } = &entry
+                        && let Err(err) =
+                            self.host.engine.record_spawn_parents([(&session, parent)])
+                    {
+                        eprintln!("ccm-orch: recording {session}'s parent: {err}");
+                    }
                     if let Err(err) = self.journal.append(&session, now, entry) {
                         eprintln!("ccm-orch: journaling {session}: {err}");
                     }
                 }
                 Effect::JournalRekey { from, to } => {
+                    if let Err(err) = self.host.engine.rekey_spawn_parent(&from, &to) {
+                        eprintln!("ccm-orch: rekeying spawn parents {from} -> {to}: {err}");
+                    }
                     if let Err(err) = self.journal.rekey(&from, &to, now) {
                         eprintln!("ccm-orch: moving {from}'s journal to {to}: {err}");
                     }

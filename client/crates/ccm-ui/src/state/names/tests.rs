@@ -99,7 +99,7 @@ fn a_running_hosts_settings_win_over_what_the_file_says() {
 fn status_and_tiers_distinguish_waiting_unread_running_and_background() {
     let finished = SessionRow { awaiting_input: true, ..row("s") };
     let mid_turn = SessionRow { awaiting_input: false, ..row("s") };
-    let host = |state| SessionActivity { session: sid("s"), state, phase: HostPhase::Live, window: None };
+    let host = |state| SessionActivity { waiting_since_ms: None, session: sid("s"), state, phase: HostPhase::Live, window: None };
 
     assert_eq!(status(&mid_turn, Some(&host(SessionState::AwaitingInput)), false), Status::Waiting);
     assert_eq!(status(&finished, Some(&host(SessionState::Idle)), true), Status::Unread);

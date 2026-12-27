@@ -403,3 +403,22 @@ fn a_machine_whose_ccm_predates_the_stash_takes_none_and_keeps_saying_so_while_a
     assert!(data.take_writes().is_empty(), "nothing it cannot decode is sent");
     assert_eq!(ids(&data, &folder), ["text"]);
 }
+
+#[test]
+fn a_kept_worker_is_kept_by_its_own_machines_word_over_another_machines_stale_entry() {
+    let mut data = Data::default();
+    status(&mut data, connected());
+    let doc = |promoted: bool| {
+        let mut doc = MetaDoc::default();
+        doc.sessions.entry("linux".into()).or_default().promoted = promoted;
+        doc
+    };
+    data.absorb(Event::Meta { rev: 1, doc: doc(false) });
+    data.absorb(on(&omarchy(), Event::Meta { rev: 1, doc: doc(true) }));
+    data.absorb(on(&omarchy(), Event::Sessions(vec![row("linux")])));
+    assert!(data.meta.sessions["linux"].promoted, "once the list says whose session it is");
+    data.take_writes();
+    data.sending_meta(MetaCommand::SetPromoted { session: sid("linux"), promoted: false });
+    assert!(!data.meta.sessions["linux"].promoted, "and an edit shows at once");
+    assert!(matches!(&data.take_writes()[..], [(m, Command::Meta(MetaCommand::SetPromoted { .. }))] if *m == omarchy()));
+}

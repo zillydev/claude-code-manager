@@ -100,6 +100,11 @@ pub static FORK: Icon = line_icon!(
     "fork",
     r#"<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>"#
 );
+/// The workers a session spawned: one node over two, solid where a fork's are rings.
+pub static WORKERS: Icon = line_icon!(
+    "workers",
+    r#"<circle cx="12" cy="5.5" r="2.25" fill="currentColor"/><circle cx="5" cy="18.5" r="2.25" fill="currentColor"/><circle cx="19" cy="18.5" r="2.25" fill="currentColor"/><path d="M12 7v4.5L6 17"/><path d="m12 11.5 6 5.5"/>"#
+);
 /// Where a session was forked or copied from.
 pub static FORKED_FROM: Icon = line_icon!("forked-from", r#"<path d="m9 14-5-5 5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>"#);
 /// A picked session row's mark, in its status dot's place.
@@ -123,6 +128,8 @@ pub static ARROW_UP: Icon = thin_icon!("arrow-up", r#"<path d="m5 12 7-7 7 7"/><
 pub static ARROW_DOWN: Icon = thin_icon!("arrow-down", r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#);
 pub static CHEVRON_LEFT: Icon = thin_icon!("chevron-left", r#"<path d="m15 18-6-6 6-6"/>"#);
 pub static CHEVRON_RIGHT: Icon = thin_icon!("chevron-right", r#"<path d="m9 18 6-6-6-6"/>"#);
+/// An open fold's mark; a closed one's is `CHEVRON_RIGHT`.
+pub static FOLD_OPEN: Icon = thin_icon!("fold-open", r#"<path d="m6 9 6 6 6-6"/>"#);
 /// The mark lane's ticks: a bookmark's flag, a fork's branch and where this fork began.
 pub static FLAG: Icon = stroked_icon!(
     "flag",

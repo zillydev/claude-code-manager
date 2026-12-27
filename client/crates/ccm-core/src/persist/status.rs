@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::status::{Indicator, SessionStatus, StatusDoc};
 use ccm_domain::session::{Provider, SessionId, SessionRow, SessionState};
+use ccm_domain::workers::WorkerGraph;
 use claude_code_manager_core::session::status as machine;
 
 use super::file;
@@ -42,6 +43,7 @@ pub struct StatusInputs<'a> {
     pub publish: bool,
     /// Discovery's rows.
     pub rows: &'a [SessionRow],
+    pub workers: &'a WorkerGraph,
     /// Every session with a live host.
     pub hosted: &'a [HostedSession],
     /// What the activity probe and this app's host exits say of every other session.
@@ -52,6 +54,13 @@ pub struct StatusInputs<'a> {
     pub last_viewed: &'a BTreeMap<SessionId, i64>,
     /// Epoch milliseconds, published as `updated`.
     pub now_ms: i64,
+}
+
+impl StatusInputs<'_> {
+    // Keep the read mark for promotion while suppressing unread on attached replies.
+    fn viewed_ms(&self, id: &SessionId) -> Option<i64> {
+        self.last_viewed.get(id).copied().filter(|_| !self.workers.is_attached(id))
+    }
 }
 
 /// The snapshot to publish: sessions that run, have a reply newer than the user's last look, or are hosted. A session
@@ -74,7 +83,7 @@ pub fn status_doc(inputs: &StatusInputs<'_>) -> StatusDoc {
             title: row.title.clone(),
             provider: row.provider,
         };
-        sessions.extend([entry(fact, host, inputs.last_viewed)]);
+        sessions.extend([entry(fact, host, inputs)]);
     }
     let discovered: BTreeSet<&SessionId> = inputs.rows.iter().map(|r| &r.id).collect();
     for host in inputs.hosted.iter().filter(|h| !discovered.contains(&h.session)) {
@@ -87,7 +96,7 @@ pub fn status_doc(inputs: &StatusInputs<'_>) -> StatusDoc {
             title: String::new(),
             provider: host.provider,
         };
-        sessions.extend([entry(fact, host, inputs.last_viewed)]);
+        sessions.extend([entry(fact, host, inputs)]);
     }
     StatusDoc { version: STATUS_VERSION, updated: inputs.now_ms as f64 / 1000.0, sessions }
 }
@@ -103,8 +112,8 @@ struct Fact<'a> {
 }
 
 /// A hosted session: its host's state is the truth, and it is always published.
-fn entry(fact: Fact<'_>, host: &HostedSession, last_viewed: &BTreeMap<SessionId, i64>) -> (String, SessionStatus) {
-    let unread = last_viewed.get(fact.id).is_some_and(|viewed| fact.last_event_ms > *viewed);
+fn entry(fact: Fact<'_>, host: &HostedSession, inputs: &StatusInputs<'_>) -> (String, SessionStatus) {
+    let unread = inputs.viewed_ms(fact.id).is_some_and(|viewed| fact.last_event_ms > viewed);
     let background = fact.state == SessionState::Background;
     let state = match fact.state {
         SessionState::AwaitingInput => Indicator::Waiting,
@@ -129,7 +138,7 @@ fn entry(fact: Fact<'_>, host: &HostedSession, last_viewed: &BTreeMap<SessionId,
 
 /// A session no host here runs, published while core's verdict says it runs or is unread.
 fn unhosted(row: &SessionRow, inputs: &StatusInputs<'_>) -> Option<(String, SessionStatus)> {
-    let v = inputs.outside.verdict(row, inputs.last_viewed.get(&row.id).copied(), inputs.now_ms);
+    let v = inputs.outside.verdict(row, inputs.viewed_ms(&row.id), inputs.now_ms);
     let state = match v.indicator {
         machine::Indicator::Running => Indicator::Running,
         machine::Indicator::Unread => Indicator::Unread,

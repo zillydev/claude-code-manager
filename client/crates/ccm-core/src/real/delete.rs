@@ -1,8 +1,7 @@
-//! `Command::Delete`: a session whose host is busy is refused, never closed; an idle host is closed and awaited first,
-//! so no CLI writes into a trashed file or holds an Agy conversation open, and Codex archives a thread no host of this
-//! app holds, on a thread of its own so its one-shot runs hold up no later command. Claude sessions go to the root's trash and Codex's to its archive (the user can restore either, so their
-//! meta stays); Agy ones are deleted for good unless an `agy` holds them, and their meta goes with them.
+//! A refused session protects its selected worker family before idle hosts close and again before any files move.
+//! Only permanent Agy deletions discard metadata and ancestry.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,6 +9,7 @@ use ccm_domain::backend::chat::ChatCommand;
 use ccm_domain::{Command, Event, Provider, SessionId};
 
 use crate::driver::NativeCall;
+use crate::hosts::Reservation;
 use crate::store::{Deleted, SessionFile};
 use crate::timing;
 
@@ -18,23 +18,64 @@ use super::client::Shared;
 /// Why a busy session is not deleted.
 pub const BUSY: &str = "its CLI is working or waiting for you; stop it first";
 
+/// Only edges with both ends in this request connect two selections.
+fn refused_family(reserved: &Reservation, parents: &BTreeMap<String, String>) -> BTreeSet<SessionId> {
+    let refused = reserved.refused.iter().map(|(id, _)| id);
+    let requested: BTreeMap<_, _> = reserved.sessions.iter().chain(refused.clone()).map(|id| (id.as_str(), id)).collect();
+    let mut neighbors: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for &child in requested.values() {
+        if let Some(&parent) = parents.get(child.as_str()).and_then(|p| requested.get(p.as_str())) {
+            neighbors.entry(child).or_default().push(parent);
+            neighbors.entry(parent).or_default().push(child);
+        }
+    }
+    let mut pending: Vec<_> = refused.collect();
+    let mut blocked = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if blocked.insert(id.clone())
+            && let Some(related) = neighbors.get(id)
+        {
+            pending.extend(related);
+        }
+    }
+    blocked
+}
+
 impl Shared {
-    pub(super) fn delete(self: &Arc<Self>, mut reserved: crate::hosts::Reservation) {
-        let mut refused = std::mem::take(&mut reserved.refused);
-        let mut closing = Vec::new();
+    fn exclude_refused(&self, reserved: &mut Reservation, files: &mut Vec<SessionFile>) {
+        if reserved.refused.is_empty() || reserved.sessions.is_empty() {
+            return;
+        }
+        let (mut blocked, reason) = match self.parents.load() {
+            Ok(parents) => (refused_family(reserved, &parents), "another session in this worker group could not be deleted".to_owned()),
+            Err(error) => (reserved.sessions.iter().cloned().collect(), format!("could not check worker groups: {error}")),
+        };
+        reserved.release(&blocked);
+        files.retain(|file| !blocked.contains(&file.id));
+        for (id, _) in &reserved.refused {
+            blocked.remove(id);
+        }
+        reserved.refused.extend(blocked.into_iter().map(|id| (id, reason.clone())));
+    }
+
+    pub(super) fn delete(self: &Arc<Self>, mut reserved: Reservation) {
         let mut files = Vec::new();
         for session in &reserved.sessions {
             let Some(row) = self.row(session) else {
-                refused.push((session.clone(), format!("no session {session} is listed")));
+                reserved.refused.push((session.clone(), format!("no session {session} is listed")));
                 continue;
             };
+            files.push(SessionFile::from(&row));
+        }
+        self.exclude_refused(&mut reserved, &mut files);
+        let mut closing = Vec::new();
+        for session in &reserved.sessions {
             if let Some(host) = self.hosts.activity().iter().find(|a| a.session == *session) {
                 let window = host.window.clone().unwrap_or_default();
                 let close = Command::Chat { session: session.clone(), window, command: ChatCommand::Close { force: false } };
                 self.hosts.handle(close);
                 closing.push(session.clone());
             }
-            files.push(SessionFile::from(&row));
         }
         let deadline = Instant::now() + timing::HOST_END;
         let lingering = self.hosts.wait_gone(&closing, deadline);
@@ -42,18 +83,18 @@ impl Shared {
         if !closing.is_empty() && !self.stopping() {
             self.host_barrier(deadline);
         }
-        files.retain(|f| {
-            let stays = lingering.contains(&f.id);
-            if stays {
-                refused.push((f.id.clone(), "its CLI did not exit in time".to_owned()));
-            }
-            !stays
-        });
+        if !lingering.is_empty() {
+            reserved.refused.extend(lingering.into_iter().map(|id| (id, "its CLI did not exit in time".to_owned())));
+            self.exclude_refused(&mut reserved, &mut files);
+        }
         let (native, files): (Vec<SessionFile>, Vec<SessionFile>) = files.into_iter().partition(|f| f.provider.forks_natively());
         let mut deleted = self.store.delete(&files);
-        deleted.refused.splice(0..0, refused);
+        deleted.refused.splice(0..0, std::mem::take(&mut reserved.refused));
         let gone_agy: Vec<SessionId> =
             files.iter().filter(|f| f.provider == Provider::Agy && deleted.sessions.contains(&f.id)).map(|f| f.id.clone()).collect();
+        if let Err(error) = self.parents.forget(&gone_agy) {
+            deleted.warnings.push(format!("could not forget spawn parents: {error}"));
+        }
         if let Err(error) = self.forget_meta(&gone_agy) {
             deleted.warnings.push(format!("the deleted sessions' tags and notes stay: {error}"));
         }

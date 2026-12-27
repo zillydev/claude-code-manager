@@ -25,12 +25,11 @@ pub struct Tally {
 
 impl Tally {
     pub fn add(&mut self, last_ms: i64, status: Status) {
-        let status = matches!(status, Status::Waiting | Status::Running | Status::Background).then_some(status);
-        self.join(Tally { sessions: 1, last_ms: Some(last_ms), status });
+        self.join(Tally { sessions: 1, last_ms: Some(last_ms), status: pressing(status) });
     }
 
     fn join(&mut self, other: Tally) {
-        let pressing = |s: Option<Status>| match s {
+        let rank = |s: Option<Status>| match s {
             Some(Status::Waiting) => 3,
             Some(Status::Running) => 2,
             Some(_) => 1,
@@ -38,10 +37,15 @@ impl Tally {
         };
         self.sessions += other.sessions;
         self.last_ms = self.last_ms.max(other.last_ms);
-        if pressing(other.status) > pressing(self.status) {
+        if rank(other.status) > rank(self.status) {
             self.status = other.status;
         }
     }
+}
+
+/// `status` where it says a session is at work or asks for the user.
+fn pressing(status: Status) -> Option<Status> {
+    matches!(status, Status::Waiting | Status::Running | Status::Background).then_some(status)
 }
 
 /// Every listed session, counted by the workspace it ran in or, in none, by its folder.
@@ -64,6 +68,20 @@ impl Tallies {
             }
         }
         self.all += 1;
+    }
+
+    /// An attached worker's `status` lights the dot of where it runs; its owner's row is the one counted.
+    pub fn add_worker(&mut self, row: &SessionRow, place: Place<'_>, status: Status) {
+        let worker = Tally { status: pressing(status), ..Tally::default() };
+        match place {
+            Place::Hidden => {}
+            Place::Workspace(p) => self.workspaces.entry(p.id.clone()).or_default().join(worker),
+            Place::Stray => {
+                if let Some(tally) = Folder::of(row).and_then(|folder| self.strays.get_mut(&folder)) {
+                    tally.join(worker);
+                }
+            }
+        }
     }
 
     fn of(&self, id: &str) -> Tally {

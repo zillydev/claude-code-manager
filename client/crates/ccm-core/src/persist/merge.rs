@@ -22,6 +22,7 @@ pub fn merged(current: MetaDoc, base: &MetaDoc, next: MetaDoc) -> MetaDoc {
             let n = next_sessions.remove(&id).unwrap_or_default();
             let b = base.sessions.get(&id).unwrap_or(&empty);
             let entry = SessionMeta {
+                promoted: picked(c.promoted, &b.promoted, n.promoted),
                 alias: picked(c.alias, &b.alias, n.alias),
                 tags: merged_list(c.tags, &b.tags, n.tags),
                 note: picked(c.note, &b.note, n.note),

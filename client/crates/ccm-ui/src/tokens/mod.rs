@@ -74,7 +74,7 @@ pub mod size {
     /// before the controls wrap under it (`min(100%, 16rem)`).
     pub const HEADER_PROJECT_MAX_W: f32 = 224.0;
     pub const HEADING_MIN_W: f32 = 224.0;
-    /// The header's Details popover (`chat-popover`'s 40 rem) and its label column.
+    /// The header's Details and Workers popovers (`chat-popover`'s 40 rem).
     pub const DETAILS_W: f32 = 560.0;
     /// How much narrower than the pane the popover stays at most (`100% - 24px`).
     pub const DETAILS_INSET: f32 = 24.0;
@@ -181,6 +181,8 @@ const MIN_TEXT_EMS: f32 = 3.5;
 /// A row's widest context size (`999k tok`) in caption ems, and a fork count's two digits.
 const ROW_TOKENS_EMS: f32 = 4.0;
 const ROW_COUNT_EMS: f32 = 1.25;
+/// A digit of a workers count, or a letter of `1 waiting`, in caption ems.
+const ROW_CHAR_EMS: f32 = 0.6;
 pub const SHORT_TEXT_CHARS: usize = 5;
 /// How many sessions the delete confirm names before "and N more".
 pub const CONFIRM_NAMED: usize = 8;
@@ -268,12 +270,24 @@ impl Theme {
     }
 
     /// Whether a session row's facts line in a sidebar `sidebar_w` wide has room for the model: its floor beside the
-    /// context size, the fork count when `forks` and the note mark when `note`. Else the model yields.
-    pub fn row_model(&self, sidebar_w: f32, forks: bool, note: bool) -> bool {
-        let fork = size::META_ICON + self.space.xxs + ROW_COUNT_EMS * self.font.caption.size + self.space.sm;
-        let note_mark = size::META_ICON + self.space.sm;
-        let marks = if forks { fork } else { 0.0 } + if note { note_mark } else { 0.0 };
-        self.min_text_w() + ROW_TOKENS_EMS * self.font.caption.size + self.space.sm + marks <= self.row_line(sidebar_w)
+    /// context size, the fork count when `forks`, the note mark when `note` and a workers count of `workers` characters
+    /// (none at 0). Else the model yields.
+    pub fn row_model(&self, sidebar_w: f32, forks: bool, note: bool, workers: usize) -> bool {
+        self.min_text_w() + self.space.sm + self.row_marks(forks, note, workers) <= self.row_line(sidebar_w)
+    }
+
+    /// Whether the fork count fits beside the note mark and the workers count, once the model has yielded.
+    pub fn row_forks(&self, sidebar_w: f32, note: bool, workers: usize) -> bool {
+        workers == 0 || self.row_marks(true, note, workers) <= self.row_line(sidebar_w)
+    }
+
+    /// The facts line's right side: the context size and the marks before it.
+    fn row_marks(&self, forks: bool, note: bool, workers: usize) -> f32 {
+        let em = self.font.caption.size;
+        let mark = size::META_ICON + self.space.sm;
+        let fork = if forks { mark + self.space.xxs + ROW_COUNT_EMS * em } else { 0.0 };
+        let worker = if workers > 0 { mark + self.space.xs + ROW_CHAR_EMS * em * workers as f32 } else { 0.0 };
+        ROW_TOKENS_EMS * em + fork + worker + if note { mark } else { 0.0 }
     }
 
     /// A session row's lines between the status gutter and its right padding, beside the list's scroll bar.

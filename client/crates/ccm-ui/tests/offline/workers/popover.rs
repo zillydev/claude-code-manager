@@ -1,0 +1,208 @@
+//! The Workers popover over 86 workers two deep: what it opens on, its folds, its keys, its filter and Delete finished….
+
+use ccm_domain::SessionState;
+use ccm_ui::State;
+use ccm_ui::list::workers::Key as Line;
+use rune::{Key, Runtime};
+
+use super::family::{MIN, ROOT, eighty_six, family, small, worker};
+use super::{asking, key, prompt, running};
+use crate::support::{TALL, TestApp, click, cmd, elements, escape, focused, rect, settle};
+use crate::transcript::open;
+
+/// The popover's lines as drawn, each indented by its depth.
+fn lines(rt: &Runtime<State>) -> Vec<String> {
+    let tree = elements(rt);
+    let says = |line: &Line| match line {
+        Line::Worker(id) => tree.text_in(&format!("worker:{id}"), "name").map(str::to_owned),
+        Line::Finished(None) => tree.text_in("workers-finished", "says").map(str::to_owned),
+        Line::Finished(Some(id)) => tree.text_in(&format!("workers-finished:{id}"), "says").map(str::to_owned),
+    };
+    let entries = rt.state.worker_entries();
+    entries
+        .iter()
+        .map(|e| format!("{}{}", "  ".repeat(e.depth), says(&e.key).unwrap_or_else(|| panic!("{:?} is not drawn", e.key))))
+        .collect()
+}
+
+/// The line the keys are on.
+fn cursor(rt: &Runtime<State>) -> Option<String> {
+    let entries = rt.state.worker_entries();
+    let at = rt.state.worker_cursor(&entries)?;
+    Some(lines(rt)[at].trim().to_owned())
+}
+
+fn opened(app: &mut TestApp, name: &str) {
+    open(app, name);
+    cmd(&mut app.rt, 'j');
+    settle(&mut app.rt);
+}
+
+#[test]
+fn eighty_six_workers_open_on_what_runs_with_the_rest_folded() {
+    let seed = running(running(family(eighty_six()).size(TALL), "Build phase", "phase"), "Sidebar rows", "rows");
+    let mut app = asking(seed, "Phase 2 step 3").start();
+    prompt(&mut app, "Build phase", SessionState::Running);
+    prompt(&mut app, "Sidebar rows", SessionState::Running);
+    prompt(&mut app, "Phase 2 step 3", SessionState::AwaitingInput);
+    opened(&mut app, ROOT);
+    let tree = elements(&app.rt);
+    assert_eq!(tree.text("workers-title"), Some("Workers · 86"));
+    assert_eq!((tree.text("workers-running"), tree.text("workers-waiting")), (Some("2 running"), Some("· 1 waiting")));
+    assert_eq!(tree.text_in("header-workers", "value"), Some("3/86"));
+    let folded = ["Phase 2 step 3", "Build phase", "  Sidebar rows", "  25 finished in Build phase", "4 finished · 54 workers below"];
+    assert_eq!(lines(&app.rt), folded);
+    let (pop, header) = (rect(&app.rt, "workers-popover"), rect(&app.rt, "session-header"));
+    assert_eq!(pop[2], 360.0);
+    assert!(pop[1] >= header[1] + header[3] && pop[0] + pop[2] <= header[0] + header[2], "{pop:?} under {header:?}");
+    click(&mut app.rt, "workers-finished");
+    settle(&mut app.rt);
+    let open = lines(&app.rt);
+    assert_eq!(open.len(), folded.len() + 4, "the four orchestrators, their own workers still folded: {open:?}");
+    let phase = format!("worker:{}/fold", app.id("Phase 1"));
+    click(&mut app.rt, &phase);
+    settle(&mut app.rt);
+    assert_eq!(lines(&app.rt).len(), folded.len() + 4 + 14);
+    assert!(app.rt.state.workers_open(), "a fold opens no session");
+}
+
+#[test]
+fn with_every_worker_finished_the_direct_ones_show_and_their_own_stay_folded() {
+    let mut app = family(small()).size(TALL).start();
+    opened(&mut app, ROOT);
+    assert_eq!(lines(&app.rt), ["Build phase", "Lint sweep", "Docs phase"]);
+    assert_eq!(elements(&app.rt).text_in("header-workers", "value"), Some("5"));
+    assert!(!elements(&app.rt).has("workers-running"));
+}
+
+#[test]
+fn the_arrows_move_fold_and_unfold_and_return_opens() {
+    let mut app = family(small()).size(TALL).start();
+    opened(&mut app, ROOT);
+    let rt = &mut app.rt;
+    assert_eq!(cursor(rt), None, "nothing is marked until a key moves");
+    key(rt, Key::Down);
+    assert_eq!(cursor(rt).as_deref(), Some("Build phase"));
+    key(rt, Key::Right);
+    assert_eq!(lines(rt), ["Build phase", "  Rows", "  Header", "Lint sweep", "Docs phase"]);
+    key(rt, Key::Down);
+    assert_eq!(cursor(rt).as_deref(), Some("Rows"));
+    key(rt, Key::Left);
+    assert_eq!(cursor(rt).as_deref(), Some("Build phase"), "left leaves a leaf for its parent");
+    key(rt, Key::Left);
+    assert_eq!(lines(rt), ["Build phase", "Lint sweep", "Docs phase"]);
+    for _ in 0..5 {
+        key(rt, Key::Down);
+    }
+    assert_eq!(cursor(rt).as_deref(), Some("Docs phase"), "the last line holds");
+    key(rt, Key::Up);
+    key(rt, Key::Enter);
+    assert_eq!(app.rt.state.active_id(), Some(&app.sid("Lint sweep")));
+    assert!(!app.rt.state.workers_open(), "the transcript it opened is in view");
+}
+
+#[test]
+fn command_j_escape_and_a_press_outside_close_it_and_without_workers_it_does_nothing() {
+    let mut app = family(small()).size(TALL).start();
+    cmd(&mut app.rt, 'j');
+    assert!(!app.rt.state.workers_open(), "no session is open");
+    open(&mut app, "inbox/dark");
+    cmd(&mut app.rt, 'j');
+    assert!(!app.rt.state.workers_open() && !elements(&app.rt).has("header-workers"), "it spawned none");
+    opened(&mut app, ROOT);
+    assert!(elements(&app.rt).has("workers-popover"));
+    cmd(&mut app.rt, 'j');
+    assert!(!app.rt.state.workers_open());
+    click(&mut app.rt, "header-workers");
+    assert!(app.rt.state.workers_open());
+    escape(&mut app.rt);
+    assert!(!app.rt.state.workers_open());
+    click(&mut app.rt, "header-workers");
+    app.rt.pointer_move(700.0, 1300.0);
+    app.rt.pointer_down(700.0, 1300.0);
+    app.rt.pointer_up(700.0, 1300.0);
+    settle(&mut app.rt);
+    assert!(!app.rt.state.workers_open());
+}
+
+#[test]
+fn opening_on_a_deep_worker_reveals_its_branch_and_marks_it_checked() {
+    let mut app = family(eighty_six()).size(TALL).start();
+    let step = app.sid("Phase 3 step 1");
+    app.rt.update(|s, _| s.select(&step));
+    settle(&mut app.rt);
+    cmd(&mut app.rt, 'j');
+    settle(&mut app.rt);
+    let line = format!("worker:{}", app.id("Phase 3 step 1"));
+    assert!(
+        app.rt.elements().iter().any(|e| e.key.as_deref() == Some("viewing") && e.path.contains(&line)),
+        "it opens unfolded down to the one in view with a check"
+    );
+}
+
+#[test]
+fn delete_finished_asks_for_those_with_nothing_live_below_them() {
+    let mut app = running(family(small()).size(TALL), "Rows", "end").start();
+    prompt(&mut app, "Rows", SessionState::Running);
+    opened(&mut app, ROOT);
+    click(&mut app.rt, "workers-delete");
+    let tree = elements(&app.rt);
+    assert_eq!(tree.text("delete-title"), Some("Delete 3 workers?"));
+    for (name, goes) in [("Header", true), ("Lint sweep", true), ("Docs phase", true), ("Rows", false), ("Build phase", false)] {
+        assert_eq!(tree.has(&format!("deleting:{}", app.id(name))), goes, "{name}");
+    }
+    click(&mut app.rt, "delete-confirm");
+    let gone = app.sid("Header");
+    app.pump_until("the finished ones gone", |rt| rt.state.data().row(&gone).is_none() && rt.state.workers.graph().total_attached() == 2);
+    assert!(app.rt.state.data().row(&app.sid(ROOT)).is_some());
+}
+
+#[test]
+fn delete_finished_is_off_while_every_worker_runs_and_the_popover_closes_with_the_last_worker() {
+    let mut app = running(family(vec![worker("Rows", ROOT, MIN)]).size(TALL), "Rows", "end").start();
+    prompt(&mut app, "Rows", SessionState::Running);
+    opened(&mut app, ROOT);
+    let off = app.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("workers-delete")).unwrap();
+    assert!(!off.focusable);
+    let rows = app.sid("Rows");
+    app.rt.update(|s, _| s.set_promoted(rows.clone(), true));
+    settle(&mut app.rt);
+    assert!(!app.rt.state.workers_open(), "nothing is left for Escape to close unseen");
+}
+
+/// Tabs until the element keyed `to` has focus.
+fn tab_to(rt: &mut Runtime<State>, to: &str) {
+    for _ in 0..32 {
+        if focused(rt).as_deref() == Some(to) {
+            return;
+        }
+        key(rt, Key::Tab);
+    }
+    panic!("Tab never reached {to:?}, last on {:?}", focused(rt));
+}
+
+#[test]
+fn return_presses_the_button_tab_reached_and_the_line_only_from_the_popover() {
+    let mut app = family(small()).size(TALL).start();
+    opened(&mut app, ROOT);
+    let rt = &mut app.rt;
+    assert_eq!(focused(rt).as_deref(), Some("workers-popover"));
+    key(rt, Key::Down);
+    tab_to(rt, "fold");
+    key(rt, Key::Enter);
+    assert_eq!(lines(rt), ["Build phase", "  Rows", "  Header", "Lint sweep", "Docs phase"], "the fold it is on opens");
+    assert!(rt.state.workers_open());
+    tab_to(rt, "workers-delete");
+    key(rt, Key::Down);
+    assert_eq!(cursor(rt).as_deref(), Some("Rows"), "the arrows still move from a button");
+    key(rt, Key::Enter);
+    assert_eq!(elements(rt).text("delete-title"), Some("Delete 5 workers?"));
+    let root = app.sid(ROOT);
+    assert_eq!(app.rt.state.active_id(), Some(&root), "no worker opened");
+    escape(&mut app.rt);
+    cmd(&mut app.rt, 'j');
+    settle(&mut app.rt);
+    tab_to(&mut app.rt, "workers-delete");
+    cmd(&mut app.rt, 'j');
+    assert!(!app.rt.state.workers_open(), "⌘J closes it from a button too");
+}

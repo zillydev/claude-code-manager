@@ -13,6 +13,7 @@ mod infos;
 mod media;
 mod merge;
 mod meta;
+mod parents;
 mod pending;
 mod returned;
 mod stash;
@@ -29,6 +30,7 @@ pub use infos::InfoStore;
 pub use media::{DEFAULT_BUDGET_BYTES, MediaStore, media_blob_name, valid_media_blob};
 pub use merge::{merged, normalized};
 pub use meta::{MetaStore, PENDING_PREFIX, Stored, TAG_PALETTE, aliased, edited, next_palette_color};
+pub use parents::ParentsStore;
 pub use pending::PendingStore;
 pub use returned::{ReturnedStore, Unread};
 pub use stash::{StashBlobStore, sha256_hex, stash_blob_name, valid_blob_name};
@@ -72,6 +74,10 @@ impl ConfigDir {
     /// The session meta file.
     pub fn meta_json(&self) -> PathBuf {
         self.0.join("session-meta.json")
+    }
+
+    pub fn spawn_parents_json(&self) -> PathBuf {
+        self.0.join("spawn-parents.json")
     }
 
     /// The returned-prompts file.

@@ -344,7 +344,14 @@ impl Data {
         }
         let order = self.order();
         let docs: Vec<&Docs> = order.iter().filter_map(|id| self.docs.get(id)).collect();
-        self.meta = Arc::new(merge_meta(docs.iter().map(|d| &*d.meta)));
+        let mut meta = merge_meta(docs.iter().map(|d| &*d.meta));
+        // Its own machine takes a session's edits, so another's stale entry never hides them.
+        for (id, machine) in self.owners.iter() {
+            if let Some(own) = self.docs.get(machine).and_then(|d| d.meta.sessions.get(id.as_str())) {
+                meta.sessions.insert(id.to_string(), own.clone());
+            }
+        }
+        self.meta = Arc::new(meta);
         self.composer = Arc::new(merge_composer(docs.iter().map(|d| &*d.composer)));
     }
 }
@@ -356,7 +363,7 @@ fn failure_line(why: &str) -> Option<String> {
     Some(line.char_indices().nth(MAX).map_or_else(|| line.to_owned(), |(end, _)| format!("{}…", &line[..end])))
 }
 
-/// Every machine's meta in order: a session's own entry from the first that holds it, and each tag once by name
+/// Every machine's meta in order: a session's entry from the first that holds it, and each tag once by name
 /// (case-insensitively) in the first machine's colour.
 fn merge_meta<'a>(docs: impl Iterator<Item = &'a MetaDoc>) -> MetaDoc {
     let mut merged = MetaDoc::default();

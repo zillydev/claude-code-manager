@@ -51,46 +51,92 @@ impl Filters {
         self.window = None;
     }
 
-    /// Whether `row`, whose folder stands at `place`, shows: never a hidden one, and never a tucked workspace unless
-    /// picked directly. `now_ms` is the time the time filter counts back from; the name box also matches the name of the
-    /// `machine` it runs on, while remotes are configured.
-    pub fn admits(
+    /// Why the row of `owner` shows, if it does: never a hidden one, and never a tucked workspace unless picked directly.
+    /// The name box and the work filter also look at the `workers` under it; the others read the owner alone.
+    pub fn admission<'a, W: Iterator<Item = Candidate<'a>>>(
         &self,
-        row: &SessionRow,
-        place: Place<'_>,
-        meta: &MetaDoc,
-        projects: &ProjectsDoc,
-        machine: Option<&str>,
-        now_ms: i64,
-    ) -> bool {
-        if place == Place::Hidden {
-            return false;
+        owner: &Candidate<'a>,
+        workers: impl Fn() -> W,
+        reads: &Reads<'_>,
+    ) -> Option<Admission> {
+        if owner.place == Place::Hidden || !self.admits_facts(owner.row, reads) {
+            return None;
         }
-        let in_project = match &self.project {
-            Some(pick) => pick.admits(row, place, projects),
-            None => !matches!(place, Place::Workspace(w) if projects.tucked(w)),
-        };
-        if !in_project {
-            return false;
-        }
-        let own = meta.sessions.get(row.id.as_str());
         let words = self.text.text.trim().to_lowercase();
-        let named = words.is_empty() || {
-            let (name, prompt) = display_name(row, own);
-            let project = row_label(projects, place, row, None).text();
-            [Some(name.as_str()), Some(project.as_str()), Some(row.title.as_str()), prompt.as_deref(), machine]
-                .into_iter()
-                .flatten()
-                .any(|field| field.to_lowercase().contains(&words))
+        let named = words.is_empty() || owner.named(&words, reads);
+        let here = match &self.project {
+            Some(pick) => pick.admits(owner.row, owner.place, reads.projects),
+            None if matches!(owner.place, Place::Workspace(w) if reads.projects.tucked(w)) => return None,
+            None => true,
         };
+        if named && here {
+            return Some(Admission::Own);
+        }
+        // One worker has to make up for all the owner lacks.
+        let ran_there = |w: &Candidate<'_>| self.project.as_ref().is_none_or(|p| p.admits(w.row, w.place, reads.projects));
+        let found = workers().filter(|w| (named || w.named(&words, reads)) && (here || ran_there(w))).count();
+        (found > 0).then_some(if named { Admission::Here(found) } else { Admission::Matching(found) })
+    }
+
+    /// The tag, provider, machine and time filters, which only a session's own row answers.
+    fn admits_facts(&self, row: &SessionRow, reads: &Reads<'_>) -> bool {
+        let own = reads.meta.sessions.get(row.id.as_str());
         // Machines merge tags by name in any case, so a remote's `Bug` is the filter's `bug`.
         let picked = |t: &String| self.tags.iter().any(|f| f.eq_ignore_ascii_case(t));
         let tagged = self.tags.is_empty() || own.is_some_and(|m| m.tags.iter().any(picked));
-        named
-            && tagged
+        tagged
             && self.provider.is_none_or(|p| p == row.provider)
             && self.machine.as_ref().is_none_or(|m| *m == row.machine)
-            && self.window.is_none_or(|w| w.admits(last_turn_ms(row), now_ms))
+            && self.window.is_none_or(|w| w.admits(last_turn_ms(row), reads.now_ms))
+    }
+}
+
+/// What the filters read beside the rows; the time filter counts back from `now_ms`.
+pub struct Reads<'a> {
+    pub meta: &'a MetaDoc,
+    pub projects: &'a ProjectsDoc,
+    pub now_ms: i64,
+}
+
+/// A session the filters test: its row, where its folder stands and, while remotes are configured, its machine's name.
+pub struct Candidate<'a> {
+    pub row: &'a SessionRow,
+    pub place: Place<'a>,
+    pub machine: Option<&'a str>,
+}
+
+impl Candidate<'_> {
+    /// Whether `words` (lowercase) are in its names: alias, title, latest prompt, project or machine.
+    pub fn named(&self, words: &str, reads: &Reads<'_>) -> bool {
+        let (name, prompt) = display_name(self.row, reads.meta.sessions.get(self.row.id.as_str()));
+        let project = row_label(reads.projects, self.place, self.row, None).text();
+        [Some(name.as_str()), Some(project.as_str()), Some(self.row.title.as_str()), prompt.as_deref(), self.machine]
+            .into_iter()
+            .flatten()
+            .any(|field| field.to_lowercase().contains(words))
+    }
+}
+
+/// How the filters came to show a row: by itself, or only through this many of its workers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Own,
+    /// Workers the name box matches, in the picked work where the owner is not.
+    Matching(usize),
+    /// Workers that ran in the picked work.
+    Here(usize),
+}
+
+impl Admission {
+    /// What the row says in its prompt's place.
+    pub fn says(self) -> Option<String> {
+        match self {
+            Admission::Own => None,
+            Admission::Matching(1) => Some("1 worker matches".to_owned()),
+            Admission::Matching(n) => Some(format!("{n} workers match")),
+            Admission::Here(1) => Some("1 worker here".to_owned()),
+            Admission::Here(n) => Some(format!("{n} workers here")),
+        }
     }
 }
 
@@ -152,8 +198,8 @@ impl Sort {
 
     /// Orders `at` (indices into `rows`, newest first) by this sort, `project` naming a row's project; the sort is stable either way, so ties stay newest
     /// first.
-    pub fn order(self, at: &mut [usize], rows: &[SessionRow], meta: &MetaDoc, project: impl Fn(&SessionRow) -> String) {
-        let row = |i: &usize| rows.get(*i);
+    pub fn order(self, at: &mut [usize], rows: &[&SessionRow], meta: &MetaDoc, project: impl Fn(&SessionRow) -> String) {
+        let row = |i: &usize| rows.get(*i).copied();
         let name = |i: &usize| row(i).map(|r| display_name(r, meta.sessions.get(r.id.as_str())).0.to_lowercase()).unwrap_or_default();
         let project = |i: &usize| row(i).map(|r| project(r).to_lowercase()).unwrap_or_default();
         let updated = |i: &usize| row(i).map_or(i64::MIN, last_turn_ms);

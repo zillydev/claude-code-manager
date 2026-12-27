@@ -97,6 +97,7 @@ fn a_restart_cuts_off_a_question_whether_or_not_its_turn_had_ended() {
 /// What a live host says to a daemon that finds it: parked on `cards`, the answer to `answering` on its way.
 fn parked(session: &str, cards: &[&str], answering: Option<&str>) -> ShimHello {
     ShimHello {
+        waiting_since_ms: None,
         protocol: SHIM_PROTOCOL,
         capabilities: vec![],
         launch_id: SessionId::new(session).unwrap(),

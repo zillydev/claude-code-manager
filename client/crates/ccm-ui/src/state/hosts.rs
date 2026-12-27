@@ -1,6 +1,8 @@
 //! The Open tab: every Claude and Agy CLI the app runs, from `Event::Activity`, this window's first, running first and
 //! then by last turn. A host's card opens its session here, or shows it in its home window (the one that last sent to
-//! or answered it) and brings that window forward; its ✕ ends the host, and Close idle ends only the idle ones.
+//! or answered it) and brings that window forward; attached workers' hosts fold into their owner's card; its ✕ ends the host, and Close idle ends only the idle ones.
+
+use std::collections::BTreeMap;
 
 use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::HostPhase;
@@ -24,9 +26,13 @@ pub fn idle_hosts(hosts: &[SessionActivity]) -> Vec<SessionId> {
 /// The most the Open tab's badge counts before it says "99+".
 const BADGE_MAX: usize = 99;
 
-/// A host as the Open tab lists it.
+/// A card of the Open tab: a top-level session with its own CLI, its attached workers' or both.
 pub struct OpenHost<'a> {
-    pub host: &'a SessionActivity,
+    /// The row's id, a deleted parent's when only its workers are left.
+    pub session: SessionId,
+    pub host: Option<&'a SessionActivity>,
+    /// Its attached workers' CLIs.
+    pub workers: Vec<&'a SessionActivity>,
     /// The home window, parsed; `None` until this window hears of the open window it names.
     pub home: Option<WindowKey>,
     /// Whether this window is its home.
@@ -34,10 +40,21 @@ pub struct OpenHost<'a> {
     pub machine: ccm_domain::MachineId,
 }
 
+impl OpenHost<'_> {
+    /// How many of its workers' CLIs run a turn.
+    pub fn workers_running(&self) -> usize {
+        self.workers.iter().filter(|h| h.state == SessionState::Running).count()
+    }
+
+    fn all(&self) -> impl Iterator<Item = &SessionActivity> {
+        self.host.into_iter().chain(self.workers.iter().copied())
+    }
+}
+
 impl State {
-    /// The live hosts of every machine that answers, This Mac's first: this window's first, then the other windows'
-    /// oldest window first, then any homed in no open window; within each window, the ones running a turn first, then
-    /// the most recent turn first.
+    /// A card for each session with a live host of its own or an attached worker's, on every machine that answers, This
+    /// Mac's first: this window's first, then the other windows' oldest window first, then any homed in no open window;
+    /// within each window, the ones running a turn first, then the most recent turn first.
     pub fn open_hosts(&self) -> Vec<OpenHost<'_>> {
         let machines = self.data.order();
         let open = self.shared.open_keys();
@@ -48,35 +65,44 @@ impl State {
             None => 1 + open.len(),
         };
         let last_turn = |h: &SessionActivity| self.data.row(&h.session).map_or(i64::MIN, last_turn_ms);
-        let mut live: Vec<OpenHost<'_>> = self
-            .data
-            .activity
-            .iter()
-            .filter(|h| is_live(h))
-            .map(|host| {
-                let home = home(host);
-                OpenHost { here: home.as_ref() == Some(&self.key), home, host, machine: self.data.machine_of(&host.session) }
-            })
-            .filter(|o| !self.offline(&o.machine))
-            .collect();
+        let mut cards: BTreeMap<SessionId, OpenHost<'_>> = BTreeMap::new();
+        for host in self.data.activity.iter().filter(|h| is_live(h)) {
+            let machine = self.data.machine_of(&host.session);
+            if self.offline(&machine) {
+                continue;
+            }
+            let session = self.row_for(&host.session);
+            let card = cards.entry(session.clone()).or_insert_with(|| OpenHost {
+                session,
+                host: None,
+                workers: Vec::new(),
+                home: None,
+                here: false,
+                machine,
+            });
+            if card.session == host.session {
+                card.home = home(host);
+                card.here = card.home.as_ref() == Some(&self.key);
+                card.host = Some(host);
+            } else {
+                card.workers.push(host);
+            }
+        }
+        let mut cards: Vec<OpenHost<'_>> = cards.into_values().collect();
         let machine = |o: &OpenHost<'_>| machines.iter().position(|m| *m == o.machine).unwrap_or(machines.len());
-        live.sort_by_key(|o| {
-            (
-                machine(o),
-                rank(&o.home),
-                !matches!(o.host.state, SessionState::Running | SessionState::Background),
-                std::cmp::Reverse(last_turn(o.host)),
-            )
+        cards.sort_by_cached_key(|o| {
+            let working = o.all().any(|h| matches!(h.state, SessionState::Running | SessionState::Background));
+            (machine(o), rank(&o.home), !working, std::cmp::Reverse(o.all().map(last_turn).max()))
         });
-        live
+        cards
     }
 
-    /// The Open tab's badge: how many CLIs the app runs ("99+" past 99) and whether any is mid-turn; `None` for none.
+    /// The Open tab's badge: how many sessions it lists ("99+" past 99) and whether one, or a worker under it, is
+    /// mid-turn; `None` for none.
     pub fn open_badge(&self) -> Option<(String, bool)> {
-        let reachable = |h: &&SessionActivity| !self.offline(&self.data.machine_of(&h.session));
-        let live: Vec<&SessionActivity> = self.data.activity.iter().filter(|h| is_live(h)).filter(reachable).collect();
-        let working = live.iter().any(|h| h.state == SessionState::Running);
-        match live.len() {
+        let cards = self.open_hosts();
+        let working = cards.iter().any(|o| o.all().any(|h| h.state == SessionState::Running));
+        match cards.len() {
             0 => None,
             n if n > BADGE_MAX => Some((format!("{BADGE_MAX}+"), working)),
             n => Some((n.to_string(), working)),
@@ -95,6 +121,11 @@ impl State {
         }
     }
 
+    /// A press on the card `row`: its session where it lives, or a deleted parent's newest worker here.
+    pub fn open_card(&mut self, row: &SessionId, home: Option<&WindowKey>) {
+        self.switch_to(&self.opened_by(row), home);
+    }
+
     /// The Open tab's ✕: an idle host ends now; a busy one asks first, since ending it loses the turn.
     pub fn close_host(&mut self, session: &SessionId) {
         let Some(host) = self.data.activity_of(session) else { return };
@@ -110,9 +141,18 @@ impl State {
         self.ask(Closing::Host(session.clone()), BlockReason { running: busy, awaiting_input: waiting });
     }
 
-    /// Close idle: ends every idle host in the app.
+    /// What Close idle ends: every idle host in the app but an attached worker's while a session above it is up, since that
+    /// one may prompt it again.
+    pub fn closable_hosts(&self) -> Vec<SessionId> {
+        let up = |id: &SessionId| self.data.activity_of(id).is_some_and(is_live) || self.data.row(id).is_some_and(|r| r.state.is_busy());
+        let mut idle = idle_hosts(&self.data.activity);
+        idle.retain(|id| !self.workers.graph().breadcrumb(id).iter().any(|above| above != id && up(above)));
+        idle
+    }
+
+    /// Close idle.
     pub fn close_idle(&mut self) {
-        for session in idle_hosts(&self.data.activity) {
+        for session in self.closable_hosts() {
             self.close_host_now(session, false);
         }
     }

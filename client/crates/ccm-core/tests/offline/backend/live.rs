@@ -540,3 +540,28 @@ fn an_agy_session_an_outside_agy_holds_runs_while_its_recorded_run_does_and_the_
     rig.backend.poll_now();
     rig.sessions_until("the run a dead agy recorded", |rows| state(rows, working) == Some(SessionState::Idle));
 }
+
+#[test]
+fn published_worker_unread_follows_stored_promotion_without_losing_the_read_mark() {
+    let mut rig = Rig::with(|dirs, config| {
+        write_session(&dirs.claude, "-work-app", LIVE, &exchange(1, None, "reply"));
+        ccm_core::persist::ParentsStore::new(config.config_dir.spawn_parents_json()).record(LIVE, "owner").unwrap();
+        std::fs::write(dirs.config.join("viewed.json"), serde_json::json!({(LIVE): LINES_FROM_MS}).to_string()).unwrap();
+        let store = ConfigStore::new(config.config_dir.config_json());
+        let mut settings = store.load();
+        settings.integrations.publish_status = true;
+        store.save(settings).unwrap();
+    });
+    let path = rig.dirs().config.join("session-status.json");
+    rig.sessions_until("the worker", |rows| rows.iter().any(|r| r.spawned_by.is_some()));
+    let published = |rig: &Rig| {
+        rig.backend.poll_now();
+        state_of(&status(&path).unwrap().1, &sid(LIVE))
+    };
+    assert_eq!(published(&rig), None);
+    for promoted in [true, false] {
+        rig.send(Command::Meta(ccm_domain::backend::MetaCommand::SetPromoted { session: sid(LIVE), promoted }));
+        rig.until("promotion stored", |e| matches!(e, Event::Meta { .. }));
+        assert_eq!(published(&rig).as_deref(), promoted.then_some("unread"));
+    }
+}

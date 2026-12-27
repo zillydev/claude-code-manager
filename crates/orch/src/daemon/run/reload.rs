@@ -99,7 +99,11 @@ impl Daemon {
                     sessions: shims.iter().map(|h| h.canonical_id.clone()).collect(),
                 });
         }
-        let found = self.journal.startup(&self.cfg, self.clock.epoch_ms());
+        let found = self
+            .journal
+            .startup(&self.cfg, self.clock.epoch_ms(), |pairs| {
+                self.host.engine.record_spawn_parents(pairs)
+            });
         let effects = self
             .machine
             .recover_hosts(self.clock.now(), found, &shims, handoff.sessions);

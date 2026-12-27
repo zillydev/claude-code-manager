@@ -229,7 +229,7 @@ fn lifecycle(provider: Provider) {
         prompt: "Reply with only the word ready.".into(),
         model: (provider == Provider::Agy).then(|| "gemini-4-carbon-low".into()),
         effort: None,
-        parent: None,
+        parent: Some("test-owner".into()),
     });
     let Response::Spawned { session, .. } = spawned else {
         panic!("{spawned:?}")
@@ -239,6 +239,10 @@ fn lifecycle(provider: Provider) {
         record("groups", &[pgid.to_string()]);
     }
     live.wait_for_reply(&session, "ready");
+    let parents = ccm_core::persist::ParentsStore::new(
+        ConfigDir::new(&live.cfg.config_dir).spawn_parents_json(),
+    );
+    assert_eq!(parents.load().unwrap()[&session], "test-owner");
 
     live.app_is_refused(&session, &cwd);
 
