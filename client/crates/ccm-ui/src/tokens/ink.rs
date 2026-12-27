@@ -51,6 +51,11 @@ impl Palette {
         if waiting { self.warning } else { self.working_text }
     }
 
+    /// The one colour a workers count and its glyph share, muted while none is active.
+    pub fn worker_count(&self, active: usize, waiting: usize) -> Color {
+        if active > 0 { self.at_work(waiting > 0) } else { self.muted }
+    }
+
     /// A worker's line in the popover while it waits for the user.
     pub fn waiting_row(&self) -> Color {
         self.warning.alpha(WAITING_ALPHA)

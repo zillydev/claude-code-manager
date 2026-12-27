@@ -196,7 +196,7 @@ fn facts(s: &State, r: &SessionRow, t: &Theme) -> El {
     let context = s.live_context(&r.id).unwrap_or(r.total_tokens);
     let tokens = text(row_tokens_label(context)).key("tokens").font(t.font.caption).color(t.p.muted);
     let workers = s.workers.tally(&r.id);
-    let counted = workers.map_or(0, |tally| row_count(tally).0.len());
+    let counted = workers.map_or(0, |tally| row_count(tally).len());
     let note = s.data().meta.sessions.get(r.id.as_str()).is_some_and(|m| m.note.is_some());
     let width = points(s.sidebar.width());
     let tight = !t.row_forks(width, note, counted);

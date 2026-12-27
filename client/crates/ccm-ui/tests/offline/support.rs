@@ -397,6 +397,13 @@ pub fn width(rt: &Runtime<State>, key: &str) -> f64 {
     elements(rt).width(key).unwrap_or_else(|| panic!("no {key:?}"))
 }
 
+/// The colour `key`'s text inside `scope` draws in.
+pub fn text_color_in(rt: &Runtime<State>, scope: &str, key: &str) -> Option<Color> {
+    let all = rt.elements();
+    let outer = all.iter().find(|e| e.key.as_deref() == Some(scope) && !e.exiting)?.path.clone();
+    all.into_iter().find(|e| e.path.starts_with(&format!("{outer}/")) && e.key.as_deref() == Some(key) && !e.exiting)?.text_color
+}
+
 /// Whether the last frame drew a fill of `color`, at full opacity, inside the element keyed `key`.
 pub fn paints_in(rt: &Runtime<State>, key: &str, color: Color) -> bool {
     let Some([x, y, w, h]) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect.map(|v| v * SCALE)) else {

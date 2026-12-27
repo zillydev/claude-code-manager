@@ -11,7 +11,7 @@ use rune::Runtime;
 
 use crate::support::{
     Ids, LONG_TAG, Replay, Seed, TALL, TestApp, click, cmd, elements, every_status, frames, inbox, paints_in, press, rect_in, reveal,
-    settle, type_text,
+    settle, text_color_in, type_text,
 };
 use crate::test_app::session_file;
 
@@ -177,13 +177,6 @@ fn press_in(rt: &mut Runtime<State>, scope: &str, child: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
-}
-
-/// The colour `child`'s text inside `scope` draws in.
-fn text_color_in(rt: &Runtime<State>, scope: &str, key: &str) -> Option<rune::Color> {
-    let all = rt.elements();
-    let outer = all.iter().find(|e| e.key.as_deref() == Some(scope) && !e.exiting)?.path.clone();
-    all.into_iter().find(|e| e.path.starts_with(&format!("{outer}/")) && e.key.as_deref() == Some(key) && !e.exiting)?.text_color
 }
 
 #[test]

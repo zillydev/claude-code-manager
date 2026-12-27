@@ -11,7 +11,7 @@ use ccm_domain::SessionState;
 use ccm_ui::State;
 use rune::{Key, Mods, Runtime};
 
-use crate::support::{BEFORE_RESULT, Replay, Seed, TALL, TestApp, click, elements, press, rect, rect_in, reveal, settle};
+use crate::support::{BEFORE_RESULT, Replay, Seed, TALL, TestApp, click, elements, press, rect, rect_in, reveal, settle, text_color_in};
 use family::{MIN, ROOT, family, small, worker};
 
 /// A turn held before its end, so its session keeps running until `hold` is released.
@@ -106,6 +106,21 @@ fn an_idle_owner_reads_as_background_while_a_worker_runs_and_an_unread_reply_sti
     app.until_host("Rows", SessionState::Idle);
     settle(&mut app.rt);
     assert_eq!((count(&app, ROOT).as_deref(), status(&app, ROOT).as_deref()), (Some("5"), Some("idle")));
+}
+
+#[test]
+fn a_count_draws_in_one_colour_on_the_row_and_in_the_header() {
+    let mut app = asking(running(family(small()).size(TALL), "Build phase", "end"), "Rows").start();
+    let root = app.sid(ROOT);
+    app.rt.update(|s, _| s.select(&root));
+    settle(&mut app.rt);
+    let p = ccm_ui::tokens::palette(true);
+    let inks = |app: &TestApp| (text_color_in(&app.rt, &app.row(ROOT), "workers-count"), text_color_in(&app.rt, "header-workers", "value"));
+    assert_eq!(inks(&app), (Some(p.muted), Some(p.muted)), "at rest");
+    prompt(&mut app, "Build phase", SessionState::Running);
+    assert_eq!((count(&app, ROOT).as_deref(), inks(&app)), (Some("1/5"), (Some(p.at_work(false)), Some(p.at_work(false)))));
+    prompt(&mut app, "Rows", SessionState::AwaitingInput);
+    assert_eq!((count(&app, ROOT).as_deref(), inks(&app)), (Some("2/5"), (Some(p.at_work(true)), Some(p.at_work(true)))));
 }
 
 #[test]

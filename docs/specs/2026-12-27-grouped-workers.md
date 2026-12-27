@@ -34,10 +34,10 @@ stateDiagram-v2
 
 | Owner state | Attached worker(s) | Sidebar dot & tier | Facts badge | Popover / Open |
 |---|---|---|---|---|
-| `Running` | 1+ `Running` | Green `Running` | `⛬ 4/86` (`4` green) | Live rows unfolded at top |
-| `Idle` (read) | 1+ `Running` / `Background` | Cyan `Background` | `⛬ 2/4` (`2` green) | Owner stays in `Background` |
-| `Unread` | 1+ `Running` | Blue `Unread` (wins) | `⛬ 2/4` (`2` green) | Unread reply surfaces first |
-| `Running` | `AwaitingInput` (< 2m, supervisor running) | Green `Running` | `⛬ 4/86` (amber count) | Highlighted `waiting` row in popover |
+| `Running` | 1+ `Running` | Green `Running` | `⛬ 4/86` (green) | Live rows unfolded at top |
+| `Idle` (read) | 1+ `Running` / `Background` | Cyan `Background` | `⛬ 2/4` (green) | Owner stays in `Background` |
+| `Unread` | 1+ `Running` | Blue `Unread` (wins) | `⛬ 2/4` (green) | Unread reply surfaces first |
+| `Running` | `AwaitingInput` (< 2m, supervisor running) | Green `Running` | `⛬ 4/86` (amber) | Highlighted `waiting` row in popover |
 | `Idle` / stopped | `AwaitingInput` (or ≥ 2m elapsed) | Amber `Waiting` | `⛬ 1 waiting` (amber) | Escalated; badge opens popover |
 | Any | Worker finishes a turn | Unchanged (never `Unread`) | Active count drops | Moves under `▸ N finished` |
 | `Idle` | All finished / `Cold` | Normal idle row | Muted `⛬ 27` | Direct children unfolded |
@@ -49,7 +49,7 @@ Escalation checks the worker's **direct supervisor** (immediate `spawned_by` par
 
 ## UI Surface (`ccm-ui`)
 
-- **Sidebar rows:** Top-level owners only (orphans whose parent was deleted stay hidden); row height never changes. Facts line adds a clickable workers indicator (`⛬ 4/86` active, `⛬ 1 waiting` amber, muted `⛬ 27` resting) using a distinct three-node icon (never `⑂`). Clicking the indicator opens that session and its Workers popover. While viewing an attached worker, its owner stays highlighted with `⛬ viewing <worker>` in the prompt slot.
+- **Sidebar rows:** Top-level owners only (orphans whose parent was deleted stay hidden); row height never changes. Facts line adds a clickable workers indicator (`⛬ 4/86` active, `⛬ 1 waiting` amber, muted `⛬ 27` resting, the icon and whole count in one colour) using a distinct three-node icon (never `⑂`). Clicking the indicator opens that session and its Workers popover. While viewing an attached worker, its owner stays highlighted with `⛬ viewing <worker>` in the prompt slot.
 - **Header & Workers popover (`⌘J`):** A `[⛬ 4/86]` / `[⛬ 27]` button left of `[⑂ Tree]` (only when workers exist) opens a 360 pt popover matching the project selector's visual language: compact summary bar with a **Delete finished** pill on the right, uppercase section headers (`WAITING`, `RUNNING`, `FINISHED`) when live, full-bleed rows on vertical guide lines with overlaid fold chevrons and a check on the viewed worker, compact right-aligned `dot + model · ago` tails, keyboard nav (`↑↓ ←→ ↵ ⌘J`), and a key-hints footer.
 - **Worker view & promotion:** Opening a worker (from popover, deep link `claude-code-manager://session/<id>`, or Find) shows its normal transcript directly (no extra banner strip) and reveals its owner in the sidebar with `⛬ viewing <name>`. Sending a message from the app's composer auto-promotes the worker (`SetPromoted { promoted: true }`); right-clicking its header offers **Keep in sidebar**, and a promoted worker's row menu offers **Return to workers**.
 - **Filters, counts, Open tab, Delete:**
