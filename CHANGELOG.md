@@ -78,6 +78,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Restarting the app no longer fails with “couldn’t connect”.** When a restart also replaces the session daemon (the background process that hosts your sessions), the new one starts even if the old one is still shutting down. The same applies to `ccm daemon reload` and to the systemd service on Linux.
 - **Archived workspaces stay out of roll-up session lists and selector counts.** Sessions from archived workspaces (and workspaces under archived repos) no longer appear under **All spaces**, space filters, active repo filters, or lazy **+ New** recent sessions, and selector session counts and recency reflect only active workspaces; picking an archived workspace or archived repo directly still shows its sessions.
 - **New workspaces take their first Antigravity session's generated title.** An untitled spike, feature, or other workspace picks up the first AI-generated title from its first Antigravity session as soon as it arrives, both live in the app and for sessions started outside it.
 - **The open project selector keeps its scroll position on background session updates and row folds.** When a session receives a new message or you toggle a repo chevron, the highlight stays on its row without scrolling the list away from where you are looking.

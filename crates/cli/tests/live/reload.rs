@@ -191,6 +191,85 @@ fn probe_leaves_a_running_daemon_alone_and_plain_attach_upgrades_it() {
     assert_eq!(index(&env).pid, b);
 }
 
+/// launchd counts a daemon as running until its process is reaped, which is after its lock is free, and ignores a
+/// kickstart until then.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_reload_survives_launchd_ignoring_a_start_while_the_old_daemon_exits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Job(std::path::PathBuf);
+    impl Job {
+        fn pid(&self) -> i32 {
+            fs::read_to_string(&self.0).unwrap().trim().parse().unwrap()
+        }
+    }
+    impl Drop for Job {
+        fn drop(&mut self) {
+            if let Some(pid) = fs::read_to_string(&self.0).ok().and_then(|p| p.trim().parse().ok()) {
+                // SAFETY: the PID is the daemon this test's launchctl started.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+
+    let env = Env::sandboxed();
+    let job = Job(env.path("job.pid"));
+    let stub = env.path("bin/launchctl");
+    fs::write(
+        &stub,
+        format!(
+            r#"#!/bin/sh
+cd '{dir}' || exit 1
+alive() {{ [ -f job.pid ] && kill -0 "$(cat job.pid)" 2>/dev/null; }}
+case "$1" in
+  print)
+    [ -f loaded ] || exit 113
+    echo "	path = $HOME/Library/LaunchAgents/dev.zilly.ccm-daemon.plist"
+    if alive; then echo "	pid = $(cat job.pid)"; fi ;;
+  bootstrap) : > loaded ;;
+  bootout) rm -f loaded ;;
+  kickstart)
+    [ -f loaded ] || exit 113
+    if [ -f exiting ]; then rm exiting; echo ignored >> ignored; exit 0; fi
+    alive && exit 0
+    '{ccm}' _daemon --persist </dev/null >/dev/null 2>&1 &
+    echo $! > job.pid ;;
+esac
+"#,
+            dir = env.dir.path().display(),
+            ccm = env!("CARGO_BIN_EXE_ccm"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(env.path("tmp")).unwrap();
+    // A root override would bypass the LaunchAgent, so HOME and TMPDIR alone keep this daemon private.
+    let ccm = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ccm"))
+            .args(args)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", env.path("bin").display()))
+            .env("HOME", env.path("home"))
+            .env("TMPDIR", env.path("tmp"))
+            .current_dir(env.path("work"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = ccm(&["daemon", "install"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let old = job.pid();
+
+    fs::write(env.path("exiting"), "").unwrap();
+    let out = ccm(&["daemon", "reload"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(env.path("ignored").exists());
+    assert_ne!(job.pid(), old);
+    let out = ccm(&["_attach", "--probe"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
 #[test]
 fn forced_reload_preserves_cards_status_and_commands() {
     let env = Env::sandboxed();

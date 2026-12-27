@@ -338,12 +338,19 @@ fn connect(cfg: &OrchConfig, start: Option<Starter<'_>>) -> Result<UnixStream, S
     };
     spawn_daemon(cfg, start())?;
     let mut last = None;
-    let up = ccm_core::timing::poll_until(RACE, || match connect_socket(&socket) {
-        Ok(stream) => {
+    let mut settled = false;
+    let up = ccm_core::timing::poll_until(RACE, || {
+        if let Ok(stream) = connect_socket(&socket) {
             last = Some(stream);
-            true
+            return true;
         }
-        Err(_) => false,
+        // A service manager ignores a start while the old daemon's process, already off its lock, is still exiting. Ask
+        // again once it is gone, and only once, so a daemon that keeps failing never exhausts systemd's start limit.
+        if !settled && !crate::service::active(cfg) {
+            settled = true;
+            crate::service::start_installed(cfg).ok();
+        }
+        false
     });
     last.filter(|_| up).ok_or_else(|| {
         format!(
