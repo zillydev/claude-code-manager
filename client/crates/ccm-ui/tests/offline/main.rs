@@ -46,6 +46,7 @@ mod settings;
 mod settings_live;
 mod shell;
 mod sidebar_windows;
+mod start_place;
 mod start_screen;
 mod support;
 #[path = "../support/mod.rs"]

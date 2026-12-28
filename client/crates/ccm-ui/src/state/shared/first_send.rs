@@ -170,6 +170,14 @@ impl Shared {
         waiting.iter().min().map(|(_, seat)| *seat).or_else(unused).unwrap_or_default()
     }
 
+    /// The first seat of `target` where nothing waits and no other window is, for a prompt brought there.
+    pub(in crate::state) fn empty_seat(&self, window: &WindowKey, target: &LazyTarget) -> u32 {
+        let (doc, sends) = (self.composer_doc(), Arc::clone(&lock(&self.catalog).first_sends));
+        let empty = |key: &str| doc.draft(key).trim().is_empty() && !sends.contains_key(key);
+        let free = |key: &str| self.showing_start_of(key).iter().all(|w| w == window);
+        (0..).find(|seat| Some(target.key_at(*seat)).is_some_and(|key| empty(&key) && free(&key))).unwrap_or_default()
+    }
+
     /// `window` shows the start screen whose draft is under `target`; leaving one lets its send go on without it.
     pub(in crate::state) fn showing_start(&self, window: &WindowKey, target: Option<String>) {
         if let Some(slot) = lock(&self.registry).windows.get_mut(window) {

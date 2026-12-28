@@ -17,6 +17,13 @@ use crate::list::projects::Folder;
 use crate::list::registry::Project;
 use crate::list::{Column, ProjectPick, TimeWindow};
 
+/// A new session a window asked for: the ask, and whether the shown start screen's prompt goes to it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PendingNew {
+    pub ask: u64,
+    pub carries: bool,
+}
+
 impl State {
     /// How many listed sessions were forked or copied from `id`.
     pub fn children_of(&self, id: &SessionId) -> usize {
@@ -211,6 +218,11 @@ impl State {
     /// A new session in `cwd` on `machine`, `~` meaning that machine's home. On This Mac a repo's main copy opens the
     /// start screen of a new workspace under it instead, and none starts where a `start_blocker` stands.
     pub fn new_session_on(&mut self, machine: &MachineId, cwd: &str) {
+        self.start_in(machine, cwd, false);
+    }
+
+    /// `new_session_on`, where the shown start screen's prompt goes along when it `carries`.
+    pub(super) fn start_in(&mut self, machine: &MachineId, cwd: &str, carries: bool) {
         let Some(cwd) = absolute(cwd, self.data.home_of(machine)).filter(|_| self.data.connected(machine)) else { return };
         if *machine == MachineId::Local
             && let Some(p) = self.project_at(&cwd)
@@ -220,25 +232,28 @@ impl State {
             }
             if let Project::Repo(r) = p {
                 let target = LazyTarget::repo(r);
-                if target.makes(&self.data.projects).is_some() {
-                    self.open_lazy(target);
+                match target.makes(&self.data.projects) {
+                    Some(_) if carries => self.move_start(target),
+                    Some(_) => self.open_lazy(target),
+                    None => {}
                 }
                 return;
             }
         }
         self.dismiss_refused_start();
         let ask = self.shared.next_number();
-        self.pending_new = Some(ask);
+        self.pending_new = Some(PendingNew { ask, carries });
         self.shared.new_session(machine, cwd, ask);
     }
 
-    /// The session this window asked for exists: it opens, carrying the tags the list is filtered by.
-    pub(super) fn created(&mut self, session: SessionId) {
+    /// The session this window asked for exists: it opens, carrying the tags the list is filtered by and, when it
+    /// `carries`, the start screen's prompt.
+    pub(super) fn created(&mut self, session: SessionId, carries: bool) {
         if !self.filters.tags.is_empty() {
             let tags = self.filters.tags.iter().cloned().collect();
             self.shared.edit_meta(MetaCommand::SetTags { session: session.clone(), tags });
         }
-        self.select(&session);
+        if carries { self.carry_to(&session) } else { self.select(&session) }
     }
 
     /// The open session when it is one just created and not listed yet: its folder.

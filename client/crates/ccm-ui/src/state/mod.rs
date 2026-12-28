@@ -68,6 +68,7 @@ pub use names::{
 pub use overlays::{Layer, Overlays, Surface};
 pub use rename::Renaming;
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};
+use sessions::PendingNew;
 pub use settings::{FontKind, SettingsDrafts, TextSetting};
 pub use shared::{Shared, WindowEvent};
 pub use sidebar::{Sidebar, Tab};
@@ -135,8 +136,8 @@ pub struct State {
     children: BTreeMap<SessionId, usize>,
     /// This window's deletes in flight and the report of their answers.
     deletes: deletes::Deletes,
-    /// The ask of the new session this window asked for, until `SessionCreated` answers it.
-    pending_new: Option<u64>,
+    /// The new session this window asked for, until `SessionCreated` answers it.
+    pending_new: Option<PendingNew>,
     pub overlays: Overlays,
     /// Zoom and pan state for the image preview lightbox.
     pub lightbox: Lightbox,
@@ -435,7 +436,8 @@ impl State {
             self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
-            let of_session = |s: &Surface| matches!(s, Surface::Details | Surface::Workers | Surface::Menu(Menu::Zed));
+            let of_session =
+                |s: &Surface| matches!(s, Surface::Details | Surface::Workers | Surface::Menu(Menu::Zed | Menu::Kind | Menu::Place));
             self.overlays.close_where(of_session);
             self.scroll_target = None;
             self.link_refused = None;

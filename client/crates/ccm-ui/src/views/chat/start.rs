@@ -1,13 +1,13 @@
 //! A new session's start screen: the pane split in two halves around the dock, so the box sits in the middle; over it
 //! `New session in <project>` with the folder and its git branch, under it the folder's latest sessions, each opening
-//! on a press. The first send moves the box to the bottom under the live transcript. A new workspace's screen says what
+//! on a press. The project named in the title is a button that picks another. The first send moves the box to the bottom under the live transcript. A new workspace's screen says what
 //! its first send makes instead.
 
 use ccm_domain::SessionId;
 use rune::{El, Icon, col, row, text};
 
 use super::dock;
-use crate::list::registry::capitalized;
+use crate::list::registry::{Label, capitalized};
 use crate::state::chat::Start;
 use crate::state::chat::lazy::LazyStart;
 use crate::state::{Menu, State};
@@ -20,14 +20,14 @@ use crate::views::parts::{button, glyph, hard_scrolling, project_label};
 pub fn start(s: &State, t: &Theme) -> Option<El> {
     let facts = s.chat_start()?;
     let rows = facts.recent.iter().map(|(id, name, ago)| (id.clone(), name.clone(), None, ago.clone())).collect();
-    Some(screen(s, heading(&facts, t), recent("Recent in this folder", rows, t), t))
+    Some(screen(s, heading(s, &facts, t), recent("Recent in this folder", rows, t), t))
 }
 
 /// The start screen of a workspace its first send makes.
 pub fn lazy(s: &State, t: &Theme) -> Option<El> {
     let facts = s.lazy_start_facts()?;
     let rows = facts.recent.iter().map(|(id, name, at, ago)| (id.clone(), name.clone(), Some(at.clone()), ago.clone())).collect();
-    Some(screen(s, lazy_heading(&facts, t), recent(&format!("Recent in {}", facts.place), rows, t), t))
+    Some(screen(s, lazy_heading(s, &facts, t), recent(&format!("Recent in {}", facts.place), rows, t), t))
 }
 
 /// `heading` over the dock, `recent` under it.
@@ -63,18 +63,31 @@ fn column(el: El, t: &Theme) -> El {
     }
 }
 
-fn heading(f: &Start, t: &Theme) -> El {
-    let p = t.p;
-    let title = row()
-        .key("start-title")
-        .w_full()
-        .child(text("New session in ").key("start-lead").font(t.chat_title()).color(p.text))
-        .child(project_label(&f.project, "start-project", t.chat_title(), Tone::Accent, t));
+fn heading(s: &State, f: &Start, t: &Theme) -> El {
+    let title = title(s, "New session in ", &f.project, t);
     let mut facts = row().key("start-facts").w_full().flex_wrap().gap(t.space.md).pt(t.space.xs).center_y();
     facts = facts.children(f.machine.as_deref().map(|m| fact("start-machine", &SERVER, m, Tone::Muted, t)));
     facts = facts.child(fact("start-folder", &FOLDER, &f.folder, Tone::Muted, t));
     facts = facts.children(f.branch.as_deref().map(|b| fact("start-branch", &GIT_BRANCH, b, Tone::Accent, t)));
     col().key("start-facts-col").pb(t.space.md).child(title).child(facts)
+}
+
+/// `lead`, then the place the session goes: a button with a menu of the others while it can still change.
+fn title(s: &State, lead: &str, place: &Label, t: &Theme) -> El {
+    let p = t.p;
+    let lead = text(lead.to_owned()).key("start-lead").font(t.chat_title()).color(p.text);
+    let line = row().key("start-title").w_full().center_y().child(lead);
+    let says = project_label(place, "start-project", t.chat_title(), Tone::Accent, t);
+    if !s.start_moves() {
+        return line.child(says);
+    }
+    let does = "Start somewhere else";
+    let edge = if s.open_menu_kind() == Some(Menu::Place) { p.accent } else { p.border };
+    let shape = row().key(Menu::Place.anchor()).label(format!("{}. {does}", place.text())).shrink().min_w(size::ZERO);
+    let shape = shape.px(t.space.sm).py(t.space.xxs).gap(t.space.xs).center_y().radius(radii::CONTROL).border(size::BORDER, edge);
+    let place = button(shape).preserve_focus_on_press(true).help(does).fill(p.surface).hover_fill(p.hover).focus_border(p.accent);
+    let place = place.on_press(|s: &mut State| s.open_menu(Menu::Place));
+    line.child(place.child(says).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(p.muted)))
 }
 
 /// A fact under the title: its glyph and what it says, in mono.
@@ -91,13 +104,9 @@ fn fact(key: &str, icon: &'static Icon, says: &str, tone: Tone, t: &Theme) -> El
 }
 
 /// The new workspace and where it goes, then what the first send makes: the folder, its type, and the repo opened in it.
-fn lazy_heading(f: &LazyStart, t: &Theme) -> El {
+fn lazy_heading(s: &State, f: &LazyStart, t: &Theme) -> El {
     let p = t.p;
-    let title = row()
-        .key("start-title")
-        .w_full()
-        .child(text(format!("{} in ", f.name)).key("start-lead").font(t.chat_title()).color(p.text))
-        .child(text(f.place.clone()).key("start-project").shrink().truncate().font(t.chat_title()).color(p.accent));
+    let title = title(s, &format!("{} in ", f.name), &Label::plain(f.place.clone()), t);
     let line = || row().w_full().gap(t.space.sm).center_y();
     let later = text("created on first send").key("start-later").px(t.space.sm).py(t.space.xxs).font(t.font.caption).color(p.muted);
     let later = later.radius(radii::PILL).border(size::BORDER, p.muted).border_dash(size::DASH.0, size::DASH.1);

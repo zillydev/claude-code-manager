@@ -45,6 +45,10 @@ impl State {
             self.open_model_menu();
             return None;
         }
+        if self.start_moving() {
+            self.chat.line = Some(Line { text: "The new place is still opening. Send again in a moment.".into(), send_anyway: false });
+            return None;
+        }
         // The notice over the box says so and offers the workspace back.
         if !self.box_has_content() || self.starts_in_archived(mode) {
             return None;

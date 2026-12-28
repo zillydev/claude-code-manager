@@ -12,6 +12,7 @@ mod keys;
 pub mod lazy;
 mod menus;
 mod model;
+mod place;
 pub mod reveal;
 mod secret;
 mod send;
@@ -35,6 +36,8 @@ pub use floor::DockPart;
 pub use keys::{CARD, DOCK, on_composer_key, on_composer_paste, on_window_paste, queue_row};
 pub use menus::Slash;
 pub use tasks::TasksPanel;
+
+pub(in crate::state) use place::StartPlace;
 
 use super::State;
 use super::catalog::SessionChat;

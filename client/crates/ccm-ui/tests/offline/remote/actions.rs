@@ -107,19 +107,19 @@ fn the_browser_asks_again_once_its_machine_reconnects_and_starts_only_while_it_a
     let at = app.rt.state.menu_items(Menu::NewSession).iter().position(|i| i.label == "Browse omarchy…").unwrap();
     app.rt.update(|s, _| s.menu.cursor = at);
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("omarchy's home listed", |rt| rt.state.menu_items(Menu::Browse).len() > 2);
+    app.pump_until("omarchy's home listed", |rt| rt.state.menu_items(Menu::Browse { here: false }).len() > 2);
     let fleet = app.fleet.clone().unwrap();
     let asks = || fleet.sent_to("omarchy").iter().filter(|c| matches!(c, Command::ListDirs { .. })).count();
     let before = asks();
     fleet.set_online("omarchy", false);
     app.settle();
-    let items = app.rt.state.menu_items(Menu::Browse);
+    let items = app.rt.state.menu_items(Menu::Browse { here: false });
     assert!(!items[0].enabled, "no session starts on a machine that does not answer");
     assert_eq!(items[1].label, "omarchy is offline");
     fleet.set_online("omarchy", true);
-    app.pump_until("listed again", |rt| rt.state.menu_items(Menu::Browse).len() > 2);
+    app.pump_until("listed again", |rt| rt.state.menu_items(Menu::Browse { here: false }).len() > 2);
     assert_eq!(asks(), before + 1, "the browser asked again rather than wait for an answer the drop lost");
-    assert!(app.rt.state.menu_items(Menu::Browse)[0].enabled);
+    assert!(app.rt.state.menu_items(Menu::Browse { here: false })[0].enabled);
 }
 
 #[test]

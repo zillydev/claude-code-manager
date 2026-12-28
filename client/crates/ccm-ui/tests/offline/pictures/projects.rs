@@ -14,7 +14,7 @@ use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_t
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 38] = [
+pub const CASES: [Case; 41] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
@@ -61,6 +61,9 @@ pub const CASES: [Case; 38] = [
     Case { name: "projects-lazy-space", seed: registry_seed, setup: lazy_space, shows: &["start-later", "start-kind"], sidebar: false },
     Case { name: "projects-lazy-types", seed: three_kinds_seed, setup: lazy_types, shows: &["start-kind", "menu"], sidebar: false },
     Case { name: "projects-lazy-repo", seed: registry_seed, setup: lazy_repo, shows: &["start-repo"], sidebar: false },
+    Case { name: "projects-place", seed: registry_seed, setup: place_repo, shows: &["start-place", "menu", "new-hints"], sidebar: false },
+    Case { name: "projects-place-found", seed: registry_seed, setup: place_found, shows: &["start-place", "menu"], sidebar: false },
+    Case { name: "projects-place-workspace", seed: registry_seed, setup: place_workspace, shows: &["start-place"], sidebar: false },
     Case { name: "projects-lazy-working", seed: registry_seed, setup: lazy_working, shows: &["lazy-waiting"], sidebar: false },
     Case { name: "projects-lazy-failed", seed: registry_seed, setup: lazy_failed, shows: &["lazy-failed", "lazy-copy"], sidebar: false },
     Case {
@@ -322,6 +325,30 @@ fn lazy_types(app: &mut TestApp, _: (f32, f32)) {
 
 fn lazy_repo(app: &mut TestApp, _: (f32, f32)) {
     lazy(app, ProjectPick::Project(pid("cm")));
+}
+
+/// The title's menu over a repo's start screen.
+fn place_repo(app: &mut TestApp, _: (f32, f32)) {
+    lazy(app, ProjectPick::Project(pid("cm")));
+    click(&mut app.rt, "start-place");
+    settle(&mut app.rt);
+}
+
+fn place_found(app: &mut TestApp, at: (f32, f32)) {
+    place_repo(app, at);
+    type_text(&mut app.rt, "wo");
+    settle(&mut app.rt);
+}
+
+/// A workspace's start screen, its label longer than the pane is wide at its smallest.
+fn place_workspace(app: &mut TestApp, _: (f32, f32)) {
+    lengthen(app);
+    at_home(app);
+    start_on(app, ProjectPick::Project(pid("backlog")));
+    click(&mut app.rt, "new-session");
+    app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-place"));
+    app.rt.update(|s, _| s.set_project(None));
+    settle(&mut app.rt);
 }
 
 const PROMPT: &str = "Add an Archived pill to the tag menu so both menus toggle the same way.";

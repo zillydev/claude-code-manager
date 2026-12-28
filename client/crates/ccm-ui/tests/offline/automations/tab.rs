@@ -72,6 +72,7 @@ fn new_searches_spaces_and_repos_once_and_makes_nothing_before_the_first_send() 
     assert!(target.automation && target.repo.is_some());
     assert!(target.key().starts_with("lazy:automation/personal:"), "{}", target.key());
     assert!(elements(&app.rt).texts_under("start-title").join("").contains("New automation in yabai"));
+    assert!(!elements(&app.rt).has("start-place"), "the title's menu moves work, which an automation is not");
     assert_eq!(crate::registry::all_stored(&app), before);
 
     let pick = ccm_ui::list::ProjectPick::Space("personal".into());

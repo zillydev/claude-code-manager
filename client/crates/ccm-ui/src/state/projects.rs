@@ -172,8 +172,8 @@ impl State {
     }
 
     pub(super) fn tallies(&self) -> Tallies {
-        let mut tallies = Tallies::default();
         if self.on_automations() {
+            let mut tallies = Tallies::default();
             let asks = self.automation_asks();
             for (a, w) in self.automations().iter().filter_map(|a| Some((a, self.data.automated.workspace(&a.id)?))) {
                 let runs = a.active.as_ref().map_or(Status::Idle, |r| run_status(r.status));
@@ -183,6 +183,12 @@ impl State {
             }
             return tallies;
         }
+        self.work_tallies()
+    }
+
+    /// The tallies of the work the Sessions tab lists, whichever tab is in front.
+    pub(super) fn work_tallies(&self) -> Tallies {
+        let mut tallies = Tallies::default();
         let provider = self.filters.provider;
         let rows = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider) && !self.workers.is_apart(&r.id));
         let (workers, sessions): (Vec<_>, Vec<_>) = rows.partition(|r| self.workers.graph().is_attached(&r.id));

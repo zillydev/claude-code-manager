@@ -61,28 +61,28 @@ fn browse_omarchy(app: &mut TestApp) {
     let at = items.iter().position(|i| i.label == "Browse omarchy…").unwrap();
     app.rt.update(|s, _| s.menu.cursor = at);
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("omarchy's home listed", |rt| rt.state.menu_items(Menu::Browse).len() > 2);
+    app.pump_until("omarchy's home listed", |rt| rt.state.menu_items(Menu::Browse { here: false }).len() > 2);
 }
 
 fn browsing(app: &TestApp) -> Vec<(String, Option<String>)> {
-    app.rt.state.menu_items(Menu::Browse).into_iter().map(|i| (i.label, i.detail)).collect()
+    app.rt.state.menu_items(Menu::Browse { here: false }).into_iter().map(|i| (i.label, i.detail)).collect()
 }
 
 #[test]
 fn a_remote_browses_inline_and_starts_a_session_in_the_folder_it_lands_on() {
     let mut app = fleet().start();
     browse_omarchy(&mut app);
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Browse));
+    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Browse { here: false }));
     assert_eq!(app.rt.state.menu.query.text, "~/");
     assert_eq!(browsing(&app)[0], ("Start in ~".into(), Some("omarchy".into())));
     type_text(&mut app.rt, "my");
     press(&mut app.rt, Key::Tab, Mods::default());
-    app.pump_until("~/my listed", |rt| rt.state.menu_items(Menu::Browse).iter().any(|i| i.label == "Dev"));
+    app.pump_until("~/my listed", |rt| rt.state.menu_items(Menu::Browse { here: false }).iter().any(|i| i.label == "Dev"));
     assert_eq!(app.rt.state.menu.query.text, "~/my/", "Tab completes the folder");
-    let dev = app.rt.state.menu_items(Menu::Browse).iter().position(|i| i.label == "Dev").unwrap();
+    let dev = app.rt.state.menu_items(Menu::Browse { here: false }).iter().position(|i| i.label == "Dev").unwrap();
     app.rt.update(|s, _| s.menu.cursor = dev);
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("~/my/Dev listed", |rt| rt.state.menu_items(Menu::Browse).len() > 2);
+    app.pump_until("~/my/Dev listed", |rt| rt.state.menu_items(Menu::Browse { here: false }).len() > 2);
     assert_eq!(app.rt.state.menu.cursor, 0, "Return enters and the highlight goes back to Start");
     assert_eq!(
         browsing(&app),

@@ -6,24 +6,24 @@ use std::collections::BTreeSet;
 use ccm_domain::{MachineId, SessionRow};
 
 use super::{MenuItem, PROJECTS, Pick, RECENT, RECENT_FOLDERS};
+use crate::list::ProjectPick;
 use crate::list::paths::{abbreviate, absolute};
 use crate::list::projects::{self, Folder, Places, groups};
 use crate::state::State;
 use crate::state::catalog::THIS_MAC;
 
 impl State {
-    /// The new-session menu's items for `query`: a typed path to start in, the recent folders (under a project filter,
-    /// its own), and, while no project filter points anywhere, every project as a project selector would list it, each
-    /// started in its folder; then the folder dialog and each remote's browser.
-    pub(super) fn folder_items(&self, query: &str) -> Vec<MenuItem> {
+    /// The folders to start in for `query`: a typed path, the recent folders (under a `scope`, its own), and, while none
+    /// is given, every project as a project selector would list it, each started in its folder; then the folder dialog and
+    /// each remote's browser.
+    pub(super) fn folder_items(&self, query: &str, scope: Option<&ProjectPick>) -> Vec<MenuItem> {
         let places = self.data.places();
         let home = places.home(&MachineId::Local);
         let typed = self.menu.query.text.trim();
         let path = (typed.starts_with('/') || typed.starts_with('~')).then(|| absolute(typed, home)).flatten();
         let mut items: Vec<MenuItem> = path.map(|p| start_in(&p, home)).into_iter().collect();
-        let projects = if self.filters.project.is_none() { self.project_folders(query, &places) } else { Vec::new() };
+        let projects = if scope.is_none() { self.project_folders(query, &places) } else { Vec::new() };
         let recent_section = (!projects.is_empty()).then(|| RECENT.to_owned());
-        let scope = self.filters.project.as_ref();
         let rows = self
             .data
             .rows

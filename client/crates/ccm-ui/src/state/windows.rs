@@ -228,7 +228,7 @@ impl State {
         self.seat_inline();
         self.follow_moved();
         self.check_default_project();
-        if now.machines != was.machines && self.open_menu_kind() == Some(super::Menu::Browse) {
+        if now.machines != was.machines && matches!(self.open_menu_kind(), Some(super::Menu::Browse { .. })) {
             self.relist_browsed();
         }
         self.follow_zed_menu(in_zed_menu.as_ref());
@@ -323,12 +323,12 @@ impl State {
         self.follow_projects();
         self.follow_lazy();
         let gone = self.deletes.follow(&self.data.deleted);
-        if let Some(ask) = self.pending_new
-            && let Some(session) = self.data.created.iter().find(|(_, made)| made.ask == ask).map(|(id, _)| id.clone())
+        if let Some(asked) = self.pending_new
+            && let Some(session) = self.data.created.iter().find(|(_, made)| made.ask == asked.ask).map(|(id, _)| id.clone())
         {
             self.pending_new = None;
             self.made_from_page(&session);
-            self.created(session);
+            self.created(session, asked.carries);
         }
         if let Some(to) = self.active.as_ref().and_then(|active| deletes::followed(active, &gone, &self.data.rekeyed)) {
             self.show(to);

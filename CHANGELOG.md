@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Pick the repo or workspace on the new session page.** The name in the title is now a menu: search for a repo, a recent workspace, a space or any folder, and the session starts there. Your prompt, its images and the model you chose come along, and the sidebar's filter stays as it was. The page still opens on whatever the filter names.
+
 - **See the images a question names.** When Claude asks you something and names an image file in the question or in an option's description, a small thumbnail shows above the options. Click it to see the picture whole. The answered question keeps its thumbnails in the chat, even after the files are deleted.
 
 - **Open a session's workspace or one of its worktrees in Zed from the session header.** The Zed button moved there from the sidebar's filter row, so it works whatever the sidebar is filtered by. When the workspace has worktrees open, the ▾ beside it picks one. If a folder can't be opened, a notice over the session says why until you dismiss it.

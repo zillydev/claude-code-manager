@@ -38,9 +38,11 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     let list = hard_scrolling(col().key("menu-items").w_full().shrink().min_h(size::ZERO).children(rows), t);
     let list = if menu.capped() { list.max_h(t.em(ems::MENU_LIST)) } else { list };
     let anchor = if menu.spans_row() { FILTER_ROW } else { menu.anchor() };
+    let registered = matches!(menu, Menu::NewSession | Menu::Place) && s.has_registry();
+    let wide = registered || matches!(menu, Menu::NewAutomation | Menu::Browse { here: true });
     let surface = col().key("menu").role("menu").label(menu.label()).anchored_fit(anchor, Side::Bottom, menu.align(), size::MENU_GAP);
     // The mode menu is a fixed `w-64`, its descriptions wrapping under the names.
-    let surface = if menu == Menu::NewAutomation || menu == Menu::NewSession && s.has_registry() {
+    let surface = if wide {
         surface.w(size::MENU_MAX_W)
     } else if menu.spans_row() {
         surface.w(filter_row_w(s, t))
@@ -50,13 +52,14 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
         surface.min_w(t.em(ems::MENU_MIN)).max_w(size::MENU_MAX_W)
     };
     let mut surface = menu_surface(surface, t).on_key_preview(on_menu_key);
-    if menu == Menu::Browse {
+    let browses = matches!(menu, Menu::Browse { .. });
+    if browses {
         surface = surface.child(path_field(s, t));
     } else if let Some(placeholder) = menu.search() {
-        let placeholder = if menu == Menu::NewSession && s.has_registry() { NEW_PLACEHOLDER } else { placeholder };
+        let placeholder = if registered { NEW_PLACEHOLDER } else { placeholder };
         surface = surface.child(search(s, placeholder, t.space.xs + t.space.xxs, t));
     }
-    if matches!(menu, Menu::Project | Menu::NewSession | Menu::DefaultProject) {
+    if matches!(menu, Menu::Project | Menu::NewSession | Menu::Place | Menu::DefaultProject) {
         surface = surface.children(unread_registry(s, t));
     }
     if items.is_empty() {
@@ -64,11 +67,11 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
         surface = surface.child(row().w_full().px(t.space.md).py(t.space.xs + t.space.xxs).child(empty));
     }
     surface = surface.child(list);
-    if menu == Menu::Browse {
-        surface = surface.child(hairline(t)).child(browse_hints(s, t));
+    if browses {
+        surface = surface.child(hairline(t)).child(browse_hints(s, menu, t));
     }
-    if menu == Menu::NewAutomation || menu == Menu::NewSession && s.has_registry() {
-        surface = surface.child(hairline(t)).child(new_hints(t));
+    if registered || menu == Menu::NewAutomation {
+        surface = surface.child(hairline(t)).child(new_hints(menu, t));
     }
     if menu == Menu::Tags {
         let on = s.menu.show_archived;
@@ -93,7 +96,7 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     surface
 }
 
-/// "+ New"'s field over a registry.
+/// The field over a registry of "+ New" and of a start screen's title.
 const NEW_PLACEHOLDER: &str = "Start in a workspace, repo or folder…";
 
 /// Why the menu lists folders though a registry exists: its file cannot be read.
@@ -119,9 +122,10 @@ fn registry_error(s: &State, key: &str, says: &str, t: &Theme) -> Option<El> {
     Some(col().w_full().child(lines).child(hairline(t)))
 }
 
-/// What "+ New"'s keys do, under its list.
-fn new_hints(t: &Theme) -> El {
-    let keys = key_hints("new-hint-keys", &[("↵", "start"), ("↑↓", "move"), ("esc", "close")], t);
+/// What the keys of "+ New" and of a start screen's title do, under the list.
+fn new_hints(menu: Menu, t: &Theme) -> El {
+    let takes = if menu == Menu::Place { "pick" } else { "start" };
+    let keys = key_hints("new-hint-keys", &[("↵", takes), ("↑↓", "move"), ("esc", "close")], t);
     col().key("new-hints").w_full().px(t.space.md).py(t.space.xs + t.space.xxs).child(keys)
 }
 
@@ -165,8 +169,9 @@ fn path_field(s: &State, t: &Theme) -> El {
 }
 
 /// What the browser's keys do, under its list.
-fn browse_hints(s: &State, t: &Theme) -> El {
+fn browse_hints(s: &State, menu: Menu, t: &Theme) -> El {
     let machine = s.menu.browsing.as_ref().map(|m| s.data().label_of(m)).unwrap_or_default();
+    let back = if menu == (Menu::Browse { here: true }) { "Esc back" } else { "Esc back to + New" };
     let line = |key: &str, says: String| text(says).key(key).wrap().w_full().font(t.font.caption).color(t.p.muted);
     col()
         .key("browse-hints")
@@ -175,7 +180,7 @@ fn browse_hints(s: &State, t: &Theme) -> El {
         .py(t.space.xs + t.space.xxs)
         .gap(t.space.xxs)
         .child(line("browse-hint-keys", "↵ Enter folder, then ↵ again to start".to_owned()))
-        .child(line("browse-hint-edit", "Tab complete · ⌫ up · Esc back to + New".to_owned()))
+        .child(line("browse-hint-edit", format!("Tab complete · ⌫ up · {back}")))
         .child(line("browse-hint-home", format!("~ expands against {machine} $HOME")))
 }
 
@@ -193,14 +198,17 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
     let plain = matches!(item.pick, Pick::Folder(_) | Pick::Lazy(_) | Pick::OtherFolder | Pick::Browse(_) | Pick::Enter(_) | Pick::Note)
         || matches!(item.pick, Pick::Automation(_) | Pick::AutomationZed | Pick::LinkRepo(_))
         || matches!(item.pick, Pick::ZedWorkspace(_) | Pick::ZedWorktree(_));
-    let role = if plain { "menuitem" } else { "menuitemcheckbox" };
+    let role = if plain && menu != Menu::Place { "menuitem" } else { "menuitemcheckbox" };
     let pick = item.pick.clone();
     let line = row().key(item_key(at)).label(item.label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).gap(t.space.sm);
     let line = if menu == Menu::Mode { line } else { line.center_y() };
     let lead = match item.pick {
         Pick::ZedWorktree(_) => glyph(&GIT_BRANCH, size::META_ICON).color(t.p.muted),
         Pick::Enter(_) | Pick::ZedWorkspace(_) => glyph(&FOLDER, size::META_ICON).color(t.p.muted),
-        Pick::Lazy(_) => glyph(&PLUS, size::META_ICON).color(t.p.muted),
+        // The one the start screen is in keeps its check, and a repo's row reads as the repo.
+        Pick::Lazy(ref target) if menu != Menu::Place || target.repo.is_none() && !item.checked => {
+            glyph(&PLUS, size::META_ICON).color(t.p.muted)
+        }
         _ => check(item.checked, t),
     };
     // An offline machine's row stays readable in muted ink and takes no press.
@@ -240,7 +248,7 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
     }
     if let Some(detail) = item.detail.as_ref().filter(|_| menu != Menu::Mode) {
         // The browser's Start row names its machine in the accent, with the Return that takes it.
-        let starts = menu == Menu::Browse && matches!(item.pick, Pick::Folder(_)) && highlighted;
+        let starts = matches!(menu, Menu::Browse { .. }) && matches!(item.pick, Pick::Folder(_)) && highlighted;
         let (says, ink) = if starts { (format!("{detail} ↵"), t.p.accent) } else { (detail.clone(), t.p.muted_on(highlighted)) };
         let says = text(says).key("detail").font(t.font.caption).color(ink);
         // A status is a workspace's, whose detail is a time: short enough to stay whole, its dot right beside it.

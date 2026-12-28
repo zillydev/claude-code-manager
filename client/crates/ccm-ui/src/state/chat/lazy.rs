@@ -122,16 +122,27 @@ pub struct LazyStart {
 impl State {
     /// Opens a start screen of `target` that no other window shows, in place of whatever this one does, its stored draft in
     /// the box.
-    pub fn open_lazy(&mut self, mut target: LazyTarget) {
-        self.dismiss_refused_start();
+    pub fn open_lazy(&mut self, target: LazyTarget) {
         let here = self.chat.lazy.as_ref().and_then(|l| target.seat_of(&l.target.key()));
+        self.leave_for_lazy();
+        let seat = self.shared.seat(&self.key, &target, here);
+        self.show_lazy(LazyTarget { seat, ..target });
+    }
+
+    /// Whatever the window shows gives way to a lazy start screen, as does a new session still on its way.
+    pub(super) fn leave_for_lazy(&mut self) {
+        self.dismiss_refused_start();
+        self.pending_new = None;
         if self.active.is_some() {
             self.show(None);
         } else {
             self.chat_shown(None);
         }
         self.leave_page();
-        target.seat = self.shared.seat(&self.key, &target, here);
+    }
+
+    /// Shows the start screen of `target` at its seat, once the window left what it showed.
+    pub(super) fn show_lazy(&mut self, mut target: LazyTarget) {
         let key = target.key();
         let doc = self.shared.composer_doc();
         let tab = doc.last_tab(&key).unwrap_or(self.config().ui.default_new_provider);
