@@ -43,7 +43,7 @@ fn daemon() {
         Ok(handle) => {
             // On a line of its own: libtest has printed the test's name without a newline.
             println!("\n{}", client::READY);
-            handle.join();
+            handle.join().unwrap();
         }
         Err(why) => println!("\n{}{why}", client::FAILED),
     }
@@ -184,6 +184,7 @@ pub(super) fn one(cfg: &OrchConfig, request: &Request) -> Response {
 
 fn spawn(cfg: &OrchConfig, work: &str) -> String {
     let request = Request::Spawn {
+        automation: None,
         provider: Provider::Claude,
         cwd: work.into(),
         prompt: "go".into(),
@@ -207,6 +208,10 @@ const MARKERS: &[&str] = &[
     "CODEX_THREAD_ID",
     "CCM_WRITE_SNAPS",
     "CCM_SNAPS_ONLY",
+    "CCM_AUTOMATION_ID",
+    "CCM_AUTOMATION_RUN_ID",
+    "CCM_AUTOMATION_ATTEMPT",
+    "CCM_AUTOMATION_SLOT",
     "CCM_SESSION_ID",
     "CCM_PARENT_SESSION_ID",
     "CCM_BRIDGE_READY",

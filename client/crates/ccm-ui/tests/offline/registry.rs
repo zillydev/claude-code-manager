@@ -110,7 +110,7 @@ pub fn pid(name: &str) -> String {
     format!("019b3f2a-7c41-7000-8000-0000000000{:02x}", at.unwrap_or_else(|| panic!("no project {name}")))
 }
 
-fn space_dir(root: &Path, space: &str) -> PathBuf {
+pub fn space_dir(root: &Path, space: &str) -> PathBuf {
     root.join(SPACES.iter().find(|s| s.0 == space).unwrap_or_else(|| panic!("no space {space}")).1)
 }
 
@@ -138,7 +138,7 @@ fn origin(root: &Path, repo: &str) -> PathBuf {
 }
 
 /// The id of the session of `SESSIONS` at `at`, which `TestApp::row` and `sid` know as `session-<at>`.
-fn session_id(at: usize) -> String {
+pub fn session_id(at: usize) -> String {
     format!("eeeeeeee-5555-4555-8555-0000000000{at:02x}")
 }
 
@@ -192,7 +192,7 @@ fn registry(root: &Path) -> Value {
     json!({"version": 1, "spaces": spaces, "repos": repos, "workspaces": workspaces})
 }
 
-fn write(path: &Path, text: &str) {
+pub fn write(path: &Path, text: &str) {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     }
@@ -211,7 +211,7 @@ fn session(root: &Path, at: usize) {
     write_session(root, at, &cwd, asked, title, ago);
 }
 
-fn write_session(root: &Path, at: usize, cwd: &Path, asked: &str, title: &str, ago: i64) {
+pub fn write_session(root: &Path, at: usize, cwd: &Path, asked: &str, title: &str, ago: i64) {
     std::fs::create_dir_all(cwd).unwrap_or_else(|e| panic!("{}: {e}", cwd.display()));
     let id = session_id(at);
     let running = at == 0;
@@ -242,7 +242,7 @@ fn write_session(root: &Path, at: usize, cwd: &Path, asked: &str, title: &str, a
     std::fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(dated)).unwrap_or_else(|e| panic!("{e}"));
 }
 
-const ROOT: &str = "registry-root";
+pub const ROOT: &str = "registry-root";
 
 /// The app on that Mac.
 pub fn registry_seed() -> Seed {
@@ -368,13 +368,20 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
 
+/// Commits `files` in a new repo at `dir`, beside whatever stands there.
+pub fn commit(dir: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        write(&dir.join(name), text);
+    }
+    git(dir, &["init", "--quiet", "-b", "main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "seed"]);
+}
+
 /// Puts a repo with one commit where `repo`'s `origin` is.
 pub fn publish(app: &TestApp, repo: &str) {
     let (source, origin) = (app.root.join("remotes").join(repo), origin(&app.root, repo));
-    write(&source.join("README.md"), repo);
-    git(&source, &["init", "--quiet", "-b", "main"]);
-    git(&source, &["add", "."]);
-    git(&source, &["commit", "--quiet", "-m", "seed"]);
+    commit(&source, &[("README.md", repo)]);
     git(&source, &["clone", "--quiet", "--bare", ".", origin.to_str().unwrap()]);
 }
 

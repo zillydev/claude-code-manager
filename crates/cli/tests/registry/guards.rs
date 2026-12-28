@@ -294,28 +294,32 @@ fn global_codex_hook_checks_all_protected_files_but_scopes_launches_to_the_sessi
 }
 
 #[test]
-fn even_a_missing_committed_config_only_disables_the_file_name_check() {
+fn missing_committed_config_denies_all_calls() {
     let s = guarded();
     let main = s
         .root
         .join("dev/repos")
         .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
     fs::rename(main.join(".git/HEAD"), main.join(".git/saved")).unwrap();
-    s.refuse("agy", edit("agy", &s.cwd, &main.join("notes")), "repo add");
+    s.refuse(
+        "agy",
+        edit("agy", &s.cwd, &main.join("notes")),
+        "committed space.toml",
+    );
     s.refuse(
         "codex",
         edit("codex", &s.cwd, &s.root.join("config/todos.json")),
-        "ccm todo",
+        "committed space.toml",
     );
     s.refuse(
         "claude",
         input("claude", &s.cwd, "cd elsewhere; agy"),
-        "workspace root",
+        "committed space.toml",
     );
     s.refuse(
         "codex",
         edit("codex", &s.cwd, &s.cwd.join("read/foo/item")),
-        "read-only",
+        "committed space.toml",
     );
 }
 
@@ -462,4 +466,45 @@ fn main_copy_git_writes_and_agy_search_and_workflow_protected_files_are_refused(
             "allow"
         );
     }
+}
+
+#[test]
+fn unreadable_committed_protection_rules_fail_closed_for_every_client() {
+    let s = guarded();
+    let main = s
+        .root
+        .join("dev/repos")
+        .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
+    fs::write(main.join("space.toml"), "protected_files = [").unwrap();
+    let commit = s
+        .command("git")
+        .current_dir(main)
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--no-verify",
+            "-qm",
+            "invalid config",
+            "--",
+            "space.toml",
+        ])
+        .output()
+        .unwrap();
+    assert!(commit.status.success(), "{commit:?}");
+    for client in CLIENTS {
+        s.refuse(
+            client,
+            input(client, &s.cwd, "cat ~/.private-demo"),
+            "space.toml",
+        );
+        s.refuse(
+            client,
+            edit(client, &s.cwd, &s.cwd.join("notes")),
+            "space.toml",
+        );
+    }
+    assert_eq!(s.ok(&["hook", "log"])["counts"]["guard-error"], 6);
 }

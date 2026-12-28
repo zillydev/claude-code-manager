@@ -134,6 +134,10 @@ fn missing_from_login(login: &[(String, String)], inherited: impl Fn(&str) -> bo
 const SESSION_MARKERS: &[&str] = &[
     SESSION_ENV,
     PARENT_ENV,
+    ccm_domain::backend::run::ID,
+    ccm_domain::backend::run::RUN,
+    ccm_domain::backend::run::ATTEMPT,
+    ccm_domain::backend::run::SLOT,
     "CCM_BRIDGE_READY",
     "CCM_WRITE_SNAPS",
     "CCM_SNAPS_ONLY",

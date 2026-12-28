@@ -22,6 +22,7 @@ fn keys_name_a_session_a_folder_and_each_providers_default() {
     assert_eq!(session_key(&session), "0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10");
     assert_eq!(folder_key("/w/app"), "new:/w/app");
     let lazy = lazy_key("dev", Some("019a"), 0);
+    assert_eq!(lazy_key(&automation_space("dev"), None, 0), "lazy:automation/dev");
     assert_eq!((lazy_key("dev", None, 0).as_str(), lazy.as_str()), ("lazy:dev", "lazy:dev:019a"));
     assert_eq!(tab_key(&lazy, Provider::Codex), "lazy:dev:019a#codex");
     assert!(SessionId::new(lazy).is_err(), "never taken for a session's");

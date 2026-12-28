@@ -1,7 +1,15 @@
-use ccm_domain::backend::projects::{ArchiveBlocker, ProjectsDoc, RepoRecord, SpaceView, WorkspaceKind, WorkspaceRecord, WorkspaceRepo};
-use claude_code_manager_core::registry::{self as stored, Registry};
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn doc(registry: Result<Registry, String>) -> ProjectsDoc {
+use ccm_domain::backend::projects::{ArchiveBlocker, ProjectsDoc, RepoRecord, SpaceView, WorkspaceKind, WorkspaceRecord, WorkspaceRepo};
+use claude_code_manager_core::registry::{self as stored, Registry, Space, Workspace};
+use uuid::Uuid;
+
+/// The type each space's harness keeps for automations. One it does not name, or names wrongly, is none.
+pub(super) fn automation_kinds(spaces: &BTreeMap<String, Space>) -> BTreeMap<String, String> {
+    spaces.iter().filter_map(|(name, s)| Some((name.clone(), s.automation_kind().ok()??))).collect()
+}
+
+pub(super) fn doc(registry: Result<Registry, String>, automations: &BTreeSet<String>, kinds: &BTreeMap<String, String>) -> ProjectsDoc {
     let registry = match registry {
         Ok(registry) => registry,
         Err(error) => return ProjectsDoc { error: Some(error), ..ProjectsDoc::default() },
@@ -25,6 +33,7 @@ pub(super) fn doc(registry: Result<Registry, String>) -> ProjectsDoc {
             root: s.root.display().to_string(),
             harness: s.harness.to_string(),
             kb: s.kb.map(|id| id.to_string()),
+            automation_kind: kinds.get(name).cloned(),
         })
         .collect();
     let repos = registry
@@ -45,21 +54,30 @@ pub(super) fn doc(registry: Result<Registry, String>) -> ProjectsDoc {
     let workspaces = registry
         .workspaces
         .into_iter()
-        .map(|(id, w)| WorkspaceRecord {
-            id: id.to_string(),
-            space: w.space,
-            kind: w.kind,
-            former_paths: w.former_paths.into_iter().map(|p| p.display().to_string()).collect(),
-            name: w.name,
-            aliases: w.aliases,
-            path: w.path.display().to_string(),
-            created_at_ms: w.created_at.timestamp_millis(),
-            archived_at_ms: w.archived_at.map(|at| at.timestamp_millis()),
-            linked_repo: w.linked_repo.map(|id| id.to_string()),
-            repos: w.repos.into_iter().map(|l| WorkspaceRepo { repo: l.repo.to_string(), dir: l.dir, branch: l.branch }).collect(),
+        .map(|(id, w)| {
+            let record = workspace(id, &w);
+            WorkspaceRecord { automation: automations.contains(&record.id), ..record }
         })
         .collect();
     ProjectsDoc { spaces, repos, workspaces, error: None }
+}
+
+/// A workspace as the registry alone says it, which is not whether it is an automation.
+pub(in crate::real) fn workspace(id: Uuid, w: &Workspace) -> WorkspaceRecord {
+    WorkspaceRecord {
+        id: id.to_string(),
+        space: w.space.clone(),
+        kind: w.kind.clone(),
+        former_paths: w.former_paths.iter().map(|p| p.display().to_string()).collect(),
+        name: w.name.clone(),
+        aliases: w.aliases.clone(),
+        path: w.path.display().to_string(),
+        created_at_ms: w.created_at.timestamp_millis(),
+        archived_at_ms: w.archived_at.map(|at| at.timestamp_millis()),
+        linked_repo: w.linked_repo.map(|id| id.to_string()),
+        automation: false,
+        repos: w.repos.iter().map(|l| WorkspaceRepo { repo: l.repo.to_string(), dir: l.dir.clone(), branch: l.branch.clone() }).collect(),
+    }
 }
 
 pub(super) fn blockers(todos: Vec<stored::ArchiveBlocker>) -> Vec<ArchiveBlocker> {

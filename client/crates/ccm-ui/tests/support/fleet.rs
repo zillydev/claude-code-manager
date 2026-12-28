@@ -12,7 +12,7 @@ use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::wire::{CLAIM_HOSTS, PROMPT_STASH, WireEvent};
-use ccm_domain::backend::{ComposerCommand, MetaCommand, SessionActivity};
+use ccm_domain::backend::{AutomationsCommand, ComposerCommand, MetaCommand, SessionActivity};
 use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, SessionId, SessionState};
 
 use super::fixtures::clone_session;
@@ -128,7 +128,8 @@ pub struct Fleet {
     wakers: Mutex<Vec<Waker>>,
     /// This Mac's session lists kept back (`Seed::late_list`), as when its first one is still being read.
     late: Mutex<Option<Vec<Event>>>,
-    /// Every command sent to a machine by name (This Mac's included), in order.
+    acts_held: Mutex<bool>,
+    /// Every command sent to a machine by name, or to This Mac by none, in order.
     pub sent: Mutex<Vec<(MachineId, Command)>>,
     _dirs: Vec<tempfile::TempDir>,
 }
@@ -153,6 +154,7 @@ impl Fleet {
             pending: Mutex::new(Vec::new()),
             wakers: Mutex::new(Vec::new()),
             late: Mutex::new(None),
+            acts_held: Mutex::new(false),
             sent: Mutex::new(Vec::new()),
             _dirs: dirs,
         });
@@ -172,6 +174,11 @@ impl Fleet {
     pub fn push_local(&self, event: Event) {
         lock(&self.pending).push(event);
         self.wake();
+    }
+
+    /// From now on the test answers This Mac's automation actions as its scheduler would, with `push_local`.
+    pub fn hold_automation_acts(&self) {
+        *lock(&self.acts_held) = true;
     }
 
     /// Keeps This Mac's session lists back from now on.
@@ -376,6 +383,10 @@ impl Backend for Fleet {
             for m in self.machines.iter().filter(|m| *lock(&m.online)) {
                 m.backend.send(command.clone());
             }
+        }
+        lock(&self.sent).push((MachineId::Local, command.clone()));
+        if *lock(&self.acts_held) && matches!(command, Command::Automations(AutomationsCommand::Act { .. })) {
+            return;
         }
         self.local.send(command);
     }

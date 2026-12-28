@@ -114,6 +114,7 @@ mod tests {
             model: None,
             effort: None,
             spawned_by: None,
+            automation: None,
             lineage: LineageRefs::default(),
         }
     }

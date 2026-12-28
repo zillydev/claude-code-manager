@@ -61,6 +61,7 @@ fn rekey_keeps_the_worker_as_parent_offline_and_after_restart() {
         .1;
     assert_ne!(minted, &native);
     let mut pending = rig.open(Request::Spawn {
+        automation: None,
         provider: Provider::Claude,
         cwd: rig.work(),
         prompt: "go".into(),
@@ -112,6 +113,7 @@ fn rekey_keeps_the_worker_as_parent_offline_and_after_restart() {
 
 fn spawned(parent: Option<&str>) -> Entry {
     Entry::Spawned {
+        automation: None,
         provider: Provider::Agy,
         cwd: "/w".into(),
         model: None,
@@ -355,6 +357,7 @@ fn spawn_parents_follow_both_handshakes_and_survive_shutdown() {
     let mut rig = Rig::start();
     let spawn = |parent| {
         rig.open(Request::Spawn {
+            automation: None,
             provider: Provider::Codex,
             cwd: rig.work(),
             prompt: "go".into(),

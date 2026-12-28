@@ -24,20 +24,22 @@ impl State {
     /// "+ New"'s items for `query`: a typed path, a new workspace per space and type and in each repo the query names, the
     /// active workspaces newest first, then the ways to any other folder.
     pub(super) fn new_items(&self, query: &str) -> Vec<MenuItem> {
-        let doc = &self.data.projects;
+        let doc = &self.data.work;
         let places = self.data.places();
         let home = places.home(&MachineId::Local);
         let typed = self.menu.query.text.trim();
         let path = (typed.starts_with('/') || typed.starts_with('~')).then(|| absolute(typed, home)).flatten();
         // A folder whose sessions no list shows is not offered; a repo's own offers a new workspace in it.
-        let hidden = path.as_ref().filter(|p| doc.place(p) == Place::Hidden).and_then(|p| doc.repo_at(p));
-        let mut items: Vec<MenuItem> = path.iter().filter(|_| hidden.is_none()).map(|p| start_in(p, home)).collect();
+        let hidden = path.as_ref().filter(|p| self.data.projects.place(p) == Place::Hidden).and_then(|p| doc.repo_at(p));
+        // A session started in an automation's workspace is the automation's, which this tab never lists.
+        let automated = path.as_ref().and_then(|p| self.data.projects.owner(p)).is_some_and(|w| w.automation);
+        let mut items: Vec<MenuItem> = path.iter().filter(|_| hidden.is_none() && !automated).map(|p| start_in(p, home)).collect();
 
         let fresh = |target: LazyTarget, kind: &str, place: String| {
             let says = format!("{} in {place}", capitalized(&kind_name(kind)));
             MenuItem { section: Some(NEW.to_owned()), ..MenuItem::new(Pick::Lazy(target.of_kind(kind)), says, false) }
         };
-        let kinds = doc.spaces.iter().flat_map(|s| s.kinds.iter().map(move |k| (s, &k.key)));
+        let kinds = doc.spaces.iter().flat_map(|s| s.work_kinds().map(move |k| (s, &k.key)));
         let offered = kinds.map(|(s, kind)| fresh(LazyTarget::space(&s.name), kind, capitalized(&s.name)));
         items.extend(offered.filter(|item| item.label.to_lowercase().contains(query)));
         let typed_in = |r: &RepoRecord| hidden.is_some_and(|h| h.id == r.id);
@@ -83,13 +85,13 @@ impl State {
         let doc = &self.data.projects;
         let Some(target) = self.chat.lazy.as_ref().map(|l| &l.target) else { return Vec::new() };
         let now = target.makes(doc).map(|k| &k.key);
-        let kinds = doc.space(&target.space).into_iter().flat_map(|s| &s.kinds);
+        let kinds = doc.space(&target.space).into_iter().flat_map(|s| s.work_kinds());
         kinds.map(|k| MenuItem::new(Pick::Kind(k.key.clone()), capitalized(&kind_name(&k.key)), Some(&k.key) == now)).collect()
     }
 
     /// Settings' default project: none, then each space with its repos and workspaces under it.
     pub(in crate::state) fn default_project_items(&self, selected: Option<&ProjectPick>, query: &str) -> Vec<MenuItem> {
-        let doc = &self.data.projects;
+        let doc = &self.data.work;
         let item = |pick: ProjectPick, label: Label| {
             let checked = selected == Some(&pick);
             let item = MenuItem::new(Pick::DefaultProject(Some(pick)), label.name, checked);

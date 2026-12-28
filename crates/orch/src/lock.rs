@@ -45,6 +45,13 @@ pub(crate) fn replacing_now(cfg: &OrchConfig) -> bool {
     runtime(cfg).holder("reload").is_some()
 }
 
+pub(crate) fn daemon_identity(cfg: &OrchConfig) -> Option<(i32, u64)> {
+    // A shared flock probe could refuse the very daemon whose startup we are waiting for.
+    let text = std::fs::read_to_string(runtime(cfg).path("daemon")).ok()?;
+    let pid = text.split_whitespace().next()?.parse().ok()?;
+    Some((pid, ccm_core::process::process_started(pid)?))
+}
+
 fn identity(dir: &Path) -> Result<(u64, u64), String> {
     let meta = dir
         .metadata()

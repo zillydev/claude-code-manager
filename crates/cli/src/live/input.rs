@@ -156,18 +156,8 @@ pub fn check_spawn_cwd(
     allow_unregistered: bool,
 ) -> Result<()> {
     let store = RegistryStore::new(config_dir);
-    let registry = store.load()?;
+    let (registry, _) = store.admit_session(cwd)?;
     if !registry.spaces.is_empty() {
-        if let Some(id) = registry.session_index().owner(cwd) {
-            let w = &registry.workspaces[&id];
-            if w.archived_at.is_some() {
-                bail!(
-                    "{} is archived. Run ccm workspace unarchive {id} then use --cwd {}",
-                    cwd.display(),
-                    w.path.display()
-                );
-            }
-        }
         if let Some((id, w)) = registry.containing(cwd) {
             if w.path != cwd {
                 bail!(

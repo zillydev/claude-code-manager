@@ -91,8 +91,14 @@ impl State {
         if !sessions.is_empty() {
             return self.show_refusal(project.to_owned(), &self.called(project), Inline::Working { sessions });
         }
-        let archive = |workspace| ProjectAction::Archive { workspace, force };
+        let pause = self.pauses(project);
+        let archive = |workspace| ProjectAction::Archive { workspace, force, pause };
         self.ask_away(project, true, archive, |project, name| Asked::Archive { project, name });
+    }
+
+    /// Whether `project` is an automation an archive would have to pause first.
+    pub(in crate::state) fn pauses(&self, project: &str) -> bool {
+        self.data.works_automations() && self.data.automations.get(project).is_some_and(|a| a.enabled)
     }
 
     /// The names of the sessions working in the workspace `project`; a repo's archive removes no folder.
@@ -203,6 +209,7 @@ impl State {
                 todos.iter().map(|t| format!("Open todo [{}] {}", t.id, t.title)).collect()
             }
             Inline::Refused { why: Refusal::Empty { path, section }, .. } => vec![format!("{section} is empty in {path}")],
+            Inline::Refused { why: Refusal::Enabled, .. } => vec!["It is enabled now. Archive it again to pause it first.".to_owned()],
             Inline::Unsafe { copies } => copies.iter().map(|c| format!("{} ({}): {}", c.repo, c.folder, c.reason_there())).collect(),
             Inline::Working { sessions } => sessions.iter().map(|name| format!("“{name}” is still working")).collect(),
             Inline::Menu { .. } | Inline::Kinds { .. } | Inline::Repos { .. } | Inline::Rename { .. } | Inline::Aliases { .. } => return,
@@ -270,10 +277,21 @@ impl State {
             (Asked::Archive { project, name }, ProjectActionOutcome::MissingSection { path, section }) => {
                 self.show_refusal(project, &name, Inline::Refused { why: Refusal::Empty { path, section }, force: false });
             }
+            (Asked::Archive { project, name }, ProjectActionOutcome::AutomationEnabled) => {
+                self.show_refusal(project, &name, Inline::Refused { why: Refusal::Enabled, force: false });
+            }
             (Asked::Archive { project, name }, ProjectActionOutcome::UnsafeCopies { blockers }) => {
                 self.show_refusal(project, &name, Inline::Unsafe { copies: blockers });
             }
-            (Asked::Archive { project, name }, ProjectActionOutcome::Done) => self.menu.picker.undo = Some((project, name)),
+            (Asked::Archive { project, name }, ProjectActionOutcome::Done) => {
+                let automation = self.data.projects.workspace(&project).is_some_and(|w| w.automation);
+                // Its page went with it, and the popover that would offer it back may never have been open.
+                if automation && self.open_menu_kind() != Some(Menu::Project) {
+                    let says = format!("{name} is paused and archived. The work filter (⌘P) lists it under Archived.");
+                    self.report(project.clone(), false, says);
+                }
+                self.menu.picker.undo = Some((project, name));
+            }
             (Asked::Unarchive { project, name }, outcome @ (ProjectActionOutcome::Done | ProjectActionOutcome::Restored { .. })) => {
                 self.menu.picker.undo.take_if(|(id, _)| *id == project);
                 self.projects.refused.take_if(|id| *id == project);

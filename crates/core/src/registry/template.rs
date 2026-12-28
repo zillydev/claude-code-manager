@@ -191,7 +191,7 @@ impl RegistryStore {
             )?;
             rollback.changes.install(tmp.path(), &w.path, true)?;
             w.kind = key.into();
-            if !by_repo {
+            if !by_repo && !self.automations().contains(id)? {
                 w.linked_repo = None;
             }
             Ok((w.clone(), space.clone()))

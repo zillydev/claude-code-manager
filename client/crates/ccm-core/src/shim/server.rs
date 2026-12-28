@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -55,11 +55,11 @@ fn run(launch: ShimLaunch) -> io::Result<()> {
     let path = launch.socket();
     // A rekeyed shim can still listen under its launch ID while holding the canonical ID's lock.
     if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket())
-        && super::socket_path(&path, |path| UnixStream::connect(path)).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+        && super::connect_socket(&path).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
     {
         fs::remove_file(&path)?;
     }
-    let listener = super::socket_path(&path, |path| UnixListener::bind(path))?;
+    let listener = super::bind_socket(&path)?;
     let socket = Socket(path);
     fs::set_permissions(&socket.0, fs::Permissions::from_mode(0o600))?;
     let (tx, rx) = mpsc::channel();

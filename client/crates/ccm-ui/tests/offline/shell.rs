@@ -35,6 +35,7 @@ fn shortcut(rt: &mut Runtime<State>, tab: Tab) {
         Tab::Bookmarks => cmd(rt, '2'),
         Tab::Find => cmd(rt, '3'),
         Tab::Open => cmd(rt, '4'),
+        Tab::Automations => cmd(rt, '5'),
     }
 }
 
@@ -43,7 +44,7 @@ fn a_click_on_each_tab_shows_its_pane() {
     let mut app = TestApp::read_only();
     let rt = &mut app.rt;
     assert_eq!(panes(rt), [Tab::Sessions]);
-    for tab in [Tab::Bookmarks, Tab::Find, Tab::Open, Tab::Sessions] {
+    for tab in [Tab::Bookmarks, Tab::Find, Tab::Open, Tab::Automations, Tab::Sessions] {
         click(rt, tab.key());
         assert_eq!(panes(rt), [tab]);
     }

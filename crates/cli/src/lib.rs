@@ -5,6 +5,7 @@
 #[macro_use]
 mod term;
 
+mod automation;
 mod daemon;
 mod live;
 mod machines;
@@ -88,6 +89,8 @@ enum Command {
     },
     #[command(name = "_shim", hide = true)]
     Shim,
+    #[command(name = "_run", hide = true)]
+    Run,
     #[command(name = "_attach", hide = true)]
     Attach {
         #[arg(long)]
@@ -549,10 +552,13 @@ pub fn main() -> ExitCode {
     })
 }
 
-/// Usage errors exit 2 except for live verbs, where 2 means awaiting input and 64 signals misuse.
+/// Live verbs reserve exit 2 for awaiting input, so their usage errors exit 64.
 fn run() -> Result<ExitCode> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
+        Err(err) if err.use_stderr() && automation::wants_json() => {
+            return output::print(Err(anyhow!(err.to_string())), true);
+        }
         Err(err) if err.use_stderr() && live::is_live_verb(std::env::args()) => {
             err.print().ok();
             return Ok(ExitCode::from(64));
@@ -563,10 +569,8 @@ fn run() -> Result<ExitCode> {
         Some(Command::Todo(op)) => return todo::run(op),
         Some(Command::Registry(op)) => return op.run(&cli),
         Some(Command::Machine { op }) => return machines::run(op),
-        Some(Command::Shim) => {
-            claude_code_manager_orch::serve_shim(std::io::stdin().lock())?;
-            return Ok(ExitCode::SUCCESS);
-        }
+        Some(Command::Run) => return live::helper(true),
+        Some(Command::Shim) => return live::helper(false),
         Some(Command::Attach { probe }) => return live::attach(*probe),
         Some(Command::Daemon { op }) => return daemon::run(op),
         Some(Command::Serve(args)) => return live::daemon(args),
@@ -583,7 +587,7 @@ fn run() -> Result<ExitCode> {
     match &cli.command {
         Some(Command::Session { op }) => session(&roots, op)?,
         Some(Command::Sessions { op }) => sessions::run(&roots, cli.cache_dir.as_deref(), op)?,
-        Some(Command::Todo(_) | Command::Registry(_) | Command::Daemon { .. } | Command::Serve { .. } | Command::Shim | Command::Attach { .. } | Command::Bridge | Command::Machine { .. }) => {}
+        Some(_) => {}
         None => {
             Cli::command().print_help()?;
             println!();

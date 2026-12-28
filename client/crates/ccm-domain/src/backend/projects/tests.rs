@@ -24,6 +24,7 @@ pub(crate) fn record(id: &str, space: &str, path: &str, repos: &[&str]) -> Works
         created_at_ms: 0,
         archived_at_ms: None,
         linked_repo: None,
+        automation: false,
         repos: repos.iter().map(|r| WorkspaceRepo { repo: (*r).into(), dir: (*r).into(), branch: None }).collect(),
     }
 }
@@ -53,20 +54,21 @@ pub(crate) fn space(name: &str, root: &str) -> SpaceView {
         root: root.into(),
         harness: "h".into(),
         kb: Some("kb".into()),
+        automation_kind: None,
     }
 }
 #[test]
 fn every_action_and_outcome_survives_both_encodings() {
     let (project, name) = ("id".to_owned(), "Name".to_owned());
     let actions = [
-        ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("one".into()) },
+        ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("one".into()), automation: true },
         ProjectAction::SetKind { workspace: project.clone(), kind: "two".into() },
         ProjectAction::SetLinkedRepo { workspace: project.clone(), repo: Some(name.clone()) },
         ProjectAction::SetLinkedRepo { workspace: project.clone(), repo: None },
         ProjectAction::Rename { workspace: project.clone(), name: name.clone() },
         ProjectAction::AddAlias { workspace: project.clone(), alias: name.clone() },
         ProjectAction::RemoveAlias { workspace: project.clone(), alias: name.clone() },
-        ProjectAction::Archive { workspace: project.clone(), force: false },
+        ProjectAction::Archive { workspace: project.clone(), force: false, pause: true },
         ProjectAction::Unarchive { workspace: project.clone() },
         ProjectAction::SetRepoArchived { repo: project.clone(), archived: true },
     ];
@@ -77,10 +79,14 @@ fn every_action_and_outcome_survives_both_encodings() {
         round_trip(&WireCommand(command));
     }
     round_trip(&Command::Projects(ProjectsCommand::Load));
+    // An older daemon reads what it always did, unless asked for something only a newer one does.
+    let plain = serde_json::to_value(ProjectAction::Archive { workspace: "id".into(), force: true, pause: false });
+    assert_eq!(plain.unwrap_or_default(), json!({"act": "archive", "workspace": "id", "force": true}));
 
     let outcomes = [
         ProjectActionOutcome::Prepared { workspace: WorkspacePrep { id: project, path: "/w/id".into() } },
         ProjectActionOutcome::Done,
+        ProjectActionOutcome::AutomationEnabled,
         ProjectActionOutcome::ArchiveBlocked { blockers: vec![ArchiveBlocker { id: "a1b2c3".into(), title: "Fix it".into() }] },
         ProjectActionOutcome::MissingSection { path: "/w/id/AGENTS.md".into(), section: "Review".into() },
         ProjectActionOutcome::UnsafeCopies {
@@ -95,6 +101,17 @@ fn every_action_and_outcome_survives_both_encodings() {
         assert_eq!(round_trip(&event)["event"], "project_action");
         round_trip(&WireEvent(event));
     }
+}
+
+#[test]
+fn work_starts_as_any_type_but_the_automations_and_an_older_daemon_names_none() {
+    let marked = SpaceView { automation_kind: Some("review".into()), ..space("dev", "/dev") };
+    let keys = |s: &SpaceView| s.work_kinds().map(|k| k.key.clone()).collect::<Vec<_>>();
+    assert_eq!((keys(&space("dev", "/dev")), keys(&marked)), (vec!["sample".to_owned(), "review".to_owned()], vec!["sample".to_owned()]));
+    let mut wire = serde_json::to_value(&marked).unwrap_or_default();
+    assert_eq!(wire["automation_kind"], "review");
+    wire.as_object_mut().map(|fields| fields.remove("automation_kind"));
+    assert_eq!(serde_json::from_value::<SpaceView>(wire).ok(), Some(space("dev", "/dev")));
 }
 
 #[test]
@@ -123,6 +140,13 @@ fn registry_round_trip_and_visibility() {
     for kind in ["review", "gone"] {
         let other = WorkspaceRecord { kind: kind.into(), ..doc.workspaces[0].clone() };
         assert_eq!((doc.repo_of(&other), doc.tucked(&other)), (None, false), "{kind} is not grouped by repo");
+    }
+    for kind in ["review", "gone"] {
+        let made = |linked: &str| {
+            let w = WorkspaceRecord { kind: kind.into(), automation: true, ..doc.workspaces[0].clone() };
+            doc.repo_of(&under(linked, w)).map(|r| r.id.as_str())
+        };
+        assert_eq!((made("a"), made("kb")), (Some("a"), None), "an automation is listed under a repo, never the kb");
     }
     let started = |in_repo| doc.spaces[0].starting_kind(in_repo).map(|k| k.key.as_str());
     assert_eq!((started(true), started(false)), (Some("sample"), Some("review")));

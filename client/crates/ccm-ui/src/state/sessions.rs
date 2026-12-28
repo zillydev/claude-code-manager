@@ -80,6 +80,11 @@ impl State {
     }
 
     pub fn set_project(&mut self, project: Option<ProjectPick>) {
+        if self.on_automations() {
+            self.automations.project = project;
+            self.forget_picked_fold();
+            return self.dismiss_refused_start();
+        }
         self.filters.project = project;
         self.forget_picked_fold();
         self.dismiss_refused_start();

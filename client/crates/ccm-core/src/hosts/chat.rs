@@ -105,6 +105,11 @@ impl Step<'_> {
         if let Err(why) = self.session(session) {
             return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, why, true);
         }
+        if let Some(s) = self.st.sessions.get(session)
+            && let Err(why) = self.st.admit(&s.cwd)
+        {
+            return self.refuse_send(session, prompt, ReturnedPrompt { text, images }, why, true);
+        }
         match self.st.registry.claim(session) {
             Claim::Spawn { host, starting } => {
                 if let Some(minted) = self.st.minted.get_mut(session) {

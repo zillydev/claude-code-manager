@@ -187,6 +187,10 @@ pub(super) fn refused(s: &State, project: &str, why: &Refusal, force: bool, t: &
             let ways = advice("blocked-ways", ways, t).spans(commands.collect::<Vec<_>>());
             (count, listed.collect(), ways, "Archive anyway leaves them open.")
         }
+        Refusal::Enabled => {
+            let ways = advice("blocked-ways", "Pausing stops its schedule. Bringing it back never enables it again.", t);
+            ("the automation is enabled".to_owned(), Vec::new(), ways, "Pause & archive also skips the open-todo check.")
+        }
         Refusal::Empty { path, section } => {
             let path = text(abbreviate(path, s.data().home_of(&MachineId::Local))).key("empty-path").w_full().wrap_anywhere();
             let path = path.font(t.font.mono_control).color(t.p.warning);
@@ -195,8 +199,8 @@ pub(super) fn refused(s: &State, project: &str, why: &Refusal, force: bool, t: &
         }
     };
     let id = project.to_owned();
-    let forced =
-        choice("project-force", "Archive anyway", Tone::Danger, force, t).on_press(move |s: &mut State| s.archive_project(&id, true));
+    let does = if *why == Refusal::Enabled { ProjectEdit::PauseArchive.label() } else { "Archive anyway" };
+    let forced = choice("project-force", does, Tone::Danger, force, t).on_press(move |s: &mut State| s.archive_project(&id, true));
     let choices = row().w_full().flex_wrap().gap(t.space.sm).child(back("Keep workspace", !force, t)).child(forced);
     refusal(&says, listed.into_iter(), [ways, choices, advice("blocked-force", anyway, t)], t)
 }

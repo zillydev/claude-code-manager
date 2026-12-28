@@ -157,6 +157,7 @@ impl ConnectionSupervisor {
                         s.replay.deleted(sessions);
                     }
                     Event::SessionCreated { ask, .. } => s.replay.created(*ask),
+                    Event::AutomationRuns(_) | Event::AutomationLog(_) => s.replay.automation_read(&event.0),
                     _ => {}
                 }
                 s.asks.retain(|_, ask| !ask.answered_by(&event.0));
@@ -291,6 +292,7 @@ impl ConnectionSupervisor {
                         | Command::ClaimHosts { .. }
                         | Command::OpenTranscript { .. }
                         | Command::CloseTranscript { .. }
+                        | Command::Automations(_)
                         | Command::LoadSessions => {}
                         // It is asked again on reconnect, if one is still to come.
                         Command::NewSession { .. } if !s.ended && !s.refused => {}
@@ -378,15 +380,22 @@ impl DaemonBackend {
             lock(&self.shared.state).replay.observe(&command);
             return op_id;
         }
-        if let Command::Projects(projects) = &command
-            && !self.offers(PROJECTS)
+        if let Command::Projects(projects) = &command {
+            let asks = matches!(projects, ProjectsCommand::Act { .. });
+            let automates = matches!(projects, ProjectsCommand::Act { action, .. } if action.needs_automations());
+            if !self.offers(PROJECTS) || automates && !self.works_automations() {
+                if asks {
+                    self.answer(projects.refusal("The ccm daemon is older than this app. Restart it to change projects."));
+                }
+                return op_id;
+            }
+        }
+        if let Command::Automations(automations) = &command
+            && !self.works_automations()
         {
-            if matches!(projects, ProjectsCommand::Act { .. }) {
-                let mut s = lock(&self.shared.state);
-                s.refuse(projects, "The ccm daemon is older than this app. Restart it to change projects.");
-                let wakers = s.wakers.clone();
-                drop(s);
-                notify(wakers);
+            match automations.refusal("The ccm daemon is older than this app. Restart it to work automations.") {
+                Some(refused) => self.answer(refused),
+                None => lock(&self.shared.state).replay.observe(&command),
             }
             return op_id;
         }
@@ -411,6 +420,20 @@ impl DaemonBackend {
         state.dispatch_reads();
         op_id
     }
+    /// Automations need a daemon that offers them, on this machine.
+    fn works_automations(&self) -> bool {
+        self.shared.local_preferences && self.offers(AUTOMATIONS)
+    }
+
+    /// Queues `event` as the answer to a command the daemon was not sent.
+    fn answer(&self, event: Event) {
+        let mut s = lock(&self.shared.state);
+        s.events.push((None, event));
+        let wakers = s.wakers.clone();
+        drop(s);
+        notify(wakers);
+    }
+
     pub fn drain_with_operations(&self) -> Vec<(Option<Operation>, Event)> {
         let mut s = lock(&self.shared.state);
         let mut events = std::mem::take(&mut s.events);

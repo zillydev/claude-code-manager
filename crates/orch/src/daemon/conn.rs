@@ -22,6 +22,7 @@ pub struct Reply {
 
 /// What reaches the daemon's loop.
 pub enum Msg {
+    Shutdown,
     Attach {
         conn: ConnId,
         attach: Attach,
@@ -54,6 +55,8 @@ pub fn accept(
     hello: Welcome,
     clock: Arc<dyn crate::clock::Clock>,
 ) {
+    #[cfg(test)]
+    super::tests::inject_panic();
     let next = AtomicU64::new(1);
     for stream in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
@@ -116,7 +119,11 @@ fn serve(
     {
         return;
     }
-    hang_up_watch(reader, conn, loop_tx);
+    if let Err(err) = hang_up_watch(reader, conn, loop_tx) {
+        loop_tx.send(Msg::Gone { conn }).ok();
+        eprintln!("ccm-orch: could not watch connection {conn} for a hang-up: {err}");
+        return;
+    }
     write_replies(&mut writer, &replies, conn, loop_tx);
     // Ends the hang-up watch, whose read now returns.
     writer.shutdown(Shutdown::Both).ok();
@@ -124,18 +131,19 @@ fn serve(
 
 /// A client writes its one line and then only reads: its side ending (a `wait` or `watch` it gave up on) reaches the
 /// loop as `Gone` at once, so its waiter never takes a wake (a note's, a quiet warning) a later wait is owed.
-fn hang_up_watch(mut reader: BufReader<UnixStream>, conn: ConnId, loop_tx: &Sender<Msg>) {
+fn hang_up_watch(
+    mut reader: BufReader<UnixStream>,
+    conn: ConnId,
+    loop_tx: &Sender<Msg>,
+) -> std::io::Result<()> {
     let tx = loop_tx.clone();
-    let watch = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name(format!("ccm-orch-hangup-{conn}"))
         .spawn(move || {
-            if matches!(reader.read_line(&mut String::new()), Ok(0) | Err(_)) {
-                tx.send(Msg::Gone { conn }).ok();
-            }
-        });
-    if let Err(err) = watch {
-        eprintln!("ccm-orch: could not watch connection {conn} for a hang-up: {err}");
-    }
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            tx.send(Msg::Gone { conn }).ok();
+        })?;
+    Ok(())
 }
 
 fn write_replies(

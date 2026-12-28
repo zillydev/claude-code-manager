@@ -1,11 +1,12 @@
-//! The sidebar, on the surface: a strip of four icon tabs spanning its width (Sessions ⌘1, Bookmarks ⌘2, Find ⌘3,
-//! Open ⌘4, the last badged with the CLIs the app runs) over the selected tab's pane, and under it an installed
-//! update's notice. Each pane's state lives in the window's state, so it survives a switch.
+//! The sidebar, on the surface: a strip of five icon tabs spanning its width (Sessions ⌘1, Bookmarks ⌘2, Find ⌘3,
+//! Open ⌘4, badged with the CLIs the app runs, Automations ⌘5, badged with those that need the user) over the selected
+//! tab's pane, and under it an installed update's notice. Each pane's state lives in the window's state, so it survives a
+//! switch.
 
 use rune::{El, col, el, row, text};
 
 use super::parts::{button, glyph, hairline};
-use super::{bookmarks, find, open, sessions, update};
+use super::{automations, bookmarks, find, open, sessions, update};
 use crate::state::{State, Tab};
 use crate::tokens::glyphs;
 use crate::tokens::layout::points;
@@ -17,6 +18,7 @@ pub(super) fn sidebar(s: &State, t: &Theme) -> El {
         Tab::Bookmarks => bookmarks::pane(s, t),
         Tab::Find => find::pane(s, t),
         Tab::Open => open::pane(s, t),
+        Tab::Automations => automations::pane(s, t),
     };
     col()
         .key("sidebar")
@@ -47,6 +49,7 @@ fn tab_button(s: &State, tab: Tab, selected: bool, t: &Theme) -> El {
         Tab::Bookmarks => &glyphs::BOOKMARK,
         Tab::Find => &glyphs::FIND,
         Tab::Open => &glyphs::OPEN,
+        Tab::Automations => &glyphs::TIMER,
     };
     let tint = if selected { t.p.accent } else { t.p.muted };
     let mut mark = el().size(size::TAB_ICON, size::TAB_ICON).child(glyph(i, size::TAB_ICON).color(tint));
@@ -55,7 +58,12 @@ fn tab_button(s: &State, tab: Tab, selected: bool, t: &Theme) -> El {
         && let Some((count, working)) = s.open_badge()
     {
         label = format!("{label}: {count} running");
-        mark = mark.child(badge(count, working, t));
+        mark = mark.child(badge("open", count, if working { Badge::Working } else { Badge::Idle }, t));
+    }
+    if tab == Tab::Automations && s.automations_waiting() > 0 {
+        let count = s.automations_waiting();
+        label = format!("{label}: {count} need you");
+        mark = mark.child(badge("automations", count.to_string(), Badge::Waiting, t));
     }
     let b = button(row().key(tab.key()).label(label).grow(size::FILL).min_w(size::ZERO).h_full().center().radius(radii::CONTROL))
         .role("tab")
@@ -66,11 +74,22 @@ fn tab_button(s: &State, tab: Tab, selected: bool, t: &Theme) -> El {
     if selected { b.fill(t.p.hover) } else { b }
 }
 
-/// The count at the glyph's top right: green while a CLI is mid-turn.
-fn badge(count: String, working: bool, t: &Theme) -> El {
-    let (fill, ink) = if working { (t.p.working, t.p.on_working) } else { (t.p.border, t.p.text) };
+/// What a tab's count is of: CLIs at rest, CLIs with one mid-turn, or automations waiting on the user.
+enum Badge {
+    Idle,
+    Working,
+    Waiting,
+}
+
+/// The count at the glyph's top right.
+fn badge(of: &str, count: String, is: Badge, t: &Theme) -> El {
+    let (fill, ink) = match is {
+        Badge::Idle => (t.p.border, t.p.text),
+        Badge::Working => (t.p.working, t.p.on_working),
+        Badge::Waiting => (t.p.warning, t.p.on_working),
+    };
     row()
-        .key("open-badge")
+        .key(format!("{of}-badge"))
         .absolute(size::BADGE_LEFT, -size::BADGE_RISE)
         .min_w(size::BADGE)
         .h(size::BADGE)
@@ -78,5 +97,5 @@ fn badge(count: String, working: bool, t: &Theme) -> El {
         .center()
         .radius(radii::PILL)
         .fill(fill)
-        .child(text(count).key("open-count").font(t.font.badge).color(ink))
+        .child(text(count).key(format!("{of}-count")).font(t.font.badge).color(ink))
 }

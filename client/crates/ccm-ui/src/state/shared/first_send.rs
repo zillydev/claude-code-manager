@@ -93,7 +93,7 @@ impl Shared {
     /// Makes `target`'s workspace for what `window` pressed; false while a send of any window is under way there.
     pub(in crate::state) fn press_first(&self, window: &WindowKey, target: LazyTarget, pressed: Arc<Pressed>) -> bool {
         let (ask, key) = (self.next_number(), target.key());
-        let LazyTarget { space, repo, kind, .. } = target.clone();
+        let LazyTarget { space, repo, kind, automation, .. } = target.clone();
         {
             let mut catalog = lock(&self.catalog);
             if catalog.first_sends.get(&key).is_some_and(FirstSend::under_way) {
@@ -103,7 +103,7 @@ impl Shared {
             let send = FirstSend { target, pressed, step: LazyStep::Making { ask }, left, window: window.clone() };
             catalog.first_sends_mut().insert(key, send);
         }
-        let action = ProjectAction::CreateWorkspace { space, repo, kind };
+        let action = ProjectAction::CreateWorkspace { space, repo, kind, automation };
         self.send_on(&MachineId::Local, Command::Projects(ProjectsCommand::Act { ask, action }));
         self.wake_all(None);
         true

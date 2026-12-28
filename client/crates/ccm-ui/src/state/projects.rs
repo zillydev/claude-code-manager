@@ -8,9 +8,13 @@ use ccm_domain::MachineId;
 use ccm_domain::backend::projects::{ArchiveBlocker, CopyBlocker, Place, ProjectAction, WorkspaceKind, WorkspaceRecord};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
+use super::names::run_status;
+use crate::tokens::glyphs::Status;
+
 use super::menus::{Menu, Pick, item_key, navigate};
 use super::{State, keys};
 use crate::list::ProjectPick;
+use crate::list::automations::moved_ms;
 use crate::list::filter::last_turn_ms;
 use crate::list::registry::{self, Folds, Label, PickerRow, Project, RowKind, Scope, Tallies, picker_rows, row_label};
 
@@ -50,6 +54,8 @@ pub enum Refusal {
         path: String,
         section: String,
     },
+    /// It is an automation, enabled since the user asked.
+    Enabled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +67,8 @@ pub enum ProjectEdit {
     Relink,
     Unlink,
     Archive,
+    /// Archive of an automation that is enabled.
+    PauseArchive,
     Unarchive,
 }
 
@@ -73,7 +81,7 @@ impl ProjectEdit {
             ProjectEdit::Link => "project-link",
             ProjectEdit::Relink => "project-relink",
             ProjectEdit::Unlink => "project-unlink",
-            ProjectEdit::Archive => "project-archive",
+            ProjectEdit::Archive | ProjectEdit::PauseArchive => "project-archive",
             ProjectEdit::Unarchive => "project-unarchive",
         }
     }
@@ -87,6 +95,7 @@ impl ProjectEdit {
             ProjectEdit::Relink => "Change repo",
             ProjectEdit::Unlink => "Unlink from repo",
             ProjectEdit::Archive => "Archive",
+            ProjectEdit::PauseArchive => "Pause & archive",
             ProjectEdit::Unarchive => "Unarchive",
         }
     }
@@ -164,8 +173,18 @@ impl State {
 
     pub(super) fn tallies(&self) -> Tallies {
         let mut tallies = Tallies::default();
+        if self.on_automations() {
+            let asks = self.automation_asks();
+            for (a, w) in self.automations().iter().filter_map(|a| Some((a, self.data.automated.workspace(&a.id)?))) {
+                let runs = a.active.as_ref().map_or(Status::Idle, |r| run_status(r.status));
+                let status = if asks.contains_key(a.id.as_str()) { Status::Waiting } else { runs };
+                tallies.workspaces.entry(w.id.clone()).or_default().add(moved_ms(a).unwrap_or(w.created_at_ms), status);
+                tallies.all += 1;
+            }
+            return tallies;
+        }
         let provider = self.filters.provider;
-        let rows = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider));
+        let rows = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider) && !self.workers.is_apart(&r.id));
         let (workers, sessions): (Vec<_>, Vec<_>) = rows.partition(|r| self.workers.graph().is_attached(&r.id));
         for row in sessions {
             tallies.add(row, self.place_of(row), last_turn_ms(row), self.row_status(row));
@@ -186,18 +205,20 @@ impl State {
             space: picker.space.as_deref(),
             query: &query,
             archived: picker.archived,
-            picked: self.filters.project.as_ref(),
+            picked: self.work_pick(),
             folds: &folds,
             places: &self.data.places(),
             now_ms: self.shared.now_ms(),
+            counts: if self.on_automations() { "automation" } else { "session" },
         };
-        picker_rows(&self.data.projects, &self.tallies(), scope)
+        let doc = if self.on_automations() { &self.data.automated } else { &self.data.work };
+        picker_rows(doc, &self.tallies(), scope)
     }
 
     /// The space that owns the active project filter, when it is in the registry.
     fn picked_space(&self) -> Option<String> {
         let doc = &self.data.projects;
-        let space = match self.filters.project.as_ref()? {
+        let space = match self.work_pick()? {
             ProjectPick::Space(space) | ProjectPick::Other { space: Some(space) } => Some(space.as_str()),
             ProjectPick::Project(id) => Project::find(doc, id).map(Project::space),
             ProjectPick::Dir(dir) if dir.machine == MachineId::Local => doc.space_at(&dir.path).map(|s| s.name.as_str()),
@@ -218,10 +239,10 @@ impl State {
 
     /// A new pick opens its repo again, even one closed by hand before.
     pub(super) fn forget_picked_fold(&mut self) {
-        let Some(ProjectPick::Project(id)) = &self.filters.project else { return };
+        let Some(ProjectPick::Project(id)) = self.work_pick() else { return };
         let doc = &self.data.projects;
-        let repo = doc.workspace(id).and_then(|w| doc.repo_of(w)).map_or(id, |r| &r.id);
-        self.projects.folds.repos.remove(repo);
+        let repo = doc.workspace(id).and_then(|w| doc.repo_of(w)).map_or(id, |r| &r.id).clone();
+        self.projects.folds.repos.remove(&repo);
     }
 
     /// A pill: the popover browses `space` alone, its own row highlighted; the list behind keeps its filter.
@@ -331,7 +352,11 @@ impl State {
     /// active workspace changes type or repo.
     pub fn project_edits(&self, p: Project<'_>) -> Vec<ProjectEdit> {
         let archived = p.archived_at_ms().is_some();
-        let away = if archived { ProjectEdit::Unarchive } else { ProjectEdit::Archive };
+        let away = match archived {
+            true => ProjectEdit::Unarchive,
+            false if self.pauses(p.id()) => ProjectEdit::PauseArchive,
+            false => ProjectEdit::Archive,
+        };
         match p {
             Project::Workspace(w) => {
                 let kind = (!archived && !self.other_kinds(p.id()).is_empty()).then_some(ProjectEdit::Kind);
@@ -382,7 +407,7 @@ impl State {
             ProjectEdit::Kind => self.menu.picker.inline = Some((project.to_owned(), Inline::Kinds { cursor: 0 })),
             ProjectEdit::Link | ProjectEdit::Relink => open(self, Inline::Repos { cursor: 0 }, String::new()),
             ProjectEdit::Unlink => self.set_linked_repo(project, None),
-            ProjectEdit::Archive => self.archive_project(project, false),
+            ProjectEdit::Archive | ProjectEdit::PauseArchive => self.archive_project(project, false),
             ProjectEdit::Unarchive => self.unarchive_project(project),
         }
     }

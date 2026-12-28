@@ -42,6 +42,8 @@ pub struct ShimHello {
     pub state: SessionState,
     pub started_ms: i64,
     pub last_wire_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<super::run::Attempt>,
     pub parent: Option<String>,
     pub minted: bool,
     pub waiting: u32,
@@ -102,6 +104,7 @@ mod tests {
             state: SessionState::Running,
             started_ms: 1,
             last_wire_ms: 3,
+            automation: None,
             parent: None,
             minted: false,
             waiting: 1,

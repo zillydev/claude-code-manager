@@ -1,6 +1,7 @@
 //! How a row and the header name a session and show what it is doing.
 
 use ccm_domain::backend::SessionActivity;
+use ccm_domain::backend::automations::RunStatus;
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::naming::{UNTITLED, truncate_title};
 use ccm_domain::{SessionId, SessionRow, SessionState};
@@ -50,6 +51,16 @@ pub fn state_status(state: SessionState) -> Status {
         SessionState::Background => Status::Background,
         SessionState::AwaitingInput => Status::Waiting,
         SessionState::Idle => Status::Idle,
+    }
+}
+
+/// The dot of a run, as a session doing the same has it.
+pub fn run_status(status: RunStatus) -> Status {
+    match status {
+        RunStatus::Waiting => Status::Waiting,
+        RunStatus::Running | RunStatus::Settling | RunStatus::Canceling | RunStatus::Pending => Status::Running,
+        RunStatus::Retrying => Status::Background,
+        _ => Status::Idle,
     }
 }
 

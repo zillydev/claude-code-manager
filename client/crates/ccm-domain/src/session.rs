@@ -176,6 +176,9 @@ pub struct SessionRow {
     /// The direct supervisor of a spawned worker, independent of fork and copy lineage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<SessionId>,
+    /// The automation whose workspace it works in or whose run started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<crate::backend::automations::SessionAutomation>,
     pub lineage: LineageRefs,
 }
 

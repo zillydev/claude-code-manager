@@ -118,6 +118,7 @@ impl Shared {
             },
             Command::Composer(composer) => self.apply_composer(composer),
             Command::Projects(projects) => self.projects_command(projects),
+            Command::Automations(command) => self.automations_command(command),
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),
             Command::Fork { session, at_message, ask } => self.fork(&session, &at_message, ask),
             Command::RegenerateTitle { session, ask, automatic } => {

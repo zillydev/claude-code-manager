@@ -3,7 +3,7 @@
 //! would see changed (a `LoadSessions` always answers).
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use ccm_domain::backend::SessionActivity;
@@ -12,6 +12,7 @@ use ccm_domain::{Event, SessionId, SessionRow};
 use crate::persist::Outside;
 use crate::util::lock;
 
+use super::automations::Links;
 use super::client::Shared;
 
 #[derive(Default)]
@@ -30,6 +31,8 @@ struct Listing {
     tools: Vec<(String, u64)>,
     parent_stamp: Option<(SystemTime, u64, u64)>,
     parents: BTreeMap<String, SessionId>,
+    /// The automations' sessions as last marked on the rows.
+    links: Arc<Links>,
     sent_rows: Option<Vec<SessionRow>>,
     sent_warnings: Option<Vec<String>>,
     sent_tools: Option<Vec<(String, u64)>>,
@@ -46,10 +49,11 @@ impl Listing {
         Ok(true)
     }
 
-    fn apply_parents(&mut self) {
+    fn overlay(&mut self) {
         for row in &mut self.rows {
             row.spawned_by = self.parents.get(row.id.as_str()).cloned();
         }
+        self.links.mark(&mut self.rows);
     }
 }
 
@@ -78,8 +82,11 @@ impl Shared {
             eprintln!("ccm-core: loading spawn parents: {error}");
             false
         });
-        if changed || rediscover {
-            listing.apply_parents();
+        let links = self.sync_automations();
+        let relinked = *listing.links != *links;
+        listing.links = links;
+        if changed || relinked || rediscover {
+            listing.overlay();
         }
         let activity = self.hosts.activity();
         let outside = self.outside(&mut lock(&self.status));

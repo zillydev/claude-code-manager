@@ -101,16 +101,7 @@ impl RegistryStore {
         values: &[String],
         kind: Option<&str>,
     ) -> Result<(Uuid, Workspace)> {
-        let snapshot = self.load()?;
-        let s = snapshot.spaces.get(space).context("unknown space")?;
-        let _locks = s.lock_repos([s.harness])?;
-        self.update(|reg, rollback| {
-            let (id, w) = Self::build(reg, rollback, space, name, values, kind, None)?;
-            rollback.delivery = Some(self.state(id));
-            self.deliver(id, &w, &reg.spaces[&w.space])?;
-            reg.workspaces.insert(id, w.clone());
-            Ok((id, w))
-        })
+        self.create_selected(space, None, name, values, kind, false)
     }
 
     pub(super) fn build(
@@ -119,15 +110,13 @@ impl RegistryStore {
         space: &str,
         name: &str,
         values: &[String],
-        kind: Option<&str>,
-        repo: Option<Uuid>,
+        creation: &super::automation::Creation,
     ) -> Result<(Uuid, Workspace)> {
         let s = reg
             .spaces
             .get(space)
             .with_context(|| format!("unknown space {space:?}"))?;
-        let repo = repo.filter(|id| Some(*id) != s.kb);
-        let kind = s.select_kind(space, kind, repo.is_some())?;
+        let kind = s.kind(&creation.kind)?;
         let (name, aliases) = reg.new_labels(space, name, values)?;
         let id = Uuid::now_v7();
         let base = s.root.join("w");
@@ -145,9 +134,10 @@ impl RegistryStore {
             aliases,
             created_at: Utc::now(),
             archived_at: None,
-            linked_repo: repo,
+            linked_repo: creation.linked,
             repos: vec![],
         };
+        creation.prepare(&w)?;
         Ok((id, w))
     }
 

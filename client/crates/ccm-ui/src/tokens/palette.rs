@@ -18,6 +18,8 @@ pub struct Palette {
     pub raised: Color,
     /// Text fields.
     pub inset: Color,
+    /// Under a script's output: past the canvas, so it reads as another program's.
+    pub terminal: Color,
     pub border: Color,
     pub text: Color,
     pub muted: Color,
@@ -226,6 +228,7 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     surface: c("#161b22"),
     raised: c("#161b22"),
     inset: c("#0d1117"),
+    terminal: c("#010409"),
     border: c("#30363d"),
     text: c("#c9d1d9"),
     muted: c("#8b949e"),
@@ -293,6 +296,7 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     surface: c("#f6f8fa"),
     raised: c("#f6f8fa"),
     inset: c("#ffffff"),
+    terminal: c("#f6f8fa"),
     border: c("#d0d7de"),
     text: c("#1f2328"),
     muted: c("#656d76"),

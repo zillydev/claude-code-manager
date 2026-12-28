@@ -49,7 +49,7 @@ impl Connection {
 
     fn open(path: &Path) -> io::Result<UnixStream> {
         local::verify_runtime(path.parent().ok_or_else(|| io::Error::other("missing shim directory"))?)?;
-        let stream = super::socket_path(path, |path| UnixStream::connect(path))?;
+        let stream = super::connect_socket(path)?;
         local::verify_peer(&stream)?;
         Ok(stream)
     }

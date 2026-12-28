@@ -35,6 +35,7 @@ fn row(id: &str, last_event_ms: Option<i64>, awaiting_input: bool) -> SessionRow
         model: None,
         effort: None,
         spawned_by: None,
+        automation: None,
         lineage: LineageRefs::default(),
     }
 }

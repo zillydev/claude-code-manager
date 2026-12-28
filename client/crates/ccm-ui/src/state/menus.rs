@@ -17,9 +17,10 @@ use super::catalog::THIS_MAC;
 use super::chat::lazy::LazyTarget;
 use super::keys;
 use super::overlays::Surface;
-use super::projects::Picker;
+use super::projects::{Picker, ProjectEdit};
 use super::settings::FontKind;
 use super::sidebar::Tab;
+use crate::list::automations::RunFilter;
 use crate::list::projects::{self, choices, groups};
 use crate::list::registry::ALL_SPACES;
 use crate::list::{ProjectPick, TimeWindow};
@@ -38,6 +39,14 @@ pub enum Menu {
     Machine,
     /// The folders "+ New" offers to start a session in.
     NewSession,
+    /// The spaces and repos the Automations tab's "+ New" can start in.
+    NewAutomation,
+    /// The shown automation's actions, under its ⋯.
+    AutomationMore,
+    /// The repos the shown automation can be listed under.
+    AutomationRepo,
+    /// Which of the shown automation's runs are listed.
+    Runs,
     /// A remote machine's folders, from "+ New": the query is a path on it (`MenuState::browsing`).
     Browse,
     /// The shown session's appearance mode, under the session header's trigger.
@@ -61,6 +70,9 @@ impl Menu {
             Menu::Provider => "filter-provider",
             Menu::Machine => "filter-machine",
             Menu::NewSession | Menu::Browse => "new-session",
+            Menu::NewAutomation => "new-automation",
+            Menu::AutomationMore | Menu::AutomationRepo => "automation-more",
+            Menu::Runs => "run-filter",
             Menu::Mode => "header-mode",
             Menu::Kind => "start-kind",
             Menu::DefaultProject => "settings-default-project",
@@ -80,6 +92,10 @@ impl Menu {
             Menu::Machine => "Machine",
             Menu::NewSession => "New session in",
             Menu::Browse => "Browse a remote machine",
+            Menu::NewAutomation => "New automation in",
+            Menu::AutomationMore => "Automation actions",
+            Menu::AutomationRepo => "Link to repo",
+            Menu::Runs => "Runs",
             Menu::Mode => "Appearance mode",
             Menu::Kind => "Workspace type",
             Menu::DefaultProject => "Default work",
@@ -96,10 +112,14 @@ impl Menu {
             Menu::Project | Menu::DefaultProject => Some("Filter work"),
             Menu::Tags => Some("Filter tags"),
             Menu::NewSession => Some("Filter folders, or type a path"),
+            Menu::NewAutomation => Some("Search spaces and repos…"),
+            Menu::AutomationRepo => Some("Find a repo…"),
             Menu::Browse => Some("A folder, or ~/path"),
             Menu::Time
             | Menu::Provider
             | Menu::Machine
+            | Menu::AutomationMore
+            | Menu::Runs
             | Menu::Mode
             | Menu::Kind
             | Menu::DefaultProvider
@@ -108,16 +128,27 @@ impl Menu {
         }
     }
 
-    /// Which edge of its trigger the menu lines up with: the header's mode menu sits by the window's right edge, so it
-    /// hangs leftward.
+    /// Which edge of its trigger the menu lines up with: the main pane's menus sit by the window's right edge, so they
+    /// hang leftward.
     pub fn align(self) -> Align {
-        if self == Menu::Mode { Align::End } else { Align::Start }
+        let right = matches!(self, Menu::Mode | Menu::AutomationMore | Menu::AutomationRepo | Menu::Runs);
+        if right { Align::End } else { Align::Start }
     }
 
     /// The filter row's menus, which span the row under it, so a long name never
     /// carries one past the sidebar.
     pub fn spans_row(self) -> bool {
-        matches!(self, Menu::Project | Menu::Tags | Menu::Time | Menu::Provider | Menu::Machine | Menu::NewSession | Menu::Browse)
+        matches!(
+            self,
+            Menu::Project
+                | Menu::Tags
+                | Menu::Time
+                | Menu::Provider
+                | Menu::Machine
+                | Menu::NewSession
+                | Menu::NewAutomation
+                | Menu::Browse
+        )
     }
 
     /// The menus whose list stops growing at `ems::MENU_LIST` (`max-h-64`) and scrolls past it.
@@ -144,6 +175,13 @@ pub enum Pick {
     Lazy(LazyTarget),
     /// The type the shown start screen makes, by its key.
     Kind(String),
+    /// An action on the shown automation's workspace.
+    Automation(ProjectEdit),
+    /// The repo to list the shown automation under.
+    LinkRepo(String),
+    /// The shown automation's workspace in Zed.
+    AutomationZed,
+    Runs(RunFilter),
     /// Browse a remote machine's folders in place of the menu.
     Browse(MachineId),
     /// A remote folder to go into, its path absolute.
@@ -288,7 +326,7 @@ impl State {
         }
     }
 
-    /// ⌘P: closes the project selector, or opens it on the Sessions tab, its query focused. Under a dialog or the keys
+    /// ⌘P: closes the project selector, or opens it on the Sessions tab, or the Automations tab in front, its query focused. Under a dialog or the keys
     /// sheet, which own the keyboard, it does nothing.
     pub(super) fn toggle_project_picker(&mut self) -> bool {
         if self.chat.keys_open || self.overlays.layers().iter().any(|l| !l.surface.is_menu()) {
@@ -297,7 +335,9 @@ impl State {
         if self.open_menu_kind() == Some(Menu::Project) {
             self.close_menu();
         } else {
-            self.show_tab(Tab::Sessions);
+            if !self.on_automations() || self.sidebar.collapsed {
+                self.show_tab(if self.on_automations() { Tab::Automations } else { Tab::Sessions });
+            }
             self.close_usage();
             self.close_dock_menus();
             self.open_menu(Menu::Project);
@@ -363,6 +403,13 @@ impl State {
                 .iter()
                 .map(|m| MenuItem::new(Pick::Mode(m.id), m.name, m.id == self.mode().id).detail(Some(m.description.to_owned())))
                 .collect(),
+            Menu::NewAutomation => self.new_automation_items(&query),
+            Menu::AutomationMore => self.automation_items(),
+            Menu::AutomationRepo => self.automation_repo_items(&query),
+            Menu::Runs => {
+                let on = self.automations.filter;
+                RunFilter::ALL.iter().map(|f| MenuItem::new(Pick::Runs(*f), f.label(), *f == on)).collect()
+            }
             Menu::Kind => self.kind_items(),
             settings => self.settings_menu_items(settings, &query).unwrap_or_default(),
         }
@@ -446,6 +493,14 @@ impl State {
             Pick::Machine(machine) => self.set_machine(machine),
             Pick::Mode(id) => self.set_mode(id),
             Pick::Lazy(target) => self.open_lazy(target),
+            Pick::Automation(edit) => self.take_automation_edit(edit),
+            Pick::AutomationZed => self.open_automation_in_zed(),
+            Pick::LinkRepo(repo) => {
+                if let Some(id) = self.automation_page().map(|p| p.automation().to_owned()) {
+                    self.set_linked_repo(&id, Some(&repo));
+                }
+            }
+            Pick::Runs(filter) => self.automations.filter = filter,
             Pick::Kind(kind) => {
                 self.set_lazy_kind(&kind);
                 self.chat.draft.focused = true;
@@ -532,6 +587,7 @@ pub fn on_menu_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     took
 }
 
+mod automations;
 mod browse;
 mod folders;
 #[cfg(test)]

@@ -434,6 +434,60 @@ fn a_project_action_with_no_answer_to_come_is_refused_under_its_ask() -> Result<
     server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
 }
 
+/// The automation asks `events` refuse, in order.
+fn unworked(events: &[Event]) -> Vec<u64> {
+    use ccm_domain::backend::automations::AutomationOutcome;
+    let of = |e: &Event| match e {
+        Event::AutomationAction { ask, outcome: AutomationOutcome::Failed { .. } } => Some(*ask),
+        _ => None,
+    };
+    events.iter().filter_map(of).collect()
+}
+
+#[test]
+fn a_dropped_connection_fails_an_automation_action_and_an_older_daemon_is_sent_none() -> Result<(), String> {
+    use ccm_domain::backend::{AutomationsCommand, ProjectAction, automations::AutomationAction};
+    let act = |ask| Command::Automations(AutomationsCommand::Act { ask, action: AutomationAction::Pause { automation: "a".into() } });
+    let project = |ask, action| Command::Projects(ProjectsCommand::Act { ask, action });
+    let create = ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: true };
+    let archive = ProjectAction::Archive { workspace: "a".into(), force: false, pause: true };
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let runtime = dir.path().join("run");
+    crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+    let path = runtime.join("test.sock");
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let (mut first, attach) = accept_offering(&listener, 1, vec![PROJECTS.into(), AUTOMATIONS.into()])?;
+        assert!(attach.capabilities.iter().any(|c| c == AUTOMATIONS));
+        let sent = framing::read(&mut first)?;
+        assert!(matches!(&sent, ClientFrame::Command { command, .. } if matches!(command.0, Command::Automations(_))), "{sent:?}");
+        drop(first);
+        let (mut second, _) = accept_offering(&listener, 2, vec![PROJECTS.into()])?;
+        loop {
+            match framing::read(&mut second)? {
+                ClientFrame::Ping(nonce) => framing::write(&mut second, &ServerFrame::Pong(nonce))?,
+                ClientFrame::Detach => return framing::write(&mut second, &ServerFrame::Detached),
+                other => panic!("an older daemon was sent {other:?}"),
+            }
+        }
+    });
+    let attach = Attach { local_preferences: true, ..Default::default() };
+    let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), attach)?;
+    backend.send(act(1));
+    assert!(timing::poll_until(NEVER, || backend.welcome().client_id == 2));
+    backend.ping()?;
+    assert_eq!(unworked(&backend.drain()), [1], "an action is never sent twice");
+    backend.send(act(2));
+    backend.send(Command::Automations(AutomationsCommand::Load));
+    backend.send(project(3, create));
+    backend.send(project(4, archive));
+    backend.ping()?;
+    let events = backend.drain();
+    assert_eq!((unworked(&events), refused(&events), events.len()), (vec![2], vec![3, 4], 3), "{events:?}");
+    backend.detach();
+    server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
+}
+
 #[test]
 fn a_new_session_is_asked_for_again_until_it_is_answered() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;

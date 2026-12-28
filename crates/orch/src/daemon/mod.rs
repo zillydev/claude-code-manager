@@ -7,6 +7,8 @@ pub mod disk;
 pub mod host;
 mod queues;
 mod run;
+#[cfg(test)]
+mod tests;
 mod ui;
 
 use std::os::unix::net::UnixListener;
@@ -30,14 +32,23 @@ pub use conn::Msg;
 
 /// A running daemon: its loop's thread, joined once it exits.
 pub struct Handle {
-    thread: JoinHandle<()>,
+    control: Sender<Msg>,
+    thread: JoinHandle<Result<(), String>>,
     pub socket: PathBuf,
 }
 
 impl Handle {
     /// Blocks until the daemon has exited.
-    pub fn join(self) {
-        self.thread.join().ok();
+    pub fn join(self) -> Result<(), String> {
+        self.thread
+            .join()
+            .map_err(|_| "the daemon loop panicked".to_owned())?
+    }
+
+    /// An embedding owner can end the daemon without waiting for its idle deadline.
+    pub fn shutdown(self) -> Result<(), String> {
+        self.control.send(Msg::Shutdown).ok();
+        self.join()
     }
 
     pub fn finished(&self) -> bool {
@@ -51,6 +62,27 @@ pub fn start(
     cfg: OrchConfig,
     clock: Arc<dyn Clock>,
     factory: Option<Arc<dyn DriverFactory>>,
+) -> Result<Handle, String> {
+    start_inner(cfg, clock, factory, None)
+}
+
+#[cfg(debug_assertions)]
+pub fn start_isolated(
+    mut cfg: OrchConfig,
+    clock: Arc<dyn Clock>,
+    factory: Option<Arc<dyn DriverFactory>>,
+    sandbox: crate::scheduler::Sandbox,
+) -> Result<Handle, String> {
+    cfg.custom_roots = true;
+    cfg.timers.persist = true;
+    start_inner(cfg, clock, factory, Some(sandbox))
+}
+
+fn start_inner(
+    cfg: OrchConfig,
+    clock: Arc<dyn Clock>,
+    factory: Option<Arc<dyn DriverFactory>>,
+    sandbox: Option<crate::scheduler::Sandbox>,
 ) -> Result<Handle, String> {
     cfg.check_socket()?;
     cfg.prepare_runtime()?;
@@ -83,13 +115,32 @@ pub fn start(
             real.login_env.path(),
         ));
     }
+    let scheduler_wake = tx.clone();
+    let login = real.login_env.clone();
     let engine = HostEngine::daemon(
         real,
         factory,
         crate::lock::OWNER,
         Arc::new(move || drop(wake.send(Msg::Wake))),
     )?;
+    let archive = cfg.clone();
+    engine.set_archive_reserver(Box::new(move |workspace| {
+        let lease = crate::client::reserve_workspace(&archive, workspace, None)?;
+        Ok(Box::new(lease))
+    }))?;
     let hello = ui::identity(&cfg, &engine)?;
+    let changed = engine.automations_changed();
+    let opts = crate::scheduler::Options {
+        login,
+        wake: Arc::new(move || {
+            changed();
+            scheduler_wake.send(Msg::Wake).ok();
+        }),
+        sandbox,
+    };
+    let scheduler =
+        crate::scheduler::Scheduler::start(&cfg, clock.clone(), engine.hosts().clone(), opts);
+    engine.set_automation_runner(scheduler.runner())?;
     let host = host::Host::new(engine);
     let ticks = tx.clone();
     clock.on_advance(Box::new(move || drop(ticks.send(Msg::Wake))));
@@ -101,6 +152,7 @@ pub fn start(
         cfg,
         clock.clone(),
         machine,
+        scheduler,
         host,
         journal,
         held,
@@ -110,12 +162,16 @@ pub fn start(
     let listener = UnixListener::bind(&socket)
         .map_err(|e| format!("could not listen on {}: {e}", socket.display()))?;
 
-    daemon.accepting = Some(accept_thread(listener, tx, stop, hello, clock)?);
+    daemon.accepting = Some(accept_thread(listener, tx.clone(), stop, hello, clock)?);
     let thread = std::thread::Builder::new()
         .name("ccm-orch-daemon".into())
-        .spawn(move || daemon.run(&rx))
+        .spawn(move || critical(|| daemon.run(&rx)))
         .map_err(|e| format!("could not start the daemon's loop: {e}"))?;
-    Ok(Handle { thread, socket })
+    Ok(Handle {
+        control: tx,
+        thread,
+        socket,
+    })
 }
 
 /// The production daemon: the real CLIs on the system clock. `ready` hears whether the socket is up before the loop
@@ -124,8 +180,7 @@ pub fn serve(cfg: OrchConfig, ready: impl FnOnce(Result<(), &str>)) -> Result<()
     match start(cfg, Arc::new(crate::clock::SystemClock::new()), None) {
         Ok(handle) => {
             ready(Ok(()));
-            handle.join();
-            Ok(())
+            handle.join()
         }
         Err(why) => {
             ready(Err(&why));
@@ -156,6 +211,12 @@ fn detach_stdout() {
     }
 }
 
+// Neither critical thread can serve alone. Exit before dropping the engine can block on its workers.
+fn critical<T>(run: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| std::process::exit(1))
+}
+
 fn accept_thread(
     listener: UnixListener,
     tx: Sender<Msg>,
@@ -165,7 +226,7 @@ fn accept_thread(
 ) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("ccm-orch-accept".into())
-        .spawn(move || conn::accept(listener, tx, stop, hello, clock))
+        .spawn(move || critical(|| conn::accept(listener, tx, stop, hello, clock)))
         .map_err(|e| format!("could not start the daemon's accept thread: {e}"))
 }
 

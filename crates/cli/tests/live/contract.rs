@@ -345,6 +345,16 @@ fn numbered_tail_uses_read_detail_cap_budget_and_file_output() {
 #[test]
 fn a_daemon_that_hangs_up_without_answering_fails_the_verb() {
     let env = Env::sandboxed();
+    use claude_code_manager_core::registry::{testkit, RegistryStore};
+    let store = RegistryStore::new(env.path("config"));
+    testkit::space(&store, "dev", &env.path("space")).unwrap();
+    let (id, _) = store.create("dev", "Work", &[]).unwrap();
+    let absent = env.run(&["workspace", "archive", "--force", &id.to_string()]);
+    assert!(
+        !absent.status.success() && stderr(&absent).contains("no ccm session daemon"),
+        "{absent:?}"
+    );
+    assert!(store.load().unwrap().workspaces[&id].archived_at.is_none());
     env.runtime();
     let listener = std::os::unix::net::UnixListener::bind(env.path("run/daemon.sock")).unwrap();
     // Reads each request, then closes unanswered, as a daemon exiting under a request would.
@@ -363,11 +373,6 @@ fn a_daemon_that_hangs_up_without_answering_fails_the_verb() {
     );
     assert!(stdout(&out).is_empty());
 
-    // Not knowing what runs in a workspace is no licence to remove its folders.
-    use claude_code_manager_core::registry::{testkit, RegistryStore};
-    let store = RegistryStore::new(env.path("config"));
-    testkit::space(&store, "dev", &env.path("space")).unwrap();
-    let (id, _) = store.create("dev", "Work", &[]).unwrap();
     let out = env.run(&["workspace", "archive", &id.to_string()]);
     assert!(
         !out.status.success() && stderr(&out).contains("cannot tell"),

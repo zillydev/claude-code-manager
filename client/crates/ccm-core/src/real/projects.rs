@@ -1,16 +1,14 @@
 //! Local registry actions, change notifications and first-title naming.
-mod convert;
+pub(super) mod convert;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::projects::{ProjectAction, ProjectActionOutcome, ProjectsCommand, ProjectsDoc, WorkspacePrep, WorkspaceRecord};
 use ccm_domain::{Event, SessionId, SessionRow};
-use claude_code_manager_core::registry::{AliasConflict, ArchiveResult, Edit, Registry, RegistryStore};
+use claude_code_manager_core::registry::{AliasConflict, ArchiveOptions, ArchiveResult, Edit, Registry, RegistryStore, Space};
 use uuid::Uuid;
 
 use crate::hosts::MovedTo;
@@ -18,8 +16,12 @@ use crate::persist::ConfigDir;
 use crate::util::lock;
 
 use super::client::Shared;
+use super::signature::Signature;
+
+type Reserve = Box<dyn Fn(String) -> Result<Box<dyn Send>, String> + Send + Sync>;
 
 pub(super) struct Projects {
+    reserve: std::sync::OnceLock<Reserve>,
     store: RegistryStore,
     path: PathBuf,
     seen: Mutex<Seen>,
@@ -34,27 +36,14 @@ type Waiting = (Arc<Shared>, u64, ProjectAction);
 #[derive(Default)]
 struct Seen {
     signature: Option<Signature>,
+    /// The automations then, by workspace.
+    automations: Arc<BTreeSet<String>>,
+    /// The spaces then, and the type each keeps for automations, which its harness can change without the registry.
+    spaces: BTreeMap<String, Space>,
+    kinds: BTreeMap<String, String>,
     doc: Option<Arc<ProjectsDoc>>,
     /// The last naming failure reported, so a poll never repeats it.
     complaint: Option<String>,
-}
-
-/// What tells one state of the file from another without reading it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Signature {
-    File { mtime: (i64, i64), len: u64, ino: u64 },
-    Absent,
-    Unreadable(io::ErrorKind),
-}
-
-impl Signature {
-    fn of(path: &Path) -> Signature {
-        match std::fs::metadata(path) {
-            Ok(m) => Signature::File { mtime: (m.mtime(), m.mtime_nsec()), len: m.len(), ino: m.ino() },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Signature::Absent,
-            Err(e) => Signature::Unreadable(e.kind()),
-        }
-    }
 }
 
 /// Reads the registry afresh, since a session is started in a missing folder at most once after its workspace moved.
@@ -63,9 +52,21 @@ pub(super) fn moved_to(dir: &ConfigDir) -> MovedTo {
     Arc::new(move |cwd| store.load().and_then(|reg| reg.moved_to(cwd)).map_err(|e| format!("{e:#}")))
 }
 
+impl super::HostEngine {
+    pub fn set_archive_reserver(&self, reserve: Reserve) -> Result<(), String> {
+        self.shared.projects.reserve.set(reserve).map_err(|_| "archive reserver already set".into())
+    }
+}
+
 impl Projects {
     pub(super) fn new(dir: &ConfigDir) -> Projects {
-        Projects { store: RegistryStore::new(dir.path()), path: dir.registry_json(), seen: Mutex::default(), lanes: Mutex::default() }
+        Projects {
+            reserve: Default::default(),
+            store: RegistryStore::new(dir.path()),
+            path: dir.registry_json(),
+            seen: Mutex::default(),
+            lanes: Mutex::default(),
+        }
     }
 
     /// What waits next in `lane`, which is free again when nothing does.
@@ -82,7 +83,7 @@ impl Projects {
         self.store.load().map_err(|e| format!("{e:#}"))
     }
 
-    fn apply(&self, action: ProjectAction) -> Result<ProjectActionOutcome, String> {
+    fn apply(&self, hosts: &crate::hosts::Hosts, action: ProjectAction) -> Result<ProjectActionOutcome, String> {
         let id = |s: &str| Uuid::parse_str(s).map_err(|_| format!("invalid workspace id {s}"));
         let edit = |workspace: &str, edit: Edit<'_>| match self.store.edit(id(workspace)?, edit) {
             Ok(_) => Ok(ProjectActionOutcome::Done),
@@ -94,8 +95,9 @@ impl Projects {
             },
         };
         match action {
-            ProjectAction::CreateWorkspace { space, repo, kind } => {
+            ProjectAction::CreateWorkspace { space, repo, kind, automation } => {
                 let (id, w) = match repo {
+                    repo if automation => self.store.init_automation(&space, "", repo.as_deref()),
                     Some(repo) => self.store.create_kind_with_repo(&space, &repo, kind.as_deref()),
                     None => self.store.create_kind(&space, "", &[], kind.as_deref()),
                 }
@@ -132,8 +134,14 @@ impl Projects {
                 self.store.archive_repo(&known.space, &repo, archived).map_err(|e| format!("{e:#}"))?;
                 Ok(ProjectActionOutcome::Done)
             }
-            ProjectAction::Archive { workspace, force } => {
-                match self.store.archive(id(&workspace)?, force).map_err(|e| format!("{e:#}"))? {
+            ProjectAction::Archive { workspace, force, pause } => {
+                let _reservation: Box<dyn Send> = match self.reserve.get() {
+                    Some(reserve) => reserve(workspace.clone())?,
+                    None => Box::new(hosts.reserve_workspace(&workspace, None, std::iter::empty())?),
+                };
+                let options = ArchiveOptions { force, pause };
+                match self.store.archive_with(id(&workspace)?, options).map_err(|e| format!("{e:#}"))? {
+                    ArchiveResult::Enabled => Ok(ProjectActionOutcome::AutomationEnabled),
                     ArchiveResult::MissingSection { path, section } => {
                         Ok(ProjectActionOutcome::MissingSection { path: path.display().to_string(), section })
                     }
@@ -179,16 +187,23 @@ impl Shared {
     /// The registry now. It is read again only when its file changed since the last look, or was broken then, and sent
     /// to every window when that changed what it says.
     pub(super) fn sync_projects(&self) -> Arc<ProjectsDoc> {
-        let mut seen = lock(&self.projects.seen);
+        let automations = Arc::clone(&self.sync_automations().members);
+        let mut guard = lock(&self.projects.seen);
+        let seen = &mut *guard;
         // Taken before the read, so a write landing during it is read at the next look.
         let signature = Signature::of(&self.projects.path);
         if seen.signature == Some(signature)
+            && seen.automations == automations
+            && seen.kinds == convert::automation_kinds(&seen.spaces)
             && let Some(doc) = seen.doc.as_ref().filter(|doc| doc.error.is_none())
         {
             return Arc::clone(doc);
         }
-        let doc = Arc::new(convert::doc(self.projects.load()));
-        seen.signature = Some(signature);
+        let registry = self.projects.load();
+        seen.spaces = registry.as_ref().map(|r| r.spaces.clone()).unwrap_or_default();
+        seen.kinds = convert::automation_kinds(&seen.spaces);
+        let doc = Arc::new(convert::doc(registry, &automations, &seen.kinds));
+        (seen.signature, seen.automations) = (Some(signature), automations);
         if seen.doc.as_ref() != Some(&doc) {
             seen.doc = Some(Arc::clone(&doc));
             self.broadcast.push([Event::Projects((*doc).clone())]);
@@ -223,7 +238,7 @@ impl Shared {
     }
 
     fn apply_workspace_action(&self, ask: u64, action: ProjectAction) {
-        let outcome = self.projects.apply(action).unwrap_or_else(|error| ProjectActionOutcome::Failed { error });
+        let outcome = self.projects.apply(&self.hosts, action).unwrap_or_else(|error| ProjectActionOutcome::Failed { error });
         self.sync_projects();
         self.push([Event::ProjectAction { ask, outcome }]);
     }

@@ -33,6 +33,10 @@ pub enum Surface {
     Details,
     /// The open session's spawned workers, under the header's Workers button.
     Workers,
+    /// The conversations in the shown automation's workspace, under its Sessions button.
+    AutomationSessions,
+    /// How the shown automation is set up, under its Details button.
+    AutomationDetails,
     /// Rename, Tags… or Note… for one session.
     Editor(Editor),
     /// Asks before deleting these sessions.
@@ -52,7 +56,13 @@ impl Surface {
             | Surface::ConfirmDelete(_)
             | Surface::Lightbox(..)
             | Surface::Lineage(_) => OverlayKind::Modal,
-            Surface::Menu(_) | Surface::RowMenu(_) | Surface::TurnMenu(_) | Surface::Details | Surface::Workers => OverlayKind::Menu,
+            Surface::Menu(_)
+            | Surface::RowMenu(_)
+            | Surface::TurnMenu(_)
+            | Surface::Details
+            | Surface::Workers
+            | Surface::AutomationSessions
+            | Surface::AutomationDetails => OverlayKind::Menu,
         }
     }
 

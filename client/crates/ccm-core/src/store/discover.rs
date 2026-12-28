@@ -75,6 +75,7 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
         model: s.model.clone(),
         effort: s.effort.clone(),
         spawned_by: None,
+        automation: None,
         lineage: LineageRefs {
             forked_from: s.forked_from.as_deref().and_then(|p| SessionId::new(p).ok()),
             forked_from_message: s.forked_from_message.clone(),

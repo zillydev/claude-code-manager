@@ -1,6 +1,7 @@
 //! One window's state, and what every window shares (`Shared`: the backend, the window keys, the catalog and the
 //! window registry). Backend events reach the UI thread through `setup`'s waker and `poll`'s drain.
 
+pub mod automations;
 mod bookmarks;
 pub mod capture;
 pub mod catalog;
@@ -60,7 +61,7 @@ pub use hooks::{close_request, new_window, on_close, on_focus, on_quit, open_url
 pub use hosts::OpenHost;
 pub use lightbox::{Lightbox, LightboxLayout};
 pub use menus::{Menu, MenuItem, MenuState, Pick};
-pub use names::{TitleStatus, display_name, row_model_label, row_tokens_label, state_status, status, title_status};
+pub use names::{TitleStatus, display_name, row_model_label, row_tokens_label, run_status, state_status, status, title_status};
 pub use overlays::{Layer, Overlays, Surface};
 pub use rename::Renaming;
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};
@@ -175,6 +176,8 @@ pub struct State {
     usage: usage::UsagePeek,
     /// Live hosted sessions to re-claim for this window once its machine's capabilities arrive.
     relaunch_hosted: Vec<ccm_domain::SessionKey>,
+    /// The Automations tab and the page of it the main pane shows.
+    pub automations: automations::Automations,
     /// Who spawned whom, what each owner's workers do, and the Workers popover.
     pub workers: workers::Workers,
 }
@@ -279,6 +282,7 @@ impl State {
             usage: usage::UsagePeek::default(),
             relaunch_hosted,
             workers: workers::Workers::default(),
+            automations: automations::Automations::default(),
         };
         state.refresh();
         state
@@ -421,11 +425,14 @@ impl State {
 
     /// What this window shows, which the backend's link router and status file follow; a refused link's notice goes.
     fn show(&mut self, session: Option<SessionId>) {
+        if session.is_some() {
+            self.leave_page();
+        }
         if self.active != session {
             self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
-            self.overlays.close_where(|s| matches!(s, Surface::Details | Surface::Workers));
+            self.overlays.close_where(|s| matches!(s, Surface::Details | Surface::Workers | Surface::AutomationSessions));
             self.scroll_target = None;
             self.link_refused = None;
             self.shut_find();

@@ -7,6 +7,7 @@
 
 use ccm_domain::appearance;
 use ccm_domain::{Provider, SessionRow};
+use rune::text::measure;
 use rune::{El, Icon, row, text};
 
 use super::details::{DETAILS, HEADER};
@@ -60,7 +61,7 @@ pub(super) fn fresh(provider: Provider, project: &Label, t: &Theme) -> El {
 }
 
 /// The bar at its height, or taller when the controls wrap under a heading that would go narrower than its least.
-fn bar(key: &str, t: &Theme) -> El {
+pub(super) fn bar(key: &str, t: &Theme) -> El {
     row()
         .key(key)
         .w_full()
@@ -80,7 +81,12 @@ fn heading(provider: Provider, label: &Label, name: String, aside: Option<Aside>
     let project = project_label(label, "session-project", t.font.name, Tone::Accent, t).shrink().max_w(size::HEADER_PROJECT_MAX_W);
     let marked = row().gap(t.space.xs).center_y().child(mono_provider(provider, Tone::Accent, t)).child(project);
     // Only a project that gives way lets the pair shrink, and never past its few letters, so the name never covers it.
-    let marked = if short(&label.text()) { marked } else { marked.shrink().min_w(size::PROVIDER_SMALL + t.space.xs + t.min_text_w()) };
+    let before = label.prefix.as_ref().map_or(size::ZERO, |prefix| {
+        let least = if short(prefix) { measure(&format!("{prefix} ·"), &[], t.font.name, None).0 } else { t.min_text_w() };
+        least + t.space.xs
+    });
+    let least = size::PROVIDER_SMALL + t.space.xs + before + t.min_text_w();
+    let marked = if short(&label.text()) { marked } else { marked.shrink().min_w(least) };
     let asking = matches!(&aside, Some(Aside::Title(retitle)) if !retitle.failed);
     let name = name_text(name, "session-name", t.font.name).min_w(t.min_text_w()).color(if asking { t.p.muted } else { t.p.text });
     let line = row().grow(size::FILL).min_w(size::HEADING_MIN_W).gap(t.space.md).center_y().child(marked).child(name);
@@ -105,7 +111,7 @@ const STATUS_SHRINK: f32 = 0.001;
 
 /// A header button: bordered, its glyph and text dim, all in the accent while `on` (a mode other than Default, Details
 /// open).
-fn bordered(key: &str, label: &str, icon: Option<&'static Icon>, says: &str, on: bool, t: &Theme) -> El {
+pub(super) fn bordered(key: &str, label: &str, icon: Option<&'static Icon>, says: &str, on: bool, t: &Theme) -> El {
     let (edge, ink) = if on { (t.p.accent, t.p.accent) } else { (t.p.border, t.p.muted) };
     let b = button(row().key(key).label(label).help(label).px(t.space.sm).py(t.space.xs).gap(t.space.xs).center_y().radius(radii::CONTROL))
         .border(size::BORDER, edge)

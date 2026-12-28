@@ -13,7 +13,7 @@ use super::sidebar::Tab;
 /// What a shortcut does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// ⌘1, ⌘2, ⌘4.
+    /// ⌘1, ⌘2, ⌘4, ⌘5.
     Tab(Tab),
     /// ⌘3 and ⇧⌘F: the Find tab with its field focused.
     Find,
@@ -62,6 +62,7 @@ pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
         ('2', false) => Action::Tab(Tab::Bookmarks),
         ('3', false) | ('f', true) => Action::Find,
         ('4', false) => Action::Tab(Tab::Open),
+        ('5', false) => Action::Tab(Tab::Automations),
         ('b', false) => Action::ToggleSidebar,
         (',', false) => Action::Settings,
         ('p', false) => Action::ProjectPicker,

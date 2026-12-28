@@ -161,3 +161,13 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn an_edge_out_of_a_set_kept_apart_is_cut_on_both_sides() {
+    let rows = [row("user", Default::default()), worker("job", "user", 3), worker("step", "job", 2), worker("own", "user", 1)];
+    let apart = [sid("job"), sid("step")].into();
+    let g = WorkerGraph::parted(&rows, &MetaDoc::default(), &apart);
+    assert_eq!(g.descendants(&Owner::Session(sid("user"))), [sid("own")]);
+    assert_eq!(g.descendants(&Owner::Session(sid("job"))), [sid("step")]);
+    assert!(!g.is_attached(&sid("job")) && g.deleted_stubs().is_empty());
+}

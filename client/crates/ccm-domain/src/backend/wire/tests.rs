@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Provider,
-    backend::{chat::*, *},
+    backend::{automations::*, chat::*, *},
 };
 
 fn check<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(value: T) {
@@ -34,7 +34,11 @@ fn every_command() {
         Meta(MetaCommand::SetPromoted { session: id(), promoted: true }),
         Composer(ComposerCommand::Load),
         Projects(ProjectsCommand::Load),
-        Projects(ProjectsCommand::Act { ask: 9, action: ProjectAction::Archive { workspace: s(), force: true } }),
+        Projects(ProjectsCommand::Act { ask: 9, action: ProjectAction::Archive { workspace: s(), force: true, pause: true } }),
+        Automations(AutomationsCommand::Load),
+        Automations(AutomationsCommand::Act { ask: 9, action: AutomationAction::Open { automation: s(), run: s() } }),
+        Automations(AutomationsCommand::Runs { automation: s(), wanted: RunsWanted::Page { before: Some(3) } }),
+        Automations(AutomationsCommand::Log { view: 1, follow: Some(LogAt { automation: s(), run: s(), attempt: 1, from: 0 }) }),
         MessagePreviews { session: id(), messages: vec![] },
         Fork { session: id(), at_message: s(), ask: 3 },
         RegenerateTitle { session: id(), ask: 4, automatic: false },
@@ -64,6 +68,7 @@ fn every_event() {
     use Event::*;
     let id = || SessionId::new("session").unwrap_or_else(|e| panic!("{e}"));
     let s = String::new;
+    let run = || RunView { attempts: vec![AttemptView { sessions: vec![id()], ..Default::default() }], ..Default::default() };
     for event in [
         Reattached { epoch_changed: true },
         Machine(MachineSnapshot {
@@ -101,6 +106,17 @@ fn every_event() {
         Composer { rev: 2, doc: Default::default() },
         Projects(Default::default()),
         ProjectAction { ask: 9, outcome: ProjectActionOutcome::Done },
+        Automations(AutomationsDoc { automations: vec![AutomationView { active: Some(run()), ..Default::default() }], error: None }),
+        AutomationAction { ask: 9, outcome: AutomationOutcome::Started { run: s() } },
+        AutomationRuns(RunsPage { automation: s(), wanted: RunsWanted::One { run: s() }, runs: vec![run()], more: false, error: None }),
+        AutomationLog(LogChunk {
+            view: 1,
+            at: LogAt { automation: s(), run: s(), attempt: 1, from: 0 },
+            text: s(),
+            next: 0,
+            live: true,
+            error: None,
+        }),
         MessagePreviews { session: id(), previews: vec![] },
         Forked { from: id(), ask: 1, made: Ok(id()) },
         TitleRegenerated { session: id(), ask: 1, title: Ok(s()) },
@@ -192,7 +208,7 @@ fn frames_and_machine_states() {
 fn an_older_desktops_attach_declares_no_capabilities() {
     let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(older.capabilities, Vec::<String>::new());
-    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, READ_AT_BOTTOM]);
+    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, READ_AT_BOTTOM, AUTOMATIONS]);
 }
 
 #[test]
@@ -207,7 +223,11 @@ fn older_daemons_omit_worker_fields() -> serde_json::Result<()> {
     assert_eq!(serde_json::to_value(&activity)?, old);
     activity.waiting_since_ms = Some(42);
     check(WireEvent(Event::Activity(vec![activity])));
-    check(WireEvent(Event::Sessions(vec![SessionRow { spawned_by: Some(crate::appearance::testkit::sid("parent")), ..row }])));
+    check(WireEvent(Event::Sessions(vec![SessionRow { spawned_by: Some(crate::appearance::testkit::sid("parent")), ..row.clone() }])));
+    let json = serde_json::to_value(&row)?;
+    assert!(json.get("automation").is_none());
+    let run = Some(SessionRun { id: "run".into(), number: 14, attempt: 1 });
+    check(WireEvent(Event::Sessions(vec![SessionRow { automation: Some(SessionAutomation { id: "a".into(), run }), ..row.clone() }])));
     let meta: meta::SessionMeta = serde_json::from_str("{}")?;
     assert!(!meta.promoted);
     assert_eq!(serde_json::to_string(&meta)?, "{}");

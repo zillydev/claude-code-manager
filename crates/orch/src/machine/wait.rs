@@ -16,9 +16,7 @@ pub struct Waiter {
 }
 
 impl Waiter {
-    /// The sessions' wakes when this wait is answered now, else `None`. One session (or any of several) wakes it with
-    /// whatever it says; `--all` wakes once every session is done, or at once on a question, a note, a failure or a
-    /// quiet warning. Past its deadline it answers with what it has, the sessions still pending timed out.
+    /// Terminal waits exclude questions, notes and quiet warnings from both wake and delivery decisions.
     pub fn check(
         &self,
         sessions: &BTreeMap<String, Session>,
@@ -33,9 +31,13 @@ impl Waiter {
             .iter()
             .map(|id| {
                 let id = current(forwards, id).to_owned();
-                let wake = sessions
-                    .get(&id)
-                    .map_or(Wake::Done, |s| verdict(s, self.spec.idle, quiet, now));
+                let wake = sessions.get(&id).map_or(Wake::Done, |s| {
+                    if self.spec.until_done {
+                        terminal(s, self.spec.idle)
+                    } else {
+                        verdict(s, self.spec.idle, quiet, now)
+                    }
+                });
                 (id, wake)
             })
             .collect();
@@ -67,6 +69,9 @@ impl Waiter {
         quiet: Millis,
     ) -> Option<Millis> {
         let quiet = self.spec.quiet_ms.unwrap_or(quiet);
+        if self.spec.until_done {
+            return self.deadline;
+        }
         let quiets = self
             .spec
             .sessions
@@ -74,6 +79,20 @@ impl Waiter {
             .filter_map(|id| sessions.get(current(forwards, id)))
             .filter_map(|s| s.quiet_at(quiet));
         quiets.chain(self.deadline).min()
+    }
+}
+
+fn terminal(s: &Session, idle: bool) -> Wake {
+    if s.interrupted || matches!(s.state, State::Cold | State::Failed) {
+        return Wake::Failed;
+    }
+    match s.outcome {
+        Outcome::Failed(_) | Outcome::HostDied(_) => Wake::Failed,
+        Outcome::None => Wake::Pending,
+        Outcome::Done if s.waiting > 0 || !s.cards.is_empty() || (idle && s.background > 0) => {
+            Wake::Pending
+        }
+        Outcome::Done => Wake::Done,
     }
 }
 

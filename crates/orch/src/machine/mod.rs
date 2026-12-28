@@ -165,9 +165,14 @@ pub enum HostCmd {
 
 pub use ccm_domain::session::{PARENT_ENV, SESSION_ENV};
 
-pub fn session_env(id: &str, parent: Option<&str>) -> Vec<(String, String)> {
+pub fn session_env(
+    id: &str,
+    parent: Option<&str>,
+    automation: Option<&crate::protocol::Attempt>,
+) -> Vec<(String, String)> {
     [(SESSION_ENV.to_owned(), id.to_owned())]
         .into_iter()
+        .chain(automation.into_iter().flat_map(|a| a.env()))
         .chain(parent.map(|p| (PARENT_ENV.to_owned(), p.to_owned())))
         .collect()
 }
@@ -255,6 +260,7 @@ impl Machine {
                         entry,
                     });
                     let mut admitted = Session::new(session.clone(), provider, cwd, now);
+                    admitted.automation = old.and_then(|s| s.automation.clone());
                     admitted.parent = parent;
                     self.sessions.insert(session, admitted);
                 }
@@ -284,6 +290,11 @@ impl Machine {
 
     pub fn sessions(&self) -> impl Iterator<Item = &Session> {
         self.sessions.values()
+    }
+
+    pub(crate) fn working(&self) -> impl Iterator<Item = &Session> {
+        self.sessions()
+            .filter(|s| s.state.busy() || self.spawning.contains_key(&s.id))
     }
 
     pub fn exited(&self) -> bool {

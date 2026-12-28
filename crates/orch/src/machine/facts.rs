@@ -36,7 +36,20 @@ impl Machine {
             s.models.clone_from(&models);
         }
         let before = s.outcome.clone();
+        let interrupted = matches!(
+            fact,
+            Fact::TurnEnded {
+                interrupted: true,
+                ..
+            }
+        );
         s.apply(fact, now, &mut said);
+        if interrupted {
+            out.push(Effect::Journal {
+                session: id.clone(),
+                entry: Entry::TurnInterrupted,
+            });
+        }
         // A detached card can hide both the start and the end of a turn from state records.
         let change = match (&before, &s.outcome) {
             (old, new) if old == new => None,

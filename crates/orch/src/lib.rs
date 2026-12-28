@@ -10,10 +10,12 @@ pub mod lock;
 pub mod machine;
 pub mod machines;
 pub mod protocol;
+pub mod scheduler;
 pub mod service;
 
-pub use config::OrchConfig;
+pub use ccm_core::run::serve as serve_run;
 pub use ccm_core::shim::serve as serve_shim;
+pub use config::OrchConfig;
 
 /// The provider type the CLI parses `--provider` into, so the CLI needs no edge of its own into client/.
 pub use ccm_domain::session::Provider;

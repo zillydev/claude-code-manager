@@ -9,6 +9,7 @@
 //! light and writes each picture as `<case>[-min-sidebar]-<dark|light>-<W>x<H>.png` under `target/tmp/snaps/`
 //! (`support::snap_path`) for the visual pass; `CCM_SNAPS_ONLY=<prefix>,…` runs only the cases whose names start so.
 
+mod automations;
 mod cards;
 mod cases;
 mod chat;
@@ -101,6 +102,10 @@ const GROUP_TASKS_REMOTE: &[Spec] =
     &[spec(&tasks::CASES, &SIZES), spec(&tasks::NARROW_PANE, &NARROW_PANE_SIZES), spec(&remote::CASES, &SIZES)];
 const GROUP_SIDEBAR_EXTRAS: &[Spec] = &[spec(&retitle::CASES, &SIZES), spec(&update::CASES, &SIZES), spec(&usage::CASES, &SIZES)];
 const GROUP_WORKERS: &[Spec] = &[spec(&workers::CASES, &SIZES)];
+// Two halves, which libtest runs side by side.
+const AUTOMATIONS_SPLIT: (&[Case], &[Case]) = automations::CASES.split_at(8);
+const GROUP_AUTOMATIONS_OVERVIEW: &[Spec] = &[spec(AUTOMATIONS_SPLIT.0, &SIZES)];
+const GROUP_AUTOMATIONS_RUN: &[Spec] = &[spec(AUTOMATIONS_SPLIT.1, &SIZES)];
 // Two balanced halves, which libtest runs side by side.
 const PROJECTS_SPLIT: (&[Case], &[Case]) = projects::CASES.split_at(13);
 const GROUP_PROJECTS_EDITS: &[Spec] = &[fresh_spec(PROJECTS_SPLIT.0, &SIZES)];
@@ -125,6 +130,8 @@ const ALL_GROUPS: &[&[Spec]] = &[
     GROUP_TASKS_REMOTE,
     GROUP_SIDEBAR_EXTRAS,
     GROUP_WORKERS,
+    GROUP_AUTOMATIONS_OVERVIEW,
+    GROUP_AUTOMATIONS_RUN,
     GROUP_PROJECTS_EDITS,
     GROUP_PROJECTS_NEW,
 ];
@@ -499,6 +506,16 @@ fn sidebar_extras_render_and_keep_their_layout() {
 #[test]
 fn workers_render_and_keep_their_layout() {
     run_group(GROUP_WORKERS, false, None);
+}
+
+#[test]
+fn automations_overview_cases_lay_out_cleanly() {
+    run_group(GROUP_AUTOMATIONS_OVERVIEW, false, None);
+}
+
+#[test]
+fn automations_run_cases_lay_out_cleanly() {
+    run_group(GROUP_AUTOMATIONS_RUN, false, None);
 }
 
 #[test]

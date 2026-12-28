@@ -18,8 +18,7 @@ impl Daemon {
             roots,
             mut request,
         } = envelope;
-        if protocol_min.max(crate::protocol::LINE_MIN) > protocol_max.min(crate::protocol::LINE_MAX)
-        {
+        if protocol_min.max(request.minimum()) > protocol_max.min(crate::protocol::LINE_MAX) {
             return self.reply(conn, Response::error("incompatible CCM protocol"), true);
         }
         match roots {
@@ -35,7 +34,51 @@ impl Daemon {
             }
             _ => {}
         }
+        if let Request::Automation(action) = request {
+            if let Some(reply) = self.replies.remove(&conn) {
+                self.scheduler.action(
+                    action,
+                    Box::new(move |response| {
+                        reply
+                            .send(super::Reply {
+                                line: crate::protocol::line(&response),
+                                last: true,
+                                flushed: None,
+                            })
+                            .ok();
+                    }),
+                );
+            }
+            return;
+        }
+        if let Request::ReserveWorkspace { workspace, exclude } = request {
+            let working = self
+                .machine
+                .working()
+                .map(|s| (s.id.as_str(), s.cwd.as_str()));
+            let exclude = exclude.as_deref().map(|id| self.machine.current(id));
+            match self
+                .host
+                .engine
+                .hosts()
+                .reserve_workspace(&workspace, exclude, working)
+            {
+                Ok(lease) => {
+                    self.reservations.insert(conn, lease);
+                    self.reply(conn, Response::Reserved, false);
+                }
+                Err(why) => self.reply(conn, Response::error(why), true),
+            }
+            return;
+        }
         if matches!(request, Request::Reload) {
+            if !self.reservations.is_empty() {
+                return self.reply(
+                    conn,
+                    Response::error("a workspace archive is in progress"),
+                    true,
+                );
+            }
             if expected_build.is_some_and(|expected| {
                 expected != self.cfg.build_id || !crate::config::is_newer_build(&build, &expected)
             }) {
@@ -52,9 +95,13 @@ impl Daemon {
                     true,
                 );
             }
-            if !self.host.engine.hosts().activity().is_empty()
+            if (!self.host.engine.hosts().activity().is_empty()
+                || crate::scheduler::live(&self.cfg))
                 && let Err(why) = crate::service::check_reload(&self.cfg, Some(std::process::id()))
             {
+                return self.reply(conn, Response::error(why), true);
+            }
+            if let Err(why) = crate::service::recovery::arm(&self.cfg) {
                 return self.reply(conn, Response::error(why), true);
             }
             self.reload = Some(conn);
@@ -95,6 +142,25 @@ impl Daemon {
             _ => None,
         };
         let minted = matches!(request, Request::Spawn { .. }).then(uuid);
+        let admission = match (&request, &minted) {
+            (
+                Request::Spawn {
+                    automation: Some(ctx),
+                    ..
+                },
+                Some(id),
+            ) => Some(self.scheduler.link(ctx, id)),
+            (Request::Send { session, .. }, _) => self
+                .machine
+                .session(session)
+                .and_then(|s| s.automation.as_ref())
+                .map(|a| self.scheduler.resume(a)),
+            _ => None,
+        };
+        let _starting = match admission.transpose() {
+            Ok(guard) => guard,
+            Err(why) => return self.reply(conn, Response::error(format!("{why:#}")), true),
+        };
         self.step(Input::Request {
             conn,
             request,
@@ -107,9 +173,22 @@ impl Daemon {
         }
     }
 
-    /// What must be refused before the machine sees it: a spawn in a folder that is not there, and a send that would
-    /// resume a session another process (the app) hosts now.
+    /// Reject before the machine journals a turn or marks the session busy.
     fn refusal(&self, request: &Request) -> Option<Response> {
+        let cwd = match request {
+            Request::Spawn { cwd, .. } => Some(cwd),
+            Request::Send { session, .. } => self.machine.session(session).map(|s| &s.cwd),
+            _ => None,
+        };
+        if let Some(cwd) = cwd
+            && let Err(why) = self
+                .host
+                .engine
+                .hosts()
+                .admit_session(std::path::Path::new(cwd))
+        {
+            return Some(Response::error(why));
+        }
         if let Request::Send { session, .. } = request
             && let Ok(id) = ccm_domain::SessionId::new(self.machine.current(session))
             && self.host.engine.hosts().deleting(&id)
@@ -212,7 +291,12 @@ fn named(request: &mut Request) -> Vec<&mut String> {
         Request::Close { sessions, .. } | Request::Watch { sessions, .. } => {
             sessions.iter_mut().collect()
         }
-        Request::Reload | Request::Hello | Request::Spawn { .. } | Request::Ls(_) => Vec::new(),
+        Request::Automation(_)
+        | Request::ReserveWorkspace { .. }
+        | Request::Reload
+        | Request::Hello
+        | Request::Spawn { .. }
+        | Request::Ls(_) => Vec::new(),
     }
 }
 

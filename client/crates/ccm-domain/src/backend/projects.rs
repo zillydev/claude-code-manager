@@ -33,6 +33,9 @@ pub struct SpaceView {
     pub root: String,
     pub harness: String,
     pub kb: Option<String>,
+    /// The type its harness keeps for automations, if it names one. An older daemon never says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +73,14 @@ pub struct WorkspaceRecord {
     /// The repo it is grouped under, whichever it has open.
     #[serde(default)]
     pub linked_repo: Option<String>,
+    /// It runs on a schedule (`backend::automations`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub automation: bool,
     pub repos: Vec<WorkspaceRepo>,
+}
+
+fn is_false(set: &bool) -> bool {
+    !set
 }
 
 /// What parts the repo or space that places a workspace from its name.
@@ -96,6 +106,11 @@ impl WorkspaceRecord {
 impl SpaceView {
     pub fn kind(&self, key: &str) -> Option<&WorkspaceKind> {
         self.kinds.iter().find(|k| k.key == key)
+    }
+
+    /// The types a workspace can start as from Sessions: a workspace of the automations' type is an automation.
+    pub fn work_kinds(&self) -> impl Iterator<Item = &WorkspaceKind> {
+        self.kinds.iter().filter(|k| self.automation_kind.as_ref() != Some(&k.key))
     }
 
     /// The type of work started here when nothing chooses one: under a repo, only the one grouped by repo.
@@ -161,9 +176,16 @@ impl ProjectsDoc {
         self.space(&w.space)?.kind(&w.kind)
     }
 
-    /// The repo `w` is listed under: the one it is linked to, when its type is grouped by repo.
+    /// Whether `w` can be listed under a repo: its type is grouped by repo, or it is an automation.
+    pub fn takes_repo(&self, w: &WorkspaceRecord) -> bool {
+        w.automation || self.kind_of(w).is_some_and(|k| k.by_repo)
+    }
+
+    /// The repo `w` is listed under: the one it is linked to, when it `takes_repo`, never a knowledge base.
     pub fn repo_of(&self, w: &WorkspaceRecord) -> Option<&RepoRecord> {
-        self.kind_of(w).filter(|k| k.by_repo)?;
+        if !self.takes_repo(w) {
+            return None;
+        }
         self.repo(w.linked_repo.as_ref()?).filter(|r| !self.is_kb(r))
     }
 
@@ -269,6 +291,13 @@ pub enum ProjectsCommand {
     Act { ask: u64, action: ProjectAction },
 }
 
+impl ProjectAction {
+    /// Whether only a daemon with `wire::AUTOMATIONS` does what it says.
+    pub fn needs_automations(&self) -> bool {
+        matches!(self, Self::CreateWorkspace { automation: true, .. } | Self::Archive { pause: true, .. })
+    }
+}
+
 impl ProjectsCommand {
     /// The answer to this command when it cannot run, so whoever asked stops waiting.
     pub fn refusal(&self, why: &str) -> Event {
@@ -288,6 +317,9 @@ pub enum ProjectAction {
         kind: Option<String>,
         space: String,
         repo: Option<String>,
+        /// Makes it an automation, of the type the harness names for those. Needs `wire::AUTOMATIONS`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        automation: bool,
     },
     SetKind {
         workspace: String,
@@ -315,6 +347,9 @@ pub enum ProjectAction {
     Archive {
         workspace: String,
         force: bool,
+        /// Pauses an enabled automation first. Needs `wire::AUTOMATIONS`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pause: bool,
     },
     Unarchive {
         workspace: String,
@@ -342,6 +377,9 @@ pub enum ProjectActionOutcome {
         path: String,
         section: String,
     },
+    /// `Archive` of an enabled automation without `pause`: nothing changed. Only a desktop with `wire::AUTOMATIONS`
+    /// decodes it.
+    AutomationEnabled,
     UnsafeCopies {
         blockers: Vec<CopyBlocker>,
     },

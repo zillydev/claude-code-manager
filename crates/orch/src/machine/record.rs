@@ -21,6 +21,8 @@ pub struct Record {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Entry {
     Spawned {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        automation: Option<crate::protocol::Attempt>,
         provider: Provider,
         cwd: String,
         model: Option<String>,
@@ -79,6 +81,7 @@ pub enum Entry {
         why: String,
     },
     FailureCleared,
+    TurnInterrupted,
     /// The journal continues under the CLI's own id.
     Rekeyed {
         to: String,
@@ -134,6 +137,8 @@ pub struct Recovered {
     pub cwd: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub automation: Option<crate::protocol::Attempt>,
+    pub interrupted: bool,
     pub parent: Option<String>,
     /// The last state journaled.
     pub last: State,
@@ -155,6 +160,8 @@ impl Recovered {
         session.recovered_failure = failed;
         session.model = self.model;
         session.effort = self.effort;
+        session.automation = self.automation;
+        session.interrupted = self.interrupted;
         session.parent = self.parent;
         session
     }
@@ -239,9 +246,11 @@ impl Histories {
         let mut aliases = BTreeMap::new();
         for from in forwards.keys() {
             let to = super::current(&forwards, from);
+            let automation = sessions.get(from).and_then(|s| s.automation.clone());
             if from != to
                 && let Some(target) = sessions.get_mut(to)
             {
+                target.automation = target.automation.take().or(automation);
                 target.aliases.push(from.clone());
                 aliases.insert(from.as_str(), to);
                 sessions.remove(from);
@@ -294,6 +303,8 @@ fn fold_session(
                 cwd: cwd.clone(),
                 model: None,
                 effort: None,
+                automation: found.as_ref().and_then(|r| r.automation.clone()),
+                interrupted: false,
                 parent: found.and_then(|r| r.parent),
                 last: State::Cold,
                 failure: None,
@@ -310,10 +321,22 @@ fn fold_session(
                 model,
                 effort,
                 parent,
+                automation,
                 ..
-            } => (r.model, r.effort, r.parent) = (model.clone(), effort.clone(), parent.clone()),
+            } => {
+                (r.model, r.effort, r.parent, r.automation) = (
+                    model.clone(),
+                    effort.clone(),
+                    parent.clone(),
+                    automation.clone(),
+                )
+            }
+            Entry::TurnInterrupted => r.interrupted = true,
             Entry::State { state } => {
                 r.last = *state;
+                if matches!(state, State::Starting | State::Running) {
+                    r.interrupted = false;
+                }
                 // Detached work can outlive a failed turn, including while it asks for input.
                 if matches!(state, State::Starting | State::Running | State::Idle) {
                     r.failure = None;
@@ -327,6 +350,7 @@ fn fold_session(
                 effort,
                 ..
             } => {
+                r.interrupted = false;
                 // `Sent` is journaled before the state it moves to, so a daemon stopping between them still cuts the
                 // turn off; a detached card keeps the session AwaitingInput through the start of a turn.
                 match action {

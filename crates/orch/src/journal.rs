@@ -184,6 +184,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let journal = Journal::new(dir.path());
         let spawned = || Entry::Spawned {
+            automation: None,
             provider: Provider::Claude,
             cwd: "/w".into(),
             model: None,

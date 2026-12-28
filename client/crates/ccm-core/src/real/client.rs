@@ -2,7 +2,9 @@
 
 use super::{HostEngine, shared::Runtime, views::Views, worker::Job};
 use crate::{Command, Event, outbox::Outbox, util::lock};
+use ccm_domain::backend::automations::LogAt;
 use ccm_domain::backend::chat::ChatCommand;
+use ccm_domain::backend::{AutomationsCommand, ProjectActionOutcome, ProjectsCommand};
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -11,11 +13,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // The headless CLI sender owns nonce 1. Router checks the nonce independently of the label.
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(2);
 
+const NO_AUTOMATIONS: &str = "automations need a local connection from an app that knows them";
+
 pub(super) struct Shared {
     pub(super) windows: std::sync::Mutex<super::watch::Windows>,
     pub(super) runtime: Arc<Runtime>,
     pub(super) outbox: Arc<Outbox>,
     pub(super) views: Arc<Views>,
+    /// Where in an attempt's output each view waits for more.
+    pub(super) logs: std::sync::Mutex<BTreeMap<u64, LogAt>>,
 }
 
 impl Deref for Shared {
@@ -36,6 +42,8 @@ pub struct EngineClient {
     id: u64,
     queued: Arc<std::sync::atomic::AtomicUsize>,
     local_preferences: bool,
+    /// The desktop decodes `wire::AUTOMATIONS`.
+    automations: bool,
     windows: BTreeMap<String, String>,
     jobs: std::sync::mpsc::Sender<Job>,
 }
@@ -45,9 +53,17 @@ impl HostEngine {
         let runtime = self.shared.runtime.clone();
         let outbox = Arc::new(Outbox::default());
         outbox.add_waker(runtime.wake.clone());
-        let shared = Arc::new(Shared { runtime, windows: Default::default(), views: Arc::default(), outbox });
+        let shared = Arc::new(Shared { runtime, windows: Default::default(), views: Arc::default(), logs: Default::default(), outbox });
         lock(&shared.clients).push(Arc::downgrade(&shared));
-        EngineClient { queued: Default::default(), shared, local_preferences: false, id, windows: BTreeMap::new(), jobs: self.jobs.clone() }
+        EngineClient {
+            queued: Default::default(),
+            shared,
+            local_preferences: false,
+            automations: false,
+            id,
+            windows: BTreeMap::new(),
+            jobs: self.jobs.clone(),
+        }
     }
 }
 
@@ -63,6 +79,16 @@ impl EngineClient {
     pub fn localize(&self, event: &mut Event) -> bool {
         match event {
             Event::Settings(config) if !self.local_preferences => config.device = Default::default(),
+            Event::Automations(_) | Event::AutomationAction { .. } | Event::AutomationRuns(_) | Event::AutomationLog(_)
+                if !self.works_automations() =>
+            {
+                return false;
+            }
+            Event::Sessions(rows) if !self.works_automations() => rows.iter_mut().for_each(|row| row.automation = None),
+            Event::ProjectAction { outcome: outcome @ ProjectActionOutcome::AutomationEnabled, .. } if !self.works_automations() => {
+                let error = "This automation is enabled. Pause it with ccm automation pause, then archive it.".to_owned();
+                *outcome = ProjectActionOutcome::Failed { error };
+            }
             // Another machine's desktop works by folder: this registry is for the one beside it.
             Event::Projects(_) if !self.local_preferences => return false,
             Event::Activity(list) => {
@@ -77,6 +103,15 @@ impl EngineClient {
             _ => {}
         }
         true
+    }
+
+    /// Automations are worked only from the desktop on their own machine, and only by one that knows them.
+    fn works_automations(&self) -> bool {
+        self.local_preferences && self.automations
+    }
+
+    pub fn use_automations(&mut self) {
+        self.automations = true;
     }
 
     pub fn use_local_preferences(&mut self) {
@@ -166,6 +201,11 @@ impl EngineClient {
             Command::Projects(command) if !self.local_preferences => {
                 return self.shared.push([command.refusal("requires a local connection")]);
             }
+            Command::Projects(ProjectsCommand::Act { ask, action }) if action.needs_automations() && !self.works_automations() => {
+                let command = ProjectsCommand::Act { ask: *ask, action: action.clone() };
+                return self.shared.push([command.refusal(NO_AUTOMATIONS)]);
+            }
+            Command::Automations(command) if !self.works_automations() => return self.shared.push(command.refusal(NO_AUTOMATIONS)),
             Command::LoadSessions
             | Command::OpenTranscript { .. }
             | Command::CloseTranscript { .. }
@@ -178,10 +218,17 @@ impl EngineClient {
             | Command::MessagePreviews { .. }
             | Command::Lineage { .. }
             | Command::Projects(_)
+            | Command::Automations(_)
             | Command::Fork { .. }
             | Command::RegenerateTitle { .. } => {
-                let work = matches!(command, Command::Fork { .. } | Command::RegenerateTitle { .. } | Command::Projects(_))
-                    .then(|| self.shared.work());
+                let work = matches!(
+                    command,
+                    Command::Fork { .. }
+                        | Command::RegenerateTitle { .. }
+                        | Command::Projects(_)
+                        | Command::Automations(AutomationsCommand::Act { .. })
+                )
+                .then(|| self.shared.work());
                 self.jobs.send(Job::Client(self.shared.clone(), Box::new(command), work, charge)).ok();
                 return;
             }

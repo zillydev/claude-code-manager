@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::machine::{Fact, HostCmd, Input};
 
 /// CLI verbs share one routing key outside the UI nonce range.
-pub(super) const WINDOW: &str = "ccm-session#1";
+pub(crate) const WINDOW: &str = "ccm-session#1";
 
 pub struct Host {
     pub engine: HostEngine,

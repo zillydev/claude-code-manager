@@ -230,6 +230,7 @@ pub fn row(id: &SessionId, provider: Provider, cwd: &Path) -> SessionRow {
         model: None,
         effort: None,
         spawned_by: None,
+        automation: None,
         lineage: LineageRefs::default(),
     }
 }

@@ -39,7 +39,7 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     let anchor = if menu.spans_row() { FILTER_ROW } else { menu.anchor() };
     let surface = col().key("menu").role("menu").label(menu.label()).anchored_fit(anchor, Side::Bottom, menu.align(), size::MENU_GAP);
     // The mode menu is a fixed `w-64`, its descriptions wrapping under the names.
-    let surface = if menu == Menu::NewSession && s.has_registry() {
+    let surface = if menu == Menu::NewAutomation || menu == Menu::NewSession && s.has_registry() {
         surface.w(size::MENU_MAX_W)
     } else if menu.spans_row() {
         surface.w(filter_row_w(s, t))
@@ -66,7 +66,7 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     if menu == Menu::Browse {
         surface = surface.child(hairline(t)).child(browse_hints(s, t));
     }
-    if menu == Menu::NewSession && s.has_registry() {
+    if menu == Menu::NewAutomation || menu == Menu::NewSession && s.has_registry() {
         surface = surface.child(hairline(t)).child(new_hints(t));
     }
     if menu == Menu::Tags {
@@ -189,7 +189,8 @@ pub(super) fn search(s: &State, placeholder: &str, inset: f32, t: &Theme) -> El 
 }
 
 fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme) -> El {
-    let plain = matches!(item.pick, Pick::Folder(_) | Pick::Lazy(_) | Pick::OtherFolder | Pick::Browse(_) | Pick::Enter(_) | Pick::Note);
+    let plain = matches!(item.pick, Pick::Folder(_) | Pick::Lazy(_) | Pick::OtherFolder | Pick::Browse(_) | Pick::Enter(_) | Pick::Note)
+        || matches!(item.pick, Pick::Automation(_) | Pick::AutomationZed | Pick::LinkRepo(_));
     let role = if plain { "menuitem" } else { "menuitemcheckbox" };
     let pick = item.pick.clone();
     let line = row().key(item_key(at)).label(item.label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).gap(t.space.sm);

@@ -8,6 +8,12 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **See and run your automations in the app.** The new Automations tab (⌘5) groups them by what needs you, what is active and what is paused. Open one to see its schedule and past runs, run it now, pause it, or answer the session a run is waiting on. A run shows its output live, with every attempt and the sessions it started. **+ New** sets one up in a chat, and **Pause & archive** puts one away. Sessions that belong to an automation stay out of the Sessions tab; Open (⌘4) and Find (⌘3) still show them.
+
+- **Run scheduled scripts in automation workspaces.** Create a draft with `ccm automation init`, edit `automation.toml`, then use `validate` and `apply`. New automations stay paused until you enable them. With `overlap = "cancel_previous"`, a manual run waits for the active run to stop and starts even if scheduling is paused. Use `cancel` to stop a run, `logs` to read its output, and `doctor` to check service health. Scripts survive daemon reloads, and their timeout pauses while a linked session waits for an answer.
+
+- **Wait for a final turn result with `ccm session wait --until-done`.** Questions, notes and quiet spells leave the wait open. A failed or interrupted turn returns exit code 3 and a timeout returns 124.
+
 - **`ccm sessions` groups spawned workers under the session that owns them.** Sessions an agent starts with `ccm session spawn` no longer crowd `list`, `prompts`, reports and packs. Each owner shows a `workers` count, its workers appear in the `children` view and `report delegation`, and `find --tree` and `report failures --tree` search them too. The header says how many workers were skipped. Add `--workers` to include them, or name one with `--session`.
 
 - **See how many replies wait below.** When a reply finishes while you are scrolled up, the ↓ button turns blue and counts the unread replies (`1` to `9+`). Press it to go to the top of the first one, and again to go to the bottom. An unread session you open starts at its first unread reply, unless the window remembers where you left it.
@@ -82,6 +88,14 @@ What changed in each release, written for people using the app. Build-time detai
 - **Session status is published to `session-status.json` again** (`session-status.dev.json` from a dev build), so a status bar or hook that read the Tauri app's file keeps working without a change.
 
 **Fixed**
+
+- **Run Detail keeps sessions that receive their final ID after the run ends.** A linked session stays with its automation even when it runs in a different workspace.
+
+- **Workspace archive checks for active sessions.** Archive requires a responding daemon and refuses while another session is starting or working, even with `--force`. New prompts and session starts are blocked during archive and until the workspace is restored.
+
+- **The session daemon recovers from crashes and interrupted reloads.** The installed service can restart after a daemon thread fails or the reload caller quits. Linux services load the login environment.
+
+- **Workspace guards refuse calls when they cannot read the committed `space.toml`.** Repair the harness configuration before retrying.
 
 - **Restarting the app no longer fails with “couldn’t connect”.** When a restart also replaces the session daemon (the background process that hosts your sessions), the new one starts even if the old one is still shutting down. The same applies to `ccm daemon reload` and to the systemd service on Linux.
 - **Archived workspaces stay out of roll-up session lists and selector counts.** Sessions from archived workspaces (and workspaces under archived repos) no longer appear under **All spaces**, space filters, active repo filters, or lazy **+ New** recent sessions, and selector session counts and recency reflect only active workspaces; picking an archived workspace or archived repo directly still shows its sessions.

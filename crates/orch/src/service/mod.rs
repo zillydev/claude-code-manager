@@ -3,6 +3,7 @@
 
 pub mod linux;
 pub mod macos;
+pub mod recovery;
 
 use std::path::PathBuf;
 use std::time::Duration;

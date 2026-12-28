@@ -24,9 +24,13 @@ pub const PROJECTS: &str = "projects";
 /// A daemon that takes `Command::WindowReading`, or a desktop that sends it: without it, focus alone reads a session.
 pub const READ_AT_BOTTOM: &str = "read_at_bottom";
 
+/// A daemon that takes `Command::Automations`, or a desktop that decodes its events, `SessionRow::automation` and
+/// `ProjectActionOutcome::AutomationEnabled`. Both ends need it, on one machine.
+pub const AUTOMATIONS: &str = "automations";
+
 /// What this desktop decodes or sends beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
-    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), READ_AT_BOTTOM.into()]
+    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), READ_AT_BOTTOM.into(), AUTOMATIONS.into()]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

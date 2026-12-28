@@ -3,9 +3,10 @@ use super::clock::remote_ms;
 use ccm_domain::{
     Command, Event, SessionId,
     backend::{
-        ChatCommand, ChatEnvelope, ChatEvent, ProjectsCommand, SessionActivity, TitleFailure, TurnImageKey,
+        AutomationsCommand, ChatCommand, ChatEnvelope, ChatEvent, ProjectsCommand, SessionActivity, TitleFailure, TurnImageKey,
+        automations::{LogAt, RunsWanted, refused},
         chat::{PromptId, PromptStage, ReturnedPrompt},
-        wire::{Attach, CLAIM_HOSTS, ClientFrame, READ_AT_BOTTOM, WireCommand},
+        wire::{AUTOMATIONS, Attach, CLAIM_HOSTS, ClientFrame, READ_AT_BOTTOM, WireCommand},
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,9 @@ pub(super) struct Replay {
     marks: BTreeMap<SessionId, i64>,
     /// The folders of the `NewSession` asks not answered yet. One asked twice only mints an ID nobody uses.
     asks: BTreeMap<u64, String>,
+    /// The automation reads not answered yet: each only says again what the daemon holds.
+    runs: BTreeSet<(String, RunsWanted)>,
+    logs: BTreeMap<u64, LogAt>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,6 +84,14 @@ impl Replay {
 
     pub(super) fn answered(&mut self, event: &Event) {
         self.active.retain(|_, key| !key.matches(event));
+    }
+
+    pub(super) fn automation_read(&mut self, event: &Event) {
+        match event {
+            Event::AutomationRuns(page) => drop(self.runs.remove(&(page.automation.clone(), page.wanted.clone()))),
+            Event::AutomationLog(chunk) if self.logs.get(&chunk.view) == Some(&chunk.at) => drop(self.logs.remove(&chunk.view)),
+            _ => {}
+        }
     }
 
     pub(super) fn refused(&mut self, id: u64, message: &str) -> Option<Event> {
@@ -179,6 +191,15 @@ impl Replay {
             }
             Command::NewSession { cwd, ask } => {
                 self.asks.insert(*ask, cwd.clone());
+            }
+            Command::Automations(AutomationsCommand::Runs { automation, wanted }) => {
+                self.runs.insert((automation.clone(), wanted.clone()));
+            }
+            Command::Automations(AutomationsCommand::Log { view, follow }) => {
+                match follow {
+                    Some(at) => self.logs.insert(*view, at.clone()),
+                    None => self.logs.remove(view),
+                };
             }
             _ => {}
         }
@@ -313,6 +334,11 @@ impl Replay {
                 out.push(Command::Chat { session: session.clone(), window: String::new(), command });
             }
         }
+        if offers(AUTOMATIONS) {
+            let runs = self.runs.iter().cloned().map(|(automation, wanted)| AutomationsCommand::Runs { automation, wanted });
+            let logs = self.logs.iter().map(|(&view, at)| AutomationsCommand::Log { view, follow: Some(at.clone()) });
+            out.extend(runs.chain(logs).map(Command::Automations));
+        }
         out.extend(self.asks.iter().map(|(&ask, cwd)| Command::NewSession { cwd: cwd.clone(), ask }));
         out
     }
@@ -345,6 +371,7 @@ impl Pending {
 /// A numbered request one window waits on, answered by an event under its `ask`: refused when no answer can come.
 pub(super) enum Ask {
     Project(ProjectsCommand),
+    Automation { ask: u64 },
     Fork { from: SessionId, ask: u64 },
     Title { session: SessionId, ask: u64 },
 }
@@ -353,6 +380,7 @@ impl Ask {
     pub(super) fn from(cmd: &Command) -> Option<Self> {
         match cmd {
             Command::Projects(command @ ProjectsCommand::Act { .. }) => Some(Self::Project(command.clone())),
+            Command::Automations(AutomationsCommand::Act { ask, .. }) => Some(Self::Automation { ask: *ask }),
             Command::Fork { session, ask, .. } => Some(Self::Fork { from: session.clone(), ask: *ask }),
             Command::RegenerateTitle { session, ask, .. } => Some(Self::Title { session: session.clone(), ask: *ask }),
             _ => None,
@@ -370,6 +398,7 @@ impl Ask {
     pub(super) fn answered_by(&self, event: &Event) -> bool {
         match (self, event) {
             (Self::Project(ProjectsCommand::Act { ask, .. }), Event::ProjectAction { ask: got, .. })
+            | (Self::Automation { ask }, Event::AutomationAction { ask: got, .. })
             | (Self::Fork { ask, .. }, Event::Forked { ask: got, .. })
             | (Self::Title { ask, .. }, Event::TitleRegenerated { ask: got, .. }) => ask == got,
             _ => false,
@@ -379,6 +408,7 @@ impl Ask {
     pub(super) fn refusal(self, why: &str) -> Event {
         match self {
             Self::Project(command) => command.refusal(why),
+            Self::Automation { ask } => refused(ask, why),
             Self::Fork { from, ask } => Event::Forked { from, ask, made: Err(why.to_owned()) },
             Self::Title { session, ask } => Event::TitleRegenerated { session, ask, title: Err(TitleFailure::Failed(why.to_owned())) },
         }

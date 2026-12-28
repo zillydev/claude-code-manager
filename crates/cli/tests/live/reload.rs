@@ -196,6 +196,17 @@ fn probe_leaves_a_running_daemon_alone_and_plain_attach_upgrades_it() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_reload_survives_launchd_ignoring_a_start_while_the_old_daemon_exits() {
+    managed_reload(false);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_persistent_daemon_recovers_even_if_the_reload_caller_dies() {
+    managed_reload(true);
+}
+
+#[cfg(target_os = "macos")]
+fn managed_reload(kill_caller: bool) {
     use std::os::unix::fs::PermissionsExt;
 
     struct Job(std::path::PathBuf);
@@ -231,10 +242,16 @@ case "$1" in
   bootout) rm -f loaded ;;
   kickstart)
     [ -f loaded ] || exit 113
+    if [ -f block ]; then
+      rm block
+      echo "$PPID" > blocked
+      while kill -0 "$PPID" 2>/dev/null && [ ! -f release ]; do sleep 0.05; done
+      exit 1
+    fi
     if [ -f exiting ]; then rm exiting; echo ignored >> ignored; exit 0; fi
     alive && exit 0
     '{ccm}' _daemon --persist </dev/null >/dev/null 2>&1 &
-    echo $! > job.pid ;;
+    echo $! > job.pid.tmp && mv job.pid.tmp job.pid ;;
 esac
 "#,
             dir = env.dir.path().display(),
@@ -245,29 +262,60 @@ esac
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
     fs::create_dir(env.path("tmp")).unwrap();
     // A root override would bypass the LaunchAgent, so HOME and TMPDIR alone keep this daemon private.
-    let ccm = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ccm"))
-            .args(args)
+    let command = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ccm"));
+        cmd.args(args)
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", env.path("bin").display()))
             .env("HOME", env.path("home"))
             .env("TMPDIR", env.path("tmp"))
             .current_dir(env.path("work"))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        cmd
     };
+    let ccm = |args: &[&str]| command(args).output().unwrap();
     let out = ccm(&["daemon", "install"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let old = job.pid();
 
     fs::write(env.path("exiting"), "").unwrap();
-    let out = ccm(&["daemon", "reload"]);
-    assert!(out.status.success(), "{}", stderr(&out));
+    if kill_caller {
+        fs::write(env.path("block"), "").unwrap();
+        let mut caller = command(&["daemon", "reload"]).spawn().unwrap();
+        wait_for(|| {
+            fs::read_to_string(env.path("blocked"))
+                .is_ok_and(|pid| pid.trim() == caller.id().to_string())
+        });
+        caller.kill().unwrap();
+        assert!(!caller.wait().unwrap().success());
+        fs::write(env.path("release"), "").unwrap();
+        wait_for(|| {
+            env.path("ignored").is_file()
+                && job.pid() != old
+                && !stdout(&ccm(&["_attach", "--probe"])).is_empty()
+        });
+    } else {
+        let out = ccm(&["daemon", "reload"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
     assert!(env.path("ignored").exists());
     assert_ne!(job.pid(), old);
     let out = ccm(&["_attach", "--probe"]);
     assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn intentional_reload_exits_zero_and_waits_for_a_new_process() {
+    let env = Env::sandboxed();
+    let cfg = config(&env, "test");
+    let mut outgoing = env.ccm(&["_daemon", "--persist"]).spawn().unwrap();
+    wait_for(|| client::running(&cfg).unwrap());
+    let replaced = env.run(&["daemon", "reload", "--json"]);
+    assert!(replaced.status.success(), "{replaced:?}");
+    wait_for(|| outgoing.try_wait().unwrap().is_some());
+    assert_eq!(outgoing.wait().unwrap().code(), Some(0));
+    assert_ne!(index(&env).pid, outgoing.id());
+    assert!(client::running(&cfg).unwrap());
 }
 
 #[test]

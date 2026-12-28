@@ -371,8 +371,7 @@ impl RegistryStore {
         self.create_named_with_repo(key, query, "", &[], kind)
     }
 
-    /// Makes a workspace with a repo open and linked in it, requiring the type grouped by repo. The knowledge base
-    /// opens unlinked under any type (the space's default when none is given).
+    /// Open and link the first checkout. Ordinary workspaces can also open the kb unlinked.
     pub fn create_named_with_repo(
         &self,
         key: &str,
@@ -381,56 +380,74 @@ impl RegistryStore {
         aliases: &[String],
         kind: Option<&str>,
     ) -> Result<(Uuid, Workspace)> {
-        // What a clone would only delay is refused before it.
-        self.load()?.new_labels(key, name, aliases)?;
-        if let Some(key_kind) = kind {
-            self.load()?
-                .spaces
-                .get(key)
-                .context("unknown space")?
-                .kind(key_kind)?;
+        self.create_selected(key, Some(query), name, aliases, kind, false)
+    }
+
+    pub(super) fn create_selected(
+        &self,
+        key: &str,
+        query: Option<&str>,
+        name: &str,
+        aliases: &[String],
+        kind: Option<&str>,
+        init: bool,
+    ) -> Result<(Uuid, Workspace)> {
+        let snapshot = self.load()?;
+        snapshot.new_labels(key, name, aliases)?;
+        let space = snapshot.spaces.get(key).context("unknown space")?;
+        if let Some(kind) = kind {
+            space.kind(kind)?;
         }
-        let repo = self.repo_id(key, query)?;
-        let space = self
-            .load()?
-            .spaces
-            .get(key)
-            .context("unknown space")?
-            .clone();
-        space.select_kind(key, kind, Some(repo) != space.kb)?;
-        let main = space.repo_path(repo);
-        // Every workspace's guidance waits for the harness, so a clone or fetch never holds it.
-        let sha = {
+        let repo = query.map(|q| self.repo_id(key, q)).transpose()?;
+        // A clone or fetch must not hold the harness lock needed for every workspace.
+        let prepared = if let Some(repo) = repo {
+            space.creation(key, kind, Some(repo), init)?;
+            let main = space.repo_path(repo);
             let _lock = space.lock_repos([repo])?;
             let reg = self.load()?;
-            prepare(&main, reg.repos.get(&repo).context("unknown repo")?)?
+            let sha = prepare(&main, reg.repos.get(&repo).context("unknown repo")?)?;
+            Some((repo, main, sha))
+        } else {
+            None
         };
-        let _locks = space.lock_repos([repo, space.harness])?;
+        let _locks = space.lock_repos(repo.into_iter().chain([space.harness]))?;
         let reg = self.load()?;
-        let r = reg.repos.get(&repo).context("unknown repo")?;
-        let dir = space.checkout_dir(repo, r);
-        component(dir)?;
+        let current = reg.spaces.get(key).context("unknown space")?;
+        ensure!(
+            current.harness == space.harness,
+            "space changed during creation"
+        );
+        let creation = current.creation(key, kind, repo, init)?;
         let mut rollback = super::file::Rollback::default();
         let result = (|| {
-            let (id, mut w) = Self::build(&reg, &mut rollback, key, name, aliases, kind, Some(repo))?;
-            let opened = add(&main, &w, &w.path, repo, dir, id.to_string(), sha)?;
-            rollback.first_checkout(main, opened);
-            w.link(repo, dir);
+            let (id, mut w) = Self::build(&reg, &mut rollback, key, name, aliases, &creation)?;
+            if let Some((repo, main, sha)) = prepared {
+                let r = reg.repos.get(&repo).context("unknown repo")?;
+                let dir = current.checkout_dir(repo, r);
+                component(dir)?;
+                let opened = add(&main, &w, &w.path, repo, dir, id.to_string(), sha)?;
+                rollback.first_checkout(main, opened);
+                w.link(repo, dir);
+            }
             rollback.delivery = Some(self.state(id));
-            self.deliver(id, &w, &space)?;
-            self.update(|current, _| {
+            self.deliver(id, &w, current)?;
+            self.update(|latest, _| {
                 ensure!(
-                    current
+                    latest
                         .spaces
                         .get(key)
                         .is_some_and(|s| s.harness == space.harness)
-                        && current
+                        && repo.is_none_or(|id| latest
                             .repos
-                            .get(&repo)
-                            .is_some_and(|r| r.archived_at.is_none()),
+                            .get(&id)
+                            .is_some_and(|r| r.archived_at.is_none())),
                     "space or repo changed during checkout"
                 );
-                current.workspaces.insert(id, w.clone());
+                latest.new_labels(key, name, aliases)?;
+                if creation.automation {
+                    self.automations().draft(id)?;
+                }
+                latest.workspaces.insert(id, w.clone());
                 Ok((id, w))
             })
         })();

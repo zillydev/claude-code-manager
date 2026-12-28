@@ -554,6 +554,7 @@ fn a_stop_the_cli_ignores_ends_the_host_after_its_grace() {
 fn a_spawn_with_no_handshake_is_refused_at_its_deadline() {
     let mut r = Rig::new();
     let conn = r.request(Request::Spawn {
+        automation: None,
         provider: Provider::Agy,
         cwd: "/w".into(),
         prompt: "go".into(),

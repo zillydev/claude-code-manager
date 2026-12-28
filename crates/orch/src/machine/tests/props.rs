@@ -125,7 +125,7 @@ proptest! {
             let before: BTreeMap<String, State> = r.m.sessions().map(|s| (s.id.clone(), s.state)).collect();
             let effects = match op {
                 Op::Spawn(p) => {
-                    let request = Request::Spawn { provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model: None, effort: None, parent: None };
+                    let request = Request::Spawn { automation: None, provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model: None, effort: None, parent: None };
                     r.request(request);
                     ids.extend(r.started());
                     Vec::new()
@@ -135,7 +135,7 @@ proptest! {
                 Op::Wait(sessions, all, idle, timeout_ms) => {
                     let sessions: Vec<String> = sessions.iter().filter_map(|i| pick(*i, &ids)).collect();
                     if !sessions.is_empty() {
-                        r.request(Request::Wait(WaitSpec { sessions, all, idle, timeout_ms, quiet_ms: None }));
+                        r.request(Request::Wait(WaitSpec { sessions, all, idle, timeout_ms, quiet_ms: None, until_done:false }));
                     }
                     Vec::new()
                 }
@@ -249,7 +249,7 @@ proptest! {
             match op {
                 Journaled::Spawn(p) => {
                     let model = (p == 0).then(|| "m1".to_owned());
-                    r.request(Request::Spawn { provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model, effort: None, parent: None });
+                    r.request(Request::Spawn { automation: None, provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model, effort: None, parent: None });
                     ids.extend(r.started());
                 }
                 Journaled::Handshake(i) => { if let Some(s) = pick(i, &ids) { r.fact(&s, Fact::Info { native: None, models: Vec::new() }); } }

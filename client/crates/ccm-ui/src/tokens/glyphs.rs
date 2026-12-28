@@ -68,6 +68,16 @@ pub static FIND: Icon = thin_icon!("find", r#"<circle cx="11" cy="11" r="8"/><pa
 /// The Open tab: a terminal in a square.
 pub static OPEN: Icon =
     thin_icon!("open", r#"<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>"#);
+/// The Automations tab: a stopwatch.
+pub static TIMER: Icon = thin_icon!("timer", r#"<path d="M10 2h4"/><path d="m12 14 3-3"/><circle cx="12" cy="14" r="8"/>"#);
+/// Starts an automation's run, and stops and resumes its schedule.
+pub static PLAY: Icon = thin_icon!("play", r#"<path d="M7 4.5v15l12-7.5z"/>"#);
+pub static PAUSE: Icon =
+    thin_icon!("pause", r#"<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>"#);
+/// An automation's conversations.
+pub static MESSAGE: Icon = thin_icon!("message", r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#);
+pub static ARROW_LEFT: Icon = thin_icon!("arrow-left", r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#);
+pub static ARROW_RIGHT: Icon = thin_icon!("arrow-right", r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#);
 /// Hide the sidebar (⌘B).
 pub static COLLAPSE: Icon = thin_icon!("collapse", r#"<path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/>"#);
 /// Show the sidebar (⌘B).

@@ -13,6 +13,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 notify = "7"
 uuid = { version = "1", features = ["serde", "v4", "v5", "v7"] }
 dirs = "5"

@@ -23,6 +23,7 @@ pub fn on_close(s: &mut State, _tx: &mut Tx) {
     s.chat_closing();
     s.stop_reading();
     s.close_transcript();
+    s.end_log();
     s.shared.send(Command::WindowClosed { key: s.key.to_string() });
     s.shared.close_window(&s.key);
 }

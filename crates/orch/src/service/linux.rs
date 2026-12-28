@@ -86,7 +86,7 @@ pub fn systemctl(cfg: &OrchConfig, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn property(cfg: &OrchConfig, name: &str) -> Result<String, String> {
+pub(crate) fn property(cfg: &OrchConfig, name: &str) -> Result<String, String> {
     systemctl(
         cfg,
         &["show", SERVICE, &format!("--property={name}"), "--value"],
@@ -184,7 +184,7 @@ Description=Claude Code Manager daemon
 
 [Service]
 Type=simple
-ExecStart="{path}" _daemon --persist
+ExecStart="{path}" _daemon --persist --login-env
 Slice=ccm.slice
 KillMode=process
 Restart=on-failure
@@ -264,7 +264,7 @@ mod tests {
         )?;
         assert_eq!(
             units.service,
-            "[Unit]\nDescription=Claude Code Manager daemon\n\n[Service]\nType=simple\nExecStart=\"/home/ccm tester/100%%/ccm\" _daemon --persist\nSlice=ccm.slice\nKillMode=process\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=Claude Code Manager daemon\n\n[Service]\nType=simple\nExecStart=\"/home/ccm tester/100%%/ccm\" _daemon --persist --login-env\nSlice=ccm.slice\nKillMode=process\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n"
         );
         assert_eq!(
             parse_exec_start(&units.service),

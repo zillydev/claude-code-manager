@@ -11,6 +11,7 @@ use crate::chat::NEW_BUTTON;
 use crate::list::projects::{groups, pick_label};
 use crate::state::menus::{FILTER_ROW, provider_filter_label};
 use crate::state::{Menu, State};
+use crate::tokens::glyphs::chat::CHEVRON_DOWN;
 use crate::tokens::glyphs::{CLOCK, CLOSE, COLLAPSE, LAYERS, SERVER, SETTINGS, ZED};
 use crate::tokens::{Theme, Tone, radii, size};
 
@@ -49,7 +50,7 @@ fn name_box(s: &State, t: &Theme) -> El {
 }
 
 /// Settings (⌘,) and Hide sidebar (⌘B), unboxed beside the name box.
-fn sidebar_tools(t: &Theme) -> El {
+pub(in crate::views) fn sidebar_tools(t: &Theme) -> El {
     let plain = |key: &str, label: &str, i: &'static Icon| {
         button(row().key(key).label(label).size(size::TOOL, size::TOOL).center().radius(radii::CONTROL).hover_fill(t.p.hover))
             .child(glyph(i, size::TAB_ICON).color(t.p.muted))
@@ -79,7 +80,7 @@ fn controls(s: &State, t: &Theme) -> El {
             .gap(t.space.xs)
             .center_y()
             .child(new_session(s, t))
-            .child(project(s, t))
+            .child(work_filter(s, t))
             .child(boxed_trigger(Menu::Tags, "Tag filter", !f.tags.is_empty(), t).child(control_text(tags, !f.tags.is_empty(), t)))
             .child(
                 boxed_trigger(Menu::Time, &time, f.window.is_some(), t)
@@ -114,34 +115,39 @@ fn new_session(s: &State, t: &Theme) -> El {
         let (name, place) = target.says(&s.data().projects);
         format!("{name} in {place}")
     });
-    let press = button(row().key(Menu::NewSession.anchor()).label("New session").px(t.space.sm).py(t.space.xs).center_y())
+    new_button(Menu::NewSession, "New session", makes, t, State::new_session_here)
+}
+
+/// A tab's "+ New", whose popover hangs from `menu`'s anchor; `makes` says what a press makes without asking.
+pub(in crate::views) fn new_button(menu: Menu, label: &str, makes: Option<String>, t: &Theme, press: fn(&mut State, &mut Tx)) -> El {
+    let button = button(row().key(menu.anchor()).label(label).px(t.space.sm).py(t.space.xs).center_y())
         .hover_fill(t.p.on_accent_hover)
-        .on_press(State::new_session_here)
+        .on_press(press)
         .child(text(NEW_BUTTON).key("value").font(t.font.control).color(t.p.on_accent));
-    let press = match makes {
-        Some(makes) => press.help(makes),
-        None => press,
+    let button = match makes {
+        Some(makes) => button.help(makes),
+        None => button,
     };
-    row().key("new-session-button").clip_rounded(radii::CONTROL).radius(radii::CONTROL).fill(t.p.accent_emphasis).child(press)
+    let shell = row().key(format!("{}-button", menu.anchor())).clip_rounded(radii::CONTROL).radius(radii::CONTROL);
+    shell.fill(t.p.accent_emphasis).child(button)
 }
 
 /// The project selector, and Open in Zed beside it while the filter names exactly one folder; one unit, so a wrap
 /// never parts them.
-fn project(s: &State, t: &Theme) -> El {
+pub(in crate::views) fn work_filter(s: &State, t: &Theme) -> El {
     let places = s.data().places();
-    let set = s.filters.project.is_some();
-    let label = s
-        .filters
-        .project
-        .as_ref()
-        .map_or_else(|| s.all_work().to_owned(), |p| pick_label(p, &groups(s.rows()), &places, &s.data().projects));
-    let folder = s.filter_folder();
+    let set = s.work_pick().is_some();
+    let label = s.work_pick().map_or_else(|| s.all_work().to_owned(), |p| pick_label(p, &groups(s.rows()), &places, &s.data().projects));
+    let folder = s.filter_folder().filter(|_| !s.on_automations());
     let widest = if folder.is_some() { size::PICKER_BESIDE_ZED_W } else { size::PICKER_MAX_W };
     let picker = boxed_trigger(Menu::Project, "Work filter", set, t)
         .help("Work filter (⌘P)")
         .shrink()
         .min_w(size::ZERO)
         .child(control_text(label, set, t).key("project-label").dir(Direction::Auto).shrink().max_w(widest).truncate());
+    // The one selector that stands alone says it opens, as the pinned target draws it.
+    let picker =
+        if s.on_automations() { picker.gap(t.space.xs).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(t.p.muted)) } else { picker };
     let unit = row().key("project-unit").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(picker);
     match folder {
         Some(folder) => {

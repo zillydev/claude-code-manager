@@ -64,6 +64,7 @@ pub fn row(id: &str, lineage: LineageRefs) -> SessionRow {
         model: None,
         effort: None,
         spawned_by: None,
+        automation: None,
         lineage,
     }
 }

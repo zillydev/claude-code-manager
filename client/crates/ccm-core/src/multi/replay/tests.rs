@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, sync_channel};
 
-use ccm_domain::backend::wire::{ClientFrame, READ_AT_BOTTOM};
+use ccm_domain::backend::automations::*;
+use ccm_domain::backend::wire::{AUTOMATIONS, ClientFrame, READ_AT_BOTTOM};
 use ccm_domain::{Command, Event, SessionId};
 
 use super::{ImageKey, Replay};
@@ -165,4 +166,25 @@ fn only_advertised_claims_follow_the_latest_local_home_and_canonical_id() -> Res
     replay.observe(&Command::WindowClosed { key: "other#2".into() });
     assert!(replay.commands(&caps, 0).is_empty(), "closing the last window drops all claims");
     Ok(())
+}
+
+#[test]
+fn a_reconnect_asks_again_only_for_the_automation_reads_still_unanswered() {
+    let at = |from| LogAt { automation: "a".into(), run: "r".into(), attempt: 1, from };
+    let runs = |before| AutomationsCommand::Runs { automation: "a".into(), wanted: RunsWanted::Page { before } };
+    let log = |view, from| AutomationsCommand::Log { view, follow: Some(at(from)) };
+    let act = AutomationsCommand::Act { ask: 1, action: AutomationAction::Pause { automation: "a".into() } };
+    let mut replay = Replay::default();
+    for command in [act, runs(None), runs(Some(9)), log(1, 0), log(1, 40), log(2, 0), log(3, 0)] {
+        replay.observe(&Command::Automations(command));
+    }
+    replay.observe(&Command::Automations(AutomationsCommand::Log { view: 3, follow: None }));
+    let page = RunsPage { automation: "a".into(), wanted: RunsWanted::Page { before: None }, runs: vec![], more: false, error: None };
+    replay.automation_read(&Event::AutomationRuns(page));
+    let chunk = |view, from| LogChunk { view, at: at(from), text: String::new(), next: 0, live: true, error: None };
+    replay.automation_read(&Event::AutomationLog(chunk(1, 0)));
+    replay.automation_read(&Event::AutomationLog(chunk(2, 0)));
+    let asked = replay.commands(&[AUTOMATIONS.to_owned()], 0);
+    assert_eq!(asked, [Command::Automations(runs(Some(9))), Command::Automations(log(1, 40))], "a superseded chunk answers nothing");
+    assert_eq!(replay.commands(&[], 0), [], "an older daemon is asked nothing");
 }

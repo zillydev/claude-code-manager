@@ -65,6 +65,7 @@ fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
     };
     let first = start();
     let response = call(Request::Spawn {
+        automation: None,
         provider: Provider::Claude,
         cwd: root.join("work").display().to_string(),
         prompt: "hang".into(),
@@ -129,7 +130,7 @@ fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
     wait(false);
     assert!(ccm_core::timing::poll_until(NEVER, || status_window() == Some(73)));
     assert_eq!(call(Request::Reload), Response::Reloading);
-    first.join();
+    first.join().unwrap();
     let second = start();
     wait(true);
     assert!(
@@ -148,7 +149,7 @@ fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
     assert!(matches!(call(Request::Hello), Response::Hello { .. }));
     clock.advance(60_000);
     assert!(ccm_core::timing::poll_until(NEVER, || second.finished()));
-    second.join();
+    second.join().unwrap();
 }
 
 #[test]
@@ -159,6 +160,12 @@ fn rejecting_or_ignoring_reload_keeps_the_original_verb_on_the_compatible_daemon
         cfg.build_id = "1.0-1-42".into();
         cfg.prepare_runtime().unwrap();
         let listener = UnixListener::bind(cfg.socket()).unwrap();
+        let _daemon = ccm_core::session_lock::LockDir {
+            dir: cfg.runtime_dir.clone(),
+            owner: "test".into(),
+        }
+        .acquire("daemon")
+        .unwrap();
         let server = std::thread::spawn(move || {
             for expected in [
                 Request::Hello,

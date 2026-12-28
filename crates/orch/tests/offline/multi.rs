@@ -640,6 +640,7 @@ fn project_commands_reach_only_this_macs_registry_whatever_machine_they_name() {
     for (ask, machine) in [(1, &MachineId::Local), (2, &id)] {
         let action = ProjectAction::CreateWorkspace {
             kind: None,
+            automation: false,
             repo: None,
             space: "mac".into(),
         };

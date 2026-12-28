@@ -4,7 +4,7 @@ use super::{
     open::{checkout, component, discard_unopened, fetch},
     removal::{finish_removals, removing},
     space::directory,
-    ArchiveResult, Link, RegistryStore, Space, Workspace,
+    ArchiveOptions, ArchiveResult, Link, RegistryStore, Space, Workspace,
 };
 use crate::{
     store::{json_file, paths::registry_json},
@@ -28,7 +28,22 @@ pub struct Restored {
 }
 
 impl RegistryStore {
+    /// `force` also pauses an enabled automation, as `ccm workspace archive --force` does.
     pub fn archive(&self, id: Uuid, force: bool) -> Result<ArchiveResult> {
+        let options = ArchiveOptions {
+            force,
+            pause: force,
+        };
+        let outcome = self.archive_with(id, options)?;
+        ensure!(
+            !matches!(outcome, ArchiveResult::Enabled),
+            "automation {id} is enabled. Use --force to pause and archive"
+        );
+        Ok(outcome)
+    }
+
+    pub fn archive_with(&self, id: Uuid, options: ArchiveOptions) -> Result<ArchiveResult> {
+        let ArchiveOptions { force, pause } = options;
         let (_, s) = self.location(id)?;
         let _workspace = s.lock_workspace(id, None)?;
         let reg = self.load()?;
@@ -105,6 +120,9 @@ impl RegistryStore {
             if w.archived_at.is_some() {
                 return Ok(ArchiveResult::Archived(id, Box::new(w.clone())));
             }
+            if !pause && self.automations().enabled(id)? {
+                return Ok(ArchiveResult::Enabled);
+            }
             if !force {
                 if let Some(section) = reg.spaces[&w.space]
                     .kind(&w.kind)
@@ -124,7 +142,10 @@ impl RegistryStore {
             w.archived_at = Some(chrono::Utc::now());
             let archived = w.clone();
             reg.validate()?;
-            let commit = || json_file::save(&path, &reg);
+            let commit = || {
+                self.automations().archive(id, pause)?;
+                json_file::save(&path, &reg)
+            };
             if force {
                 commit()?
             } else {
@@ -206,6 +227,10 @@ impl RegistryStore {
         }
         let workspace = self.update(|reg, _| {
             let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
+            if w.archived_at.is_some() {
+                self.automations()
+                    .unarchive(id, chrono::Utc::now().timestamp_millis())?;
+            }
             w.archived_at = None;
             for l in &mut w.repos {
                 l.branch = None;

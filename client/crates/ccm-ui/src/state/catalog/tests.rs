@@ -163,6 +163,7 @@ pub(in crate::state) fn row(id: &str) -> SessionRow {
         model: None,
         effort: None,
         spawned_by: None,
+        automation: None,
         lineage: LineageRefs::default(),
     }
 }

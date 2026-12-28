@@ -3,9 +3,10 @@
 //! itself (`shared::first_send`), and what is typed meanwhile stays a draft. A send that fails leaves the text and its
 //! images to send again.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use ccm_domain::backend::composer::{ComposerCommand, lazy_key, lazy_seat};
+use ccm_domain::backend::composer::{ComposerCommand, automation_space, lazy_key, lazy_seat};
 use ccm_domain::backend::projects::{Place, ProjectsDoc, RepoRecord, WorkspaceKind};
 use ccm_domain::machines::queue::return_to_box;
 use ccm_domain::{MachineId, Provider, SessionId};
@@ -16,6 +17,7 @@ use crate::list::filter::last_turn_ms;
 use crate::list::paths::abbreviate;
 use crate::list::registry::{capitalized, kind_name, new_name, workspace_label};
 use crate::list::time::ago;
+use crate::state::automations::UNTITLED;
 pub use crate::state::shared::LazyStep;
 use crate::state::shared::Pressed;
 use crate::state::{Menu, State, display_name};
@@ -31,35 +33,47 @@ pub struct LazyTarget {
     pub kind: Option<String>,
     /// Which of the start screens open on this target it is, given as one opens (`Shared::seat`).
     pub seat: u32,
+    /// It makes an automation, whose type the harness names.
+    pub automation: bool,
 }
 
 impl LazyTarget {
     pub fn space(name: &str) -> LazyTarget {
-        LazyTarget { space: name.to_owned(), repo: None, kind: None, seat: 0 }
+        LazyTarget { space: name.to_owned(), repo: None, kind: None, seat: 0, automation: false }
     }
 
     pub fn repo(repo: &RepoRecord) -> LazyTarget {
-        LazyTarget { space: repo.space.clone(), repo: Some(repo.id.clone()), kind: None, seat: 0 }
+        LazyTarget { space: repo.space.clone(), repo: Some(repo.id.clone()), kind: None, seat: 0, automation: false }
     }
 
     pub fn of_kind(self, kind: &str) -> LazyTarget {
         LazyTarget { kind: Some(kind.to_owned()), ..self }
     }
 
+    pub fn automating(self) -> LazyTarget {
+        LazyTarget { automation: true, kind: None, ..self }
+    }
+
+    /// What its key takes for its space, so an automation's draft is apart from a workspace's.
+    fn keyed(&self) -> Cow<'_, str> {
+        if self.automation { automation_space(&self.space).into() } else { self.space.as_str().into() }
+    }
+
     /// The type it makes: under a repo, always the type grouped by repo; else the one chosen while the harness defines
-    /// it, or the space's default.
+    /// it, or the space's default. Nothing here says an automation's.
     pub fn makes<'a>(&self, doc: &'a ProjectsDoc) -> Option<&'a WorkspaceKind> {
-        let space = doc.space(&self.space)?;
+        let space = doc.space(&self.space).filter(|_| !self.automation)?;
         if self.repo.is_some() {
             return space.starting_kind(true);
         }
-        self.kind.as_deref().and_then(|k| space.kind(k)).or_else(|| space.starting_kind(false))
+        self.kind.as_deref().and_then(|key| space.work_kinds().find(|k| k.key == key)).or_else(|| space.starting_kind(false))
     }
 
     /// What it makes, as an untitled one goes by, and the repo or space that goes in.
     pub fn says(&self, doc: &ProjectsDoc) -> (String, String) {
         let repo = self.repo.as_ref().and_then(|id| doc.repo(id)).map(|r| r.name.clone());
-        (new_name(self.makes(doc).map_or("workspace", |k| &k.key)), repo.unwrap_or_else(|| capitalized(&self.space)))
+        let name = if self.automation { UNTITLED.to_owned() } else { new_name(self.makes(doc).map_or("workspace", |k| &k.key)) };
+        (name, repo.unwrap_or_else(|| capitalized(&self.space)))
     }
 
     /// What its draft, its picks and its send are kept under.
@@ -68,12 +82,12 @@ impl LazyTarget {
     }
 
     pub fn key_at(&self, seat: u32) -> String {
-        lazy_key(&self.space, self.repo.as_deref(), seat)
+        lazy_key(&self.keyed(), self.repo.as_deref(), seat)
     }
 
     /// The seat `key` is of, if it is a start screen's on this target.
     pub fn seat_of(&self, key: &str) -> Option<u32> {
-        lazy_seat(&self.space, self.repo.as_deref(), key)
+        lazy_seat(&self.keyed(), self.repo.as_deref(), key)
     }
 }
 
@@ -116,6 +130,7 @@ impl State {
         } else {
             self.chat_shown(None);
         }
+        self.leave_page();
         target.seat = self.shared.seat(&self.key, &target, here);
         let key = target.key();
         let doc = self.shared.composer_doc();
@@ -128,7 +143,7 @@ impl State {
         let send = self.shared.first_send_at(&target.key());
         if let Some(send) = send.as_ref().filter(|s| s.under_way()) {
             target.kind.clone_from(&send.target.kind);
-        } else if target.repo.is_some() {
+        } else if target.repo.is_some() || target.automation {
             target.kind = None;
             self.shared.forget_kind(&target.key());
         } else if let Some(kind) = &target.kind {
@@ -227,11 +242,12 @@ impl State {
     /// once its send is under way.
     pub fn lazy_kinds(&self) -> Vec<&WorkspaceKind> {
         let doc = &self.data.projects;
-        let Some(target) = self.chat.lazy.as_ref().map(|l| &l.target).filter(|t| t.repo.is_none() && !self.lazy_busy()) else {
+        let Some(target) = self.chat.lazy.as_ref().map(|l| &l.target).filter(|t| t.repo.is_none() && !t.automation && !self.lazy_busy())
+        else {
             return Vec::new();
         };
         let now = target.makes(doc).map(|k| &k.key);
-        doc.space(&target.space).into_iter().flat_map(|s| &s.kinds).filter(|k| Some(&k.key) != now).collect()
+        doc.space(&target.space).into_iter().flat_map(|s| s.work_kinds()).filter(|k| Some(&k.key) != now).collect()
     }
 
     /// The type chip: its menu, while there is another type to switch to.
@@ -338,7 +354,12 @@ impl State {
             None => ProjectPick::Space(target.space.clone()),
         };
         let now = self.shared.now_ms();
-        let mut rows: Vec<_> = self.data.rows.iter().filter(|r| under.admits(r, self.place_of(r), doc)).collect();
+        let mut rows: Vec<_> = self
+            .data
+            .rows
+            .iter()
+            .filter(|r| self.workers.is_apart(&r.id) == target.automation && under.admits(r, self.place_of(r), doc))
+            .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(last_turn_ms(r)));
         let recent = rows.into_iter().take(RECENT_SESSIONS).map(|r| {
             let name = display_name(r, self.data.meta.sessions.get(r.id.as_str())).0;

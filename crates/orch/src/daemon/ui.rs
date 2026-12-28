@@ -4,7 +4,10 @@ use crate::{config::OrchConfig, machine::ConnId};
 use ccm_core::real::{EngineClient, HostEngine};
 use ccm_domain::{
     Command, Event, SessionId,
-    backend::{ChatCommand, ChatEvent, ComposerCommand, MetaCommand, ProjectsCommand, wire::*},
+    backend::{
+        AutomationsCommand, ChatCommand, ChatEvent, ComposerCommand, MetaCommand, ProjectsCommand,
+        wire::*,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Shutdown;
@@ -52,6 +55,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             MEDIA_SNAPSHOTS.into(),
             PROJECTS.into(),
             READ_AT_BOTTOM.into(),
+            AUTOMATIONS.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),
@@ -103,7 +107,11 @@ impl Peer {
         if !self.decodes(READ_AT_BOTTOM) {
             self.client.read_on_focus();
         }
+        if self.decodes(AUTOMATIONS) {
+            self.client.use_automations();
+        }
         let projects = attach.local_preferences && self.decodes(PROJECTS);
+        let automations = attach.local_preferences && self.decodes(AUTOMATIONS);
         self.send(ServerFrame::Viewed(engine.viewed()));
         self.event(Event::Activity(engine.hosts().activity()), None);
         for command in [
@@ -116,6 +124,10 @@ impl Peer {
         }
         if projects {
             self.client.send(Command::Projects(ProjectsCommand::Load));
+        }
+        if automations {
+            self.client
+                .send(Command::Automations(AutomationsCommand::Load));
         }
         for (view, id, branch) in attach.views {
             self.client.restore(view, id, branch);

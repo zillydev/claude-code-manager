@@ -112,6 +112,7 @@ impl Shared {
         }
         let rows = self.rows();
         self.name_workspaces(&rows, &self.sync_projects());
+        self.serve_logs();
         self.publish(&rows);
     }
 

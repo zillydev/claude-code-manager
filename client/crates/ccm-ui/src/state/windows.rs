@@ -64,6 +64,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.follow_escalation(tx);
     changed |= s.follow_zed_fallback(tx);
     changed |= s.follow_update(false, tx);
+    changed |= s.follow_minute(tx);
     s.follow_relaunch_hosts();
     s.follow_list(tx);
     s.follow_inline(tx);
@@ -198,7 +199,7 @@ impl State {
         let highlighted = (now.projects != was.projects || now.sessions != was.sessions).then(|| self.highlighted_row()).flatten();
         self.data = data;
         self.seen = now;
-        if now.sessions != was.sessions || now.meta != was.meta {
+        if now.sessions != was.sessions || now.meta != was.meta || now.projects != was.projects {
             self.follow_workers();
         }
         let seeded = self.data.settings.clone().filter(|_| was.settings == 0);
@@ -212,6 +213,9 @@ impl State {
         if now.outcomes != was.outcomes {
             self.follow_outcomes();
             self.follow_fork();
+        }
+        if now.automations != was.automations || now.outcomes != was.outcomes || now.projects != was.projects {
+            self.follow_automations();
         }
         if now.sessions != was.sessions {
             self.children = child_counts(&self.data.rows);
@@ -321,6 +325,7 @@ impl State {
             && let Some(session) = self.data.created.iter().find(|(_, made)| made.ask == ask).map(|(id, _)| id.clone())
         {
             self.pending_new = None;
+            self.made_from_page(&session);
             self.created(session);
         }
         if let Some(to) = self.active.as_ref().and_then(|active| deletes::followed(active, &gone, &self.data.rekeyed)) {
@@ -358,6 +363,7 @@ impl State {
             WindowEvent::FindRefused(errors) => self.find_refused(errors),
             WindowEvent::Transcript { view, transcript } => self.transcript_opened(view, *transcript),
             WindowEvent::TranscriptDelta { view, delta } => self.transcript_delta(view, delta),
+            WindowEvent::AutomationLog(chunk) => self.log_read(chunk),
             WindowEvent::TranscriptFailed { view } => self.transcript_failed(view),
         }
     }

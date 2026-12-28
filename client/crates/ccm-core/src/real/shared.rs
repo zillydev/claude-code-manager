@@ -18,6 +18,7 @@ use crate::session_lock::LockDir;
 use crate::store::{DiscoverCache, Roots, Store, branch_of};
 use crate::util::lock;
 
+use super::automations::Automations;
 use super::catalog::Catalog;
 use super::client::Shared;
 use super::config::RealConfig;
@@ -48,6 +49,7 @@ pub(super) struct Runtime {
     pub(super) returned: ReturnedStore,
     pub(super) pending: PendingStore,
     pub(super) projects: Projects,
+    pub(super) automations: Automations,
     pub(super) settings: ConfigStore,
     /// The settings last loaded or saved.
     pub(super) config: Mutex<Config>,
@@ -101,6 +103,7 @@ impl Shared {
         };
         let factory = factory.unwrap_or_else(|| Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) }));
         let hosts = Hosts::new(factory, launch(&cfg, owner), sink, stores);
+        hosts.use_registry(claude_code_manager_core::registry::RegistryStore::new(cfg.config_dir.path()));
         let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()), codex: Some(cfg.codex_root.clone()) };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
         let store = match cfg.open_cache {
@@ -124,6 +127,7 @@ impl Shared {
             returned,
             pending,
             projects: Projects::new(&cfg.config_dir),
+            automations: Automations::new(&cfg.config_dir),
             settings: ConfigStore::new(cfg.config_dir.config_json()),
             config: Mutex::new(Config::default()),
             programs,
@@ -141,7 +145,7 @@ impl Shared {
             host_events,
             usage: Mutex::default(),
         });
-        Shared { runtime, outbox, windows: Mutex::default(), views: Arc::default() }
+        Shared { runtime, outbox, windows: Mutex::default(), views: Arc::default(), logs: Mutex::default() }
     }
 
     /// The worker's first job: the login environment (asked once, off the hosts' lock), the settings, the meta sweep, the

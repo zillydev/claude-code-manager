@@ -140,6 +140,12 @@ pub fn lazy_key(space: &str, repo: Option<&str>, seat: u32) -> String {
     }
 }
 
+/// What a new automation's `lazy_key` takes for its space, so its draft is never an ordinary workspace's: no space's name
+/// holds a slash.
+pub fn automation_space(space: &str) -> String {
+    format!("automation/{space}")
+}
+
 /// The seat `key` is of, if it is one of this target's `lazy_key`s.
 pub fn lazy_seat(space: &str, repo: Option<&str>, key: &str) -> Option<u32> {
     let after = key.strip_prefix(LAZY_PREFIX)?.strip_prefix(space)?;

@@ -97,6 +97,7 @@ fn a_restart_cuts_off_a_question_whether_or_not_its_turn_had_ended() {
 /// What a live host says to a daemon that finds it: parked on `cards`, the answer to `answering` on its way.
 fn parked(session: &str, cards: &[&str], answering: Option<&str>) -> ShimHello {
     ShimHello {
+        automation: None,
         waiting_since_ms: None,
         protocol: SHIM_PROTOCOL,
         capabilities: vec![],
@@ -221,6 +222,8 @@ fn an_older_daemons_cut_off_background_work_keeps_its_turns_outcome() {
 #[test]
 fn a_restart_journals_an_interruption_only_for_cut_off_sessions() {
     let found = |last| Recovered {
+        automation: None,
+        interrupted: false,
         session: format!("{last:?}"),
         aliases: Vec::new(),
         provider: Provider::Claude,
@@ -328,6 +331,7 @@ fn assert_sent_cuts_off(r: &Rig, s: &str, action: SendAction) {
 fn rekeys_follow_a_parent_that_finishes_starting_after_its_child() {
     let mut r = Rig::new();
     let spawn = |parent| Request::Spawn {
+        automation: None,
         provider: Provider::Agy,
         cwd: "/w".into(),
         prompt: "go".into(),

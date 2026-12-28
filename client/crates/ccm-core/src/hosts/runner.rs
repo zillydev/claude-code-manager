@@ -40,6 +40,9 @@ impl Hosts {
         };
         session.settings = session.wants.applied(launch.provider);
         session.env = spec.env.iter().filter(|(key, _)| key == PARENT_ENV).cloned().collect();
+        if let Some(ctx) = launch.automation {
+            session.env.extend(ctx.env());
+        }
         let window = WindowKey::parse(HOME).ok_or("invalid shim window")?;
         hosts.step(|step| {
             let Claim::Spawn { host, .. } = step.st.registry.claim(&id) else { return Err("duplicate shim launch".to_string()) };
@@ -99,7 +102,10 @@ impl Hosts {
             waiting_since_ms: s.waiting_since_ms,
             started_ms,
             last_wire_ms: started_ms,
-            parent: s.env.last().map(|(_, value)| value.clone()),
+            parent: s.env.iter().find(|(k, _)| k == PARENT_ENV).map(|(_, value)| value.clone()),
+            automation: ccm_domain::backend::run::Attempt::from_vars(|key| s.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
+                .ok()
+                .flatten(),
             minted: st.minted.contains_key(id),
             waiting: s.withdrawable.1,
             turn_active: Some(s.queue.turn_active()),

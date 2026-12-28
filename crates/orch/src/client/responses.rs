@@ -16,7 +16,7 @@ pub struct Responses {
     /// Kept here because macOS refuses to set a read timeout on a stream whose peer has closed.
     limit: Option<Duration>,
     watching: bool,
-    /// An answer arrived or the one retry is spent, so the stream's end is final.
+    /// A wait can reconnect through multiple outages until it receives its terminal response.
     settled: bool,
 }
 
@@ -63,39 +63,73 @@ impl Responses {
 
     /// For the client that holds the replacement lock itself: a retry would wait for its own lock.
     pub(super) fn unrepeated(mut self) -> Responses {
-        self.settled = true;
+        self.repeat = None;
         self
     }
 
-    /// Whether the daemon handed over before it took this request, and its replacement now listens.
+    /// Only a wait may retry an unannounced outage before the replacement is listening.
     fn dropped(&mut self) -> bool {
         let Some(repeat) = &self.repeat else {
             return false;
         };
+        if matches!(repeat.envelope.request, Request::Wait(_)) {
+            return !self.settled;
+        }
         !std::mem::replace(&mut self.settled, true)
             && await_replacement(&repeat.cfg).is_ok()
             && connect_socket(&repeat.cfg.socket()).is_ok()
     }
 
-    fn resume(&mut self) -> Result<(), String> {
+    fn resume(&mut self) -> Result<Option<Response>, String> {
         let Some(repeat) = self.repeat.as_mut() else {
             return Err("this request cannot be sent again".into());
         };
         let mut replacement = None;
-        ccm_core::timing::poll_until(RETIRE, || {
-            replacement = connect_socket(&repeat.cfg.socket()).ok();
-            replacement.is_some()
+        let waiting = matches!(repeat.envelope.request, Request::Wait(_));
+        let budget = if waiting {
+            Duration::from_secs(60)
+        } else {
+            RETIRE
+        };
+        let timeout = match &repeat.envelope.request {
+            Request::Wait(spec) => spec
+                .timeout_ms
+                .map(|ms| Duration::from_millis(ms).saturating_sub(repeat.since.elapsed())),
+            _ => None,
+        };
+        let budget = timeout.map_or(budget, |d| d.min(budget));
+        let started = Instant::now();
+        ccm_core::timing::poll_every(budget, Duration::from_millis(50), || {
+            let Ok(stream) = connect_socket(&repeat.cfg.socket()) else {
+                return false;
+            };
+            stream.set_read_timeout(self.limit).ok();
+            if let Request::Wait(spec) = &mut repeat.envelope.request {
+                let elapsed = u64::try_from(repeat.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                spec.timeout_ms = spec.timeout_ms.map(|ms| ms.saturating_sub(elapsed));
+                repeat.since = Instant::now();
+            }
+            if write_request(&stream, &repeat.envelope).is_err() {
+                return false;
+            }
+            replacement = Some(stream);
+            true
         });
-        let stream = replacement.ok_or("the replacement daemon did not start")?;
-        stream.set_read_timeout(self.limit).ok();
-        if let Request::Wait(spec) = &mut repeat.envelope.request {
-            let elapsed = u64::try_from(repeat.since.elapsed().as_millis()).unwrap_or(u64::MAX);
-            spec.timeout_ms = spec.timeout_ms.map(|ms| ms.saturating_sub(elapsed));
-            repeat.since = Instant::now();
+        if replacement.is_none() && timeout.is_some_and(|limit| limit <= started.elapsed()) {
+            self.settled = true;
+            return Ok(Some(Response::Waited(crate::protocol::WaitReport {
+                code: crate::protocol::code::QUIET,
+                sessions: vec![],
+            })));
         }
-        write_request(&stream, &repeat.envelope)?;
+        let stream = replacement.ok_or_else(|| {
+            format!(
+                "no replacement daemon after {} seconds",
+                started.elapsed().as_secs()
+            )
+        })?;
         self.reader = BufReader::new(stream);
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -111,10 +145,11 @@ impl Iterator for Responses {
                 Err(err) => err.kind() == ErrorKind::ConnectionReset,
             };
             if ended && self.dropped() {
-                if let Err(why) = self.resume() {
-                    return Some(Err(why));
+                match self.resume() {
+                    Ok(None) => continue,
+                    Ok(Some(response)) => return Some(Ok(response)),
+                    Err(why) => return Some(Err(why)),
                 }
-                continue;
             }
             match read {
                 Ok(0) => return None,
@@ -128,12 +163,11 @@ impl Iterator for Responses {
                 )
             });
             match response {
-                Ok(Response::Reloading) if self.repeat.is_some() => {
-                    if let Err(why) = self.resume() {
-                        return Some(Err(why));
-                    }
-                    continue;
-                }
+                Ok(Response::Reloading) if self.repeat.is_some() => match self.resume() {
+                    Ok(None) => continue,
+                    Ok(Some(response)) => return Some(Ok(response)),
+                    Err(why) => return Some(Err(why)),
+                },
                 Ok(Response::Watching { .. }) if self.watching => continue,
                 Ok(Response::Watching { .. }) => self.watching = true,
                 _ => {}
@@ -179,8 +213,6 @@ mod tests {
             matches!(&answer, Some(Err(why)) if why.contains("reading the daemon's answer")),
             "{answer:?}"
         );
-        // The first connection only probes that a replacement listens.
-        let (_probe, _) = replacement.accept().unwrap();
         let (resent, _) = replacement.accept().unwrap();
         let mut line = String::new();
         BufReader::new(resent).read_line(&mut line).unwrap();

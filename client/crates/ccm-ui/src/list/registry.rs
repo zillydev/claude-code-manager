@@ -112,6 +112,8 @@ pub struct Scope<'a> {
     pub folds: &'a Folds,
     pub places: &'a Places,
     pub now_ms: i64,
+    /// What the rows count: `session`, or `automation` in that tab.
+    pub counts: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,8 +286,8 @@ impl<'a> Build<'a> {
             pick: Some(pick),
             archived: p.tucked(self.doc),
             count: (archived.is_none() && (repo || tally.sessions == 0)).then(|| match tally.sessions {
-                0 => "no sessions".to_owned(),
-                n => plural(n, "session"),
+                0 => format!("no {}s", self.scope.counts),
+                n => plural(n, self.scope.counts),
             }),
             when: archived.map(|at| format!("archived {}", ago(at))).or_else(|| tally.last_ms.map(ago)),
             status: tally.status.filter(|_| !repo && archived.is_none()),
@@ -310,7 +312,7 @@ impl<'a> Build<'a> {
         self.rows.push(PickerRow {
             checked: self.scope.picked == pick.as_ref(),
             pick,
-            when: Some(plural(sessions, "session")),
+            when: Some(plural(sessions, self.scope.counts)),
             ..PickerRow::new(RowKind::All, Label::plain(name))
         });
         for space in self.spaces() {

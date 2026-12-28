@@ -102,7 +102,7 @@ fn incompatible_protocol_ranges_refuse_both_transports_without_retiring_the_daem
     );
     let mut socket = UnixStream::connect(rig.socket()).unwrap();
     socket.set_read_timeout(Some(NEVER)).unwrap();
-    let envelope = serde_json::json!({"build":rig.cfg.build_id,"protocol_min":PROTOCOL+1,"protocol_max":PROTOCOL+2,"request":{"op":"hello"}});
+    let envelope = serde_json::json!({"build":rig.cfg.build_id,"protocol_min":claude_code_manager_orch::protocol::LINE_MAX+1,"protocol_max":claude_code_manager_orch::protocol::LINE_MAX+2,"request":{"op":"hello"}});
     writeln!(socket, "{envelope}").unwrap();
     assert!(
         matches!(serde_json::from_reader(socket).unwrap(),Response::Error{message,..} if message.contains("protocol"))

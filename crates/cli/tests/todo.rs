@@ -8,7 +8,11 @@ use claude_code_manager_core::store::paths::CONFIG_DIR_VAR;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+#[path = "support/archive.rs"]
+mod archive;
+
 struct Sandbox {
+    daemon: std::sync::OnceLock<archive::Daemon>,
     _dir: TempDir,
     root: PathBuf,
     cwd: PathBuf,
@@ -19,6 +23,7 @@ impl Sandbox {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         Self {
+            daemon: Default::default(),
             _dir: dir,
             cwd: root.clone(),
             root,
@@ -55,16 +60,23 @@ impl Sandbox {
         fs::write(file, reg.to_string()).unwrap();
         w
     }
-    fn command(&self, group: &str, args: &[&str]) -> Command {
+    fn cli(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ccm"));
         c.env_clear()
             .env("HOME", &self.root)
             .env("CCM_ORCH_RUNTIME_DIR", self.root.join("run"))
             .env("CODEX_HOME", self.root.join(".codex"))
             .env(CONFIG_DIR_VAR, self.root.join("config"))
-            .current_dir(&self.cwd)
-            .arg(group)
-            .args(args);
+            .current_dir(&self.cwd);
+        c
+    }
+    fn command(&self, group: &str, args: &[&str]) -> Command {
+        if group == "workspace" && args.first() == Some(&"archive") {
+            self.daemon
+                .get_or_init(|| archive::Daemon::start(self.cli(), &self.root));
+        }
+        let mut c = self.cli();
+        c.arg(group).args(args);
         c
     }
     fn run(&self, group: &str, args: &[&str], code: i32) -> String {

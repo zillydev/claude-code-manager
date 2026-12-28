@@ -25,6 +25,15 @@ pub struct Work<'a> {
 }
 
 impl<'a> SessionIndex<'a> {
+    /// Follow links between workspaces, retaining the recorded path for a session whose folder moved.
+    pub fn session_owner(&self, folder: &Path) -> Option<Uuid> {
+        folder
+            .canonicalize()
+            .ok()
+            .and_then(|path| self.owner(&path))
+            .or_else(|| self.owner(folder))
+    }
+
     pub fn owner(&self, folder: &Path) -> Option<Uuid> {
         folder_key(folder)
             .ancestors()

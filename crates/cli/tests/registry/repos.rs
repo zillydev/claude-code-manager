@@ -558,6 +558,7 @@ impl Sandbox {
     /// Kills `ccm` once its git call matching `after` is done and `damage` ran.
     fn interrupt_with(&self, args: &[&str], after: &str, damage: &str, no_folder: bool) {
         use std::os::unix::process::ExitStatusExt;
+        self.prepare_archive(args);
         let git = self.root.join("git");
         executable(
             &git,

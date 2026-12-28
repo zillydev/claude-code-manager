@@ -196,6 +196,22 @@ impl Seed {
         self
     }
 
+    /// `copy` with `more` done to the store it readied.
+    pub fn and_copy(mut self, more: impl FnOnce(&Path, &mut Ids) + 'static) -> Seed {
+        self.store = match self.store {
+            Store::Copy { prepare, long } => {
+                let both = move |root: &Path, ids: &mut Ids| {
+                    prepare(root, ids);
+                    more(root, ids);
+                };
+                Store::Copy { prepare: Box::new(both), long }
+            }
+            Store::Shared { long } => Store::Copy { prepare: Box::new(more), long },
+            Store::Empty => panic!("an empty store has nothing to add to"),
+        };
+        self
+    }
+
     /// `config.json` as `edit` leaves the defaults.
     pub fn settings(mut self, edit: impl FnOnce(&mut Config) + 'static) -> Seed {
         self.settings.push(Box::new(edit));

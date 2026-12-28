@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::config::OrchConfig;
-use crate::protocol::{Envelope, LINE_MAX, LINE_MIN, LsSpec, Request, Response, State, line};
+use crate::protocol::{Envelope, LINE_MAX, LsSpec, Request, Response, State, line};
 pub use ccm_domain::backend::wire::PROTOCOL;
 
 pub use ccm_core::transport::framing::BRIDGE_READY;
@@ -64,8 +64,8 @@ pub const FAILED: &str = "ccm-daemon: error: ";
 pub const NO_ANSWER: &str =
     "the daemon closed the connection without answering; run the command again";
 
-/// How long a client waits for an outdated, idle daemon to exit before it starts the new one.
-pub(crate) const RETIRE: Duration = Duration::from_secs(10);
+/// Deadline for a handoff, shared by the caller and reconnecting peers.
+pub(crate) const RETIRE: Duration = Duration::from_secs(30);
 
 /// How long a client that lost a start race waits for the winner's socket.
 const RACE: Duration = Duration::from_secs(5);
@@ -141,6 +141,21 @@ pub fn request(
     send(connect_settled(cfg, Some(start))?, cfg, request)
 }
 
+/// Keep the stream open through the archive. An unknown verb or a silent peer grants nothing.
+pub fn reserve_workspace(
+    cfg: &OrchConfig,
+    workspace: String,
+    exclude: Option<String>,
+) -> Result<Responses, String> {
+    let request = Request::ReserveWorkspace { workspace, exclude };
+    let mut lease = self::request(cfg, &request, None)?.deadline(RACE);
+    match lease.next().transpose()?.ok_or(NO_ANSWER)? {
+        Response::Reserved => Ok(lease),
+        Response::Error { message, .. } => Err(message),
+        _ => Err("the daemon did not reserve the workspace".into()),
+    }
+}
+
 pub fn listing(
     cfg: &OrchConfig,
     spec: LsSpec,
@@ -182,7 +197,7 @@ fn send_checked(
 ) -> Result<Responses, String> {
     let envelope = Envelope {
         build: build_override.unwrap_or_else(|| cfg.build_id.clone()),
-        protocol_min: LINE_MIN,
+        protocol_min: request.minimum(),
         protocol_max: LINE_MAX,
         roots: Some(Box::new(cfg.session_roots())),
         watch_id: matches!(request, Request::Watch { .. })
@@ -240,11 +255,19 @@ fn replace(
             live: true,
             limit: Some(1),
         };
-        if !matches!(listing(cfg,spec,Some(RACE)),Ok(Response::Listing(list)) if list.sessions.is_empty())
+        if crate::scheduler::live(cfg)
+            || !matches!(listing(cfg,spec,Some(RACE)),Ok(Response::Listing(list)) if list.sessions.is_empty())
         {
             return if automatic { Ok(()) } else { Err(why) };
         }
     }
+    let Some(previous) = crate::lock::daemon_identity(cfg) else {
+        return if automatic {
+            Ok(())
+        } else {
+            Err("cannot identify the running daemon".into())
+        };
+    };
     let reply = connect(cfg, None)
         .and_then(|stream| send_checked(stream, cfg, &Request::Reload, expected, reload_build))
         .and_then(|replies| {
@@ -261,25 +284,10 @@ fn replace(
         Ok(Response::Error { message, .. }) | Err(message) => return Err(message),
         _ => return Err("the daemon did not acknowledge reload".into()),
     }
-    if !crate::lock::await_exit(cfg, RETIRE) {
-        return Err("the daemon did not exit after acknowledging reload".into());
-    }
-    let stream = connect(cfg, Some(start))?;
-    match send(stream, cfg, &Request::Hello)?
-        .unrepeated()
-        .next()
-        .transpose()?
-        .ok_or(NO_ANSWER)?
-    {
-        Response::Hello {
-            checks_roots: true,
-            protocol: LINE_MIN..=LINE_MAX,
-            ..
-        } => Ok(()),
-        Response::Error { message, .. } => Err(message),
-        _ => Err("the replacement daemon is incompatible".into()),
-    }
+    replacement::wait(cfg, start, previous)
 }
+
+mod replacement;
 
 /// Whether a daemon listens now; an error when this process may not even ask (a sandbox).
 pub fn running(cfg: &OrchConfig) -> Result<bool, String> {
@@ -336,7 +344,12 @@ fn connect(cfg: &OrchConfig, start: Option<Starter<'_>>) -> Result<UnixStream, S
             socket.display()
         ));
     };
-    spawn_daemon(cfg, start())?;
+    start_and_connect(cfg, start())
+}
+
+fn start_and_connect(cfg: &OrchConfig, command: Command) -> Result<UnixStream, String> {
+    let socket = cfg.socket();
+    spawn_daemon(cfg, command)?;
     let mut last = None;
     let mut settled = false;
     let up = ccm_core::timing::poll_until(RACE, || {
@@ -393,16 +406,7 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
-    // SAFETY: only the async-signal-safe setsid syscall runs in the child before exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
+    detach(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start the daemon: {e}"))?;
@@ -428,6 +432,19 @@ pub fn spawn_daemon(cfg: &OrchConfig, mut command: Command) -> Result<(), String
         "the daemon exited before it was ready; see {}",
         cfg.state_dir.join("daemon.log").display()
     ))
+}
+
+pub(crate) fn detach(command: &mut Command) {
+    // SAFETY: only the async-signal-safe setsid syscall runs in the child before exec.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -457,8 +474,8 @@ mod tests {
         {
             let plist_dir = crate::service::macos::agent_dir(&cfg).unwrap();
             std::fs::create_dir_all(&plist_dir).unwrap();
-            let plist = crate::service::macos::render(&svc_bin, &dir.path().join("daemon.log"))
-                .unwrap();
+            let plist =
+                crate::service::macos::render(&svc_bin, &dir.path().join("daemon.log")).unwrap();
             std::fs::write(plist_dir.join(crate::service::macos::PLIST), plist).unwrap();
         }
         #[cfg(target_os = "linux")]

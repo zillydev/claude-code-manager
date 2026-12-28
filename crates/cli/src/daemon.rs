@@ -112,6 +112,9 @@ fn uninstall_linux(cfg: &OrchConfig) -> Result<()> {
 }
 
 fn has_live_hosts(cfg: &OrchConfig) -> bool {
+    if claude_code_manager_orch::scheduler::live(cfg) {
+        return true;
+    }
     let spec = LsSpec {
         live: true,
         limit: Some(1),

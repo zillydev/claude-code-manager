@@ -58,14 +58,25 @@ impl Machine {
                 if s.shim_pid.is_none() {
                     s.state = r.last;
                     s.since = r.at_ms;
+                    s.automation = r.automation;
                     s.parent = r.parent;
                 }
             } else {
                 out.push(Effect::Journal {
                     session: id.into(),
-                    entry: Entry::Known {
-                        provider: hello.provider,
-                        cwd: hello.cwd.clone(),
+                    entry: match &hello.automation {
+                        Some(ctx) => Entry::Spawned {
+                            provider: hello.provider,
+                            cwd: hello.cwd.clone(),
+                            model: hello.wants.model.clone(),
+                            effort: hello.wants.effort.clone(),
+                            parent: hello.parent.clone(),
+                            automation: Some(ctx.clone()),
+                        },
+                        None => Entry::Known {
+                            provider: hello.provider,
+                            cwd: hello.cwd.clone(),
+                        },
                     },
                 });
             }
@@ -76,6 +87,7 @@ impl Machine {
                 s.state = State::Starting;
             }
             s.id = id.into();
+            s.automation = s.automation.or_else(|| hello.automation.clone());
             s.parent = s.parent.or_else(|| hello.parent.clone());
             self.sessions.insert(id.into(), s);
             self.bind_shim(id, hello.pid, hello.pgid, hello.started_ms);
@@ -125,6 +137,7 @@ impl Machine {
         );
         let failure = snap.failure.as_ref().map(|f| f.message.clone());
         s.failure = if active { failure.clone() } else { None };
+        s.interrupted = !active && ended == Some(TurnOutcome::Stopped);
         s.outcome = if active {
             Outcome::None
         } else if ended == Some(TurnOutcome::Failed) || (ended.is_none() && failure.is_some()) {

@@ -1,6 +1,7 @@
 //! Where an event addressed to one window goes: a link, a transcript view's events, a global find's answer.
 
 use ccm_core::Event;
+use ccm_domain::backend::automations::LogChunk;
 use ccm_domain::backend::{FindPage, Transcript, TranscriptDelta};
 use ccm_domain::{BlockReason, MachineId, SessionId, WindowKey};
 
@@ -36,6 +37,8 @@ pub enum WindowEvent {
     TranscriptFailed {
         view: u64,
     },
+    /// The next of the output this window follows.
+    AutomationLog(LogChunk),
     /// A page of this window's global find.
     FindResults(FindPage),
     /// The workspace of a first send no window shows could not be made.
@@ -76,6 +79,7 @@ impl Registry {
             }
             Event::TranscriptDelta { view, delta } => (self.views.get(&view).cloned(), WindowEvent::TranscriptDelta { view, delta }),
             Event::TranscriptFailed { view, .. } => (self.views.get(&view).cloned(), WindowEvent::TranscriptFailed { view }),
+            Event::AutomationLog(chunk) => (self.views.get(&chunk.view).cloned(), WindowEvent::AutomationLog(chunk)),
             Event::FindResults(page) => {
                 let at = self.finds.iter().position(|(_, query, p)| *query == page.query && *p == page.page)?;
                 (Some(self.finds.remove(at).0), WindowEvent::FindResults(page))

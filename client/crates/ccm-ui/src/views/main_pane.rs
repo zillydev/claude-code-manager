@@ -1,15 +1,16 @@
 //! The main pane on the canvas: the notices a refused link or a failed command left, then an attached worker's path to
 //! what spawned it, the open session's header bar, its find bar and banners over the reading column its transcript draws in and the chat dock under it, a new
 //! session's bar over its start screen (or, once its first prompt went, its live transcript and dock), or the empty
-//! state when no session is open. A new workspace's start screen stands there until its first send.
+//! state when no session is open. An automation's page takes the pane whole, and a session of one names it above. A new workspace's start screen stands there until its first send.
 
 use rune::{El, Tx, col, row, text};
 
 use super::parts::{choice, dot, glyph, hairline, notice};
-use super::{chat, header, lineage, transcript};
+use super::{automations, chat, header, lineage, transcript};
 use crate::list::registry::Label;
 use crate::state::State;
 use crate::state::projects::NoStart;
+use crate::state::sidebar::Tab;
 use crate::tokens::glyphs::{SESSIONS, Status};
 use crate::tokens::{Theme, Tone, size};
 
@@ -48,6 +49,13 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
         // Each notice inset `mx-4 mt-2`, so the first one's border clears the window's top edge.
         pane = pane.child(col().key("notices").w_full().px(t.space.lg).pt(t.space.sm).gap(t.space.sm).children(notices));
     }
+    if let Some(page) = s.automation_page() {
+        return pane.child(automations::page(s, page, t));
+    }
+    let pane = match automations::crumb(s, t) {
+        Some(crumb) => pane.child(crumb).child(hairline(t)),
+        None => pane,
+    };
     match (s.active(), s.fresh_session()) {
         (Some(r), _) => {
             let pane = match lineage::banner(s, t) {
@@ -103,7 +111,9 @@ fn chat_body(t: &Theme) -> El {
 }
 
 fn empty(s: &State, t: &Theme) -> El {
-    let (title, hint) = if s.rows().is_empty() {
+    let (title, hint) = if s.sidebar.tab == Tab::Automations {
+        ("No automation open", "Pick an automation in the sidebar, or start one with + New.")
+    } else if s.rows().is_empty() {
         ("No sessions yet", "Sessions appear here as Claude Code and Antigravity write them.")
     } else {
         ("No session open", "Pick a session in the sidebar (⌘1).")

@@ -1,6 +1,6 @@
 use super::Workspaces;
 use crate::{live, Cli};
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use claude_code_manager_core::{
     registry::{Registry, SessionIndex, Work, WorkFilter},
@@ -67,25 +67,11 @@ fn running(index: &SessionIndex<'_>, deadline: Duration) -> Result<HashMap<Uuid,
     Ok(map)
 }
 
-/// Refuses while a session other than the caller's works in `id`, whose folders an archive would remove under it.
-pub(super) fn check_idle(reg: &Registry, id: Uuid) -> Result<()> {
-    if reg.workspaces[&id].archived_at.is_some() {
-        return Ok(());
-    }
-    let mut busy = running(&reg.session_index(), Duration::from_secs(5))
-        .with_context(|| {
-            format!("cannot tell whether sessions still work in {id}. Try again, or run ccm daemon reload first")
-        })?
-        .remove(&id)
-        .unwrap_or_default();
-    let own: Vec<_> = live::own_sessions(|k| std::env::var(k).ok()).collect();
-    busy.retain(|session| !own.contains(session));
-    ensure!(
-        busy.is_empty(),
-        "sessions are still working in {id}: {}. Wait for them with ccm session wait, answer what they ask with ccm session answer, or end them with ccm session close, then archive again",
-        busy.join(", ")
-    );
-    Ok(())
+pub(super) fn reserve(id: Uuid) -> Result<client::Responses> {
+    let own = live::own_sessions(|k| std::env::var(k).ok()).next();
+    client::reserve_workspace(&live::config()?, id.to_string(), own)
+        .map_err(|e| anyhow!(e))
+        .with_context(|| format!("cannot tell whether sessions still work in {id}. Try again, or run ccm daemon reload first"))
 }
 
 struct Row<'a> {

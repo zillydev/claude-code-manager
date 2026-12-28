@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use ccm_core::Command;
 use ccm_core::persist::edited;
+use ccm_domain::backend::automations::{AutomationOutcome, AutomationsDoc};
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
 use ccm_domain::backend::projects::Place;
 use ccm_domain::backend::{ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, ProjectActionOutcome, ProjectsDoc, SessionActivity};
@@ -17,6 +18,7 @@ use ccm_domain::{DirListing, Event, MachineId, Provider, SessionId, SessionRow};
 use super::names::display_name;
 use super::shared::FirstSend;
 use crate::list::unread::{self, Viewed};
+pub use automations::Runs;
 pub use chat::{Handed, SessionChat};
 pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
 pub use pictures::{Again, Picture, TurnPicture};
@@ -51,6 +53,8 @@ pub struct Versions {
     pub machines: u64,
     pub listings: u64,
     pub usage: u64,
+    /// The automations and the runs loaded of them.
+    pub automations: u64,
 }
 
 /// `Event::Failed`'s `what` for message previews.
@@ -129,6 +133,14 @@ pub struct Data {
     pub activity: Arc<Vec<SessionActivity>>,
     /// This Mac's project registry, empty until its backend says (`versions.projects` counts from then).
     pub projects: Arc<ProjectsDoc>,
+    /// `projects` without the automations' workspaces, and with those alone.
+    pub work: Arc<ProjectsDoc>,
+    pub automated: Arc<ProjectsDoc>,
+    /// This Mac's automations, empty until its backend says.
+    pub automations: Arc<AutomationsDoc>,
+    runs: Arc<BTreeMap<String, Runs>>,
+    /// The latest answers to this app's automation actions, by ask.
+    pub(super) automation_answers: Arc<BTreeMap<u64, AutomationOutcome>>,
     /// Where each folder This Mac's rows ran in stands in the registry.
     places: Arc<HashMap<String, At>>,
     /// The registry's latest answers to this app's project actions, by ask.
@@ -248,6 +260,7 @@ impl Data {
                 let id = snapshot.id.clone();
                 let was = id.as_ref().is_some_and(|id| self.connected(id));
                 self.machine_changed(snapshot);
+                self.follow_capabilities();
                 if let Some(id) = id.filter(|_| was != up) {
                     self.forget_listings(&id);
                     self.settle_asks(&id);
@@ -399,10 +412,15 @@ impl Data {
             Event::Projects(doc) if *machine == MachineId::Local => {
                 self.projects = Arc::new(doc);
                 v.projects += 1;
+                self.part_projects();
                 self.places = Arc::default();
                 self.place_rows();
             }
             Event::Projects(_) => {}
+            Event::Automations(doc) if *machine == MachineId::Local => self.automations_read(doc),
+            Event::AutomationAction { ask, outcome } if *machine == MachineId::Local => self.automation_answered(ask, outcome),
+            Event::AutomationRuns(page) if *machine == MachineId::Local => self.runs_read(page),
+            Event::Automations(_) | Event::AutomationAction { .. } | Event::AutomationRuns(_) => {}
             // Only this Mac's registry is asked (`ask_project`), and its answer names the folder a session starts in.
             Event::ProjectAction { ask, outcome } if *machine == MachineId::Local => {
                 let answers = Arc::make_mut(&mut self.answers);
@@ -558,7 +576,8 @@ impl Data {
             | Event::FindRefused { .. }
             | Event::LinkRefused { .. }
             | Event::Transcript { .. }
-            | Event::TranscriptDelta { .. }) => {
+            | Event::TranscriptDelta { .. }
+            | Event::AutomationLog(_)) => {
                 return Some(addressed);
             }
         }
@@ -831,6 +850,7 @@ impl Data {
     }
 }
 
+mod automations;
 mod chat;
 mod machines;
 mod pictures;

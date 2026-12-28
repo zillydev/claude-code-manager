@@ -105,7 +105,12 @@ pub(super) fn hung_w(s: &State) -> f32 {
 /// `surface` hung under the header, `right-3` in from its edge, past the mark lane: Rune holds the hanger `ANCHOR_INSET`
 /// inside the window, which the header's edge is, and its padding takes the rest.
 pub(super) fn hung(key: &str, surface: El) -> El {
-    let hang = col().key(key).anchored_fit(HEADER, Side::Bottom, Align::End, size::MENU_GAP);
+    hung_under(HEADER, key, surface)
+}
+
+/// `hung` under the header `header`.
+pub(super) fn hung_under(header: &str, key: &str, surface: El) -> El {
+    let hang = col().key(key).anchored_fit(header, Side::Bottom, Align::End, size::MENU_GAP);
     hang.pr(size::DETAILS_RIGHT - size::ANCHOR_INSET).child(surface)
 }
 
@@ -148,7 +153,7 @@ fn pair(key: &str, says: String, what: &str, t: &Theme) -> El {
 
 /// One line of the popover: its dim label, right-aligned in a column `label_w` wide, on the first baseline of its value,
 /// so a mono value, a wrapped one or the id centred on its `copy` all line up.
-fn fact(label: &str, value: El, label_w: f32, t: &Theme) -> El {
+pub(super) fn fact(label: &str, value: El, label_w: f32, t: &Theme) -> El {
     let says = text(label.to_owned()).key("label").font(t.font.control).color(t.p.muted);
     let column = row().key("label-column").w(label_w).justify_end().child(says);
     let value = col().grow(size::FILL).min_w(size::ZERO).child(value);

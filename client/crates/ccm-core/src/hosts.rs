@@ -25,6 +25,8 @@ mod session;
 mod step;
 mod stores;
 mod windows;
+mod workspace;
+pub use workspace::WorkspaceReservation;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex};
@@ -90,6 +92,8 @@ struct State {
     owners: BTreeMap<SessionId, BTreeMap<ccm_domain::backend::chat::PromptId, u64>>,
     registry: HostRegistry,
     deleting: BTreeSet<SessionId>,
+    workspaces: Option<claude_code_manager_core::registry::RegistryStore>,
+    reserved: BTreeSet<uuid::Uuid>,
     router: Router,
     sessions: BTreeMap<SessionId, Session>,
     /// Which session each driver generation belongs to: a rekey moves the session, never the generation.

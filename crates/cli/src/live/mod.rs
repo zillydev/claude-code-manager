@@ -101,13 +101,16 @@ pub enum LiveOp {
         /// Read whitespace/newline-separated session IDs from this file (`#` comments ignored).
         #[arg(long, value_name = "FILE", conflicts_with = "sessions")]
         file: Option<PathBuf>,
-        /// Wait for every session (a question, note, failure or quiet warning still wakes at once).
+        /// Wait for every session. A failure or any other eligible alert still wakes at once.
         #[arg(long)]
         all: bool,
         /// Also wait for background commands the turn left running. Claude may start a follow-up turn when a background
         /// command ends; a later `wait` reports it.
         #[arg(long)]
         idle: bool,
+        /// Wait for a settled turn, leaving questions and notes for another waiter.
+        #[arg(long)]
+        until_done: bool,
         #[arg(long, value_name = "DURATION")]
         timeout: Option<String>,
         /// Wake after this much silence in a running turn (default 5m).
@@ -210,10 +213,25 @@ pub struct ServeArgs {
     pub persist: bool,
     #[arg(long, conflicts_with = "config")]
     pub login_env: bool,
+    #[arg(long, hide = true, conflicts_with_all = ["config", "persist", "login_env"])]
+    pub recover_reload: Option<i32>,
+}
+
+pub fn helper(run: bool) -> Result<ExitCode> {
+    let input = std::io::stdin();
+    if run {
+        claude_code_manager_orch::serve_run(input.lock())?;
+    } else {
+        claude_code_manager_orch::serve_shim(input.lock())?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 pub fn daemon(args: &ServeArgs) -> Result<ExitCode> {
-    if let Some(json) = args.config.as_deref() {
+    if let Some(pid) = args.recover_reload {
+        claude_code_manager_orch::service::recovery::recover(&config()?, pid)
+            .map_err(|e| anyhow!(e))?;
+    } else if let Some(json) = args.config.as_deref() {
         let cfg: OrchConfig = serde_json::from_str(json).context("the daemon's --config")?;
         daemon::serve_detached(cfg).map_err(|e| anyhow!(e))?;
     } else {
@@ -417,6 +435,8 @@ fn request(
             check_spawn_cwd(&cwd, &cfg.config_dir, *allow_worktree, *allow_unregistered)?;
             let parent = spawn_parent(parent.as_deref(), var);
             let request = Request::Spawn {
+                automation: claude_code_manager_orch::protocol::Attempt::from_vars(var)
+                    .map_err(|e| anyhow!(e))?,
                 provider: (*provider).into(),
                 cwd: cwd.display().to_string(),
                 prompt: prompt.read()?,
@@ -448,6 +468,7 @@ fn request(
             file,
             all,
             idle,
+            until_done,
             timeout,
             quiet,
             ..
@@ -456,6 +477,7 @@ fn request(
                 sessions: session_ids(sessions, file.as_deref())?,
                 all: *all,
                 idle: *idle,
+                until_done: *until_done,
                 timeout_ms: timeout.as_deref().map(duration_ms).transpose()?,
                 quiet_ms: quiet.as_deref().map(duration_ms).transpose()?,
             };

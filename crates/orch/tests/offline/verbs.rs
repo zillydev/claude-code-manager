@@ -823,6 +823,7 @@ fn a_wait_whose_client_hung_up_never_takes_a_later_waits_note() {
 fn a_resumed_worker_hears_its_own_session_and_its_parent_again() {
     let mut rig = Rig::start();
     let mut pending = rig.open(Request::Spawn {
+        automation: None,
         provider: Provider::Claude,
         cwd: rig.work(),
         prompt: "go".into(),
@@ -850,7 +851,9 @@ fn a_resumed_worker_hears_its_own_session_and_its_parent_again() {
     restart.runtime_dir = rig.dir.path().join("run2");
     let (factory, started) = crate::script::Factory::new();
     let clock = std::sync::Arc::new(claude_code_manager_orch::clock::VirtualClock::new());
-    claude_code_manager_orch::daemon::start(restart.clone(), clock, Some(factory)).unwrap();
+    rig.daemon = Some(
+        claude_code_manager_orch::daemon::start(restart.clone(), clock, Some(factory)).unwrap(),
+    );
     let sent = claude_code_manager_orch::client::request(&restart, &send(&s, "again", false), None)
         .unwrap()
         .deadline(crate::NEVER)

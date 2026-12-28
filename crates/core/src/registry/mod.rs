@@ -1,5 +1,6 @@
 //! The local registry publishes a validated snapshot under a single writer lock.
 mod archive;
+mod automation;
 mod catalog;
 mod copies;
 mod file;
@@ -33,7 +34,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, PathBuf};
 use uuid::Uuid;
 
-pub use file::{ArchiveBlocker, ArchiveResult, RegistryStore};
+pub use file::{ArchiveBlocker, ArchiveOptions, ArchiveResult, RegistryStore};
 use labels::{aliases, label};
 pub use mutate::{AliasConflict, Edit};
 pub use sessions::{Selection, SessionIndex, Work, WorkFilter};

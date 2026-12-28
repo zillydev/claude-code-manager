@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod archived_chat;
+mod automations;
 mod bookmarks;
 mod chat;
 mod cheatsheet;

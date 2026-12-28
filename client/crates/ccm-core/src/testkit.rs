@@ -8,6 +8,13 @@ use std::time::{Duration, SystemTime};
 use claude_code_manager_core::store::agy::testkit::Fixture;
 use rusqlite::Connection;
 
+/// `automation.toml`'s `text` as `ccm automation apply` stores it.
+pub fn applied_automation(text: &str) -> Result<serde_json::Value, String> {
+    use claude_code_manager_core::automations::config::Snapshot;
+    let snapshot = Snapshot::parse(text, Default::default()).map_err(|e| format!("{e:#}"))?;
+    serde_json::to_value(snapshot).map_err(|e| e.to_string())
+}
+
 /// A step agy writes into a conversation's database.
 pub enum AgyStep<'a> {
     /// The user step of a prompt typed.

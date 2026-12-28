@@ -2,6 +2,7 @@
 //! store, the tests and any later transport. One `Command` may answer with several `Event`s, in order; a
 //! command that fails answers `Event::Failed` naming it.
 
+pub mod automations;
 pub mod chat;
 pub mod composer;
 pub mod find;
@@ -11,6 +12,7 @@ pub mod meta;
 pub mod preview;
 pub mod projects;
 pub mod request;
+pub mod run;
 pub mod settings;
 pub mod shim;
 pub mod status;
@@ -22,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session::{Provider, SessionId, SessionRow};
 
+pub use automations::{AutomationsCommand, AutomationsDoc};
 pub use chat::{ChatCommand, ChatEnvelope, ChatEvent};
 pub use composer::{ComposerCommand, ComposerDoc, StashAttachment, StashEntry};
 pub use find::{FindHit, FindPage};
@@ -105,6 +108,9 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     /// Read or change This Mac's project registry. Only a daemon that offers `wire::PROJECTS` takes it, and only from the
     /// desktop on its own machine.
     Projects(ProjectsCommand),
+    /// Read or work This Mac's automations. Only a daemon that offers `wire::AUTOMATIONS` takes it, and only from the
+    /// desktop on its own machine.
+    Automations(AutomationsCommand),
     /// One-line previews of `messages` (message uuids) in `session`; answered by `Event::MessagePreviews` in the order
     /// asked, leaving out a message the file does not hold.
     MessagePreviews {
@@ -283,6 +289,15 @@ backend_message!(Event, "Event", EventCodec, "event", {
         ask: u64,
         outcome: ProjectActionOutcome,
     },
+    /// The automations as last read, whenever one changes.
+    Automations(AutomationsDoc),
+    /// The answer to an `AutomationsCommand::Act`, to the connection that asked.
+    AutomationAction {
+        ask: u64,
+        outcome: automations::AutomationOutcome,
+    },
+    AutomationRuns(automations::RunsPage),
+    AutomationLog(automations::LogChunk),
     MessagePreviews {
         session: SessionId,
         previews: Vec<MessagePreview>,

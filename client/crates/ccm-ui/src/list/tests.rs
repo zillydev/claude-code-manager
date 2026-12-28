@@ -20,7 +20,7 @@ use crate::tokens::glyphs::Status;
 const HOME: Option<&str> = Some("/Users/me");
 const NOW: i64 = 1_800_000_000_000;
 
-fn id(n: u32) -> SessionId {
+pub(super) fn id(n: u32) -> SessionId {
     SessionId::new(format!("s{n}")).unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -45,6 +45,7 @@ pub(super) fn row(n: u32, project: &str, cwd: Option<&str>, provider: Provider, 
         model: None,
         effort: None,
         spawned_by: None,
+        automation: None,
         lineage: LineageRefs::default(),
     }
 }

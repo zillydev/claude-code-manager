@@ -31,10 +31,12 @@ pub struct Daemon {
     cfg: OrchConfig,
     clock: Arc<dyn Clock>,
     machine: Machine,
+    scheduler: crate::scheduler::Scheduler,
     host: Host,
     journal: Journal,
     roots: Roots,
     replies: BTreeMap<ConnId, Sender<Reply>>,
+    reservations: BTreeMap<ConnId, ccm_core::hosts::WorkspaceReservation>,
     peers: BTreeMap<ConnId, Peer>,
     rev: u64,
     index: Option<Index>,
@@ -61,6 +63,7 @@ impl Daemon {
         cfg: OrchConfig,
         clock: Arc<dyn Clock>,
         machine: Machine,
+        scheduler: crate::scheduler::Scheduler,
         host: Host,
         journal: Journal,
         held: DaemonLocks,
@@ -71,10 +74,12 @@ impl Daemon {
             cfg,
             clock,
             machine,
+            scheduler,
             host,
             journal,
             roots,
             replies: BTreeMap::new(),
+            reservations: BTreeMap::new(),
             peers: BTreeMap::new(),
             rev: 0,
             index: None,
@@ -89,13 +94,16 @@ impl Daemon {
         }
     }
 
-    pub fn run(mut self, rx: &Receiver<Msg>) {
+    pub fn run(&mut self, rx: &Receiver<Msg>) -> Result<(), String> {
+        #[cfg(test)]
+        super::tests::inject_panic();
         loop {
             self.pump(None);
             if self.machine.exited() {
                 break;
             }
-            let msg = match self.clock.wait_budget(self.machine.next_deadline()) {
+            let wait = self.clock.wait_budget(self.machine.next_deadline());
+            let msg = match self.scheduler.budget(&*self.clock, wait) {
                 None => rx.recv().ok(),
                 Some(budget) => match rx.recv_timeout(budget) {
                     Ok(msg) => Some(msg),
@@ -104,7 +112,8 @@ impl Daemon {
                 },
             };
             match msg {
-                None => break,
+                None => return Err("daemon input disconnected".into()),
+                Some(Msg::Shutdown) => break,
                 Some(Msg::Wake) => {}
                 Some(Msg::Attach {
                     conn,
@@ -130,6 +139,7 @@ impl Daemon {
                     self.peers.remove(&conn);
                     self.replies.remove(&conn);
                     self.watches.remove(&conn);
+                    self.reservations.remove(&conn);
                     self.step(Input::Gone { conn });
                 }
                 Some(Msg::Request {
@@ -146,7 +156,7 @@ impl Daemon {
             }
             self.step(Input::Presence {
                 attached: !self.peers.is_empty(),
-                pending: self.host.engine.pending(),
+                pending: self.host.engine.pending() || !self.reservations.is_empty(),
             });
             if self
                 .machine
@@ -156,7 +166,7 @@ impl Daemon {
                 self.step(Input::Tick);
             }
         }
-        self.finish();
+        self.finish()
     }
 
     /// Feeds the machine every queued hosts event, and what those effects make the hosts say in turn.
@@ -329,9 +339,34 @@ impl Daemon {
                     }
                     let existing = self.machine.session(session.as_str());
                     let mut picks = None;
+                    let sending =
+                        matches!(command, ChatCommand::Send { .. } | ChatCommand::SendNow);
+                    let _starting = if let (true, Some(ctx)) =
+                        (sending, existing.and_then(|s| s.automation.as_ref()))
+                    {
+                        match self.scheduler.resume(ctx) {
+                            Ok(guard) => Some(guard),
+                            Err(e) => return peer.fail(op_id, format!("{e:#}")),
+                        }
+                    } else {
+                        None
+                    };
+                    let admission = sending.then(|| hosts.admission(&session)).flatten();
+                    if sending {
+                        let cwd = existing
+                            .filter(|s| s.warm())
+                            .map(|s| &s.cwd)
+                            .or_else(|| admission.as_ref().map(|(_, cwd, _)| cwd))
+                            .or_else(|| existing.map(|s| &s.cwd));
+                        if let Some(cwd) = cwd
+                            && let Err(why) = hosts.admit_session(std::path::Path::new(cwd))
+                        {
+                            return peer.fail(op_id, why);
+                        }
+                    }
                     if matches!(command, ChatCommand::Send { .. })
                         && existing.is_none_or(|s| !s.warm())
-                        && let Some((provider, cwd, selection)) = hosts.admission(&session)
+                        && let Some((provider, cwd, selection)) = admission
                     {
                         picks = Some(selection);
                         hosts.set_env(
@@ -339,6 +374,7 @@ impl Daemon {
                             crate::machine::session_env(
                                 session.as_str(),
                                 existing.and_then(|s| s.parent.as_deref()),
+                                existing.and_then(|s| s.automation.as_ref()),
                             ),
                         );
                         self.step(Input::Known {
@@ -433,6 +469,14 @@ impl Daemon {
                     }
                 }
                 Effect::JournalRekey { from, to } => {
+                    if let Some(ctx) = self
+                        .machine
+                        .session(&to)
+                        .and_then(|s| s.automation.as_ref())
+                        && let Err(e) = self.scheduler.rekey(ctx, &from, &to)
+                    {
+                        eprintln!("ccm: rekeying automation link: {e:#}");
+                    }
                     if let Err(err) = self.host.engine.rekey_spawn_parent(&from, &to) {
                         eprintln!("ccm-orch: rekeying spawn parents {from} -> {to}: {err}");
                     }
@@ -443,6 +487,7 @@ impl Daemon {
                 Effect::Exit => {}
             }
         }
+        self.scheduler.observe(&self.machine);
         self.sync_index();
     }
 
@@ -473,16 +518,19 @@ impl Daemon {
         }
     }
 
-    fn finish(mut self) {
+    fn finish(&mut self) -> Result<(), String> {
+        self.scheduler.stop();
         self.stop.store(true, Ordering::SeqCst);
         ccm_core::transport::local::connect_socket(&self.cfg.socket()).ok();
         if let Some(accepting) = self.accepting.take() {
-            accepting.join().ok();
+            accepting
+                .join()
+                .map_err(|_| "the accept thread panicked".to_owned())?;
         }
         std::fs::remove_file(self.cfg.socket()).ok();
         if let Some(conn) = self.reload {
             self.handoff(conn);
-            return;
+            return Ok(());
         }
         self.host.shutdown();
         self.journal
@@ -493,5 +541,6 @@ impl Daemon {
             .ok();
         // Replies still owed (a watch) end with the daemon.
         self.replies.clear();
+        Ok(())
     }
 }

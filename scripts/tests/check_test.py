@@ -241,6 +241,7 @@ class CheckTest(unittest.TestCase):
     def test_the_orchestrators_machine_touches_no_file_socket_process_or_clock(self) -> None:
         self.use_repo_rule("orch-machine-pure")
         offenders = {
+            "crates/core/src/automations/plan.rs": "let now = chrono::Utc::now();\n",
             "crates/orch/src/machine/a.rs": "let f = std::fs::read(p);\n",
             "crates/orch/src/machine/b.rs": "let t = Instant::now();\n",
             "crates/orch/src/machine/c.rs": "use ccm_core::process::group_footprint;\n",

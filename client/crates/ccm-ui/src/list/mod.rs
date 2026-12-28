@@ -2,6 +2,7 @@
 //! and in what order (status tier, then the sort), the project selector's choices, what reads as unread, lineage
 //! counts, the popover's tree of spawned workers, range picks, folder paths, and the tag editor's suggestions and writes.
 
+pub mod automations;
 pub mod filter;
 pub mod lineage;
 pub mod paths;

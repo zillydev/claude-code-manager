@@ -201,6 +201,11 @@ impl RegistryStore {
                 .remove(name)
                 .with_context(|| format!("unknown space {name}"))
         })?;
+        if force && self.automations().path().try_exists()? {
+            self.automations()
+                .clean_orphans()
+                .context("space removed but automation cleanup failed")?;
+        }
         self.sync_codex()
             .context("space removed but Codex hook update failed. Run ccm space sync")?;
         Ok(removed)

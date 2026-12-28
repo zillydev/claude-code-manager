@@ -90,6 +90,10 @@ pub struct Session {
     /// The models (and their efforts) the CLI last listed, which a `send --model`/`--effort` is held to.
     #[serde(skip)]
     pub models: Vec<ModelChoice>,
+    #[serde(default)]
+    pub automation: Option<crate::protocol::Attempt>,
+    #[serde(default)]
+    pub interrupted: bool,
     pub parent: Option<String>,
     pub state: State,
     // Recovery is always cold for admission, even when ls must report an interrupted or failed turn.
@@ -139,6 +143,8 @@ impl Session {
             model: None,
             effort: None,
             models: Vec::new(),
+            automation: None,
+            interrupted: false,
             parent: None,
             state: State::Cold,
             recovered_failure: false,
@@ -204,6 +210,7 @@ impl Session {
     }
 
     fn begin_turn(&mut self, now: Millis) {
+        self.interrupted = false;
         self.outcome = Outcome::None;
         self.failure = None;
         self.notes.clear();
@@ -331,6 +338,7 @@ impl Session {
         self.open_tool = None;
         self.step = None;
         self.quiet_alerted = None;
+        self.interrupted = interrupted;
         self.outcome = if !ok && !interrupted {
             let why = self
                 .failure

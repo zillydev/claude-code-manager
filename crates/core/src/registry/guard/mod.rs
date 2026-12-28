@@ -183,7 +183,7 @@ impl RegistryStore {
         home: &Path,
     ) -> Option<Refusal> {
         let decision = self.decide(client, event, default, home).unwrap_or_else(|e| {
-            let recovery = "From a terminal, repair registry.json or the hook input and run ccm space doctor, then ccm space sync.";
+            let recovery = "From a terminal, repair space.toml, registry.json or the hook input and run ccm space doctor, then ccm space sync.";
             Some(deny("guard-error", format!("Cannot verify this call: {e:#}. {recovery}")))
         });
         if let Some(block) = &decision {
@@ -211,24 +211,25 @@ impl RegistryStore {
                 shell::resolve(Some(&call.cwd), raw, home).unwrap_or_else(|| call.cwd.join(raw));
             files.push(canonical(&path));
         }
-        for space in reg.spaces.values() {
-            if let Ok(config) = space.config() {
-                for file in config.protected_files {
-                    let Some(name) = Path::new(&file).file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    if call.command.is_some_and(|s| s.contains(name))
-                        || call.paths.iter().any(|p| p.contains(name))
-                        || call.texts.iter().any(|t| t.contains(name))
-                        || files
-                            .iter()
-                            .any(|p| p.file_name().is_some_and(|n| n == name))
-                    {
-                        return Ok(Some(deny(
-                            "protected-file",
-                            "This names a protected file. Ask the user to handle it.",
-                        )));
-                    }
+        for (name, space) in &reg.spaces {
+            let config = space
+                .config()
+                .map_err(|_| anyhow::anyhow!("cannot read committed space.toml for {name}"))?;
+            for file in config.protected_files {
+                let Some(name) = Path::new(&file).file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if call.command.is_some_and(|s| s.contains(name))
+                    || call.paths.iter().any(|p| p.contains(name))
+                    || call.texts.iter().any(|t| t.contains(name))
+                    || files
+                        .iter()
+                        .any(|p| p.file_name().is_some_and(|n| n == name))
+                {
+                    return Ok(Some(deny(
+                        "protected-file",
+                        "This names a protected file. Ask the user to handle it.",
+                    )));
                 }
             }
         }
@@ -275,6 +276,13 @@ impl RegistryStore {
                 .and_then(|(_, w)| w.edit_hint(main, &call.cwd))
                 .unwrap_or_else(|| format!("Run ccm repo add {name} and edit its worktree."))
         };
+        let automations = self.dir.join("automations");
+        if path.starts_with(canonical(&automations)) {
+            return Some(deny(
+                "store-edit",
+                "Use ccm automation to change the automation store.",
+            ));
+        }
         for (file, command) in [
             (
                 paths::registry_json(&self.dir),
@@ -342,6 +350,20 @@ impl RegistryStore {
                     path,
                     rule: "store-edit",
                     what: format!("{}, which only ccm changes", file.display()),
+                });
+            }
+        }
+        let dir = self.dir.join("automations");
+        if dir.exists() {
+            for path in [
+                canonical(&dir),
+                placed(&dir),
+                placed(&self.dir).join("automations"),
+            ] {
+                all.push(Protected {
+                    path,
+                    rule: "store-edit",
+                    what: format!("{}, which only ccm automation changes", dir.display()),
                 });
             }
         }

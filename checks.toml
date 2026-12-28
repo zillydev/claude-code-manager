@@ -103,13 +103,11 @@ or the app's session locks.
 
 [[rule]]
 id = "orch-machine-pure"
-pattern = '\bstd::(?:fs|net|process|thread|env)\b|\bstd::time::(?:Instant|SystemTime)\b|\b(?:Instant|SystemTime)::now\b|\b(?:File|OpenOptions|UnixStream|UnixListener|TcpStream|Command)::|\bccm_core::(?!session::)|\bclaude_code_manager_core::'
-include = ["crates/orch/src/machine/**/*.rs"]
+pattern = '\bstd::(?:fs|net|process|thread|env)\b|\bstd::time::(?:Instant|SystemTime)\b|\b(?:Instant|SystemTime|Utc|Local)::now\b|\b(?:File|OpenOptions|UnixStream|UnixListener|TcpStream|Command)::|\bccm_core::(?!session::)|\bclaude_code_manager_core::'
+include = ["crates/orch/src/machine/**/*.rs", "crates/core/src/automations/plan.rs"]
 exclude = ["crates/orch/src/machine/tests/**"]
 message = """
-crates/orch's machine/ is pure: typed inputs and a `now` its caller read from the injected Clock in, typed Effects
-out. Do the file, socket, process, clock or ccm-core work in daemon/ (or journal.rs, lock.rs, client.rs) and hand the
-machine its result as an Input (Input::Known, Input::Host); ask for work with a new Effect or HostCmd.
+The orchestration machine and automation planner must stay pure. Pass typed inputs and time into the transition and handle I/O in the caller.
 """
 
 # Rust client (client/): these scan tests too, since a #[cfg(test)] module can't be excluded by glob.

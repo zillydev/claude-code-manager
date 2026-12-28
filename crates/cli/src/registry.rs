@@ -7,7 +7,7 @@ mod repo;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use claude_code_manager_core::{
-    registry::{ArchiveResult, Edit, RegistryStore, Space, Workspace},
+    registry::{ArchiveOptions, ArchiveResult, Edit, RegistryStore, Space, Workspace},
     store::paths,
 };
 use serde_json::Value;
@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Create, inspect and configure scheduled workspace scripts.
+    Automation(crate::automation::Automations),
     /// Search, inspect and land knowledge base notes.
     Kb(kb::Kb),
     /// Check tool calls, provide session context and inspect refusals.
@@ -56,6 +58,7 @@ impl Command {
             store = store.with_codex_home(home);
         }
         let (result, json) = match self {
+            Self::Automation(args) => (args.execute(&store), args.json()),
             Self::Kb(args) => (args.execute(&store), args.json),
             Self::Hook(op) => return op.run(&store),
             Self::Space(args) => {
@@ -343,8 +346,15 @@ impl Workspaces {
             Op::Alias(Alias::Rm(a)) => edit(&a.reference, Edit::RemoveAliases(&a.alias)),
             Op::Archive { reference, force } => {
                 let id = resolve(reference.as_deref())?;
-                activity::check_idle(&reg, id)?;
-                match store.archive(id, *force)? {
+                let _reservation = activity::reserve(id)?;
+                let options = ArchiveOptions {
+                    force: *force,
+                    pause: *force,
+                };
+                match store.archive_with(id, options)? {
+                    ArchiveResult::Enabled => {
+                        bail!("automation {id} is enabled. Use --force to pause and archive")
+                    }
                     ArchiveResult::Archived(_, w) => row(id, &w, json),
                     ArchiveResult::MissingSection { path, section } => {
                         bail!("## {section} is empty or missing in {}. Fill it before archiving or use --force.",path.display())

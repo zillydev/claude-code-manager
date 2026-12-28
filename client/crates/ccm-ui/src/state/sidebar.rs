@@ -1,4 +1,4 @@
-//! The sidebar: its four tabs, its width (requested by Settings or a drag, drawn within what the window leaves the
+//! The sidebar: its five tabs, its width (requested by Settings or a drag, drawn within what the window leaves the
 //! main pane) and whether it is collapsed. Width and collapse start from Settings' `ui` defaults and then belong to
 //! the window: ⌘B and a drag change only it, and a later save of the defaults reaches only windows opened after it.
 
@@ -15,10 +15,11 @@ pub enum Tab {
     Bookmarks,
     Find,
     Open,
+    Automations,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Sessions, Tab::Bookmarks, Tab::Find, Tab::Open];
+    pub const ALL: [Tab; 5] = [Tab::Sessions, Tab::Bookmarks, Tab::Find, Tab::Open, Tab::Automations];
 
     /// The tab button's key.
     pub fn key(self) -> &'static str {
@@ -27,6 +28,7 @@ impl Tab {
             Tab::Bookmarks => "tab-bookmarks",
             Tab::Find => "tab-find",
             Tab::Open => "tab-open",
+            Tab::Automations => "tab-automations",
         }
     }
 
@@ -37,6 +39,7 @@ impl Tab {
             Tab::Bookmarks => "pane-bookmarks",
             Tab::Find => "pane-find",
             Tab::Open => "pane-open",
+            Tab::Automations => "pane-automations",
         }
     }
 
@@ -47,6 +50,7 @@ impl Tab {
             Tab::Bookmarks => "Bookmarks (⌘2)",
             Tab::Find => "Find (⌘3, ⇧⌘F)",
             Tab::Open => "Open (⌘4)",
+            Tab::Automations => "Automations (⌘5)",
         }
     }
 }

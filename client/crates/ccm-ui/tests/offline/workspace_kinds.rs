@@ -8,9 +8,13 @@ use serde_json::json;
 
 use crate::projects::{act, has, key, labels, made, new_under, open_picker, pill, playing, project, row_key, rows, says, unfold, went};
 use crate::registry::{
-    edit_entry, folder, hold_repo, is_archived, open_todos, pid, put_away, registry_seed, start, stored, three_kinds_seed,
+    commit, edit_entry, folder, hold_repo, is_archived, open_todos, pid, put_away, registry_seed, start, stored, three_kinds_seed,
 };
 use crate::support::{TestApp, click, elements, escape, focused, press, reveal, settle, type_text};
+
+/// Acme's `space.toml`, as `three_kinds_seed` registers its types.
+const ACME: &str = "clone = 'local/{name}'\ngithub_account = 'test'\n[kinds.feature]\ntitle = 'Features'\nby_repo = true\n\
+[kinds.case]\ntitle = 'Cases'\ndefault = true\n[kinds.bug-hunt]\ntitle = 'Bug hunts'\n";
 
 fn acme() -> ProjectPick {
     ProjectPick::Space("acme".into())
@@ -200,6 +204,34 @@ fn the_chip_s_menu_works_from_the_keyboard_and_lists_every_type() {
     assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.open_menu_kind()), ("New bug hunt in ", None));
     type_text(&mut app.rt, "Go");
     assert_eq!(app.rt.state.chat.draft.text, "Go", "the box has the keys again");
+}
+
+#[test]
+fn the_type_a_harness_keeps_for_automations_starts_no_work() {
+    let mut app = start(three_kinds_seed());
+    let rows = |app: &TestApp| -> Vec<String> {
+        app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| i.label).filter(|l| l.ends_with(" in Acme")).collect()
+    };
+    click(&mut app.rt, "new-session");
+    settle(&mut app.rt);
+    assert_eq!(rows(&app), ["Feature in Acme", "Case in Acme", "Bug hunt in Acme"]);
+    escape(&mut app.rt);
+    // The harness names it in a commit, which leaves the registry as it was.
+    commit(&folder(&app.root, "acme-harness"), &[("space.toml", ACME), ("automation-kind", "bug-hunt\n")]);
+    app.poll_until("the harness's word", |rt| rt.state.data().projects.space("acme").unwrap().automation_kind.is_some());
+    click(&mut app.rt, "new-session");
+    settle(&mut app.rt);
+    assert_eq!(rows(&app), ["Feature in Acme", "Case in Acme"]);
+    escape(&mut app.rt);
+
+    new_under(&mut app, acme());
+    assert_eq!(chip(&app), "Type: case. Change type");
+    let others: Vec<&str> = app.rt.state.lazy_kinds().into_iter().map(|k| k.key.as_str()).collect();
+    assert_eq!(others, ["feature"]);
+    click(&mut app.rt, "start-kind");
+    settle(&mut app.rt);
+    let items: Vec<String> = app.rt.state.menu_items(Menu::Kind).into_iter().map(|i| i.label).collect();
+    assert_eq!(items, ["Feature", "Case"]);
 }
 
 #[test]

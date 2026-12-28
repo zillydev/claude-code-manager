@@ -125,6 +125,9 @@ impl Step<'_> {
         let returned = self.inner.stores.returned.path().map(ToOwned::to_owned).unwrap_or_else(|| config.dir.join("returned.json"));
         let pending = self.inner.stores.pending.path().map(ToOwned::to_owned);
         let launch = ShimLaunch {
+            automation: ccm_domain::backend::run::Attempt::from_vars(|key| {
+                spec.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+            })?,
             provider,
             spec,
             locks,
@@ -170,6 +173,9 @@ impl Step<'_> {
             self.st.sessions.remove(id).ok_or_else(|| io::Error::other("missing launch session"))?
         };
         s.remote = Some(Remote { client, pid: hello.pid, started_ms: hello.started_ms, state: hello.state });
+        if restoring && let Some(ctx) = &hello.automation {
+            s.env.extend(ctx.env());
+        }
         if restoring && let Some(parent) = &hello.parent {
             s.env.push((PARENT_ENV.to_owned(), parent.clone()));
         }

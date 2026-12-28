@@ -33,10 +33,17 @@ pub struct WorkerGraph {
 impl WorkerGraph {
     /// Build from the full catalog before applying sidebar filters.
     pub fn new(rows: &[SessionRow], meta: &MetaDoc) -> Self {
+        Self::parted(rows, meta, &BTreeSet::new())
+    }
+
+    /// `new`, with no edge between a session in `apart` and a listed one outside it, so each side counts only its own.
+    pub fn parted(rows: &[SessionRow], meta: &MetaDoc, apart: &BTreeSet<SessionId>) -> Self {
         let mut graph = Self::default();
         let listed: BTreeMap<_, _> = rows.iter().map(|r| (&r.id, r)).collect();
+        let crosses =
+            |row: &SessionRow, parent: &SessionId| listed.contains_key(parent) && apart.contains(&row.id) != apart.contains(parent);
         for row in listed.values() {
-            if let Some(parent) = &row.spawned_by {
+            if let Some(parent) = row.spawned_by.as_ref().filter(|parent| !crosses(row, parent)) {
                 if meta.sessions.get(row.id.as_str()).is_some_and(|m| m.promoted) {
                     graph.promoted.insert(row.id.clone());
                 } else {

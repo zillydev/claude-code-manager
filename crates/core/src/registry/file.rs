@@ -21,12 +21,21 @@ pub struct ArchiveBlocker {
     pub title: String,
 }
 
+/// What an archive may go past: `force` open todos and an empty section, `pause` an enabled automation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ArchiveOptions {
+    pub force: bool,
+    pub pause: bool,
+}
+
 #[derive(Debug)]
 pub enum ArchiveResult {
     Archived(Uuid, Box<Workspace>),
     /// Open todos belong to the workspace, and nothing changed.
     Blocked(Vec<ArchiveBlocker>),
     Unsafe(Vec<super::CopyBlocker>),
+    /// An automation still scheduled, which only `ArchiveOptions::pause` puts away.
+    Enabled,
     MissingSection {
         path: PathBuf,
         section: String,
@@ -54,6 +63,17 @@ impl RegistryStore {
             .validate()
             .with_context(|| format!("invalid {} registry", path.display()))?;
         Ok(registry)
+    }
+
+    /// Returns one snapshot for admission and any further checks on the same working directory.
+    pub fn admit_session(&self, cwd: &Path) -> Result<(Registry, Option<Uuid>)> {
+        let registry = self.load()?;
+        let index = registry.session_index();
+        let owner = index.session_owner(cwd);
+        if let Some(id) = owner {
+            registry.admit_workspace(id)?;
+        }
+        Ok((registry, owner))
     }
 
     pub(super) fn update<T>(

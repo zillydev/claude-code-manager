@@ -56,7 +56,16 @@ pub struct ChildGroup {
 impl ChildGroup {
     /// Spawns `command` (stdio piped) in a new process group led by a watchdog, and calls `on_exit` from a waiter thread
     /// once the CLI has exited, the rest of its group has been killed and the CLI has been reaped.
-    pub fn spawn(mut command: Command, on_exit: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<Spawned> {
+    pub fn spawn(command: Command, on_exit: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<Spawned> {
+        Self::spawn_checked(command, |_| Ok(()), on_exit)
+    }
+
+    /// The watchdog owns the group before any user code runs, so its identity can be persisted first.
+    pub(crate) fn spawn_checked(
+        mut command: Command,
+        before: impl FnOnce(i32) -> io::Result<()>,
+        on_exit: impl FnOnce(ExitStatus) + Send + 'static,
+    ) -> io::Result<Spawned> {
         let (lifeline_read, lifeline) = io::pipe()?;
         let mut watchdog = Command::new("/bin/sh")
             .args(["-c", &watchdog()])
@@ -67,7 +76,7 @@ impl ChildGroup {
             .spawn()?;
         let pgid = i32::try_from(watchdog.id()).map_err(|e| io::Error::other(e.to_string()))?;
         // The CLI starts only once the watchdog's trap is set, so no SIGTERM can reach the group before it is.
-        if let Err(err) = await_line(watchdog.stdout.take()) {
+        if let Err(err) = await_line(watchdog.stdout.take()).and_then(|()| before(pgid)) {
             kill_group(pgid, libc::SIGKILL);
             watchdog.wait().ok();
             return Err(err);

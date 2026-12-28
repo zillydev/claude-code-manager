@@ -6,6 +6,7 @@
 //! re-discovers and republishes as things change, and a follower per open transcript sends its deltas. Every answer
 //! goes through the outbox, whose wakers tell the windows.
 
+mod automations;
 mod catalog;
 mod client;
 mod config;
@@ -21,6 +22,7 @@ mod programs;
 mod projects;
 pub mod scratch;
 mod shared;
+mod signature;
 mod usage;
 mod views;
 mod watch;
@@ -30,6 +32,7 @@ mod zone;
 use ccm_domain::{CloseDecision, SessionId};
 
 pub use crate::hosts::wall_clock;
+pub use automations::{AutomationReply, AutomationRunner};
 pub use config::{AGY_HOME_REFUSAL, EnvRoots, RealConfig, agy_store};
 pub use delete::BUSY;
 pub use executable::{FALLBACK_DIRS, Found, find_program, is_runnable};

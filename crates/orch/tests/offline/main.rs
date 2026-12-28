@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod attach;
+mod automation;
 mod handshake;
 mod locks;
 mod multi;
@@ -35,6 +36,15 @@ pub struct Rig {
     pub started: mpsc::Receiver<Scripted>,
     pub daemon: Option<Handle>,
     pub dir: tempfile::TempDir,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // Each embedded daemon owns sockets and locks until its loop exits, even after the test drops its clients.
+        if let Some(daemon) = self.daemon.take() {
+            daemon.shutdown().unwrap();
+        }
+    }
 }
 
 impl Rig {
@@ -91,6 +101,7 @@ impl Rig {
         native: Option<&str>,
     ) -> (String, Scripted) {
         let mut pending = self.open(Request::Spawn {
+            automation: None,
             provider,
             cwd: self.work(),
             prompt: "go".into(),
@@ -123,7 +134,7 @@ impl Rig {
     /// Waits for the daemon to exit on its own.
     pub fn exited(&mut self) {
         let daemon = self.daemon.take().unwrap();
-        daemon.join();
+        daemon.join().unwrap();
     }
 
     pub fn socket(&self) -> PathBuf {

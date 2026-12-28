@@ -7,6 +7,7 @@ mod answer;
 mod props;
 mod recovery;
 mod timers;
+mod until;
 mod verbs;
 
 use std::collections::BTreeMap;
@@ -83,6 +84,7 @@ impl Rig {
     /// A spawned session whose CLI shook hands (and named it `native`, when given), its first turn running.
     pub fn spawned(&mut self, provider: Provider, native: Option<&str>) -> String {
         let conn = self.request(Request::Spawn {
+            automation: None,
             provider,
             cwd: "/w".into(),
             prompt: "go".into(),

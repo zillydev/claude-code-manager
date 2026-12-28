@@ -120,9 +120,10 @@ impl State {
         self.data.rows.get(at)
     }
 
-    /// Every listed row no other session speaks for, by its place in `row_at`.
+    /// Every row the Sessions tab can list, by its place in `row_at`: no other session speaks for it, and it is no
+    /// automation's. Its filters, counts and selector all start from these.
     fn top_level(&self) -> impl Iterator<Item = (usize, &SessionRow)> {
-        self.data.rows.iter().enumerate().filter(|(_, r)| !self.workers.graph().is_attached(&r.id))
+        self.data.rows.iter().enumerate().filter(|(_, r)| !self.workers.graph().is_attached(&r.id) && !self.workers.is_apart(&r.id))
     }
 
     /// Holds the open session among the unread while it reads as unread, before it is marked read.

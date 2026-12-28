@@ -17,6 +17,8 @@ use claude_code_manager_orch::{
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 
+mod workspace;
+
 struct Ui {
     backend: DaemonBackend,
     queue: VecDeque<Event>,
@@ -29,6 +31,10 @@ impl Ui {
             views: session.into_iter().map(|s| (1, s.clone(), None)).collect(),
             capabilities: Vec::new(),
         };
+        Self::with_attach(rig, attach)
+    }
+
+    fn with_attach(rig: &Rig, attach: Attach) -> Self {
         let backend = DaemonBackend::connect(
             &LocalSocketTransport(rig.socket()),
             "bundled".into(),
@@ -720,6 +726,7 @@ fn stop_sessions_ignores_vanished_ids_but_waits_for_a_removed_spawns_exit() {
     let rig = Rig::start();
     let (id, live) = rig.spawn(Provider::Claude, None);
     let mut pending = rig.open(Request::Spawn {
+        automation: None,
         provider: Provider::Claude,
         cwd: rig.work(),
         prompt: "stall".into(),
@@ -1026,6 +1033,7 @@ fn an_attached_peer_receives_spawn_ancestry_on_rekey_and_continuous_wait_times()
     let mut ui = Ui::open(&rig, None);
     ui.listed_parent(native, None);
     let mut pending = rig.open(Request::Spawn {
+        automation: None,
         provider: Provider::Agy,
         cwd: rig.work(),
         prompt: "go".into(),

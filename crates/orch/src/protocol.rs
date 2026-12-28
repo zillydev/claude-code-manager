@@ -25,7 +25,8 @@ pub mod code {
 }
 
 pub const LINE_MIN: u32 = 1;
-pub const LINE_MAX: u32 = 2;
+pub const LINE_MAX: u32 = 3;
+pub use ccm_domain::backend::run::Attempt;
 fn legacy_protocol() -> u32 {
     LINE_MIN
 }
@@ -50,9 +51,16 @@ pub struct Envelope {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    Automation(crate::scheduler::Action),
     Hello,
     Reload,
+    ReserveWorkspace {
+        workspace: String,
+        exclude: Option<String>,
+    },
     Spawn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        automation: Option<Attempt>,
         provider: Provider,
         cwd: String,
         prompt: String,
@@ -106,9 +114,27 @@ pub struct LsSpec {
     pub limit: Option<usize>,
 }
 
+impl Request {
+    pub fn minimum(&self) -> u32 {
+        match self {
+            Self::Automation(_)
+            | Self::Spawn {
+                automation: Some(_),
+                ..
+            }
+            | Self::Wait(WaitSpec {
+                until_done: true, ..
+            }) => 3,
+            _ => LINE_MIN,
+        }
+    }
+}
+
 /// What `wait` waits for.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitSpec {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub until_done: bool,
     pub sessions: Vec<String>,
     /// Every session must finish, though a question, a note, a failure or a quiet warning still wakes at once.
     #[serde(default)]
@@ -152,7 +178,11 @@ pub enum AnswerSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    Automation {
+        value: serde_json::Value,
+    },
     Reloading,
+    Reserved,
     Hello {
         build: String,
         /// Older daemons ignore the roots in the envelope.

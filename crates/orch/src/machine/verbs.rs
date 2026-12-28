@@ -21,13 +21,14 @@ impl Machine {
         out: &mut Vec<Effect>,
     ) {
         match request {
-            Request::Reload => reply(
+            Request::Automation(_) | Request::Reload | Request::ReserveWorkspace { .. } => reply(
                 out,
                 conn,
-                Response::error("reload is handled by the daemon"),
+                Response::error("this request is handled by the daemon"),
             ),
             Request::Hello => self.hello(conn, out),
             Request::Spawn {
+                automation,
                 provider,
                 cwd,
                 prompt,
@@ -44,6 +45,7 @@ impl Machine {
                 };
                 let parent = parent.map(|p| self.current(&p).to_owned());
                 let mut s = Session::new(id.clone(), provider, cwd.clone(), now);
+                s.automation = automation.clone();
                 (s.model, s.effort, s.parent) = (model.clone(), effort.clone(), parent.clone());
                 let mut said = Vec::new();
                 s.send(SendMode::Queue, now, &mut said);
@@ -56,6 +58,7 @@ impl Machine {
                     },
                 );
                 let entry = Entry::Spawned {
+                    automation: automation.clone(),
                     provider,
                     cwd: cwd.clone(),
                     model: model.clone(),
@@ -66,7 +69,7 @@ impl Machine {
                     session: id.clone(),
                     entry,
                 });
-                let env = session_env(&id, parent.as_deref());
+                let env = session_env(&id, parent.as_deref(), automation.as_ref());
                 out.push(Effect::Host(HostCmd::Start {
                     session: id.clone(),
                     provider,
@@ -243,7 +246,7 @@ impl Machine {
                 cwd: s.cwd.clone(),
                 model: s.model.clone(),
                 effort: s.effort.clone(),
-                env: session_env(&id, s.parent.as_deref()),
+                env: session_env(&id, s.parent.as_deref(), s.automation.as_ref()),
                 prompt: prompt.clone(),
             }
         } else {

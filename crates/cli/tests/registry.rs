@@ -18,7 +18,11 @@ fn idle(row: &Value) -> Value {
     view
 }
 
+#[path = "support/archive.rs"]
+mod archive;
+
 struct Sandbox {
+    daemon: std::sync::OnceLock<archive::Daemon>,
     _dir: TempDir,
     root: PathBuf,
     cwd: PathBuf,
@@ -32,6 +36,7 @@ impl Sandbox {
         fs::write(root.join("gh"), "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(root.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
         Self {
+            daemon: Default::default(),
             _dir: dir,
             cwd: root.clone(),
             root,
@@ -87,7 +92,14 @@ impl Sandbox {
     fn cli(&self) -> Command {
         self.command(env!("CARGO_BIN_EXE_ccm"))
     }
+    fn prepare_archive(&self, args: &[&str]) {
+        if args.starts_with(&["workspace", "archive"]) {
+            self.daemon
+                .get_or_init(|| archive::Daemon::start(self.cli(), &self.root));
+        }
+    }
     fn run(&self, args: &[&str], code: i32) -> String {
+        self.prepare_archive(args);
         let out = self.cli().args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
         assert!(out.stderr.is_empty(), "{out:?}");
@@ -475,3 +487,6 @@ mod guards;
 
 #[path = "registry/kinds.rs"]
 mod kinds;
+
+#[path = "registry/automation.rs"]
+mod automation;

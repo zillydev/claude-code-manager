@@ -18,6 +18,7 @@ fn every_shortcut_maps_to_its_action() {
         ('f', true, Action::Find),
         ('F', true, Action::Find),
         ('4', false, Action::Tab(Tab::Open)),
+        ('5', false, Action::Tab(Tab::Automations)),
         ('b', false, Action::ToggleSidebar),
         (',', false, Action::Settings),
         ('p', false, Action::ProjectPicker),
@@ -41,7 +42,7 @@ fn every_shortcut_maps_to_its_action() {
 #[test]
 fn keys_that_are_no_shortcut_pass() {
     assert_eq!(action(&chord(Key::Command('d'), false), None), None, "⌘D alone is no shortcut");
-    assert_eq!(action(&chord(Key::Command('5'), false), None), None);
+    assert_eq!(action(&chord(Key::Command('6'), false), None), None);
     assert_eq!(action(&chord(Key::Command('p'), true), None), None);
     assert_eq!(action(&chord(Key::Command('a'), true), None), None, "⇧⌘A is the project selector's own");
     assert_eq!(action(&chord(Key::Command('}'), true), None), None, "⇧⌘] is no step");

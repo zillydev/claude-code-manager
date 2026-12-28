@@ -74,6 +74,7 @@ impl Clock for SystemClock {
 pub struct VirtualClock {
     now: Arc<AtomicU64>,
     slept: Arc<AtomicU64>,
+    rewound: Arc<AtomicU64>,
     wakes: Arc<Mutex<Vec<Wake>>>,
 }
 
@@ -85,6 +86,12 @@ impl VirtualClock {
     /// Simulates a Mac asleep while its monotonic clock stands still.
     pub fn advance_wall(&self, ms: Millis) {
         self.slept.fetch_add(ms, Ordering::SeqCst);
+        self.advance(0);
+    }
+
+    pub fn rewind_wall(&self, ms: Millis) {
+        self.rewound
+            .fetch_add(ms.min(self.epoch_ms()), Ordering::SeqCst);
         self.advance(0);
     }
 
@@ -104,7 +111,9 @@ impl VirtualClock {
 
 impl Clock for VirtualClock {
     fn epoch_ms(&self) -> Millis {
-        self.now() + self.slept.load(Ordering::SeqCst)
+        self.now()
+            .saturating_add(self.slept.load(Ordering::SeqCst))
+            .saturating_sub(self.rewound.load(Ordering::SeqCst))
     }
 
     fn now(&self) -> Millis {

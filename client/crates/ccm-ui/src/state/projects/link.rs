@@ -26,7 +26,7 @@ impl State {
     /// The ⋯'s edits of the repo the active workspace `w` is listed under.
     pub(super) fn link_edits(&self, w: &WorkspaceRecord) -> Vec<ProjectEdit> {
         let doc = &self.data.projects;
-        if !doc.kind_of(w).is_some_and(|k| k.by_repo) {
+        if !doc.takes_repo(w) {
             return Vec::new();
         }
         let linked = doc.repo_of(w).is_some();
@@ -36,7 +36,7 @@ impl State {
     }
 
     /// The active repos of its space `w` is not linked to, those open in it first, each part by name.
-    fn linkable<'a>(&'a self, w: &'a WorkspaceRecord) -> Vec<RepoChoice<'a>> {
+    pub(in crate::state) fn linkable<'a>(&'a self, w: &'a WorkspaceRecord) -> Vec<RepoChoice<'a>> {
         let doc = &self.data.projects;
         let now = doc.repo_of(w).map(|r| &r.id);
         let offered = |r: &&RepoRecord| r.space == w.space && r.archived_at_ms.is_none() && !doc.is_kb(r) && Some(&r.id) != now;

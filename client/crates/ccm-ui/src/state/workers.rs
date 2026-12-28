@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use ccm_domain::backend::MetaCommand;
+use ccm_domain::backend::projects::Place;
 use ccm_domain::workers::{Owner, WorkerGraph, WorkerTally, is_escalated, next_escalation_ms, tally};
 use ccm_domain::{SessionId, SessionRow, SessionState};
 use rune::Tx;
 
 use super::{State, Surface};
 use crate::list::Admission;
+use crate::list::automations::isolated;
 use crate::list::filter::{Candidate, Reads};
 use crate::tokens::glyphs::Status;
 
@@ -23,6 +25,8 @@ pub const DELETED: &str = "Deleted session";
 #[derive(Default)]
 pub struct Workers {
     graph: WorkerGraph,
+    /// The automations' sessions and every worker below them, which only the Automations tab lists.
+    apart: BTreeSet<SessionId>,
     /// Each listed session's place in `Data::rows`.
     at: HashMap<SessionId, usize>,
     /// By the owner's id; only owners with workers.
@@ -45,9 +49,14 @@ impl Workers {
         &self.graph
     }
 
+    /// Whether `session` is an automation's, which the Sessions tab neither lists nor counts.
+    pub fn is_apart(&self, session: &SessionId) -> bool {
+        self.apart.contains(session)
+    }
+
     /// Workers attached under listed sessions; orphans of a deleted parent stay hidden.
     pub fn listed_attached(&self) -> usize {
-        self.tallies.iter().filter(|(id, _)| self.at.contains_key(*id)).map(|(_, t)| t.total).sum()
+        self.tallies.iter().filter(|(id, _)| self.at.contains_key(*id) && !self.is_apart(id)).map(|(_, t)| t.total).sum()
     }
 
     /// What `owner`'s attached workers do; `None` without any.
@@ -79,12 +88,14 @@ pub fn workers(n: usize) -> String {
 }
 
 impl State {
-    /// The list or the meta changed: who owns whom is read again from every session, whatever the filters show.
+    /// The list, the meta or the registry changed: who owns whom is read again from every session, whatever the filters show.
     pub(super) fn follow_workers(&mut self) {
         let rows = &self.data.rows;
-        let graph = WorkerGraph::new(rows, &self.data.meta);
+        let owned = |r: &SessionRow| r.automation.is_some() || matches!(self.data.place_of(r), Place::Workspace(w) if w.automation);
+        let apart = isolated(rows, owned);
+        let graph = WorkerGraph::parted(rows, &self.data.meta, &apart);
         let at: HashMap<SessionId, usize> = rows.iter().enumerate().map(|(at, r)| (r.id.clone(), at)).collect();
-        (self.workers.graph, self.workers.at) = (graph, at);
+        (self.workers.graph, self.workers.at, self.workers.apart) = (graph, at, apart);
         self.tally_workers();
         if self.workers_owner().is_none() {
             self.overlays.close_surface(&Surface::Workers);

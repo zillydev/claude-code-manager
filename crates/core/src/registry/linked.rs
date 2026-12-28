@@ -1,5 +1,5 @@
 use super::{RegistryStore, Space, Workspace};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -15,7 +15,7 @@ impl RegistryStore {
     /// Groups workspace `id` under the repo `query` names, whose files it leaves alone.
     pub fn link_repo(&self, id: Uuid, query: &str) -> Result<Workspace> {
         let (w, space) = self.location(id)?;
-        check_linkable(&w, &space)?;
+        check_linkable(self, id, &w, &space)?;
         let repo = match self.load()?.registered_repo(&w.space, query) {
             Some(repo) => repo,
             None => self.repo_id(&w.space, query)?,
@@ -23,7 +23,7 @@ impl RegistryStore {
         self.update(|reg, _| {
             let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
             let space = &reg.spaces[&w.space];
-            check_linkable(w, space)?;
+            check_linkable(self, id, w, space)?;
             let r = reg.repos.get(&repo).context("unknown repo")?;
             ensure!(
                 Some(repo) != space.kb,
@@ -53,15 +53,16 @@ impl RegistryStore {
     }
 }
 
-fn check_linkable(w: &Workspace, space: &Space) -> Result<()> {
+fn check_linkable(store: &RegistryStore, id: Uuid, w: &Workspace, space: &Space) -> Result<()> {
     w.active()?;
+    if space.kind(&w.kind).is_ok_and(|k| k.settings.by_repo) || store.automations().contains(id)? {
+        return Ok(());
+    }
     let grouped = &space.repo_kind(&w.space)?.key;
-    ensure!(
-        w.kind == *grouped,
+    bail!(
         "type {:?} is not grouped by repo. Run ccm workspace set-kind {grouped} first",
         w.kind
-    );
-    Ok(())
+    )
 }
 
 #[cfg(test)]

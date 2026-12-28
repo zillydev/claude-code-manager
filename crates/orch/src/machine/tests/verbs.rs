@@ -51,6 +51,7 @@ fn a_wait_after_the_turn_ended_answers_at_once_and_send_then_wait_never_races() 
 fn a_rekeyed_session_answers_the_spawn_under_its_native_id_and_forwards_the_old_one() {
     let mut r = Rig::new();
     let conn = r.request(Request::Spawn {
+        automation: None,
         provider: Provider::Codex,
         cwd: "/w".into(),
         prompt: "go".into(),
@@ -107,6 +108,7 @@ fn a_spawn_naming_a_model_or_effort_the_cli_does_not_list_is_refused_and_its_hos
         (None, Some("low"), true),
     ] {
         let conn = r.request(Request::Spawn {
+            automation: None,
             provider: Provider::Claude,
             cwd: "/w".into(),
             prompt: "go".into(),
@@ -140,6 +142,7 @@ fn a_spawn_naming_a_model_or_effort_the_cli_does_not_list_is_refused_and_its_hos
 fn a_spawn_whose_cli_dies_before_its_handshake_is_refused_with_why() {
     let mut r = Rig::new();
     let conn = r.request(Request::Spawn {
+        automation: None,
         provider: Provider::Agy,
         cwd: "/w".into(),
         prompt: "go".into(),
@@ -836,6 +839,7 @@ fn a_host_that_crashes_while_it_is_closed_answers_the_close() {
 #[test]
 fn a_close_that_meets_a_spawn_being_refused_is_answered() {
     let spawn = || Request::Spawn {
+        automation: None,
         provider: Provider::Claude,
         cwd: "/w".into(),
         prompt: "go".into(),
@@ -890,6 +894,7 @@ fn a_refused_spawn_leaves_no_row_and_no_session_to_wait_on() {
         },
     ] {
         let conn = r.request(Request::Spawn {
+            automation: None,
             provider: Provider::Claude,
             cwd: "/w".into(),
             prompt: "go".into(),
@@ -925,6 +930,7 @@ fn a_refused_spawn_leaves_no_row_and_no_session_to_wait_on() {
         );
     }
     let conn = r.request(Request::Spawn {
+        automation: None,
         provider: Provider::Agy,
         cwd: "/w".into(),
         prompt: "go".into(),
@@ -1037,6 +1043,7 @@ fn a_watch_naming_no_known_session_is_refused_and_one_of_none_follows_all() {
 fn a_send_naming_a_model_or_effort_the_cli_does_not_list_is_refused() {
     let mut r = Rig::new();
     let conn = r.request(Request::Spawn {
+        automation: None,
         provider: Provider::Codex,
         cwd: "/w".into(),
         prompt: "go".into(),

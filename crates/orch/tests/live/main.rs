@@ -9,6 +9,7 @@
 #[rustfmt::skip]
 #[path = "../../../../client/crates/ccm-core/tests/shared/live_sandbox.rs"]
 mod live_sandbox;
+mod automation;
 mod guidance;
 
 use std::sync::{Arc, mpsc};
@@ -45,10 +46,7 @@ struct Live {
 impl Live {
     fn start(provider: Provider) -> Live {
         let sandbox = Sandbox::new();
-        let run = tempfile::Builder::new()
-            .prefix("orch")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let run = tempfile::tempdir().unwrap();
         let mut cfg = OrchConfig::in_dir(&sandbox.root.join("orch"));
         cfg.shim_exe = Some(
             std::env::var_os("CCM_SHIM_TEST_EXE")
@@ -224,6 +222,7 @@ fn lifecycle(provider: Provider) {
     let live = Live::start(provider);
     let cwd = live.sandbox.workdir(provider, "orch").display().to_string();
     let spawned = live.call(Request::Spawn {
+        automation: None,
         provider,
         cwd: cwd.clone(),
         prompt: "Reply with only the word ready.".into(),
@@ -359,5 +358,29 @@ fn codex_workspace_guidance() {
 fn agy_workspace_guidance() {
     tally(Provider::Agy, "agy_workspace_guidance", || {
         guidance::verify(Provider::Agy)
+    });
+}
+
+#[test]
+#[ignore = "real automation turns through scripts/orch-live.sh"]
+fn claude_automation_reload() {
+    tally(Provider::Claude, "claude_automation_reload", || {
+        automation::verify(Provider::Claude)
+    });
+}
+
+#[test]
+#[ignore = "real automation turns through scripts/orch-live.sh"]
+fn agy_automation_reload() {
+    tally(Provider::Agy, "agy_automation_reload", || {
+        automation::verify(Provider::Agy)
+    });
+}
+
+#[test]
+#[ignore = "real automation turns through scripts/orch-live.sh"]
+fn codex_automation_reload() {
+    tally(Provider::Codex, "codex_automation_reload", || {
+        automation::verify(Provider::Codex)
     });
 }
