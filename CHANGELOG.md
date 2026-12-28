@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **See the images a question names.** When Claude asks you something and names an image file in the question or in an option's description, a small thumbnail shows above the options. Click it to see the picture whole. The answered question keeps its thumbnails in the chat, even after the files are deleted.
+
 - **Open a session's workspace or one of its worktrees in Zed from the session header.** The Zed button moved there from the sidebar's filter row, so it works whatever the sidebar is filtered by. When the workspace has worktrees open, the ▾ beside it picks one. If a folder can't be opened, a notice over the session says why until you dismiss it.
 
 - **See and run your automations in the app.** The new Automations tab (⌘5) groups them by what needs you, what is active and what is paused. Open one to see its schedule and past runs, run it now, pause it, or answer the session a run is waiting on. **Workspace sessions** lists the chats in its workspace and starts new ones, and the sidebar counts them on each automation, amber when one waits for you and green while one works. A run shows its output live, with every attempt and the sessions it started. **+ New** sets one up in a chat, and **Pause & archive** puts one away. Sessions that belong to an automation stay out of the Sessions tab; Open (⌘4) and Find (⌘3) still show them.

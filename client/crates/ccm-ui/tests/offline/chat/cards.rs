@@ -15,6 +15,8 @@ use super::{ANSWER, HOSTED, PROMPT, enter, on_wire, past_dwell, queue_key, show}
 use crate::support::{
     Replay, SCALE, Seed, TestApp, click, focused, frames, gpu_slot, rect, rect_in, settle, settle_with, snap_path, type_text,
 };
+use crate::test_app::screenshots::{MOCKS, with_question_images};
+use ccm_ui::tokens::transcript::INLINE_THUMB_MAX_H;
 
 /// `trace`'s card waiting in `HOSTED`'s pane, its first prompt sent from the box.
 fn at_card(seed: Seed, trace: &str) -> TestApp {
@@ -324,4 +326,70 @@ fn a_tall_preview_scrolls_with_its_card_alone_at_the_mono_line_height() {
     let line_h = ccm_ui::tokens::theme(&Default::default(), true).font.t.mono_body.line_height;
     let lines = mockup.lines().count() as f32;
     assert!((text.rect[3] - lines * line_h).abs() < line_h, "{lines} lines of {line_h}: {:?}", text.rect);
+}
+
+/// The recorded question naming both of `MOCKS` in its text, beside a path no file is at.
+pub(crate) fn question_naming_images() -> Replay {
+    let [(a, _), (b, _)] = MOCKS;
+    let asked = "Which way do you prefer to write a Python function that adds two numbers?";
+    Replay::new("claude-wire/requests-preview").edit(asked, &format!("Which layout? Mockups: `{a}`, `{b}` and `shots/none.png`"))
+}
+
+/// Pumps until the waiting card's `n` thumbnails are read, decoded and drawn.
+pub(crate) fn card_images(app: &mut TestApp, n: usize) {
+    app.pump_until("the question's images", |rt| {
+        rt.state.transcript_view().images.wait();
+        (0..n).all(|i| {
+            rt.elements().iter().any(|e| !e.exiting && e.path.ends_with(&format!("/chat-card/{ROWS}/question-images/image-{i}/#0")))
+        })
+    });
+    settle(&mut app.rt);
+}
+
+/// The card's rows, under the card.
+const ROWS: &str = "card-rows-scroll-area/card-rows";
+
+#[test]
+fn images_a_question_names_draw_over_its_options_and_open_whole_leaving_the_card_waiting() {
+    let mut app = playing_to_card(with_question_images(Seed::new(), HOSTED), question_naming_images());
+    card_images(&mut app, 2);
+    past_dwell(&mut app);
+    let rt = &mut app.rt;
+    let (first, second) = (rect_in(rt, "question-images", "image-0"), rect_in(rt, "question-images", "image-1"));
+    let tallest = INLINE_THUMB_MAX_H + 2.0;
+    assert!(first[3] <= tallest + 0.5 && (second[3] - tallest).abs() < 0.5, "both within the small cap: {first:?} {second:?}");
+    assert!((first[1] - second[1]).abs() < 0.5 && second[0] > first[0] + first[2], "side by side: {first:?} {second:?}");
+    assert!(first[1] + first[3] <= rect(rt, "card-option-0")[1], "over the options");
+    assert!(!rt.elements().iter().any(|e| e.path.contains("/question-images/image-2")), "a path no file is at draws nothing");
+
+    type_text(rt, "neither");
+    let (x, y) = (first[0] + first[2] / 2.0, first[1] + first[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+    let [.., w, h] = rect(rt, "lightbox-image");
+    assert!(((w / h) - 1.6).abs() < 0.02, "the lightbox shows the 640×400 mockup whole: {w}×{h}");
+    enter(rt);
+    settle(rt);
+    crate::support::escape(rt);
+    settle(rt);
+    assert!(rt.find("lightbox-image").is_none(), "Escape closes the picture");
+    assert_eq!(focused(rt).as_deref(), Some("composer"), "and the box has the keys again");
+    assert_eq!(super::box_text(rt), "neither", "its text kept");
+    crate::support::press(rt, Key::Tab, crate::support::SHIFT);
+    assert_eq!(focused(rt).as_deref(), Some("chat-card"), "Shift+Tab lands on the card, not on a picture in it");
+    assert_eq!(on_wire(&mut app, HOSTED, ANSWER), 0, "no key over the picture answered or stopped the question");
+    assert!(app.rt.find("card-option-0").is_some(), "the card still waits");
+}
+
+#[test]
+fn a_question_whose_images_cannot_be_read_draws_its_text_alone() {
+    let mut app = playing_to_card(Seed::new(), question_naming_images());
+    app.pump_until("the reads to fail", |rt| {
+        let read = rt.state.data().pictures.values().flat_map(|m| m.values()).collect::<Vec<_>>();
+        read.len() == 3 && read.iter().all(|p| matches!(p, ccm_ui::state::catalog::Picture::Missing(_)))
+    });
+    settle(&mut app.rt);
+    assert!(app.rt.find("question-images").is_none(), "no empty strip and no broken picture");
 }

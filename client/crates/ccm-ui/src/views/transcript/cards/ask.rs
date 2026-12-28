@@ -1,5 +1,5 @@
 //! An answered question on the user's side: a bubble at the right, a section per question (its header in small
-//! capitals, the question, every option with the picked ones filled in the accent, a picked option's preview under it,
+//! capitals, the question, thumbnails of the images it names, every option with the picked ones filled in the accent, a picked option's preview under it,
 //! a typed answer), or the outcome when none was answered. Find's matches paint on each row.
 
 use std::collections::HashMap;
@@ -10,9 +10,10 @@ use rune::{El, Span, TextStyle, col, rich, row, text};
 use super::super::body::selectable;
 use super::super::ctx::RowCtx;
 use super::super::marks::paint_part;
-use crate::state::transcript::Found;
+use super::images::{Edge, strip_with_sources};
+use crate::state::transcript::{Found, Shots};
 use crate::tokens::glyphs::{CHECK_HEAVY, CIRCLE, PEN_LINE, SQUARE};
-use crate::tokens::transcript::{ASK_ICON, BUBBLE_MAX, LEFT_RULE, TOP_RULE};
+use crate::tokens::transcript::{ASK_ICON, BUBBLE_MAX, INLINE_THUMB_MAX_H, LEFT_RULE, TOP_RULE};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{radii, size};
 use crate::transcript::cards::{AskItem, AskReply, AskRow, outcome_text};
@@ -34,7 +35,7 @@ impl Rows<'_> {
     }
 }
 
-pub fn answer(reply: &AskReply, found: Option<&Found>, cx: &RowCtx) -> El {
+pub fn answer(reply: &AskReply, found: Option<&Found>, shots: Option<&Shots>, cx: &RowCtx) -> El {
     let p = cx.t.p;
     let rows = Rows { at: reply.spans(), found };
     let mut bubble = col()
@@ -46,8 +47,19 @@ pub fn answer(reply: &AskReply, found: Option<&Found>, cx: &RowCtx) -> El {
         .px(cx.c.bubble_x)
         .py(cx.c.bubble_y + cx.t.space.xxs);
     let count = reply.items.len() + usize::from(reply.outcome.is_some());
+    // Each file draws once, under the first question naming it.
+    let mut drawn: Vec<String> = Vec::new();
     for (i, it) in reply.items.iter().enumerate() {
-        bubble = bubble.child(divided(item(it, i, &rows, cx), i, count, cx));
+        let before = drawn.len();
+        let (named, mut thumbs) = (it.images(), Vec::new());
+        for (path, thumb, source) in shots.iter().flat_map(|s| &s.inline) {
+            if !drawn.contains(path) && named.contains(path) {
+                drawn.push(path.clone());
+                thumbs.push((thumb.clone(), *source));
+            }
+        }
+        let images = strip_with_sources(&thumbs, before, "question-images", Edge::Start, INLINE_THUMB_MAX_H, cx);
+        bubble = bubble.child(divided(item(it, i, images, &rows, cx), i, count, cx));
     }
     if let Some(o) = &reply.outcome {
         let says = text(outcome_text(o).to_owned()).key("outcome").font(cx.t.font.t.bubble.italic()).color(p.muted);
@@ -67,7 +79,7 @@ fn divided(inner: El, i: usize, count: usize, cx: &RowCtx) -> El {
     c
 }
 
-fn item(it: &AskItem, i: usize, rows: &Rows<'_>, cx: &RowCtx) -> El {
+fn item(it: &AskItem, i: usize, images: Option<El>, rows: &Rows<'_>, cx: &RowCtx) -> El {
     let (f, p) = (&cx.t.font.t, cx.t.p);
     let mut c = col().key(format!("question-{i}")).w_full();
     if !it.header.is_empty() {
@@ -76,6 +88,7 @@ fn item(it: &AskItem, i: usize, rows: &Rows<'_>, cx: &RowCtx) -> El {
     }
     let question = text(it.question.clone()).key("question").font(TextStyle { weight: MEDIUM, ..f.bubble }).color(p.text).wrap_anywhere();
     c = c.child(selectable(rows.paint(question, AskRow::Question(i), cx), cx).pb(cx.t.space.xs + cx.t.space.xxs));
+    c = c.children(images.map(|strip| strip.pt(size::ZERO).pb(cx.t.space.sm)));
     let mut options = col().key("options").w_full().gap(cx.t.space.xs);
     for (j, o) in it.options.iter().enumerate() {
         let mark = if o.picked {

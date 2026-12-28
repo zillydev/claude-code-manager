@@ -12,7 +12,7 @@ use ccm_domain::backend::transcript::{Block, PeerKind, Turn, TurnKind};
 
 use super::images::Images;
 use crate::transcript::cards::{Card, Names, card};
-use crate::transcript::shots::{Named, named};
+use crate::transcript::shots::{Named, block_named};
 
 /// A card shared between the cache and the rows: equal and hashed by identity, since the cache hands out the same
 /// one until its turn changes (and the row's revision says so anyway).
@@ -50,7 +50,7 @@ pub struct TurnParts {
     pub images: Vec<(Option<usize>, u64)>,
     /// A subagent's message's sender, named by what its Agent call was for.
     pub sender: Option<String>,
-    /// The image files each of a reply's text blocks names.
+    /// The image files each of a reply's texts and question calls names.
     pub named: Vec<(usize, Named)>,
 }
 
@@ -121,9 +121,7 @@ fn read(turn: &Turn, names: &Names, images: &mut Images) -> TurnParts {
         add(None, list, &mut parts);
     }
     for (b, block) in blocks(turn).iter().enumerate() {
-        if let Block::Text { text } = block {
-            parts.named.extend(Some(named(text)).filter(|n| !n.is_empty()).map(|n| (b, n)));
-        }
+        parts.named.extend(Some(block_named(block)).filter(|n| !n.is_empty()).map(|n| (b, n)));
         let Some(c) = card_of(block, names) else { continue };
         parts.cards.push((b, c));
         if let Block::ToolCall { result: Some(r), .. } = block {

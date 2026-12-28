@@ -3,6 +3,7 @@
 //! (the live turn, the cards and their flight, the activity row) is the catalog's `SessionChat`; this module reads it
 //! and sends through `Shared`, so each window draws the same session the same way.
 
+mod card_shots;
 mod cards;
 mod dock;
 mod draft;
@@ -88,6 +89,7 @@ pub struct ChatPane {
     claimed: Vec<String>,
     /// The card this window last showed, so the lock's dwell starts when it is drawn here.
     shown_card: Option<String>,
+    card_shots: card_shots::CardShots,
     /// The dock's parts as last laid out, which floor the card and the box in a short pane.
     floors: floor::DockFloors,
     /// This window asked for the shown session's snapshot and waits for it.
@@ -254,6 +256,7 @@ impl State {
         (pane.stash, pane.stash_hint, pane.pending_stash, pane.refused_stash) = (None, None, None, None);
         // The transcript's image cache these ids point into is cleared on a switch too.
         pane.stash_thumbs.clear();
+        pane.card_shots = Default::default();
         pane.taking.clear();
         pane.claimed.clear();
         pane.live_seen = None;
@@ -366,6 +369,7 @@ impl State {
             self.chat.line = Some(Line { text: line.clone(), send_anyway: false });
         }
         self.show_card(&session, &chat);
+        self.follow_card_shots();
         self.chat_files();
         self.follow_tasks();
         if self.chat.live_seen != Some(chat.rev) {

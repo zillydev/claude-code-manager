@@ -7,6 +7,8 @@ use std::ops::Range;
 
 use serde_json::Value;
 
+use crate::transcript::shots::ask_paths;
+
 /// One drawn line of a question card.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AskLine {
@@ -68,6 +70,11 @@ impl AskItem {
     /// The header in small capitals, as drawn.
     pub fn header_text(&self) -> String {
         format!("{}{}", self.header, if self.multi { " · pick any" } else { "" }).to_uppercase()
+    }
+
+    /// The image files it names, as written.
+    pub fn images(&self) -> Vec<String> {
+        ask_paths(&self.question, self.options.iter().map(|o| o.description.as_str()))
     }
 }
 

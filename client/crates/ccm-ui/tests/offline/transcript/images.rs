@@ -22,9 +22,9 @@ use super::find::{find, marks};
 use super::{open, texts_under, viewport};
 use crate::support::{NARROW, SCALE, Seed, TestApp, click, press, press_labelled, rect, reveal_turn, settle};
 use crate::test_app::screenshots::{
-    BARE_SHOT, IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING, LINKS_SPEC,
-    NAME, PROMPT_SHOTS, RELATIVE, RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOTS, WORDED, uuid, with_image_links,
-    with_image_only, with_relative_images, with_screenshots,
+    ASKED, BARE_SHOT, IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING,
+    LINKS_SPEC, MOCKS, NAME, PROMPT_SHOTS, RELATIVE, RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOTS, WORDED, uuid,
+    with_image_links, with_image_only, with_question_images, with_relative_images, with_screenshots,
 };
 
 /// The frame's border, on each side of the picture.
@@ -485,4 +485,33 @@ fn a_keyboard_focused_prompt_thumbnail_draws_its_whole_focus_ring() {
             );
         }
     }
+}
+
+#[test]
+fn an_answered_question_keeps_the_images_it_named_after_their_files_are_gone() {
+    let mut app = with_question_images(Seed::new(), "inbox/dark").start();
+    open(&mut app, ASKED);
+    read_named(&mut app);
+    let drawn = |rt: &Runtime<State>| -> Vec<(u32, u32)> {
+        let all = rt.elements();
+        let pictures = all.iter().filter(|e| !e.exiting && e.path.contains("/question-images/") && e.path.ends_with("/#0"));
+        pictures.filter(|e| !e.path.contains("-note/")).map(|e| (e.rect[2].round() as u32, e.rect[3].round() as u32)).collect()
+    };
+    let cap = INLINE_THUMB_MAX_H;
+    let want: Vec<(u32, u32)> = MOCKS.iter().map(|(_, (w, h))| ((cap * *w as f32 / *h as f32).round() as u32, cap as u32)).collect();
+    assert_eq!(drawn(&app.rt), want, "the question's and its option's mockups, small, and none for a path no file is at");
+
+    let folder = app.rt.state.data().row(&app.sid(ASKED)).and_then(|r| r.cwd.clone()).unwrap_or_default();
+    for (name, _) in MOCKS {
+        std::fs::remove_file(std::path::Path::new(&folder).join(name)).unwrap_or_else(|e| panic!("{folder}/{name}: {e}"));
+    }
+    open(&mut app, "inbox/login");
+    open(&mut app, ASKED);
+    app.pump_until("both read from the archive", |rt| {
+        use ccm_domain::backend::transcript::ImageSource;
+        let read = rt.state.data().turn_pictures.values().flat_map(|m| m.values());
+        read.filter(|p| matches!(p, TurnPicture::Read(i) if i.source == ImageSource::Archived)).count() == 2
+    });
+    read_named(&mut app);
+    assert_eq!(drawn(&app.rt), want, "the saved copies draw as the files did");
 }

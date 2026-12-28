@@ -201,6 +201,7 @@ impl State {
         {
             self.shared.want_turn_pictures(machine, wanted);
         }
+        self.follow_card_shots();
         if self.transcript.relocate_miss() {
             self.shared.wake(&self.key);
         }

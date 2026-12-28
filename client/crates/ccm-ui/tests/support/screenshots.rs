@@ -263,3 +263,49 @@ pub fn png(w: u32, h: u32, tint: usize) -> Vec<u8> {
     let png = ClipboardImage::from_rgba(w, h, &rgba).unwrap_or_else(|| panic!("a {w}×{h} PNG"));
     png.png().to_vec()
 }
+
+/// The answered-question session's name among the fixtures' ids: its question names the first of `MOCKS` and an
+/// option's description the second, beside a path no file is at.
+pub const ASKED: &str = "question-images";
+const ASKED_ID: &str = "5b8f0d37-6c2e-4a91-9d14-e07a3c5b2f68";
+/// The two mockups a question names, by path in their session's folder, and their pixels.
+pub const MOCKS: [(&str, (u32, u32)); 2] = [("shots/mock-a.png", (640, 400)), ("shots/mock-b.png", (400, 900))];
+
+/// `seed` on a copy of the fixtures that holds the answered-question session, and `hosted` moved to the same folder, so
+/// a card waiting in it can name the same two files.
+pub fn with_question_images(seed: Seed, hosted: &'static str) -> Seed {
+    seed.copy(move |root, ids| {
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join("shots")).unwrap_or_else(|e| panic!("{}: {e}", work.display()));
+        for (tint, (name, (w, h))) in MOCKS.into_iter().enumerate() {
+            std::fs::write(work.join(name), png(w, h, tint)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        super::relocate(root, &ids[hosted], &work);
+        ids.insert(ASKED.into(), asked_session(root));
+    })
+}
+
+fn asked_session(dir: &Path) -> String {
+    let [(a, _), (b, _)] = MOCKS;
+    let question = format!("Which layout should the page get? Mockup: `{a}`");
+    let input = json!({ "questions": [{ "question": question, "header": "Layout", "multiSelect": false, "options": [
+        { "label": "Stacked", "description": format!("One column, as in `{b}`") },
+        { "label": "Split", "description": "Two columns, not drawn yet: `shots/none.png`" },
+    ] }] });
+    let call = json!([{ "type": "tool_use", "id": "toolu_ask", "name": "AskUserQuestion", "input": input }]);
+    let answered =
+        format!("Your questions have been answered: \"{question}\"=\"Stacked\". You can now continue with these answers in mind.");
+    let result = json!([{ "type": "tool_result", "tool_use_id": "toolu_ask", "content": answered }]);
+    let assistant = |id: &str, content: serde_json::Value| json!({ "type": "assistant", "message": { "id": id, "role": "assistant", "model": "claude-opus-5-5", "content": content } });
+    let user = |content: serde_json::Value| json!({ "type": "user", "message": { "role": "user", "content": content } });
+    let raw = [
+        line(ASKED_ID, 1, None, user("Mock up two layouts and ask me.".into())),
+        line(ASKED_ID, 2, Some(1), assistant("msg_ask", call)),
+        line(ASKED_ID, 3, Some(2), user(result)),
+        line(ASKED_ID, 4, Some(3), assistant("msg_done", json!([{ "type": "text", "text": "Stacked it is." }]))),
+    ]
+    .join("\n")
+        + "\n";
+    write_session(ASKED_ID, "/work", None, &raw, dir);
+    ASKED_ID.to_owned()
+}

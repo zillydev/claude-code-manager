@@ -27,7 +27,7 @@ pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, raised: boo
     let (card, state) = s.chat()?.lock.head()?;
     let p = t.p;
     let (head, rows) = match &card.body {
-        RequestBody::Questions { questions } => question::parts(card, state, questions, t, &|| row_ctx(s, t)),
+        RequestBody::Questions { questions } => question::parts(card, state, questions, &|q| s.question_thumbs(q), t, &|| row_ctx(s, t)),
         RequestBody::Permission(perm) => permission::parts(s, card, state, perm, t),
     };
     let keys = keys_line(card, state, &s.chat.draft.text, s.chat.card_focused);

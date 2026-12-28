@@ -297,6 +297,29 @@ fn plain_text_names_bare_absolute_and_home_image_paths_between_its_boundaries() 
 }
 
 #[test]
+fn a_question_names_images_in_its_text_and_its_options_descriptions() {
+    use ccm_domain::backend::transcript::Block;
+
+    use super::shots::{ask_paths, block_named};
+    assert_eq!(
+        ask_paths("Which? See /w/__shots__/a.png and `b.png`.", ["As in ~/c.png", "/w/__shots__/a.png again", "none"]),
+        ["/w/__shots__/a.png", "b.png", "~/c.png"],
+        "each once, a path whole where Markdown would read emphasis"
+    );
+    let call = |name: &str, input_json: &str| Block::ToolCall {
+        id: "t".into(),
+        name: name.into(),
+        input_json: input_json.into(),
+        summary: String::new(),
+        result: None,
+        context_tokens: None,
+    };
+    let input = r#"{"questions":[{"question":"A or B? /w/ab.png","options":[{"label":"/w/label.png","description":"/w/a.png"},"B"]},{"question":"/w/2.png?"}]}"#;
+    assert_eq!(block_named(&call("AskUserQuestion", input)).inline, ["/w/ab.png", "/w/a.png", "/w/2.png"]);
+    assert!(block_named(&call("Bash", input)).is_empty() && block_named(&call("AskUserQuestion", "not json")).is_empty());
+}
+
+#[test]
 fn a_reply_names_the_image_files_its_paragraphs_and_items_link_and_write_bare() {
     use super::shots::named;
     let src = "Saved /s/plain.png and `/s/code.png`, **`/s/strong.jpg`** \

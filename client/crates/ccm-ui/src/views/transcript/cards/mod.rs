@@ -29,7 +29,7 @@ use crate::views::parts::button;
 /// The card for the call in block `at` of `row`.
 pub fn call(row_: &Row, tr: &TurnRow, at: usize, card: &Card, cx: &RowCtx, embed: &dyn Embed) -> El {
     if let Some(answer) = &card.answer {
-        return ask::answer(answer, tr.found(SegId::new(Some(at), find::Field::Card(Field::Answer))), cx);
+        return ask::answer(answer, tr.found(SegId::new(Some(at), find::Field::Card(Field::Answer))), tr.shots(at), cx);
     }
     let parts: Vec<Part> = [Part::Input, Part::Output].into_iter().chain(card.changes.as_ref().map(|_| Part::Changes)).collect();
     let is_open = |p: Part| tr.is_open(Some(at), p);

@@ -1,6 +1,6 @@
 //! A question card: Claude's `AskUserQuestion` part by part, Agy's `interaction_*` choice and its elicitation form
 //! (`qN`, its `qN_other` the write-in). The head is the part's header chip, `‹ n of N ›` when there are several, and
-//! the question; the rows its options (a circle, or a square to tick, a check once picked, each with its description),
+//! the question; the rows thumbnails of the images it names, its options (a circle, or a square to tick, a check once picked, each with its description),
 //! then the own answer the box types; under them the highlighted option's preview.
 
 use std::rc::Rc;
@@ -13,18 +13,27 @@ use super::{number, option_row, words};
 use crate::chat::card::{OWN_ROW, kept_row, row_hint, shown_answer};
 use crate::state::State;
 use crate::state::chat::reveal::{CARD_OWN, card_option};
+use crate::state::transcript::Thumb;
 use crate::tokens::chat::CARD_ICON;
 use crate::tokens::glyphs::chat::PEN_LINE_THIN;
 use crate::tokens::glyphs::{CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CIRCLE, SQUARE};
-use crate::tokens::transcript::LEFT_RULE;
+use crate::tokens::transcript::{INLINE_THUMB_MAX_H, LEFT_RULE};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, opacity, radii, size};
 use crate::views::parts::glyph;
+use crate::views::transcript::cards::images::picture;
 use crate::views::transcript::cards::preview;
 use crate::views::transcript::ctx::RowCtx;
 
 /// The card's head and its rows, for the part on screen.
-pub(super) fn parts(card: &RequestCard, s: &CardState, questions: &[Question], t: &Theme, cx: &dyn Fn() -> Rc<RowCtx>) -> (El, Vec<El>) {
+pub(super) fn parts(
+    card: &RequestCard,
+    s: &CardState,
+    questions: &[Question],
+    thumbs: &dyn Fn(&Question) -> Vec<Thumb>,
+    t: &Theme,
+    cx: &dyn Fn() -> Rc<RowCtx>,
+) -> (El, Vec<El>) {
     let Some(q) = questions.get(s.part) else { return (el(), Vec::new()) };
     let p = t.p;
     let mut top = row().key("card-top").w_full().pb(t.space.xs).gap(t.space.sm).center_y();
@@ -40,7 +49,8 @@ pub(super) fn parts(card: &RequestCard, s: &CardState, questions: &[Question], t
     let head = col().key("card-head").w_full().child(top).child(says);
     let ticks = s.picks.get(s.part).map(Vec::as_slice).unwrap_or_default();
     let options = q.options.iter().enumerate().map(|(i, o)| option(card, s, q, i, ticks.contains(&i), o, t));
-    let mut rows = vec![super::options(options.chain(q.other.as_ref().map(|_| own(card, s, q, t))), t)];
+    let mut rows: Vec<El> = Some(thumbs(q)).filter(|list| !list.is_empty()).map(|list| images(&list, &cx(), t)).into_iter().collect();
+    rows.push(super::options(options.chain(q.other.as_ref().map(|_| own(card, s, q, t))), t));
     let shown = q.options.get(s.highlight).and_then(|o| o.preview.as_deref());
     rows.extend(shown.map(|md| shown_preview(md, &cx(), t)));
     (head, rows)
@@ -114,6 +124,16 @@ fn own(card: &RequestCard, s: &CardState, q: &Question, t: &Theme) -> El {
         .child(number(None, t))
         .child(mark)
         .child(words(says, None))
+}
+
+/// The images the question names, side by side over its options; a press opens one in the lightbox. No Tab stop, so
+/// Shift+Tab from the box still lands on the card.
+fn images(thumbs: &[Thumb], cx: &RowCtx, t: &Theme) -> El {
+    let drawn = thumbs
+        .iter()
+        .enumerate()
+        .map(|(i, thumb)| picture(thumb, format!("image-{i}"), format!("Image {}", i + 1), INLINE_THUMB_MAX_H, cx).focusable(false));
+    row().key("question-images").w_full().flex_wrap().items_start().gap(t.space.sm).pb(t.space.sm).children(drawn)
 }
 
 /// The highlighted option's preview, ruled at its left on the tool body's fill, as tall as it is: the card's rows

@@ -1,12 +1,15 @@
 //! Image files a reply names: a Markdown image's local source; an image path in a paragraph's or list item's own inline
 //! code or link (absolute, `~/`, or relative to the session's folder), or its plain text (absolute or `~/` only); and
-//! the screenshots a tool returned beside the path it saved them to.
+//! the screenshots a tool returned beside the path it saved them to. A question's text and its options' descriptions
+//! name images as prose does.
 
 use std::collections::{BTreeSet, HashMap};
 
+use ccm_domain::appearance::is_ask_tool;
 use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::backend::transcript::{Block, Turn, TurnKind};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use serde_json::Value;
 
 /// The file extensions a preview reads, as the backend's reader takes them.
 const EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "heic"];
@@ -237,13 +240,50 @@ pub fn inline_at(src: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Every local image path referenced by `turn`'s text blocks, as `(block_idx, resolved_path)` pairs.
+/// The image paths a question names in its text and its options' descriptions, each once and in order.
+pub fn ask_paths<'a>(question: &'a str, descriptions: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for src in std::iter::once(question).chain(descriptions) {
+        // A question draws as plain text, so a path Markdown would split (`/__shots__/a.png`) counts whole and its end
+        // (`/a.png`) not at all.
+        text_paths(src).into_iter().for_each(|p| push(&mut out, p));
+        for path in named(src).inline {
+            if !(rooted(&path) && out.iter().any(|whole| whole.ends_with(&path))) {
+                push(&mut out, &path);
+            }
+        }
+    }
+    out
+}
+
+/// The images `block` names: a reply's text, or what a question call asks.
+pub fn block_named(block: &Block) -> Named {
+    match block {
+        Block::Text { text } => named(text),
+        Block::ToolCall { name, input_json, .. } if is_ask_tool(name) => Named { images: Vec::new(), inline: asked(input_json) },
+        _ => Named::default(),
+    }
+}
+
+fn asked(input_json: &str) -> Vec<String> {
+    let input: Value = serde_json::from_str(input_json).unwrap_or_default();
+    let list = |v: &Value, key: &str| v.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for q in list(&input, "questions") {
+        let options = list(&q, "options");
+        let descriptions = options.iter().filter_map(|o| o.get("description")?.as_str());
+        let text = q.get("question").and_then(Value::as_str).unwrap_or_default();
+        ask_paths(text, descriptions).iter().for_each(|p| push(&mut out, p));
+    }
+    out
+}
+
+/// Every local image path referenced by `turn`'s replies and questions, as `(block_idx, resolved_path)` pairs.
 pub fn turn_paths(turn: &Turn, cwd: Option<&str>) -> Vec<(usize, String)> {
     let TurnKind::Assistant { blocks, .. } = &turn.kind else { return Vec::new() };
     let mut out = Vec::new();
     for (b, block) in blocks.iter().enumerate() {
-        let Block::Text { text } = block else { continue };
-        for path in named(text).resolved(cwd) {
+        for path in block_named(block).resolved(cwd) {
             out.push((b, path));
         }
     }

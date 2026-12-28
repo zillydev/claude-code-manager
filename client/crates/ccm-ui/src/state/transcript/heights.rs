@@ -298,10 +298,7 @@ fn assistant_height(tr: &TurnRow, blocks: &[Block], prose_cpl: f32, mono_cpl: f3
         };
         prose_above = Some(!matches!(block, Block::ToolCall { .. }));
         h += match block {
-            Block::Text { text } => {
-                let shots = tr.shots(at).map_or(0, |s| s.images.len() + s.inline.len()) as f32 * INLINE_THUMB_MAX_H;
-                markdown_height(text, prose_cpl, mono_cpl, m) + shots
-            }
+            Block::Text { text } => markdown_height(text, prose_cpl, mono_cpl, m) + shots_height(tr, at),
             Block::Thinking { text, .. } => {
                 if tr.is_open(Some(at), Part::Thinking) {
                     m.bubble_lh + markdown_height(text, prose_cpl, mono_cpl, m)
@@ -321,9 +318,13 @@ fn assistant_height(tr: &TurnRow, blocks: &[Block], prose_cpl: f32, mono_cpl: f3
     h.max(estimate::ASSISTANT)
 }
 
+fn shots_height(tr: &TurnRow, at: usize) -> f32 {
+    tr.shots(at).map_or(0, |s| s.images.len() + s.inline.len()) as f32 * INLINE_THUMB_MAX_H
+}
+
 fn card_height(tr: &TurnRow, at: usize, card: &Card, prose_cpl: f32, mono_cpl: f32, m: &EstimateMetrics) -> f32 {
     if card.answer.is_some() {
-        return m.meta_lh + m.head_gap + 2.0 * m.bubble_y + m.bubble_lh;
+        return m.meta_lh + m.head_gap + 2.0 * m.bubble_y + m.bubble_lh + shots_height(tr, at);
     }
     let head = m.mono_lh + 2.0 * m.row_y;
     let open_in = tr.is_open(Some(at), Part::Input);
