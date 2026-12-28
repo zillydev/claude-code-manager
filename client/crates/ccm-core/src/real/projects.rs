@@ -41,6 +41,8 @@ struct Seen {
     /// The spaces then, and the type each keeps for automations, which its harness can change without the registry.
     spaces: BTreeMap<String, Space>,
     kinds: BTreeMap<String, String>,
+    /// The folders that decide which worktrees are open, and whether each was there.
+    folders: Vec<(PathBuf, bool)>,
     doc: Option<Arc<ProjectsDoc>>,
     /// The last naming failure reported, so a poll never repeats it.
     complaint: Option<String>,
@@ -184,8 +186,8 @@ fn untitled(doc: &ProjectsDoc) -> impl Iterator<Item = &WorkspaceRecord> {
 }
 
 impl Shared {
-    /// The registry now. It is read again only when its file changed since the last look, or was broken then, and sent
-    /// to every window when that changed what it says.
+    /// The registry now. It is read again only when its file or a listed worktree's folder changed since the last look, or
+    /// it was broken then, and sent to every window when that changed what it says.
     pub(super) fn sync_projects(&self) -> Arc<ProjectsDoc> {
         let automations = Arc::clone(&self.sync_automations().members);
         let mut guard = lock(&self.projects.seen);
@@ -195,6 +197,7 @@ impl Shared {
         if seen.signature == Some(signature)
             && seen.automations == automations
             && seen.kinds == convert::automation_kinds(&seen.spaces)
+            && seen.folders.iter().all(|(folder, there)| folder.is_dir() == *there)
             && let Some(doc) = seen.doc.as_ref().filter(|doc| doc.error.is_none())
         {
             return Arc::clone(doc);
@@ -202,6 +205,7 @@ impl Shared {
         let registry = self.projects.load();
         seen.spaces = registry.as_ref().map(|r| r.spaces.clone()).unwrap_or_default();
         seen.kinds = convert::automation_kinds(&seen.spaces);
+        seen.folders = registry.as_ref().map(convert::folders).unwrap_or_default();
         let doc = Arc::new(convert::doc(registry, &automations, &seen.kinds));
         (seen.signature, seen.automations) = (Some(signature), automations);
         if seen.doc.as_ref() != Some(&doc) {

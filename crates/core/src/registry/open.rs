@@ -1,6 +1,7 @@
 use super::{
     catalog::main_of,
     git::{self, git, predicate, text},
+    reopen::{fetch_or_warn, reopen, Reopened},
     space::directory,
     sync::out_of_date,
     Link, RegistryStore, Repo, Space, Workspace,
@@ -160,7 +161,8 @@ pub(super) fn checkout(
     opened.with_context(|| format!("opening {}", path.display()))
 }
 
-fn prepare(main: &Path, repo: &Repo) -> Result<String> {
+/// Makes sure `repo` has a usable main copy, cloning it if needed.
+fn main_copy(main: &Path, repo: &Repo) -> Result<()> {
     ensure!(
         repo.archived_at.is_none(),
         "{} is archived. Run ccm repo unarchive {}",
@@ -187,7 +189,11 @@ fn prepare(main: &Path, repo: &Repo) -> Result<String> {
     );
     // Opening never depends on old files going away, and `space doctor` reports those that stay.
     super::removal::finish_removals(main);
-    discard_unopened(main)?;
+    discard_unopened(main)
+}
+
+fn prepare(main: &Path, repo: &Repo) -> Result<String> {
+    main_copy(main, repo)?;
     fetch(main)?;
     let default = default_branch(main)?;
     git(
@@ -208,6 +214,43 @@ impl Workspace {
             dir: dir.into(),
             branch: None,
         });
+    }
+
+    /// Keeps `repo` as one this workspace is done with. The knowledge base is never one.
+    pub fn record_landed(&mut self, repo: Uuid, kb: Option<Uuid>) {
+        if Some(repo) != kb && !self.landed_repos.contains(&repo) {
+            self.landed_repos.push(repo);
+        }
+    }
+
+    /// The entries of `repos` with nothing to open or restore: gone from disk, or archived without a branch.
+    pub(super) fn stale_links(&self) -> Result<Vec<&Link>> {
+        // With its folder missing, nothing tells what a backup would bring back.
+        if !self.in_place() {
+            return Ok(vec![]);
+        }
+        if self.archived_at.is_some() {
+            return Ok(self.repos.iter().filter(|l| l.branch.is_none()).collect());
+        }
+        let worktrees = self.path.join("worktrees");
+        // Through a redirected folder, a worktree that only moved would look gone.
+        match worktrees.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => return Ok(vec![]),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => (),
+        }
+        let mut stale = vec![];
+        for link in &self.repos {
+            if !worktrees.join(&link.dir).try_exists()? {
+                stale.push(link);
+            }
+        }
+        Ok(stale)
+    }
+
+    /// Whether its folder is on disk where the registry says, and no link leads there.
+    pub(super) fn in_place(&self) -> bool {
+        self.path.canonicalize().ok().as_deref() == Some(self.path.as_path()) && self.path.is_dir()
     }
 
     pub(super) fn active(&self) -> Result<()> {
@@ -251,6 +294,50 @@ fn add(
         sha,
         warnings: vec![],
     })
+}
+
+/// Opens the branch `name`, which `ccm` made or a user did, at `dir`.
+fn add_branch(
+    space: &Space,
+    w: &Workspace,
+    (id, repo): (Uuid, &Repo),
+    dir: &str,
+    name: &str,
+) -> Result<Opened> {
+    let main = space.repo_path(id);
+    main_copy(&main, repo)?;
+    let warnings = fetch_or_warn(&main, repo).into_iter().collect();
+    let link = Link {
+        repo: id,
+        dir: dir.into(),
+        branch: Some(name.into()),
+    };
+    match reopen(space, w, &link, name)? {
+        Reopened::Yes => (),
+        Reopened::Gone(_) => anyhow::bail!(
+            "{} has no branch {name}, here or on origin. Leave out --branch to start a new one",
+            repo.name
+        ),
+        Reopened::Blocked(why) => {
+            anyhow::bail!("branch {name} was not opened: {why} run this command again")
+        }
+    }
+    let path = w.path.join("worktrees").join(dir);
+    Ok(Opened {
+        repo: id,
+        sha: git(&path, &["rev-parse", "HEAD"])?,
+        path,
+        branch: link.branch,
+        warnings,
+    })
+}
+
+/// What `RegistryStore::open` opens of a repo.
+#[derive(Clone, Copy)]
+enum What<'a> {
+    Snapshot,
+    NewBranch,
+    Branch(&'a str),
 }
 
 fn read(main: &Path, w: &Workspace, id: Uuid, name: &str, sha: String) -> Result<Opened> {
@@ -298,7 +385,7 @@ impl RegistryStore {
     }
 
     pub fn add_repo(&self, id: Uuid, query: &str, dir: Option<&str>) -> Result<Opened> {
-        self.open(id, query, dir, false, None)
+        self.open(id, query, dir, What::NewBranch, None)
     }
     pub fn add_repo_from(
         &self,
@@ -307,17 +394,27 @@ impl RegistryStore {
         dir: Option<&str>,
         cwd: &Path,
     ) -> Result<Opened> {
-        self.open(id, query, dir, false, Some(cwd))
+        self.open(id, query, dir, What::NewBranch, Some(cwd))
+    }
+    /// Opens a branch that already exists, in the main copy or on `origin`.
+    pub fn add_repo_branch(
+        &self,
+        id: Uuid,
+        query: &str,
+        dir: Option<&str>,
+        branch: &str,
+    ) -> Result<Opened> {
+        self.open(id, query, dir, What::Branch(branch), None)
     }
     pub fn read_repo(&self, id: Uuid, query: &str) -> Result<Opened> {
-        self.open(id, query, None, true, None)
+        self.open(id, query, None, What::Snapshot, None)
     }
     fn open(
         &self,
         id: Uuid,
         query: &str,
         custom: Option<&str>,
-        reading: bool,
+        what: What<'_>,
         cwd: Option<&Path>,
     ) -> Result<Opened> {
         let (w, space) = self.location(id)?;
@@ -333,20 +430,33 @@ impl RegistryStore {
         let dir = custom.unwrap_or(space.checkout_dir(repo, r));
         component(dir)?;
         let cwd = cwd.unwrap_or(&w.path);
-        if !reading {
-            available(&w.path.join("worktrees").join(dir), &main, w, cwd)?;
-        }
-        let sha = prepare(&main, r)?;
-        if reading {
-            let mut opened = read(&main, w, repo, dir, sha)?;
-            let stale = self.refresh_repo_rules(id, w).err();
-            opened.warnings.extend(stale.map(|e| out_of_date(&e)));
-            return Ok(opened);
-        }
-        let branch = custom.map_or_else(|| id.to_string(), |_| format!("{id}-{dir}"));
-        let mut opened = add(&main, w, cwd, repo, dir, branch, sha)?;
+        let path = w.path.join("worktrees").join(dir);
+        let vacant = !path.try_exists()?;
+        let mut opened = match what {
+            What::Snapshot => {
+                let sha = prepare(&main, r)?;
+                let mut opened = read(&main, w, repo, dir, sha)?;
+                let stale = self.refresh_repo_rules(id, w).err();
+                opened.warnings.extend(stale.map(|e| out_of_date(&e)));
+                return Ok(opened);
+            }
+            What::NewBranch => {
+                available(&path, &main, w, cwd)?;
+                let sha = prepare(&main, r)?;
+                let branch = custom.map_or_else(|| id.to_string(), |_| format!("{id}-{dir}"));
+                add(&main, w, cwd, repo, dir, branch, sha)?
+            }
+            What::Branch(name) => add_branch(&space, w, (repo, r), dir, name)?,
+        };
         self.update(|reg, _| {
-            reg.workspaces.get_mut(&id).context("unknown workspace")?.link(repo, dir);
+            let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
+            // An entry this one replaces is work the workspace is done with, unless it is the same open worktree.
+            let replaced = |l: &&Link| l.dir == dir && (vacant || l.repo != repo);
+            let old = w.repos.iter().find(replaced);
+            if let Some(old) = old.map(|l| l.repo) {
+                w.record_landed(old, reg.spaces[&w.space].kb);
+            }
+            w.link(repo, dir);
             Ok(())
         }).with_context(|| {
             let path=opened.path.display();

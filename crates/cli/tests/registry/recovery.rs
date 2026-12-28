@@ -253,6 +253,9 @@ fn work_added_after_an_accepted_push_is_kept_and_the_landing_finishes() {
         assert_eq!(s.head(&main), accepted);
         assert_eq!(s.head(&work), tip);
         assert_eq!(fs::read_to_string(work.join("later")).unwrap(), "new work");
+        let w = s.ok(&["workspace", "get"]);
+        assert_eq!(w["repos"][0]["dir"], "topic", "still open");
+        assert_eq!(w["landed_repos"], json!([w["repos"][0]["repo"]]));
         s.ok(&["repo", "add", "app", "--as", "other"]);
         // The command the warning prints leaves only the new work to land.
         if !commit {
@@ -265,11 +268,33 @@ fn work_added_after_an_accepted_push_is_kept_and_the_landing_finishes() {
         assert!(out.status.success(), "{command}: {out:?}");
         s.ok(&LAND);
         assert!(!work.exists());
+        let after = s.ok(&["workspace", "get"]);
+        assert_eq!(after["repos"].as_array().unwrap().len(), 1, "{after}");
+        assert_eq!(after["repos"][0]["dir"], "other");
+        assert_eq!(after["landed_repos"], w["landed_repos"]);
         assert_eq!(
             s.git(&main, &["diff", "--name-only", "HEAD~1", "HEAD"]),
             "later"
         );
     }
+}
+
+/// The folders the workspace lists worktrees at, by name.
+fn listed(s: &Sandbox) -> Vec<String> {
+    let w = s.ok(&["workspace", "get"]);
+    let repos = w["repos"].as_array().unwrap().iter();
+    let mut dirs: Vec<String> = repos
+        .map(|r| r["dir"].as_str().unwrap().to_owned())
+        .collect();
+    dirs.sort_unstable();
+    dirs
+}
+
+/// Runs the command `warning` ends with, where it says to.
+fn follow(s: &Sandbox, warning: &str) {
+    let (place, command) = warning.split_once(" run ccm ").unwrap();
+    assert!(place.ends_with(&format!("then in '{}'", s.cwd.display())), "{warning}");
+    super::removals::shell(s, &format!("ccm {command}"));
 }
 
 #[test]
@@ -316,12 +341,15 @@ fn unarchive_reopens_every_branch_it_can_and_names_the_ones_it_cannot() {
     // The commands the warnings name bring the branches back once nothing is in the way.
     s.git(&main, &["worktree", "remove", holder.to_str().unwrap()]);
     fs::remove_dir_all(&taken).unwrap();
-    for warning in warnings {
-        let command = warning.as_str().unwrap().split_once("run ").unwrap().1;
-        let out = s.command("/bin/sh").args(["-c", command]).output().unwrap();
-        assert!(out.status.success(), "{command}: {out:?}");
-    }
     s.cwd = first;
+    assert_eq!(listed(&s), ["c"], "a branch that was not reopened is not listed");
+    let plan = s.cwd.with_added_extension("restore.json");
+    assert!(!plan.exists());
+    for warning in warnings {
+        follow(&s, warning.as_str().unwrap());
+    }
+    assert_eq!(listed(&s), ["a", "b", "c"]);
+    assert!(!plan.exists());
     s.ok(&["repo", "add", "app", "--as", "later"]);
     s.ok(&["workspace", "archive"]);
 }
@@ -380,8 +408,9 @@ fn unarchive_names_what_holds_a_branch() {
         if holder == "gone" {
             s.ok(&["repo", "add", "app", "--as", "a"]);
         } else {
-            super::removals::shell(&s, warning.split_once("then run ").unwrap().1);
+            follow(&s, warning);
         }
+        assert_eq!(listed(&s), ["a", "b"], "{holder}");
         assert!(work.join("file").is_file(), "{holder}");
     }
 }

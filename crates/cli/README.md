@@ -58,7 +58,7 @@ In a space, `ccm repo ls [text]` lists the configured GitHub owner's repos and l
 Run the following commands from a workspace or one of its subdirectories.
 
 - `ccm repo read <repo>` prints a detached snapshot under `read/`. Run the command again for the latest default branch. Keep the snapshot unchanged.
-- `ccm repo add <repo> [--as <dir>]` opens a branch under `worktrees/`. Use `--as` for another checkout of the same repo.
+- `ccm repo add <repo> [--as <dir>] [--branch <branch>]` opens a new branch under `worktrees/`. Use `--as` for another checkout of the same repo and `--branch` to open a branch that already exists.
 - `ccm repo rm <dir>` removes the checkout. A branch with unique commits stays in the main copy.
 - `ccm repo land <dir> -m <message>` squash-merges a personal branch in a temporary checkout. After the push succeeds, it fast-forwards the main copy and removes the worktree and branch. Use a PR for a team repo. With `--json`, the result includes the landed `sha`.
 

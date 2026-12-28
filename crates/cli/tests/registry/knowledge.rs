@@ -129,7 +129,8 @@ fn pointer_read_add_audit_and_land_on_a_non_main_branch() {
     assert_eq!(result["sha"], s.head(&s.kb_main()));
     assert_eq!(result["sha"], s.head(&s.root.join("group/manual.git")));
     assert!(!copy.exists());
-    assert_eq!(s.ok(&["workspace", "get"])["repos"], json!([]));
+    let w = s.ok(&["workspace", "get"]);
+    assert_eq!((&w["repos"], &w["landed_repos"]), (&json!([]), &Value::Null));
     assert!(s.run(&["kb", "show", "sample"], 0).contains("changed"));
     assert_eq!(s.ok(&["kb", "audit"])["data"]["unlanded"], json!([]));
     assert!(!s.kb_main().join("index.md").exists());
@@ -166,7 +167,8 @@ fn failed_check_and_rejected_push_preserve_the_copy_then_resume_an_accepted_push
     assert!(file.is_file());
     assert_eq!(s.ok(&LAND)["sha"], accepted);
     assert!(!copy.exists());
-    assert_eq!(s.ok(&["workspace", "get"])["repos"], json!([]));
+    let w = s.ok(&["workspace", "get"]);
+    assert_eq!((&w["repos"], &w["landed_repos"]), (&json!([]), &Value::Null));
 }
 
 #[test]
@@ -182,7 +184,8 @@ fn notes_added_after_an_accepted_push_stay_open_and_land_next() {
     assert_eq!(landed["sha"], accepted);
     assert_eq!(s.head(&s.kb_main()), accepted);
     assert!(fs::read_to_string(&file).unwrap().contains("second"));
-    assert_eq!(s.ok(&["workspace", "get"])["repos"][0]["dir"], "kb");
+    let w = s.ok(&["workspace", "get"]);
+    assert_eq!((&w["repos"][0]["dir"], &w["landed_repos"]), (&json!("kb"), &Value::Null));
     s.ok(&LAND);
     assert!(!copy.exists());
     assert!(s.run(&["kb", "show", "sample"], 0).contains("second"));

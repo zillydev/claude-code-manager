@@ -45,7 +45,8 @@ const KINDS: [(&str, &str, &str, bool, Option<&str>); 4] = [
 pub const UNCLONED: &str = "sb";
 
 /// A workspace: its short name here, space, type, name, the repo it is linked to, the repos open in it, aliases, and how
-/// long ago it was archived.
+/// long ago it was archived. No worktree has its folder yet, so the app reads those repos as landed until
+/// `header_zed::link` or `open_in` makes them.
 type Entry = (
     &'static str,
     &'static str,

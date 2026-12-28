@@ -1,10 +1,10 @@
 use super::{
-    copies::{entries, holder, safe, Copy, Holder},
-    git::{branch, git, predicate, quoted},
-    open::{checkout, component, discard_unopened, fetch},
+    catalog::main_of,
+    copies::{entries, safe, Copy},
+    git::{branch, quoted},
     removal::{finish_removals, removing},
-    space::directory,
-    ArchiveOptions, ArchiveResult, Link, RegistryStore, Space, Workspace,
+    reopen::{fetch_or_warn, reopen, Reopened},
+    ArchiveOptions, ArchiveResult, Link, RegistryStore, Workspace,
 };
 use crate::{
     store::{json_file, paths::registry_json},
@@ -90,18 +90,15 @@ impl RegistryStore {
                 .chain(w.repos.iter().map(|l| l.repo))
                 .chain(left.iter().copied()),
         )?;
-        let mut links = w.repos.clone();
+        let mut links: Vec<Link> = vec![];
         for c in &copies {
             let result = safe(&c.path).and_then(|_| branch(&c.path));
             match result {
-                Ok(branch) if !c.read => {
-                    links.retain(|l| l.dir != c.dir);
-                    links.push(Link {
-                        repo: c.repo,
-                        dir: c.dir.clone(),
-                        branch,
-                    });
-                }
+                Ok(Some(branch)) if !c.read => links.push(Link {
+                    repo: c.repo,
+                    dir: c.dir.clone(),
+                    branch: Some(branch),
+                }),
                 Ok(_) => (),
                 Err(e) => blockers.push(CopyBlocker {
                     repo: reg.repos[&c.repo].name.clone(),
@@ -113,6 +110,14 @@ impl RegistryStore {
         if !blockers.is_empty() {
             return Ok(ArchiveResult::Unsafe(blockers));
         }
+        // An entry with no worktree, or a worktree on no branch, leaves nothing to restore.
+        let listed = w.repos.iter().map(|l| (l.repo, &l.dir));
+        let found = copies.iter().filter(|c| !c.read).map(|c| (c.repo, &c.dir));
+        let done: Vec<Uuid> = listed
+            .chain(found)
+            .filter(|(repo, dir)| !links.iter().any(|l| l.repo == *repo && l.dir == **dir))
+            .map(|(repo, _)| repo)
+            .collect();
         let path = registry_json(&self.dir);
         let outcome = json_file::locked(&path, || {
             let mut reg = self.load()?;
@@ -139,6 +144,9 @@ impl RegistryStore {
                 }
             }
             w.repos = links;
+            for repo in done {
+                w.record_landed(repo, reg.spaces[&w.space].kb);
+            }
             w.archived_at = Some(chrono::Utc::now());
             let archived = w.clone();
             reg.validate()?;
@@ -225,7 +233,7 @@ impl RegistryStore {
         if w.archived_at.is_some() {
             json_file::save(&plan, &links)?;
         }
-        let workspace = self.update(|reg, _| {
+        self.update(|reg, _| {
             let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
             if w.archived_at.is_some() {
                 self.automations()
@@ -235,7 +243,7 @@ impl RegistryStore {
             for l in &mut w.repos {
                 l.branch = None;
             }
-            Ok(w.clone())
+            Ok(())
         })?;
         let mut warnings = vec![];
         let mut errors = vec![];
@@ -245,19 +253,20 @@ impl RegistryStore {
                 .get(&repo)
                 .context("unknown repo in restore plan")?;
             ensure!(r.space == w.space, "invalid space in restore plan");
-            if let Err(e) = fetch(&space.repo_path(repo)) {
-                warnings.push(format!(
-                    "{}: origin could not be checked, using local refs: {e:#}",
-                    r.name
-                ));
-            }
+            warnings.extend(fetch_or_warn(&space.repo_path(repo), r));
         }
-        for link in links {
-            if let Some(name) = &link.branch {
-                let repo = &reg.repos[&link.repo];
-                match reopen(&space, w, &link, name) {
-                    Ok(Reopened::Yes) => (),
-                    Ok(Reopened::Gone(first)) => warnings.push(format!(
+        let mut done = vec![];
+        for link in &links {
+            let Some(name) = &link.branch else {
+                done.push(link);
+                continue;
+            };
+            let repo = &reg.repos[&link.repo];
+            match reopen(&space, w, link, name) {
+                Ok(Reopened::Yes) => (),
+                Ok(Reopened::Gone(first)) => {
+                    done.push(link);
+                    warnings.push(format!(
                         "branch {name} is gone. {first} ccm repo add {}{}",
                         repo.name,
                         if link.dir == repo.name {
@@ -265,15 +274,16 @@ impl RegistryStore {
                         } else {
                             format!(" --as {}", link.dir)
                         }
-                    )),
-                    Ok(Reopened::Blocked(why)) => warnings.push(format!(
-                        "branch {name} was not reopened: {why} run git -C {} worktree add {} {}",
-                        quoted(space.repo_path(link.repo).display()),
-                        quoted(w.path.join("worktrees").join(&link.dir).display()),
-                        quoted(name)
-                    )),
-                    Err(e) => errors.push(format!("{} in {}: {e:#}", repo.name, link.dir)),
+                    ));
                 }
+                Ok(Reopened::Blocked(why)) => warnings.push(format!(
+                    "branch {name} was not reopened: {why} in {} run ccm repo add {} --as {} --branch {}",
+                    quoted(w.path.display()),
+                    repo.name,
+                    quoted(&link.dir),
+                    quoted(name)
+                )),
+                Err(e) => errors.push(format!("{} in {}: {e:#}", repo.name, link.dir)),
             }
         }
         if !errors.is_empty() {
@@ -283,6 +293,23 @@ impl RegistryStore {
                 errors.join("\n")
             );
         }
+        // Written only once every link is settled: until then the plan and `repos` both name them all for a retry.
+        let workspace = self.update(|reg, _| {
+            let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
+            for link in &links {
+                // A worktree switched to another branch before a retry is still open.
+                let path = w.path.join("worktrees").join(&link.dir);
+                if main_of(&path).is_ok_and(|main| main == space.repo_path(link.repo)) {
+                    w.link(link.repo, &link.dir);
+                    continue;
+                }
+                w.repos.retain(|l| l.dir != link.dir);
+                if done.iter().any(|l| l.dir == link.dir) {
+                    w.record_landed(link.repo, space.kb);
+                }
+            }
+            Ok(w.clone())
+        })?;
         fs::remove_file(plan)?;
         warnings.extend(migrate_legacy_claude_md(&w.path));
         drop(_locks);
@@ -336,75 +363,4 @@ fn migrate_legacy_claude_md(workspace: &Path) -> Option<String> {
             agents.display()
         )),
     }
-}
-
-enum Reopened {
-    Yes,
-    /// No branch to restore. Holds the words that lead to the command for a new one.
-    Gone(String),
-    /// Only the user can clear the way, so nothing waits for it.
-    Blocked(String),
-}
-
-fn reopen(space: &Space, w: &Workspace, link: &Link, name: &str) -> Result<Reopened> {
-    component(&link.dir)?;
-    let main = space.repo_path(link.repo);
-    let base = w.path.join("worktrees");
-    directory(&base)?;
-    let path = base.join(&link.dir);
-    let mut occupied = false;
-    if path.try_exists()? || path.is_symlink() {
-        if super::catalog::main_of(&path).is_ok_and(|p| p == main)
-            && branch(&path)?.as_deref() == Some(name)
-        {
-            return Ok(Reopened::Yes);
-        }
-        occupied = true;
-    }
-    git(&main, &["check-ref-format", "--branch", name])?;
-    finish_removals(&main);
-    discard_unopened(&main)?;
-    let local = format!("refs/heads/{name}");
-    let remote = format!("refs/remotes/origin/{name}");
-    let here = predicate(&main, &["show-ref", "--verify", "--quiet", &local])?;
-    if !here && !predicate(&main, &["show-ref", "--verify", "--quiet", &remote])? {
-        return Ok(Reopened::Gone(if occupied {
-            format!("Move {} away, then run", path.display())
-        } else {
-            "Run".into()
-        }));
-    }
-    if occupied {
-        return Ok(Reopened::Blocked(format!(
-            "something else is at {}. Move it away, then",
-            path.display()
-        )));
-    }
-    if let Some(Holder { path: other, busy }) = holder(&main, &local)? {
-        let at = quoted(main.display());
-        return Ok(Reopened::Blocked(if other == main {
-            format!("the main copy has it checked out. Finish any rebase or bisect there, switch it back with git -C {at} switch and the default branch, then")
-        } else if other.is_dir() {
-            let first = if busy {
-                "Finish the rebase or bisect there. To move the branch here"
-            } else {
-                "To move it here"
-            };
-            format!(
-                "it is in use at {}. {first}, remove that checkout, then",
-                other.display()
-            )
-        } else {
-            format!(
-                "git expects it at {}, which is missing. If that folder is gone for good, use git -C {at} worktree prune, then",
-                other.display()
-            )
-        }));
-    }
-    if here {
-        checkout(&main, &path, "", &[], name)?;
-    } else {
-        checkout(&main, &path, "", &["--track", "-b", name], &remote)?;
-    }
-    Ok(Reopened::Yes)
 }

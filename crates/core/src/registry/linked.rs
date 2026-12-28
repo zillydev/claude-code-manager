@@ -4,10 +4,12 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 impl Workspace {
-    /// Whether it is linked to one of `repos` or has one open.
+    /// Whether it is linked to one of `repos`, has one open or landed one.
     pub fn in_any(&self, repos: &HashSet<Uuid>) -> bool {
         let open = self.repos.iter().map(|l| l.repo);
-        open.chain(self.linked_repo).any(|id| repos.contains(&id))
+        open.chain(self.landed_repos.iter().copied())
+            .chain(self.linked_repo)
+            .any(|id| repos.contains(&id))
     }
 }
 

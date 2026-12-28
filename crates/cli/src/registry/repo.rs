@@ -22,11 +22,14 @@ enum Op {
     Read {
         repo: String,
     },
-    /// Open a worktree on a new branch.
+    /// Open a worktree, on a new branch unless one is named.
     Add {
         repo: String,
         #[arg(long = "as")]
         dir: Option<String>,
+        /// Open this existing branch, local or on origin.
+        #[arg(long)]
+        branch: Option<String>,
     },
     /// Squash, push and fast-forward the main copy.
     Land {
@@ -119,7 +122,10 @@ impl Repos {
                 return Ok(r.name);
             }
             Op::Read { repo } => store.read_repo(here()?, repo)?,
-            Op::Add { repo, dir } => store.add_repo_from(here()?, repo, dir.as_deref(), &cwd)?,
+            Op::Add { repo, dir, branch } => match branch {
+                Some(name) => store.add_repo_branch(here()?, repo, dir.as_deref(), name)?,
+                None => store.add_repo_from(here()?, repo, dir.as_deref(), &cwd)?,
+            },
             Op::Rm { dir } => {
                 let warnings = store.remove_repo(here()?, dir)?;
                 return Ok(if self.json {

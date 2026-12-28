@@ -6,6 +6,7 @@ use ccm_ui::state::projects::{Inline, repo_key};
 use rune::{Key, Mods};
 use serde_json::{Value, json};
 
+use crate::header_zed::link;
 use crate::projects::{act, has, key, labels, open_picker, pill, project, row_key, rows, says, scroll_to, unfold};
 use crate::registry::{crowded_features_seed, crowded_seed, edit_entry, pid, put_away, registry_seed, start, stored};
 use crate::support::{TestApp, click, elements, escape, focused, press, rect, settle, type_text};
@@ -76,6 +77,7 @@ fn each_row_offers_only_the_links_it_can_change() {
 fn the_list_puts_open_repos_first_and_finds_by_name_and_alias() {
     let mut app = start(registry_seed());
     edit_entry(&mut app, "sb", |r| r["aliases"] = json!(["beeper"]));
+    link(&mut app, "hooks", &[("cm", "claude-manager"), ("wb", "workbench")]);
     personal(&mut app);
     act(&mut app, "Shared Hooks");
     assert_eq!(elements(&app.rt).label("project-link"), Some("Link to repo"));
@@ -108,6 +110,19 @@ fn the_list_puts_open_repos_first_and_finds_by_name_and_alias() {
     assert_eq!((app.rt.state.open_menu_kind(), has(&app, "project-repos")), (Some(Menu::Project), false));
     assert!(focused(&app.rt).is_some_and(|k| k.contains("menu-query")), "the query has the keys again");
     assert_eq!((linked(&app, "hooks"), lit(&app).label.name.as_str()), (Value::Null, "Shared Hooks"));
+}
+
+#[test]
+fn a_landed_repo_is_offered_after_the_open_ones_and_before_the_rest() {
+    let mut app = start(registry_seed());
+    link(&mut app, "hooks", &[("wb", "workbench")]);
+    edit_entry(&mut app, "hooks", |w| w["landed_repos"] = json!([pid("sb")]));
+    personal(&mut app);
+    act(&mut app, "Shared Hooks");
+    click(&mut app.rt, "project-link");
+    settle(&mut app.rt);
+    let items = elements(&app.rt).texts_under("project-repo-items").join(" ");
+    assert_eq!(items, "workbench open switchboard claude-manager", "a landed one is not open");
 }
 
 #[test]

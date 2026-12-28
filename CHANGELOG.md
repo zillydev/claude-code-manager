@@ -95,6 +95,10 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Landed worktrees no longer linger in a workspace.** `ccm repo land` takes the worktree it deleted off the workspace's list, and archiving and unarchiving keep only worktrees that can be opened, so Open in Zed offers none that are gone. Searching or filtering by a landed repo still finds the workspace and its sessions. A worktree deleted by hand leaves the menu too. Run `ccm space sync` once to clean up older entries, which `ccm space doctor` reports.
+
+- **A branch that unarchive could not reopen comes back with one command.** The warning names a `ccm repo add <repo> --as <dir> --branch <branch>` command to run once the way is clear, and the worktree is then listed in the workspace. Use `--branch` to open any existing branch.
+
 - **Mockups on a question card keep their columns.** An option's preview is drawn in the mono font exactly as Claude wrote it, so boxes and indents line up. A preview with a fenced code block is still drawn as Markdown. A tall preview scrolls with the card's options, under one scroll bar.
 
 - **Run Detail keeps sessions that receive their final ID after the run ends.** A linked session stays with its automation even when it runs in a different workspace.

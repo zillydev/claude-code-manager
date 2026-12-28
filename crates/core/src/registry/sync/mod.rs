@@ -221,6 +221,24 @@ impl RegistryStore {
         Ok(())
     }
 
+    /// Drops worktree entries with nothing to open or restore, keeping their repos as landed.
+    fn drop_stale_links(&self, id: Uuid, w: &Workspace, space: &Space) -> Result<()> {
+        if w.stale_links()?.is_empty() {
+            return Ok(());
+        }
+        // A command at work on the workspace, or one to resume, still owns its entries.
+        let _workspace = space.lock_workspace(id, None)?;
+        self.update_if(|reg, _| {
+            let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
+            let stale: Vec<_> = w.stale_links()?.into_iter().cloned().collect();
+            w.repos.retain(|l| !stale.iter().any(|s| s.dir == l.dir));
+            for link in &stale {
+                w.record_landed(link.repo, reg.spaces[&w.space].kb);
+            }
+            Ok(((), !stale.is_empty()))
+        })
+    }
+
     pub fn sync(&self, key: Option<&str>) -> Result<usize> {
         let reg = self.load()?;
         if let Some(key) = key {
@@ -247,12 +265,11 @@ impl RegistryStore {
                     }
                 }
             }
-            for (id, w) in &reg.workspaces {
-                if w.space != *name || w.archived_at.is_some() {
-                    continue;
-                }
-                match self.refresh(*id) {
-                    Ok(()) => count += 1,
+            for (id, w) in reg.workspaces.iter().filter(|(_, w)| w.space == *name) {
+                let settled = self.drop_stale_links(*id, w, space);
+                let active = w.archived_at.is_none();
+                match settled.and_then(|()| if active { self.refresh(*id) } else { Ok(()) }) {
+                    Ok(()) => count += usize::from(active),
                     Err(e) => issues.push(format!("{}: {e:#}", w.path.display())),
                 }
             }

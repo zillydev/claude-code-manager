@@ -2,7 +2,7 @@ use super::*;
 use claude_code_manager_core::store::paths::encode_project_dir;
 
 impl Sandbox {
-    fn transcript(&self, root: &str, cwd: &Path, n: u32) -> String {
+    pub(super) fn transcript(&self, root: &str, cwd: &Path, n: u32) -> String {
         let id = format!("{n:08x}-0000-4000-8000-000000000000");
         let dir = self
             .root
@@ -25,7 +25,7 @@ impl Sandbox {
             .output()
             .unwrap()
     }
-    fn selected(&self, filters: &[&str]) -> Vec<String> {
+    pub(super) fn selected(&self, filters: &[&str]) -> Vec<String> {
         let out = self.sessions("logs", &[&["list", "--ids"][..], filters].concat());
         assert!(out.status.success(), "{filters:?} {out:?}");
         String::from_utf8(out.stdout)

@@ -136,6 +136,7 @@ impl RegistryStore {
             archived_at: None,
             linked_repo: creation.linked,
             repos: vec![],
+            landed_repos: vec![],
         };
         creation.prepare(&w)?;
         Ok((id, w))

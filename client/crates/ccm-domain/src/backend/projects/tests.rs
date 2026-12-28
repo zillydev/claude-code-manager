@@ -26,6 +26,7 @@ pub(crate) fn record(id: &str, space: &str, path: &str, repos: &[&str]) -> Works
         linked_repo: None,
         automation: false,
         repos: repos.iter().map(|r| WorkspaceRepo { repo: (*r).into(), dir: (*r).into(), branch: None }).collect(),
+        landed_repos: vec![],
     }
 }
 /// `w` listed under `repo`.
@@ -174,6 +175,7 @@ fn a_session_s_project_goes_by_its_label_aliases_and_repos_and_never_by_an_id() 
             named(under("a", record("w1", "dev", "/dev/w/1", &["kb", "a"]))),
             WorkspaceRecord { name: String::new(), kind: "code-review".into(), ..record("w2", "dev", "/dev/w/2", &[]) },
             under("a", record("w3", "dev", "/dev/w/3", &["b"])),
+            WorkspaceRecord { landed_repos: vec!["kb".into(), "a".into(), "b".into()], ..record("w4", "dev", "/dev/w/4", &["b"]) },
         ],
         error: None,
     };
@@ -184,12 +186,25 @@ fn a_session_s_project_goes_by_its_label_aliases_and_repos_and_never_by_an_id() 
     assert_eq!(of("/dev/w/1/worktrees/a"), ["a · Retries", "pd1", "a", "old-a"], "the knowledge base is no repo of its");
     assert_eq!(of("/dev/w/2"), ["dev · New code review"], "placed as its label is");
     assert_eq!(of("/dev/w/3"), ["a · w3", "a", "old-a", "b"], "by the repo it is linked to and the one it has open");
+    assert_eq!(of("/dev/w/4"), ["w4", "a", "old-a", "b"], "by a repo it landed, and once by one also open");
+    let found: Vec<&str> = doc.found_by(&doc.workspaces[3]).map(|r| r.id.as_str()).collect();
+    assert_eq!(found, ["a", "b"]);
     assert_eq!(of("/dev/repos/kb/folder"), ["kb", "folder"]);
     assert_eq!(of("/elsewhere"), ["folder"]);
     let main_copy =
         SessionRow { cwd: Some("/dev/repos/1".into()), project: "1".into(), ..crate::appearance::testkit::row("s", Default::default()) };
     assert_eq!(doc.goes_by(&main_copy), ["a", "old-a"], "its folder is an id");
     assert!(doc.named(&main_copy, "OLD") && doc.named(&main_copy, "1") && !doc.named(&main_copy, "b"));
+}
+
+#[test]
+fn landed_repos_cross_the_wire_and_an_older_daemon_names_none() {
+    let landed = WorkspaceRecord { landed_repos: vec!["a".into()], ..record("w1", "dev", "/dev/w/1", &[]) };
+    let mut wire = round_trip(&landed);
+    assert_eq!(wire["landed_repos"], json!(["a"]));
+    wire.as_object_mut().map(|fields| fields.remove("landed_repos"));
+    assert_eq!(serde_json::from_value::<WorkspaceRecord>(wire.clone()).ok(), Some(record("w1", "dev", "/dev/w/1", &[])));
+    assert_eq!(round_trip(&record("w1", "dev", "/dev/w/1", &[])), wire, "none is not said");
 }
 
 #[test]

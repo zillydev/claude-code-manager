@@ -96,6 +96,32 @@ fn a_snapshot_links_only_to_a_repo_of_its_space_that_is_not_the_knowledge_base()
 }
 
 #[test]
+fn a_snapshot_lists_each_landed_repo_of_its_space_once_and_never_the_knowledge_base() {
+    let r = rig();
+    let (id, _) = r.store.create("dev", "one", &[]).unwrap();
+    let mut reg = r.store.load().unwrap();
+    assert!(!serde_json::to_string(&reg).unwrap().contains("landed_repos"));
+    for (repos, why) in [
+        (vec![r.app, r.old], None),
+        (vec![r.far], Some("does not have")),
+        (vec![Uuid::now_v7()], Some("does not have")),
+        (vec![r.guide], Some("knowledge base")),
+        (vec![r.app, r.app], Some("twice")),
+    ] {
+        reg.workspaces.get_mut(&id).unwrap().landed_repos = repos;
+        let error = reg.validate().err().map(|e| e.to_string());
+        assert_eq!(error.is_some(), why.is_some(), "{error:?}");
+        assert!(error.is_none_or(|e| e.contains(why.unwrap())));
+    }
+    let w = reg.workspaces.get_mut(&id).unwrap();
+    w.landed_repos.clear();
+    for repo in [r.app, r.guide, r.web, r.app] {
+        w.record_landed(repo, Some(r.guide));
+    }
+    assert_eq!(w.landed_repos, [r.app, r.web]);
+}
+
+#[test]
 fn linking_and_unlinking_touch_nothing_but_the_link() {
     let r = rig();
     let (id, made) = r.store.create("dev", "one", &[]).unwrap();
@@ -256,15 +282,25 @@ fn only_a_type_not_grouped_by_repo_drops_the_link() {
 }
 
 #[test]
-fn a_label_follows_the_link_and_a_repo_finds_the_linked_and_the_open() {
+fn a_label_follows_the_link_and_a_repo_finds_the_linked_the_open_and_the_landed() {
     let r = rig();
     let make = |name: &str| r.store.create("dev", name, &[]).unwrap().0;
-    let (linked, both, open_only, neither) =
-        (make("linked"), make("both"), make("open"), make("neither"));
+    let (linked, both, open_only, landed, neither) = (
+        make("linked"),
+        make("both"),
+        make("open"),
+        make("landed"),
+        make("neither"),
+    );
     r.store.link_repo(linked, "app").unwrap();
     r.store.link_repo(both, "app").unwrap();
     open(&r.store, both, &[r.web, r.guide]);
     open(&r.store, open_only, &[r.web]);
+    open(&r.store, landed, &[r.web]);
+    edit(&r.store, |reg| {
+        let w = reg.workspaces.get_mut(&landed).unwrap();
+        w.landed_repos = vec![r.web, r.app];
+    });
     let mut reg = r.store.load().unwrap();
     let index = reg.session_index();
     let label = |id: Uuid| index.work[&id].label.as_str();
@@ -273,6 +309,8 @@ fn a_label_follows_the_link_and_a_repo_finds_the_linked_and_the_open() {
     assert_eq!(label(open_only), "open", "one open repo is no link");
     assert_eq!(index.work[&both].linked_repo, Some("app"));
     assert_eq!(index.work[&both].repos, ["guide", "web"]);
+    assert_eq!(index.work[&landed].repos, ["app", "web"], "each once");
+    assert_eq!(label(landed), "landed", "a landed repo is no link");
 
     let found = |repo: &str| {
         let filter = WorkFilter {
@@ -288,8 +326,8 @@ fn a_label_follows_the_link_and_a_repo_finds_the_linked_and_the_open() {
         found.sort_unstable();
         found
     };
-    assert_eq!(found("app"), [linked, both]);
-    assert_eq!(found("web"), [both, open_only]);
+    assert_eq!(found("app"), [linked, both, landed]);
+    assert_eq!(found("web"), [both, open_only, landed]);
     assert!(!found("app").contains(&neither));
 
     // A type the harness no longer groups by repo names none.

@@ -54,6 +54,7 @@ fn workspace(id: &str, space: &str, kind: &str, name: &str, repos: &[&str]) -> W
         linked_repo: None,
         automation: false,
         repos: repos.iter().map(|r| WorkspaceRepo { repo: (*r).into(), dir: (*r).into(), branch: None }).collect(),
+        landed_repos: vec![],
     }
 }
 

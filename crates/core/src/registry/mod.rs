@@ -15,6 +15,7 @@ mod locks;
 mod mutate;
 mod open;
 mod removal;
+mod reopen;
 mod resolve;
 mod sessions;
 mod space;
@@ -100,7 +101,11 @@ pub struct Workspace {
     /// The repo it is grouped under, whichever worktrees it has open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_repo: Option<Uuid>,
+    /// Its open worktrees, or once archived, the ones to restore, each with its branch.
     pub repos: Vec<Link>,
+    /// The repos it is done with, the knowledge base aside, which still find it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landed_repos: Vec<Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,6 +223,23 @@ impl Registry {
                     Some(repo) != s.kb,
                     "workspace {id} is linked to the knowledge base of space {}",
                     w.space
+                );
+            }
+            let mut landed = HashSet::new();
+            for repo in &w.landed_repos {
+                ensure!(
+                    self.repos.get(repo).is_some_and(|r| r.space == w.space),
+                    "workspace {id} landed repo {repo}, which space {} does not have",
+                    w.space
+                );
+                ensure!(
+                    Some(*repo) != s.kb,
+                    "workspace {id} lists the knowledge base of space {} as landed",
+                    w.space
+                );
+                ensure!(
+                    landed.insert(repo),
+                    "workspace {id} lists landed repo {repo} twice"
                 );
             }
             let mut dirs = HashSet::new();

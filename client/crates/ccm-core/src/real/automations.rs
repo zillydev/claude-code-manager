@@ -143,7 +143,7 @@ impl Automations {
         for (id, record) in &data.automations {
             let Some(w) = registry.workspaces.get(id) else { continue };
             members.insert(id.to_string());
-            links.workspaces.workspaces.push(convert::workspace(*id, w));
+            links.workspaces.workspaces.push(convert::workspace(*id, w, registry.spaces.get(&w.space).and_then(|s| s.kb)));
             self.history(seen, *id)?.link(*id, record.active.as_ref(), &mut links.sessions);
         }
         links.members = Arc::new(members);

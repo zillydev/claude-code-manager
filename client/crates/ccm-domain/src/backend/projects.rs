@@ -76,7 +76,11 @@ pub struct WorkspaceRecord {
     /// It runs on a schedule (`backend::automations`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub automation: bool,
+    /// Its open worktrees, or once archived, the ones to restore.
     pub repos: Vec<WorkspaceRepo>,
+    /// The repos it is done with, which still find it. An older daemon never says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landed_repos: Vec<String>,
 }
 
 fn is_false(set: &bool) -> bool {
@@ -165,10 +169,11 @@ impl ProjectsDoc {
         self.repos.iter().find(|r| cwd == Path::new(&r.path) || cwd.starts_with(&r.path) && self.is_kb(r))
     }
 
-    /// The repos open in `w`, its space's knowledge base aside.
+    /// The repos open in `w` or landed from it, its space's knowledge base aside.
     pub fn repos_of<'a>(&'a self, w: &'a WorkspaceRecord) -> impl Iterator<Item = &'a RepoRecord> {
         let kb = self.space(&w.space).and_then(|s| s.kb.as_ref());
-        self.repos.iter().filter(move |r| Some(&r.id) != kb && w.repos.iter().any(|link| link.repo == r.id))
+        let has = |id: &String| w.repos.iter().any(|link| link.repo == *id) || w.landed_repos.contains(id);
+        self.repos.iter().filter(move |r| Some(&r.id) != kb && has(&r.id))
     }
 
     /// `w`'s type; none once the harness no longer defines it.
@@ -189,7 +194,7 @@ impl ProjectsDoc {
         self.repo(w.linked_repo.as_ref()?).filter(|r| !self.is_kb(r))
     }
 
-    /// The repos that find `w`: the one it is listed under, then the others open in it.
+    /// The repos that find `w`: the one it is listed under, then the others open in it or landed from it.
     pub fn found_by<'a>(&'a self, w: &'a WorkspaceRecord) -> impl Iterator<Item = &'a RepoRecord> {
         let under = self.repo_of(w);
         under.into_iter().chain(self.repos_of(w).filter(move |r| under.is_none_or(|u| u.id != r.id)))

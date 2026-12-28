@@ -41,13 +41,13 @@ The branch stacks on `project-selector-ui`. From the `uuid-projects`, `ccm-todo`
   },
   "workspaces": {
     "<id>": { "space": "acme", "kind": "feature", "path": "/abs/Acme/w/<id>", "name": "Retry webhook delivery", "aliases": ["API-534"], "created_at": "…", "archived_at": null,
-      "linked_repo": "<repo id>", "repos": [{ "repo": "<repo id>", "dir": "deploy-config", "branch": null }] }
+      "linked_repo": "<repo id>", "repos": [{ "repo": "<repo id>", "dir": "deploy-config", "branch": null }], "landed_repos": ["<repo id>"] }
   }
 }
 ```
 
 - `workspaces.*.linked_repo` is the one repo a workspace is listed under. Absent, it stands alone. It names a repo of the workspace's space, never the kb. Only `create`, `link`, `unlink` and `set-kind` write it, so `ccm repo add`, `rm` and `land` never move a workspace.
-- `workspaces.*.repos` lists the repos the work has open. `branch` is written only by `archive`; while a workspace is active, its worktrees are the truth.
+- `workspaces.*.repos` lists the open worktrees of an active workspace, each a repo and its folder under `worktrees/`. On an archived one it lists the worktrees to restore, each with the `branch` that `archive` recorded. `landed_repos` lists, once each and never the kb, the repos the work is done with. `land` writes it, as do `archive`, `unarchive` and `ccm space sync` for an entry of `repos` with nothing to open or restore. It is left out when empty. `--repo` filters, `ls` text, `repo_names` and the app's `in:` cover both lists; the app's Open in Zed offers only `repos`.
 - Names are labels. A workspace alias is unique case-insensitively across a space's workspace `name`s and `aliases`, and a clash names the holder. A repo's name and aliases are unique across its space's repos.
 - `<ref>` resolves by full ID, then containing path, then full name or alias (case-insensitive). One active exact match beats archived ones. Only a workspace name allows a case-insensitive substring, and only when exactly one name matches. Repo references and aliases require full matches. Ambiguity lists candidates and misses suggest nearby names and aliases. No `<ref>` means the workspace containing `$PWD`. These rules include todo targets. `ls` text filters still search substrings.
 - Lock order is `registry.json.lock`, then `todos.json.lock`. A repo's own lock (`repos/<id>.lock`) is taken before both and held across its git operations; a command that needs several takes them in ID order.
@@ -67,7 +67,7 @@ ccm workspace unarchive <ref>
 
 ccm repo ls [<text>] [--path]
 ccm repo read <repo>
-ccm repo add <repo> [--as <dir>]
+ccm repo add <repo> [--as <dir>] [--branch <branch>]
 ccm repo land <dir> -m <message>
 ccm repo rm <dir>
 ccm repo archive <repo>
@@ -84,11 +84,11 @@ Every command takes `--json` and keeps the existing exit codes and error envelop
 - **`archive`** first refuses, also with `--force`, while a session known to the session daemon works in the workspace, other than the one that runs the command, or while a running daemon cannot say. The app does the same for the sessions it lists. It then runs in this order, and a refusal at 1 or 2 changes nothing:
   1. Refuse if any copy in `worktrees/` or `read/` has uncommitted changes, or commits that no branch or remote ref contains. Edits hidden from `git status` with `skip-worktree` or `assume-unchanged` count as changes. Finder's `.DS_Store` directly in `worktrees/` or `read/` is ignored. Also refuse ignored `.env` and `.env.*` files at any depth outside ignored directories. List their paths and tell the user to move them to the workspace’s `scratch/` or delete them. An ignored template such as `.env.example` is disposable only when it is byte-for-byte identical to a tracked file. Other ignored files are disposable.
   2. Refuse while the workspace has open todos, unless `--force`.
-  3. In one write, record each worktree's repo, dir and current branch and set `archived_at`. A repo in `repos` with no worktree stays there and gets no branch.
+  3. In one write, record each worktree's repo, dir and current branch and set `archived_at`. An entry in `repos` with no worktree, or whose worktree is on no branch, moves to `landed_repos`.
   4. Remove the worktrees and `read/`, and delete unused branches.
 
   Every command that removes a checkout moves it and git's record of it to a folder of its own in `repos/<id>.removing/`, then deletes both. The next command that opens or removes a checkout of that repo finishes an interrupted deletion. Files that changed meanwhile are kept, and neither they nor files that cannot be deleted stop another command. `ccm space doctor` reports what is left. A copy that cannot be removed is reported. Running `archive` again on an archived workspace retries step 4.
-- **`unarchive`** clears `archived_at`, runs `git fetch --prune` on each repo in `repos` so remote-deleted branches are not misread from stale `origin/*` refs (when a fetch fails, it says `origin` could not be checked and uses the refs already there), and reopens each recorded branch from the main copy or from `origin`. A branch that is gone is skipped with the `ccm repo add` command that starts a new one. A branch open elsewhere, or whose folder something else occupies, is skipped with the `git worktree add` command to run once the way is clear. The other repos and the exit code are unaffected. Any other git failure is reported after every branch was tried, and running `unarchive` again retries it.
+- **`unarchive`** clears `archived_at`, runs `git fetch --prune` on each repo in `repos` so remote-deleted branches are not misread from stale `origin/*` refs (when a fetch fails, it says `origin` could not be checked and uses the refs already there), and reopens each recorded branch from the main copy or from `origin`. A branch that is gone is skipped with the `ccm repo add` command that starts a new one. A branch open elsewhere, or whose folder something else occupies, is skipped with the `ccm repo add --branch` command to run in the workspace once the way is clear. The other repos and the exit code are unaffected. `repos` then keeps only the worktrees that are open: a repo whose branch is gone, or was never recorded, moves to `landed_repos`, and one whose branch could not be reopened is dropped until that command lists it again. Any other git failure is reported after every branch was tried, and running `unarchive` again retries it. Until a run ends without one, `repos` and `<id>.restore.json` keep every entry.
 - **Unused branch:** a branch still named after the workspace ID whose tip another ref contains. Every commit in its reflog must also be reachable from a ref. A reset can leave the only record of a local commit in the branch reflog, so keep that branch for restore.
 
 ### Repos
@@ -97,15 +97,15 @@ The catalog is everything on GitHub under the space's `clone` owner, plus every 
 
 - **`ls`** marks repos open in this workspace. Offline, it lists registered repos and says so. `--path` prints only the main copy's path for one exact name, and fails for a repo with no main copy. It never fetches.
 - **Renames:** a GitHub listing is matched by `github_id`. A new name updates `name` and `url`, and the old name becomes an alias. The folder never moves.
-- **`add`** clones the repo if needed (blobless, into a temporary folder that is renamed into place, and an unfinished one is deleted on the next try), fetches, and opens `worktrees/<dir>` on a new branch from the default branch. `<dir>` defaults to the repo's name, or `kb` for the kb. The branch is `<workspace id>`, or `<workspace id>-<dir>` with `--as`. An existing `<dir>` is refused with its path, advice to edit there if the repo matches, and the `--as` hint, and an archived repo with the `ccm repo unarchive` command.
+- **`add`** clones the repo if needed (blobless, into a temporary folder that is renamed into place, and an unfinished one is deleted on the next try), fetches, and opens `worktrees/<dir>` on a new branch from the default branch. `<dir>` defaults to the repo's name, or `kb` for the kb. The branch is `<workspace id>`, or `<workspace id>-<dir>` with `--as`. An existing `<dir>` is refused with its path, advice to edit there if the repo matches, and the `--as` hint, and an archived repo with the `ccm repo unarchive` command. `--branch` opens an existing branch instead, from the main copy or from `origin`, as `unarchive` does. It refuses one that is open elsewhere, and offline uses the refs already there. An entry in `repos` whose folder is gone gives way to the new one, and its repo moves to `landed_repos`.
 - **`read`** fetches, then prints `read/<name>@<sha>` for the latest default-branch commit. Snapshots belong to repo IDs. When another repo owns that path, append `-<repo id>` and reuse that distinct path on later reads. The copy is built under a temporary name and moved into place, so a folder that exists is complete. `ccm` never changes it afterwards. The repo does not join the workspace's `repos`.
 - **`land`** squash-merges one worktree's branch into the default branch, under the repo's lock. It works only for repos owned by the space's `github_account` with an `origin` remote; repos without `origin` are refused with "push to GitHub first", others such as a team's are refused with "open a PR", and the kb is sent to `ccm kb land`. Agents run it only when the user says to merge.
   1. Refuse if the worktree or the main copy has uncommitted changes, or the main copy has commits `origin` lacks.
   2. Fetch, then squash-merge and commit in a temporary detached worktree at `origin`'s default branch, with git hooks off. On a conflict, name the files.
   3. Push that commit. A refused push is reported. The temporary worktree is removed whatever happens, so a failure leaves the main copy untouched.
   4. Fast-forward the main copy, which fires its `post-merge` hook only for work `origin` has accepted. Allow ten minutes including the install. If the hook times out after `HEAD` moves, warn with the command to rerun it.
-  5. Remove the worktree and its branch. If work was added after the push, keep both and warn with the `git rebase --onto` command that leaves only that work to land. The repo stays in `repos`. Landing into `spaces.<space>.harness` then runs `ccm space sync`. With `--json`, return the new commit SHA.
-- **`rm`** removes a worktree under `archive`'s step 1 checks, deletes an unused branch and takes the repo out of `repos`.
+  5. Remove the worktree and its branch. If work was added after the push, keep both and warn with the `git rebase --onto` command that leaves only that work to land. The repo joins `landed_repos`, and its entry leaves `repos` unless the worktree was kept. Landing into `spaces.<space>.harness` then runs `ccm space sync`. With `--json`, return the new commit SHA.
+- **`rm`** removes a worktree under `archive`'s step 1 checks, deletes an unused branch and takes its entry out of `repos`. The repo does not join `landed_repos`. `ccm space doctor` reports an entry of `repos` whose folder is gone from an active workspace, or that has no branch on an archived one. `ccm space sync` moves its repo to `landed_repos`. Neither touches a workspace whose folder is missing, whose `worktrees/` is a symlink or that has an unfinished `land`, `rm` or `unarchive`. The app reads a missing worktree as landed as soon as its folder goes.
 - **`archive` and `unarchive`** toggle `archived_at` on the repo in `registry.json` only: metadata-only, never refusing on open todos and never deleting the main copy.
 - An unknown repo name fails with the closest matches.
 - **Limits:** clones, fetches, new checkouts and the harness's `setup` may take 30 minutes, and a connection that stalls for one or two ends sooner. Other git commands get two minutes. A clone or fetch for a new workspace does not hold the harness, so other workspaces go on. Making its checkout does.
@@ -116,7 +116,7 @@ The catalog is everything on GitHub under the space's `clone` owner, plus every 
 
 ## Todos
 
-`ccm todo` keeps its commands. `--project` becomes `--repo <repo>` and `--workspace <ref>`, and an item's `project` field becomes `repo` or `workspace`. A new item with no target goes to the one repo open in the workspace, the kb aside, or to its linked repo when none is. With several open, the command asks for a target.
+`ccm todo` keeps its commands. `--project` becomes `--repo <repo>` and `--workspace <ref>`, and an item's `project` field becomes `repo` or `workspace`. A new item with no target goes to the one repo open in the workspace, the kb aside, else to its linked repo, else to the one repo it landed. With several open, the command asks for a target. In a workspace, `ls` and `ready` list its own todos and those of its open or linked repos and the ones it landed.
 
 ## App
 
@@ -144,7 +144,7 @@ The catalog is everything on GitHub under the space's `clone` owner, plus every 
 
 ## Verification
 
-- **Core, against real git in a `TempDir`:** create rollback; alias uniqueness on `rename`; archive order, each refusal and the retry; unarchive with a missing, remote-only, remote-deleted and renamed branch, and offline; unused-branch detection; rename by `github_id`; repo archive/unarchive; `add` twice, of an archived repo, `--as` and offline; an interrupted `read`; two processes in `read`, `add` and `land` on one repo; `land` conflict and refused push leaving the main copy and its hooks untouched, missing `origin`, harness sync trigger, JSON SHA output and a repo with another owner.
+- **Core, against real git in a `TempDir`:** create rollback; alias uniqueness on `rename`; archive order, each refusal and the retry; which entries `land`, `archive`, `unarchive` and `sync` keep in `repos` or move to `landed_repos`; unarchive with a missing, remote-only, remote-deleted and renamed branch, and offline; unused-branch detection; rename by `github_id`; repo archive/unarchive; `add` twice, of an archived repo, `--as` and offline; an interrupted `read`; two processes in `read`, `add` and `land` on one repo; `land` conflict and refused push leaving the main copy and its hooks untouched, missing `origin`, harness sync trigger, JSON SHA output and a repo with another owner.
 - **GitHub:** a stub `gh` for listings, renames and account selection.
 - **App:** `New` (including rollback when `repo add` fails) and `Archive` end to end on the core functions, `kb` exclusion from selector groups, linking and unlinking from `⋯`, repo archive/unarchive visibility, and picture cases for the sections and a repo filter.
 - **Gates:** `make test`, `make perf` and `make test-live`.

@@ -1620,6 +1620,8 @@ fn a_checkout_with_unsaved_work_refuses_an_archive_that_nothing_forces() {
 #[test]
 fn an_archive_under_way_says_so_and_its_answer_finds_the_user_once_the_popover_closed() {
     let mut app = start(registry_seed());
+    open_in(&app, "cm", "selector");
+    std::fs::remove_dir_all(app.root.join("remotes")).unwrap();
     let held = hold_repo(&app, "cm");
     open_picker(&mut app);
     pill(&mut app, "personal");

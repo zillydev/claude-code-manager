@@ -273,7 +273,7 @@ fn archive_checks_copies_before_todos_and_retries_then_restores_renamed_and_hand
 }
 
 #[test]
-fn landing_pushes_before_running_main_hook_and_leaves_the_link() {
+fn landing_pushes_before_running_main_hook_and_keeps_the_repo_as_landed() {
     let s = Sandbox::repos();
     let work = s.open("change");
     let main = s.main("app");
@@ -291,13 +291,15 @@ fn landing_pushes_before_running_main_hook_and_leaves_the_link() {
     assert_eq!(s.head(&main), s.head(&remote));
     assert_eq!(fs::read_to_string(s.root.join("ran")).unwrap(), "ok\n");
     assert!(!work.exists());
-    assert_eq!(
-        s.ok(&["workspace", "get"])["repos"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let w = s.ok(&["workspace", "get"]);
+    let reg = s.registry();
+    let repos = reg["repos"].as_object().unwrap();
+    let app = repos.iter().find(|(_, r)| r["name"] == "app").unwrap().0;
+    assert_eq!(w["repos"], json!([]));
+    assert_eq!(w["landed_repos"], json!([app]));
+    assert_eq!(w["repo_names"], json!(["app"]));
+    let found = s.ok(&["workspace", "ls", "--repo", "app"]);
+    assert_eq!(found[0]["id"], w["id"], "{found}");
     assert_eq!(s.git(&main, &["branch", "--list", "*-change"]), "");
 }
 
@@ -675,6 +677,9 @@ mod boundaries;
 
 #[path = "finding.rs"]
 mod finding;
+
+#[path = "landed.rs"]
+mod landed;
 
 #[path = "recovery.rs"]
 mod recovery;

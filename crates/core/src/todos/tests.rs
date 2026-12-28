@@ -447,6 +447,41 @@ fn space_kb_is_excluded_from_auto_target_and_only_repo_selection() {
     let harness: Uuid = serde_json::from_value(reg["spaces"]["dev"]["harness"].clone()).unwrap();
     relink(&[app_id, harness]);
     assert!(auto("either").unwrap_err().to_string().contains("--repo"));
+
+    // With none open or linked, its todos are those of the one repo it landed.
+    let mut done: Value = serde_json::from_slice(&fs::read(&reg_path).unwrap()).unwrap();
+    let w = &mut done["workspaces"][spike_id.to_string()];
+    (w["linked_repo"], w["repos"]) = (Value::Null, json!([]));
+    w["landed_repos"] = json!([harness]);
+    fs::write(&reg_path, done.to_string()).unwrap();
+    let landed = auto("landed").unwrap();
+    assert_eq!(landed.repo, Some(harness));
+
+    // With another open, a new todo is that one's, and those of the landed repo still show.
+    done["workspaces"][spike_id.to_string()]["repos"] =
+        json!([{"repo": app_id, "dir": "app", "branch": null}]);
+    fs::write(&reg_path, done.to_string()).unwrap();
+    let open = auto("open").unwrap();
+    assert_eq!(open.repo, Some(app_id));
+    let shown = |ready, only_repo| {
+        let scope = Scope {
+            only_repo,
+            ..Scope::default()
+        };
+        let query = Query {
+            scope,
+            ready,
+            ..Query::default()
+        };
+        let todos = store.list(&spike_ws.path, query).unwrap();
+        [&landed.id, &open.id].map(|id| todos.iter().any(|t| t.id == *id))
+    };
+    for ready in [false, true] {
+        assert_eq!(shown(ready, false), [true, true], "ready: {ready}");
+        assert_eq!(shown(ready, true), [false, true], "ready: {ready}");
+    }
+    store.done(&open.id).unwrap();
+    store.done(&landed.id).unwrap();
     store.done(&linked.id).unwrap();
     store.done(&auto_app.id).unwrap();
     reg["workspaces"][spike_id.to_string()]["repos"] = was;

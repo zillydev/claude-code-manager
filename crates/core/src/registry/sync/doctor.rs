@@ -181,32 +181,48 @@ impl RegistryStore {
                 }
             }
             for (id, w) in reg.workspaces.iter().filter(|(_, w)| w.space == *name) {
-                if w.path.canonicalize().ok().as_ref() != Some(&w.path) || !w.path.is_dir() {
+                if !w.in_place() {
                     issues.push(format!(
                         "missing workspace {}. Restore this folder from backup, then {repair}",
                         w.path.display()
                     ));
                     continue;
                 }
+                let mut unfinished = false;
                 for (suffix, command) in [
                     ("land", "ccm repo land or ccm kb land"),
                     ("rm", "ccm repo rm"),
                     ("restore", "ccm workspace unarchive"),
                 ] {
                     if work.join(format!("{id}.{suffix}.json")).exists() {
+                        unfinished = true;
                         issues.push(format!("unfinished {suffix} for {id}. Retry {command}"));
                     }
                 }
+                let stale = w.stale_links()?;
+                // The unfinished command settles its own entries, and sync waits for it.
+                if !unfinished && !stale.is_empty() {
+                    let dirs: Vec<_> = stale.iter().map(|l| l.dir.as_str()).collect();
+                    let why = if w.archived_at.is_some() {
+                        "with no branch to restore"
+                    } else {
+                        "that are gone from disk"
+                    };
+                    issues.push(format!(
+                        "workspace {id} lists worktrees {why}: {}. Run ccm space sync {name}",
+                        dirs.join(", ")
+                    ));
+                }
                 for group in ["worktrees", "read"] {
                     let folder = w.path.join(group);
-                    if !folder.try_exists()? {
-                        continue;
-                    }
                     if folder.is_symlink() {
                         issues.push(format!(
                             "redirected {}. Inspect with git worktree list",
                             folder.display()
                         ));
+                        continue;
+                    }
+                    if !folder.try_exists()? {
                         continue;
                     }
                     for path in copies::entries(&folder)? {

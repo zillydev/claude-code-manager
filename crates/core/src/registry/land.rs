@@ -353,7 +353,14 @@ impl RegistryStore {
         self.update(|reg, _| {
             let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
             match mode {
-                Mode::Repo => w.link(repo, dir),
+                Mode::Repo => {
+                    w.record_landed(repo, space.kb);
+                    if removed {
+                        w.repos.retain(|l| l.dir != dir);
+                    } else {
+                        w.link(repo, dir);
+                    }
+                }
                 Mode::Kb if !removed => (),
                 Mode::Kb => w.repos.retain(|l| l.repo != repo || l.dir != dir),
             }

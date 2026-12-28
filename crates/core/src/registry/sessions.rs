@@ -17,7 +17,7 @@ pub struct SessionIndex<'a> {
 
 pub struct Work<'a> {
     pub workspace: &'a Workspace,
-    /// The repos with a worktree in it, by name.
+    /// The repos open in it or landed from it, by name.
     pub repos: Vec<&'a str>,
     pub linked_repo: Option<&'a str>,
     pub name: String,
@@ -117,7 +117,10 @@ impl Registry {
                 paths.insert(folder_key(p), id);
             }
             let space = &self.spaces[&w.space];
-            let mut ids = w.repos.iter().map(|l| l.repo).collect::<Vec<_>>();
+            let open = w.repos.iter().map(|l| l.repo);
+            let mut ids = open
+                .chain(w.landed_repos.iter().copied())
+                .collect::<Vec<_>>();
             ids.sort_unstable();
             ids.dedup();
             let mut repos = ids

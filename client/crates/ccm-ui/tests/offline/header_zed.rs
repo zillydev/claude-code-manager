@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::automations::fixture;
 use crate::projects::{has, hover, in_personal, key, new_under, project};
-use crate::registry::{edit_entry, folder, pid, put_away, registry_seed, start, start_on};
+use crate::registry::{all_stored, edit_entry, folder, pid, put_away, registry_seed, start, start_on};
 use crate::remote::fleet;
 use crate::remote::seams::zed_targets;
 use crate::support::{SCALE, TestApp, click, elements, escape, rect, settle};
@@ -96,7 +96,7 @@ fn a_workspace_with_no_worktrees_opens_with_one_press_whatever_the_sidebar_lists
 fn one_worktree_splits_the_button_and_the_menu_opens_either() {
     let mut app = start(registry_seed());
     let there = folder(&app.root, "checkout");
-    std::fs::create_dir_all(there.join("worktrees/acme-core")).unwrap();
+    link(&mut app, "checkout", &[("core", "acme-core")]);
     show(&mut app, 5);
     assert_eq!(elements(&app.rt).label("open-in-zed"), Some("Open workspace in Zed"));
     assert_eq!(elements(&app.rt).label("header-zed-menu"), Some("Open workspace or worktree in Zed"));
@@ -198,6 +198,69 @@ fn the_menu_keeps_its_highlight_as_worktrees_go_and_goes_with_the_last_one_or_th
     click(&mut app.rt, "header-zed-menu");
     show(&mut app, 4);
     assert!(app.rt.state.open_menu_kind().is_none(), "another session's folders are not under the pointer");
+}
+
+/// What Find's `in:` knows `name`'s workspace by.
+fn found_by(app: &TestApp, name: &str) -> Vec<String> {
+    let doc = &app.rt.state.data().projects;
+    doc.found_by(doc.workspace(&pid(name)).unwrap()).map(|r| r.name.clone()).collect()
+}
+
+#[test]
+fn a_landed_repo_leaves_the_menu_and_still_finds_the_workspace() {
+    let mut app = start(registry_seed());
+    link(&mut app, "hooks", &[("cm", "claude-manager"), ("wb", "workbench")]);
+    show(&mut app, 21);
+    click(&mut app.rt, "header-zed-menu");
+    settle(&mut app.rt);
+    assert_eq!(items(&app).len(), 3);
+    let worktrees = folder(&app.root, "hooks").join("worktrees");
+    let land = |app: &mut TestApp, dir: &str, repo: &str| {
+        std::fs::remove_dir(worktrees.join(dir)).unwrap();
+        edit_entry(app, "hooks", |w| {
+            w["repos"].as_array_mut().unwrap().retain(|l| l["dir"] != json!(dir));
+            let landed = w["landed_repos"].as_array().cloned().unwrap_or_default();
+            w["landed_repos"] = landed.into_iter().chain([json!(pid(repo))]).collect();
+        });
+        app.settle();
+    };
+    land(&mut app, "claude-manager", "cm");
+    let labels: Vec<String> = items(&app).into_iter().map(|(_, label, _)| label).collect();
+    assert_eq!(labels, ["Workspace", "workbench"]);
+    land(&mut app, "workbench", "wb");
+    assert!(plain(&app) && app.rt.state.open_menu_kind().is_none(), "no worktree is left to pick");
+    assert_eq!(found_by(&app, "hooks"), ["claude-manager", "workbench"]);
+    let row = app.listed("session-21");
+    assert!(app.rt.state.data().projects.named(&row, "workbench"), "in:workbench finds its sessions");
+}
+
+#[test]
+fn a_worktree_deleted_outside_ccm_leaves_the_open_menu_and_comes_back_with_its_folder() {
+    let mut app = start(registry_seed());
+    link(&mut app, "uuid", &LINKS);
+    let worktrees = folder(&app.root, "uuid").join("worktrees");
+    show(&mut app, 0);
+    click(&mut app.rt, "header-zed-menu");
+    settle(&mut app.rt);
+    let registry = all_stored(&app);
+    let until = |app: &mut TestApp, want: &[&str]| {
+        let labels = |rt: &rune::Runtime<ccm_ui::state::State>| -> Vec<String> {
+            rt.state.menu_items(Menu::Zed).into_iter().map(|i| i.label).collect()
+        };
+        app.poll_until("the worktrees on disk", |rt| labels(rt) == want);
+        app.settle();
+    };
+    until(&mut app, &["Workspace", "claude-manager", "cm-guard", "workbench"]);
+    std::fs::remove_dir(worktrees.join("workbench")).unwrap();
+    until(&mut app, &["Workspace", "claude-manager", "cm-guard"]);
+    assert!(has(&app, "menu"), "it stays open on what is left");
+    assert_eq!(found_by(&app, "uuid"), ["claude-manager", "workbench"]);
+    std::fs::create_dir(worktrees.join("workbench")).unwrap();
+    until(&mut app, &["Workspace", "claude-manager", "cm-guard", "workbench"]);
+    std::fs::remove_dir_all(&worktrees).unwrap();
+    until(&mut app, &["Workspace"]);
+    assert!(plain(&app) && app.rt.state.open_menu_kind().is_none(), "the menu goes with the last one");
+    assert_eq!(all_stored(&app), registry, "nothing wrote the registry");
 }
 
 #[test]

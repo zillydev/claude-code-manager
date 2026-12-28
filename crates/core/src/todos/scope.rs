@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use uuid::Uuid;
 
-/// The repos work in `w` is on: those open in it, else the one it is linked to.
+/// The repos work in `w` is on: those open in it, else the one it is linked to, else those it landed.
 fn worked_on(reg: &Registry, w: &Workspace) -> HashSet<Uuid> {
     let kb = reg.spaces.get(&w.space).and_then(|s| s.kb);
     let mut repos: HashSet<_> = w
@@ -16,6 +16,9 @@ fn worked_on(reg: &Registry, w: &Workspace) -> HashSet<Uuid> {
         .collect();
     if repos.is_empty() {
         repos.extend(w.linked_repo);
+    }
+    if repos.is_empty() {
+        repos.extend(&w.landed_repos);
     }
     repos
 }
@@ -135,6 +138,8 @@ impl Scope<'_> {
                         "specify --repo <repo>"
                     )
                 } else {
+                    // Todos of a repo it landed stay in view while another is open.
+                    ids.extend(&w.landed_repos);
                     ids.insert(id);
                 }
                 return Ok(Selection::Targets(ids));
