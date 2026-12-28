@@ -1,6 +1,6 @@
 //! The chat dock's card picture cases over the recorded card traces: Claude's question (its header, pager, options,
 //! preview and write-in), a multi-select question with an option picked from the keys, a
-//! question whose preview is a mockup with no code fence, and a Bash permission.
+//! question whose preview is a mockup taller than its card, and a Bash permission.
 
 use ccm_domain::SessionState::AwaitingInput;
 use rune::{Key, Mods};
@@ -8,7 +8,7 @@ use rune::{Key, Mods};
 use super::Case;
 use super::chat::replied;
 use crate::chat::HOSTED;
-use crate::chat::cards::mockup_question;
+use crate::chat::cards::{mockup_question, tall_mockup};
 use crate::support::{Replay, SHIFT, Seed, TestApp, click, press, settle};
 
 pub const CASES: [Case; 4] = [
@@ -28,7 +28,7 @@ pub const CASES: [Case; 4] = [
     },
     Case {
         name: "chat-question-mockup",
-        seed: || Seed::new().replay(HOSTED, mockup_question()),
+        seed: || Seed::new().replay(HOSTED, mockup_question(&tall_mockup())),
         setup: |app, _| replied(app, AwaitingInput),
         shows: &["chat-card", "card-preview", "card-keys"],
         sidebar: false,

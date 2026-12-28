@@ -282,10 +282,16 @@ impl Painter {
 /// An option's preview as Claude writes one: columns with an indent, a list marker and a rule, and no code fence.
 const MOCKUP: &str = "New feature in [ app v ]\n  +--------------------+\n  | REPOS              |\n  |   app-core     12m |\n  + Spike in Personal  |\n\n    Other folder...    |\n---";
 
-/// The recorded question with previews, its first option's made `MOCKUP`.
-pub(crate) fn mockup_question() -> Replay {
+/// A mockup taller than half of either picture size, so its card scrolls.
+pub(crate) fn tall_mockup() -> String {
+    let rows = (1..=40).map(|n| format!("|   repo-{n:<4}      12m |\n"));
+    format!("+----------------------+\n{}+----------------------+", rows.collect::<String>())
+}
+
+/// The recorded question with previews, its first option's made `mockup`.
+pub(crate) fn mockup_question(mockup: &str) -> Replay {
     let recorded = r"```python\\ndef add(a, b):\\n    return a + b\\n```";
-    Replay::new("claude-wire/requests-preview").edit(recorded, &MOCKUP.replace('\n', r"\\n"))
+    Replay::new("claude-wire/requests-preview").edit(recorded, &mockup.replace('\n', r"\\n"))
 }
 
 /// What the highlighted option's preview draws: each text and the family it is set in.
@@ -296,7 +302,7 @@ fn preview_texts(app: &TestApp) -> Vec<(String, Option<String>)> {
 
 #[test]
 fn a_preview_draws_in_the_mono_font_and_without_a_fence_exactly_as_written() {
-    let mut app = playing_to_card(Seed::new(), mockup_question());
+    let mut app = playing_to_card(Seed::new(), mockup_question(MOCKUP));
     let mockup = preview_texts(&app);
     crate::support::press(&mut app.rt, Key::Down, rune::Mods::default());
     settle(&mut app.rt);
@@ -304,4 +310,18 @@ fn a_preview_draws_in_the_mono_font_and_without_a_fence_exactly_as_written() {
     let [(code, mono)] = fenced.as_slice() else { panic!("the second option's fenced code alone: {fenced:?}") };
     assert!(code.starts_with("def add(") && !code.contains("```"), "a fence is Markdown's, not text: {code}");
     assert_eq!(mockup, [(MOCKUP.to_owned(), mono.clone())], "one text, its indents and columns kept, in the code's font");
+}
+
+#[test]
+fn a_tall_preview_scrolls_with_its_card_alone_at_the_mono_line_height() {
+    let mockup = tall_mockup();
+    let mut app = playing_to_card(Seed::new(), mockup_question(&mockup));
+    settle(&mut app.rt);
+    let shown: Vec<_> = app.rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains("chat-card/")).collect();
+    let scrollers: Vec<_> = shown.iter().filter(|e| e.scroll_axes[1]).map(|e| e.path.as_str()).collect();
+    assert_eq!(scrollers.len(), 1, "one scroller, the card's rows: {scrollers:?}");
+    let Some(text) = shown.iter().find(|e| e.text.as_deref() == Some(mockup.as_str())) else { panic!("no mockup drawn") };
+    let line_h = ccm_ui::tokens::theme(&Default::default(), true).font.t.mono_body.line_height;
+    let lines = mockup.lines().count() as f32;
+    assert!((text.rect[3] - lines * line_h).abs() < line_h, "{lines} lines of {line_h}: {:?}", text.rect);
 }

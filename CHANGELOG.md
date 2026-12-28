@@ -91,7 +91,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
-- **Mockups on a question card keep their columns.** An option's preview is drawn in the mono font exactly as Claude wrote it, so boxes and indents line up. A preview with a fenced code block is still drawn as Markdown.
+- **Mockups on a question card keep their columns.** An option's preview is drawn in the mono font exactly as Claude wrote it, so boxes and indents line up. A preview with a fenced code block is still drawn as Markdown. A tall preview scrolls with the card's options, under one scroll bar.
 
 - **Run Detail keeps sessions that receive their final ID after the run ends.** A linked session stays with its automation even when it runs in a different workspace.
 

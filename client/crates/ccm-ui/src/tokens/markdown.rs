@@ -142,6 +142,7 @@ fn build(t: &Theme) -> Styles {
         prose_box
             .clone()
             .body_font(t.font.t.meta)
+            .code_block_font(t.font.t.mono_body)
             .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
             .code_block_padding(size::ZERO, size::ZERO)
             .code_block_radius(size::ZERO),

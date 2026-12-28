@@ -5,7 +5,6 @@
 
 use std::rc::Rc;
 
-use ccm_domain::appearance::SCROLL_PX;
 use ccm_domain::backend::request::{Question, RequestCard};
 use ccm_domain::machines::request::{CardKey, CardState};
 use rune::{El, Icon, Span, col, el, rich, row, text};
@@ -17,10 +16,10 @@ use crate::state::chat::reveal::{CARD_OWN, card_option};
 use crate::tokens::chat::CARD_ICON;
 use crate::tokens::glyphs::chat::PEN_LINE_THIN;
 use crate::tokens::glyphs::{CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CIRCLE, SQUARE};
-use crate::tokens::transcript::{LEFT_RULE, scroll_box};
+use crate::tokens::transcript::LEFT_RULE;
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, opacity, radii, size};
-use crate::views::parts::{glyph, hard_scrolling};
+use crate::views::parts::glyph;
 use crate::views::transcript::cards::preview;
 use crate::views::transcript::ctx::RowCtx;
 
@@ -117,18 +116,17 @@ fn own(card: &RequestCard, s: &CardState, q: &Question, t: &Theme) -> El {
         .child(words(says, None))
 }
 
-/// The highlighted option's preview, ruled at its left on the tool body's fill, scrolling on its own past
-/// `SCROLL_PX.tool_input`.
+/// The highlighted option's preview, ruled at its left on the tool body's fill, as tall as it is: the card's rows
+/// scroll it, so it never holds a scroller inside theirs.
 fn shown_preview(md: &str, cx: &RowCtx, t: &Theme) -> El {
-    let ruled = col()
+    col()
         .key("card-preview")
         .w_full()
+        .mt(t.space.sm)
         .px(t.space.md)
         .py(t.space.sm)
         .radius(radii::CONTROL)
         .fill(t.p.tool_body)
         .border_sides(LEFT_RULE, t.p.border)
-        .child(preview(md, cx));
-    let viewport = col().key("card-preview-box").w_full().max_h(scroll_box(SCROLL_PX.tool_input)).child(ruled);
-    hard_scrolling(viewport, t).w_full().mt(t.space.sm)
+        .child(preview(md, cx))
 }
