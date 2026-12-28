@@ -386,6 +386,19 @@ pub fn lines(runs: &[&RunView], folds: bool, opened: &BTreeSet<u64>) -> Vec<Line
     lines
 }
 
+/// The conversations at rest an overview lists before it folds the older ones.
+const CHATS_AT_REST: usize = 3;
+
+/// `chats` (newest first) as an overview lists them, and those it folds: past the newest few, each one at rest.
+pub fn folded(chats: Vec<&SessionRow>, at_rest: impl Fn(&SessionRow) -> bool) -> (Vec<&SessionRow>, Vec<&SessionRow>) {
+    let mut resting = 0;
+    chats.into_iter().partition(|r| {
+        let rests = at_rest(r);
+        resting += usize::from(rests);
+        !rests || resting <= CHATS_AT_REST
+    })
+}
+
 /// What a fold of `runs` says: how many, their days, and how long they took on average.
 pub fn quiet_says(runs: &[&RunView], clock: Clock<'_>) -> (String, String) {
     let (Some(newest), Some(oldest)) = (runs.first(), runs.last()) else { return Default::default() };

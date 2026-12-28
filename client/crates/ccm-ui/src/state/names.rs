@@ -84,6 +84,12 @@ pub fn row_model_label(data: &Data, row: &SessionRow) -> Option<String> {
     })
 }
 
+/// `row_model_label`'s model alone, where a line has no room for its effort.
+pub fn row_model_name(data: &Data, row: &SessionRow) -> Option<String> {
+    let label = row_model_label(data, row)?;
+    Some(label.split_once(" · ").map_or(label.as_str(), |(name, _)| name).to_owned())
+}
+
 /// A row's context size: `2k tok`.
 pub fn row_tokens_label(n: u64) -> String {
     format!("{} tok", ccm_domain::details::compact_tokens(n))

@@ -58,7 +58,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Surface::TurnMenu(menu) => transcript::turn_menu::turn_menu(s, menu, &t),
         Surface::Details => details::details(s, &t).into_iter().collect(),
         Surface::Workers => workers::popover(s, &t).into_iter().collect(),
-        Surface::AutomationSessions => automations::chats(s, &t).into_iter().collect(),
         Surface::AutomationDetails => automations::details(s, &t).into_iter().collect(),
         Surface::Editor(editor) => vec![sessions::editor(s, editor, &t)],
         Surface::ConfirmDelete(ids) => vec![sessions::confirm(s, ids, &t)],

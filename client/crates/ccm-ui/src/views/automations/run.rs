@@ -147,7 +147,7 @@ fn attempts(run: &RunView, shown: u32, t: &Theme) -> El {
 }
 
 /// What the session asks the user, in a line.
-fn question(s: &State, id: &SessionId) -> Option<String> {
+pub(super) fn question(s: &State, id: &SessionId) -> Option<String> {
     let (card, _) = s.data().chat_of(id)?.lock.head()?;
     Some(match &card.body {
         RequestBody::Questions { questions } => questions.first()?.text.clone(),

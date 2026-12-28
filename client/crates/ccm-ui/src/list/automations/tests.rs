@@ -25,6 +25,20 @@ fn automation(enabled: bool) -> AutomationView {
 }
 
 #[test]
+fn only_conversations_at_rest_past_the_newest_three_fold() {
+    let rows: Vec<SessionRow> = (0..7).map(|n| row(n, "yabai", None, Provider::Claude, i64::from(n) * DAY_MS)).collect();
+    let folds = |busy: &[usize]| {
+        let at_rest = |r: &SessionRow| !busy.iter().any(|at| rows[*at].id == r.id);
+        let at = |of: Vec<&SessionRow>| of.iter().filter_map(|r| rows.iter().position(|row| row.id == r.id)).collect::<Vec<_>>();
+        let (shown, older) = folded(rows.iter().collect(), at_rest);
+        (at(shown), at(older))
+    };
+    assert_eq!(folds(&[]), (vec![0, 1, 2], vec![3, 4, 5, 6]));
+    assert_eq!(folds(&[0, 5]), (vec![0, 1, 2, 3, 5], vec![4, 6]));
+    assert_eq!(folds(&[3, 4, 5, 6]), ((0..7).collect(), vec![]));
+}
+
+#[test]
 fn an_automation_needs_the_user_until_each_thing_it_asks_is_settled() {
     let failed = RunView { status: RunStatus::Failed, ..run(3, RunStatus::Failed) };
     let busy = |status| AutomationView { active: Some(run(9, status)), ..automation(true) };

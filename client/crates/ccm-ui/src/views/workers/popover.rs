@@ -14,7 +14,7 @@ use crate::list::registry::BETWEEN;
 use crate::list::time::ago;
 use crate::list::workers::{Entry, Key};
 use crate::state::workers::{WORKERS_POPOVER, entry_key, on_workers_key, workers};
-use crate::state::{State, row_model_label};
+use crate::state::{State, row_model_name};
 use crate::tokens::glyphs::chat::CHEVRON_DOWN;
 use crate::tokens::glyphs::{CHEVRON_RIGHT, WORKERS};
 use crate::tokens::{Theme, Tone, ems, opacity, radii, size};
@@ -249,10 +249,7 @@ fn tail(s: &State, r: &SessionRow, waiting: bool, lit: bool, t: &Theme) -> El {
     let when = ago(s.shared().now_ms(), since);
     let state = s.workers.state(&r.id);
     let live_dot = (state != SessionState::Idle).then(|| dot(s.own_status(r), size::ROW_DOT, t));
-    let model = row_model_label(s.data(), r).map(|m| {
-        let short = m.split(" · ").next().unwrap_or(&m);
-        text(format!("{short}{BETWEEN}")).key("model").font(t.font.caption).color(muted)
-    });
+    let model = row_model_name(s.data(), r).map(|name| text(format!("{name}{BETWEEN}")).key("model").font(t.font.caption).color(muted));
     let time_text = if waiting { format!("waiting{BETWEEN}{when}") } else { when };
     let time = text(time_text).key(if waiting { "waiting" } else { "since" }).font(t.font.caption).color(if waiting {
         t.p.warning

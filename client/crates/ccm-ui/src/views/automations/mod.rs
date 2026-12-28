@@ -1,22 +1,24 @@
 //! Automations: the tab that lists them (⌘5) and what the main pane shows of one, its overview or one of its runs, with
-//! the popovers of its conversations and its setup.
+//! the popover of its setup.
 
+mod details;
 mod overview;
-mod popovers;
 mod run;
+mod sessions;
 mod tab;
 
 use ccm_domain::backend::automations::RunStatus;
 use rune::{El, Icon, TextStyle, col, el, row, text};
 
 use super::header;
-use super::parts::{PREFIX_GIVES_WAY, button, giving_way, glyph, short};
+use super::parts::{PREFIX_GIVES_WAY, button, giving_way, glyph, hairline, name_text, short};
 use crate::state::automations::{AutomationName, Page};
 use crate::state::{Menu, State};
-use crate::tokens::glyphs::{ARROW_LEFT, MORE};
-use crate::tokens::{Theme, opacity, radii, runs, size};
+use crate::tokens::glyphs::chat::CHEVRON_DOWN;
+use crate::tokens::glyphs::{ARROW_LEFT, CHEVRON_RIGHT, MORE};
+use crate::tokens::{Theme, Tone, opacity, radii, runs, size};
 
-pub(super) use popovers::{chats, details};
+pub(super) use details::details;
 pub(super) use tab::pane;
 
 /// The page's header, which its popovers hang under.
@@ -110,6 +112,37 @@ fn more(s: &State, t: &Theme) -> El {
 /// A section's caption: `RUNS`, `SPAWNED SESSIONS (1)`.
 fn caption(says: String, key: &str, t: &Theme) -> El {
     text(says).key(key).font(t.font.t.caption_caps).color(t.p.muted)
+}
+
+/// An overview's list, keyed `key`, under its caption and the control at the right of it.
+fn section(key: &str, caption: El, control: El, t: &Theme) -> El {
+    let head = row().w_full().pb(t.space.sm).center_y().child(caption).child(el().grow(size::FILL)).child(control);
+    col().key(key).w_full().child(head).child(hairline(t))
+}
+
+/// The bordered control beside a section's caption, its edge in the accent while `set`.
+fn section_control(key: &str, label: String, set: bool, t: &Theme) -> El {
+    let shape = row().key(key).label(label).px(t.space.sm).py(t.space.xs).gap(t.space.xs).center_y().radius(radii::CONTROL);
+    button(shape).border(size::BORDER, if set { t.p.accent } else { t.p.border }).hover_fill(t.p.hover)
+}
+
+/// A line of a section's list: what `mark` says in its slot, before the rest.
+fn line(key: String, label: String, mark: El, t: &Theme) -> El {
+    let shape = row().key(key).label(label).w_full().py(t.space.sm + t.space.xxs).gap(t.space.sm).center_y();
+    button(shape).hover_fill(t.p.surface).child(row().w(runs::MARK_W).center().child(mark))
+}
+
+/// The line that stands for those a list folds, which it shows under it while `open`.
+fn fold_line(key: String, says: String, open: bool, t: &Theme) -> El {
+    let chevron = glyph(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, size::META_ICON).color(t.p.muted);
+    let label = says.clone();
+    let says = name_text(says, "fold-says", t.font.item).grow(size::FILL).min_w(size::ZERO).color(t.p.muted);
+    line(key, label, chevron, t).child(says)
+}
+
+/// What stands in a list with nothing to show.
+fn note(key: &str, says: String, tone: Tone, t: &Theme) -> El {
+    col().w_full().py(t.space.md).child(text(says).key(key).wrap().w_full().font(t.font.control).color(t.p.tone(tone)))
 }
 
 /// A run's status in words: in a capsule of its colour while it says something, else plain in the same place.

@@ -4,22 +4,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use ccm_domain::SessionId;
 use ccm_domain::backend::automations::{AutomationAction, AutomationOutcome, AutomationView, AutomationsCommand, RunView, RunsWanted};
-use ccm_domain::backend::projects::{Place, WorkspaceRecord};
-use ccm_domain::{MachineId, SessionId, SessionRow};
-use rune::{Key, KeyEvent, TextEdit, Tx};
+use ccm_domain::backend::projects::WorkspaceRecord;
+use rune::{TextEdit, Tx};
 
 use super::chat::lazy::LazyTarget;
 use super::projects::ProjectEdit;
-use super::{Menu, State, Surface, Tab, keys};
+use super::{Menu, State, Surface, Tab};
 use crate::list::ProjectPick;
 use crate::list::automations::{Asks, Clock, Group, Line, RunFilter, lines, order};
-use crate::list::filter::last_turn_ms;
 use crate::list::projects::Folder;
 use crate::list::registry::{Project, capitalized};
 use crate::list::time::MINUTE_MS;
 use crate::tokens::glyphs::Status;
 
+mod chats;
 mod log;
 pub use log::{LogLine, RunLog};
 
@@ -79,8 +79,8 @@ pub struct Automations {
     /// The findings this window already said it opened.
     seen: BTreeSet<String>,
     log: Option<RunLog>,
-    /// The row of the Sessions popover the keys are on.
-    cursor: usize,
+    /// The overview shows the older conversations it folds.
+    older_chats: bool,
     /// How tall the tab's list and its rows last laid out.
     list_h: f32,
     rows_h: f32,
@@ -99,13 +99,6 @@ pub struct AutomationName {
 
 /// What an automation nobody named yet goes by.
 pub const UNTITLED: &str = "New automation";
-
-/// The Sessions popover, which takes focus as it opens.
-pub const SESSIONS_POPOVER: &str = "automation-sessions";
-
-pub fn chat_key(at: usize) -> String {
-    format!("automation-chat-{at}")
-}
 
 impl State {
     pub fn automations(&self) -> &[AutomationView] {
@@ -236,6 +229,7 @@ impl State {
         self.pending_new = None;
         if self.automations.page.as_ref().map(Page::automation) != Some(page.automation()) {
             self.automations.opened.clear();
+            self.automations.older_chats = false;
             self.automations.filter = RunFilter::All;
         }
         if let Page::Run { run, .. } = &page {
@@ -266,7 +260,7 @@ impl State {
 
     /// The page gives way to a session or a start screen.
     pub(super) fn leave_page(&mut self) {
-        self.overlays.close_where(|s| matches!(s, Surface::AutomationSessions | Surface::AutomationDetails));
+        self.overlays.close_surface(&Surface::AutomationDetails);
         if self.automations.page.take().is_some() {
             self.end_log();
         }
@@ -314,39 +308,6 @@ impl State {
         self.ask_automations(AutomationsCommand::Runs { automation, wanted: RunsWanted::Page { before } });
     }
 
-    /// The conversations held in the automation's workspace, newest first; its runs' sessions are in their run.
-    pub fn automation_chats(&self, automation: &str) -> Vec<&SessionRow> {
-        let here = |r: &&SessionRow| {
-            let own = r.automation.as_ref().map_or_else(
-                || matches!(self.place_of(r), Place::Workspace(w) if w.id == automation),
-                |of| of.id == automation && of.run.is_none(),
-            );
-            own && !self.workers.graph().is_attached(&r.id)
-        };
-        let mut chats: Vec<&SessionRow> = self.data.rows.iter().filter(here).collect();
-        chats.sort_by_key(|r| std::cmp::Reverse(last_turn_ms(r)));
-        chats
-    }
-
-    pub fn chats_open(&self) -> bool {
-        self.overlays.is_open(&Surface::AutomationSessions)
-    }
-
-    pub fn chat_cursor(&self) -> usize {
-        self.automations.cursor
-    }
-
-    /// The `Sessions · N` button.
-    pub fn toggle_chats(&mut self, tx: &mut Tx) {
-        let open = self.chats_open();
-        self.close_menu();
-        if !open {
-            self.automations.cursor = 0;
-            self.overlays.open(Surface::AutomationSessions);
-            tx.focus(SESSIONS_POPOVER, false);
-        }
-    }
-
     pub fn automation_details_open(&self) -> bool {
         self.overlays.is_open(&Surface::AutomationDetails)
     }
@@ -356,30 +317,6 @@ impl State {
         self.close_menu();
         if !open {
             self.overlays.open(Surface::AutomationDetails);
-        }
-    }
-
-    /// Another conversation in the automation's workspace, as + New session asks.
-    pub fn new_chat(&mut self) {
-        let Some(page) = self.automations.page.clone() else { return };
-        let Some(path) = self.automation_workspace(page.automation()).map(|w| w.path.clone()) else { return };
-        self.close_menu();
-        self.new_session_on(&MachineId::Local, &path);
-        self.automations.asking = Some(page);
-    }
-
-    /// The new session asked for from a page opens with that page behind it.
-    pub(super) fn made_from_page(&mut self, session: &SessionId) {
-        if let Some(page) = self.automations.asking.take() {
-            self.automations.from = Some((session.clone(), page));
-        }
-    }
-
-    /// The conversation that sets a draft up: the newest in its workspace, else a new one.
-    pub fn open_setup_chat(&mut self, automation: &str) {
-        match self.automation_chats(automation).first().map(|r| r.id.clone()) {
-            Some(newest) => self.open_from_page(&newest),
-            None => self.new_chat(),
         }
     }
 
@@ -589,33 +526,5 @@ impl State {
         if let Some(w) = page.and_then(|p| self.automation_workspace(p.automation())) {
             self.open_in_zed(&Folder::local(w.path.clone()));
         }
-    }
-}
-
-/// The Sessions popover's `on_key_preview`: ↑/↓ move and Return opens; every other key goes to the window's keymap.
-pub fn on_chats_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let bare = !(ev.mods.cmd || ev.mods.alt || ev.mods.ctrl || ev.mods.shift);
-    let chats: Vec<SessionId> = s
-        .automations
-        .page
-        .as_ref()
-        .map(|page| s.automation_chats(page.automation()).into_iter().map(|r| r.id.clone()).collect())
-        .unwrap_or_default();
-    let at = s.automations.cursor.min(chats.len().saturating_sub(1));
-    match &ev.key {
-        Key::Down | Key::Up if bare && !chats.is_empty() => {
-            let to = if matches!(ev.key, Key::Down) { (at + 1).min(chats.len() - 1) } else { at.saturating_sub(1) };
-            s.automations.cursor = to;
-            tx.scroll_into_view(chat_key(to));
-            true
-        }
-        // On a button Tab reached, Return is that button's.
-        Key::Enter if bare && tx.focused() == Some(SESSIONS_POPOVER) => {
-            if let Some(id) = chats.get(at) {
-                s.open_from_page(id);
-            }
-            true
-        }
-        _ => keys::on_preview(s, ev, tx),
     }
 }

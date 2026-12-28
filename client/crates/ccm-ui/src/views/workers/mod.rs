@@ -17,7 +17,7 @@ pub(super) use popover::popover;
 const HEADER_WORKERS: &str = "header-workers";
 
 /// How many of a family do something.
-fn active(tally: &WorkerTally) -> usize {
+pub(super) fn active(tally: &WorkerTally) -> usize {
     tally.running + tally.background + tally.waiting
 }
 

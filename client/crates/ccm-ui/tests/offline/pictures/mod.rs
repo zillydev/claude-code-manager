@@ -103,7 +103,7 @@ const GROUP_TASKS_REMOTE: &[Spec] =
 const GROUP_SIDEBAR_EXTRAS: &[Spec] = &[spec(&retitle::CASES, &SIZES), spec(&update::CASES, &SIZES), spec(&usage::CASES, &SIZES)];
 const GROUP_WORKERS: &[Spec] = &[spec(&workers::CASES, &SIZES)];
 // Two halves, which libtest runs side by side.
-const AUTOMATIONS_SPLIT: (&[Case], &[Case]) = automations::CASES.split_at(8);
+const AUTOMATIONS_SPLIT: (&[Case], &[Case]) = automations::CASES.split_at(10);
 const GROUP_AUTOMATIONS_OVERVIEW: &[Spec] = &[spec(AUTOMATIONS_SPLIT.0, &SIZES)];
 const GROUP_AUTOMATIONS_RUN: &[Spec] = &[spec(AUTOMATIONS_SPLIT.1, &SIZES)];
 // Two balanced halves, which libtest runs side by side.

@@ -33,8 +33,6 @@ pub enum Surface {
     Details,
     /// The open session's spawned workers, under the header's Workers button.
     Workers,
-    /// The conversations in the shown automation's workspace, under its Sessions button.
-    AutomationSessions,
     /// How the shown automation is set up, under its Details button.
     AutomationDetails,
     /// Rename, Tags… or Note… for one session.
@@ -61,7 +59,6 @@ impl Surface {
             | Surface::TurnMenu(_)
             | Surface::Details
             | Surface::Workers
-            | Surface::AutomationSessions
             | Surface::AutomationDetails => OverlayKind::Menu,
         }
     }

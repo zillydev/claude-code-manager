@@ -62,7 +62,9 @@ pub use hooks::{close_request, new_window, on_close, on_focus, on_quit, open_url
 pub use hosts::OpenHost;
 pub use lightbox::{Lightbox, LightboxLayout};
 pub use menus::{Menu, MenuItem, MenuState, Pick};
-pub use names::{TitleStatus, display_name, row_model_label, row_tokens_label, run_status, state_status, status, title_status};
+pub use names::{
+    TitleStatus, display_name, row_model_label, row_model_name, row_tokens_label, run_status, state_status, status, title_status,
+};
 pub use overlays::{Layer, Overlays, Surface};
 pub use rename::Renaming;
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};
@@ -433,8 +435,7 @@ impl State {
             self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
-            let of_session =
-                |s: &Surface| matches!(s, Surface::Details | Surface::Workers | Surface::AutomationSessions | Surface::Menu(Menu::Zed));
+            let of_session = |s: &Surface| matches!(s, Surface::Details | Surface::Workers | Surface::Menu(Menu::Zed));
             self.overlays.close_where(of_session);
             self.scroll_target = None;
             self.link_refused = None;

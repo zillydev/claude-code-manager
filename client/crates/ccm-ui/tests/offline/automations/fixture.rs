@@ -123,11 +123,28 @@ pub fn folder(root: &Path, key: u8) -> PathBuf {
 pub type Chat = (&'static str, u8, &'static str, &'static str, i64);
 
 pub const RESOLVE: &str = "resolve";
-pub const CHATS: [Chat; 4] = [
+pub const CHATS: [Chat; 9] = [
     ("merged", 1, "Merge upstream v7.1.1", "Merge v7.1.1", 17 * DAY),
     ("edit", 1, "skip the merge when the tag is already in main", "Edit upstream sync script", DAY),
     ("setup", 1, "write run.py and set daily 09:00 schedule", "Initial setup for yabai fork sync", 18 * DAY),
     (RESOLVE, 1, "Merge upstream v7.1.2 and run the build", "Resolve v7.1.2 merge conflict in src/space_manager.c", 11 * MIN),
+    ("retry", 2, "retry the fetch twice before failing", "Set up the sketchybar sync", 9 * DAY),
+    ("stock", 3, "check the listing each morning", "Watch the AmiAmi listing", 21 * DAY),
+    ("proxy", 3, "the page needs a Japanese address", "Fetch through the proxy", 12 * DAY),
+    ("quiet", 3, "only tell me when it is back in stock", "Report restocks only", 6 * DAY),
+    ("backup", 4, "back the laptop up twice a day", "Set up the restic backup", 30 * DAY),
+];
+
+/// Job 1's workspace after a while: a question asked long ago under five conversations at rest.
+pub const MANY: [Chat; 8] = [
+    ("merged", 1, "Merge upstream v7.1.1", "Merge v7.1.1", 17 * DAY),
+    (RESOLVE, 1, "Merge upstream v7.1.2 and run the build", "Resolve v7.1.2 merge conflict in src/space_manager.c", 11 * MIN),
+    ("edit", 1, "skip the merge when the tag is already in main", "Edit upstream sync script", DAY),
+    ("notes", 1, "keep the release notes with the merge", "Keep release notes", 2 * DAY),
+    ("lint", 1, "run the linter after a merge", "Lint after merging", 3 * DAY),
+    ("tags", 1, "ignore release candidates", "Skip release candidates", 5 * DAY),
+    ("setup", 1, "write run.py and set daily 09:00 schedule", "Initial setup for yabai fork sync", 18 * DAY),
+    ("asks", 1, "which remote should it push to", "Choose the push remote", 19 * DAY),
 ];
 
 fn slot(job: &Job, at: i64) -> Value {
@@ -320,6 +337,26 @@ pub fn jobs() -> Vec<Job> {
 /// The pinned pictures' Mac, the waiting run's output written.
 pub fn pinned() -> Seed {
     seed(jobs(), &CHATS).files(|config, _| write(&log_path(config, 1, WAITING, 1), &output()))
+}
+
+/// `pinned`, whose session `name` works until `end` is released once `work` prompts it.
+pub fn working(name: &'static str) -> Seed {
+    crate::workers::running(pinned(), name, "end")
+}
+
+pub fn work(app: &mut TestApp, name: &str) {
+    app.poll_until("its session", |rt| rt.state.rows().iter().any(|r| r.automation.is_some()));
+    crate::workers::prompt(app, name, ccm_domain::SessionState::Running);
+}
+
+/// `MANY` in job 1's workspace, whose `asks` can really ask.
+pub fn many() -> Seed {
+    crate::workers::asking(seed(jobs(), &MANY), "asks")
+}
+
+pub fn ask_long_ago(app: &mut TestApp) {
+    app.poll_until("its session", |rt| rt.state.rows().iter().any(|r| r.automation.is_some()));
+    crate::workers::prompt(app, "asks", ccm_domain::SessionState::AwaitingInput);
 }
 
 /// `pinned`, whose waiting run's session can really ask (`claude-wire/question`).

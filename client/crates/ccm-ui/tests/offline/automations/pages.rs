@@ -4,7 +4,7 @@ use ccm_ui::state::automations::Page;
 use rune::{Key, Mods};
 
 use super::fixture::*;
-use crate::support::{click, elements, focused, press, settle, type_text};
+use crate::support::{click, elements, press, settle};
 
 #[test]
 fn the_overview_folds_quiet_runs_and_its_filter_unfolds_them() {
@@ -12,7 +12,7 @@ fn the_overview_folds_quiet_runs_and_its_filter_unfolds_them() {
     overview(&mut app, 1);
     let runs = |app: &crate::support::TestApp| elements(&app.rt).texts_under("runs").iter().filter(|t| t.contains("no-op")).count();
     assert_eq!(runs(&app), 1, "the newest of the streak stands for it");
-    assert_eq!(elements(&app.rt).text_in("quiet:16", "quiet-says"), Some("14 quiet runs · 22 Nov – 05 Dec"));
+    assert_eq!(elements(&app.rt).text_in("quiet:16", "fold-says"), Some("14 quiet runs · 22 Nov – 05 Dec"));
     click(&mut app.rt, "quiet:16");
     settle(&mut app.rt);
     assert_eq!(runs(&app), 15);
@@ -83,50 +83,6 @@ fn the_output_follows_new_lines_and_ends_with_the_run() {
     std::fs::write(&file, doc.to_string()).unwrap();
     app.poll_until("the end", |rt| rt.state.run_log().is_some_and(|log| !log.live));
     assert_eq!(lines(&app), 208);
-}
-
-#[test]
-fn the_sessions_popover_works_by_keys_and_lists_no_run_session() {
-    let mut app = pinned().start();
-    overview(&mut app, 1);
-    assert_eq!(elements(&app.rt).text_in("automation-chats", "value"), Some("Sessions · 2"));
-    click(&mut app.rt, "automation-chats");
-    settle(&mut app.rt);
-    assert_eq!(focused(&app.rt).as_deref(), Some("automation-sessions"));
-    let listed = elements(&app.rt).texts_under("automation-sessions").join("|");
-    assert!(listed.contains("Edit upstream sync script") && listed.contains("Initial setup"), "{listed}");
-    assert!(!listed.contains("Resolve"), "a run's session is in its run: {listed}");
-    press(&mut app.rt, Key::Down, Mods::default());
-    press(&mut app.rt, Key::Enter, Mods::default());
-    let id = app.sid("setup");
-    app.until_shown(&id);
-    settle(&mut app.rt);
-    assert!(!app.rt.state.chats_open());
-    assert_eq!(elements(&app.rt).text("crumb-run"), Some("Session"));
-    click(&mut app.rt, "automation-back");
-    settle(&mut app.rt);
-    assert!(matches!(app.rt.state.automation_page(), Some(Page::Overview { automation: id }) if *id == automation(1)));
-    click(&mut app.rt, "automation-chats");
-    settle(&mut app.rt);
-    crate::support::escape(&mut app.rt);
-    settle(&mut app.rt);
-    assert!(!app.rt.state.chats_open());
-}
-
-#[test]
-fn a_new_session_starts_in_the_workspace_and_goes_back_to_the_overview() {
-    let mut app = pinned().start();
-    overview(&mut app, 1);
-    click(&mut app.rt, "automation-chats");
-    settle(&mut app.rt);
-    click(&mut app.rt, "chats-new");
-    app.pump_until("its start screen", |rt| rt.state.fresh_session().is_some());
-    settle(&mut app.rt);
-    assert!(app.rt.state.fresh_session().unwrap().ends_with(&automation(1)));
-    type_text(&mut app.rt, "hello");
-    click(&mut app.rt, "automation-back");
-    settle(&mut app.rt);
-    assert!(app.rt.state.automation_page().is_some());
 }
 
 #[test]

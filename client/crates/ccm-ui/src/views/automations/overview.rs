@@ -1,5 +1,5 @@
 //! An automation's overview: its actions, a card for each thing it needs (or how far a new one is from its schedule), when
-//! it runs and where, and its runs, the quiet ones folded.
+//! it runs and where, its workspace's conversations, and its runs, the quiet ones folded.
 
 use ccm_domain::backend::automations::{AutomationView, RunStatus, RunView};
 use ccm_domain::{MachineId, SessionId, SessionRow};
@@ -7,15 +7,18 @@ use rune::{El, Span, col, el, rich, row, text};
 
 use super::super::header;
 use super::super::parts::{button, choice, filled_button, giving_way, glyph, hairline, name_text, padded_scrolling, text_button};
-use super::{BETWEEN, action, bar, blocks, caption, facts, more, run_name, section_gap, status_pill, title};
+use super::{
+    BETWEEN, action, bar, blocks, caption, facts, fold_line, line, more, note, run_name, section, section_control, section_gap, sessions,
+    status_pill, title,
+};
 use crate::list::automations::{
-    Asker, Line, Need, RunFilter, Setup, Start, needs, policy, quiet_says, run_facts, run_says, script, sessions, setup, span, starts,
+    self, Asker, Line, Need, RunFilter, Setup, Start, needs, policy, quiet_says, run_facts, run_says, script, setup, span, starts,
 };
 use crate::list::paths::abbreviate;
 use crate::state::automations::Page;
 use crate::state::{Menu, State};
 use crate::tokens::glyphs::chat::CHEVRON_DOWN;
-use crate::tokens::glyphs::{ARROW_RIGHT, CHECK, CHEVRON_RIGHT, CLOSE, PAUSE, PLAY};
+use crate::tokens::glyphs::{ARROW_RIGHT, CHECK, CLOSE, PAUSE, PLAY};
 use crate::tokens::{Theme, Tone, radii, runs, size};
 
 pub(super) fn overview(s: &State, id: &str, t: &Theme) -> El {
@@ -25,6 +28,8 @@ pub(super) fn overview(s: &State, id: &str, t: &Theme) -> El {
     };
     let mut children = cards(s, a, t);
     children.push(setup_card(s, a, t));
+    children.push(section_gap());
+    children.push(sessions::section(s, a, t));
     children.push(section_gap());
     children.push(runs_list(s, a, t));
     let body = padded_scrolling(col().key("automation-overview").w_full().grow(size::FILL).min_h(size::ZERO).child(blocks(children, t)), t);
@@ -55,12 +60,11 @@ fn head(s: &State, a: &AutomationView, t: &Theme) -> El {
         let b = action("automation-turn", help, Some(icon), says, free, t);
         if free { b.on_press(move |s: &mut State| s.enable_automation(&id, to)) } else { b }
     });
-    let chats = format!("Sessions {BETWEEN} {}", s.automation_chats(&a.id).len());
-    let chats = popover_button("automation-chats", "The conversations in its workspace", &chats, s.chats_open(), t);
-    let details = popover_button("automation-details", "How it is set up", "Details", s.automation_details_open(), t);
+    let open = s.automation_details_open();
+    let details = header::bordered("automation-details", "How it is set up", None, "Details", open, t);
+    let details = if open { details.fill(t.p.tag_fill(t.p.accent)) } else { details };
     let mut actions = vec![run];
     actions.extend(turn);
-    actions.push(chats.on_press(State::toggle_chats));
     actions.push(details.on_press(State::toggle_automation_details));
     actions.push(more(s, t));
     bar(title(&s.automation_name(&a.id), t.font.name, true, t), actions, t)
@@ -116,7 +120,7 @@ fn need(s: &State, a: &AutomationView, need: Need<'_>, t: &Theme) -> El {
         Need::Answer(Asker::Session(row)) => asks_alone(s, a, row, t),
         Need::Answer(Asker::Run(run)) => {
             let spawned = run.sessions().count();
-            let under = format!("started {} ago {BETWEEN} spawned {}", ago(run.due_ms()), sessions(spawned));
+            let under = format!("started {} ago {BETWEEN} spawned {}", ago(run.due_ms()), automations::sessions(spawned));
             let summary = run.last_attempt().and_then(|a| a.summary.clone());
             let asking = asking(s, run);
             let does = match asking {
@@ -295,15 +299,11 @@ fn runs_list(s: &State, a: &AutomationView, t: &Theme) -> El {
     let filter = s.automations.filter;
     let set = filter != RunFilter::All;
     let ink = if set { t.p.accent } else { t.p.text };
-    let trigger = row().key(Menu::Runs.anchor()).label(format!("Runs shown: {}", filter.label())).px(t.space.sm).py(t.space.xs);
-    let trigger = button(trigger.gap(t.space.xs).center_y().radius(radii::CONTROL))
-        .border(size::BORDER, if set { t.p.accent } else { t.p.border })
-        .hover_fill(t.p.hover)
+    let trigger = section_control(Menu::Runs.anchor(), format!("Runs shown: {}", filter.label()), set, t)
         .on_press(|s: &mut State| s.open_menu(Menu::Runs))
         .child(text(filter.label()).key("value").font(t.font.control).color(ink))
         .child(glyph(&CHEVRON_DOWN, size::META_ICON).color(t.p.muted));
-    let head = row().w_full().pb(t.space.sm).center_y().child(caption("RUNS".to_owned(), "runs-caption", t));
-    let mut list = col().key("runs").w_full().child(head.child(el().grow(size::FILL)).child(trigger)).child(hairline(t));
+    let mut list = section("runs", caption("RUNS".to_owned(), "runs-caption", t), trigger, t);
     for line in lines {
         let el = match line {
             Line::Run(at) => run_line(s, a, shown[at], t),
@@ -311,21 +311,18 @@ fn runs_list(s: &State, a: &AutomationView, t: &Theme) -> El {
         };
         list = list.child(el).child(hairline(t));
     }
-    let note = if let Some(why) = known.and_then(|r| r.error.as_ref()) {
-        Some((format!("Can’t read its runs: {why}"), t.p.warning))
+    let empty = if let Some(why) = known.and_then(|r| r.error.as_ref()) {
+        Some((format!("Can’t read its runs: {why}"), Tone::Warning))
     } else if !shown.is_empty() {
         None
     } else if known.is_none_or(|r| !r.loaded) {
-        Some(("Reading its runs…".to_owned(), t.p.muted))
+        Some(("Reading its runs…".to_owned(), Tone::Muted))
     } else if all.is_empty() {
-        Some(("No runs yet.".to_owned(), t.p.muted))
+        Some(("No runs yet.".to_owned(), Tone::Muted))
     } else {
-        Some((format!("No run listed is {}.", filter.label().to_lowercase()), t.p.muted))
+        Some((format!("No run listed is {}.", filter.label().to_lowercase()), Tone::Muted))
     };
-    list = list.children(note.map(|(says, ink)| {
-        let says = text(says).key("runs-note").wrap().w_full().font(t.font.control).color(ink);
-        col().w_full().py(t.space.md).child(says)
-    }));
+    list = list.children(empty.map(|(says, tone)| note("runs-note", says, tone, t)));
     let older = known.is_some_and(|r| r.more);
     list.children(older.then(|| {
         row().w_full().pt(t.space.md).child(choice("runs-older", "Show older runs", Tone::Text, false, t).on_press(State::older_runs))
@@ -337,7 +334,7 @@ fn runs_list(s: &State, a: &AutomationView, t: &Theme) -> El {
 fn mark(status: RunStatus, unopened: bool, t: &Theme) -> El {
     let p = t.p;
     let dot = |edge: f32, ink| el().size(edge, edge).radius(radii::PILL).fill(ink);
-    let mark = match status {
+    match status {
         RunStatus::Waiting | RunStatus::Retrying => dot(runs::DOT, p.warning),
         RunStatus::Failed => dot(runs::DOT, p.danger),
         RunStatus::Pending | RunStatus::Running | RunStatus::Settling | RunStatus::Canceling => dot(runs::DOT, p.working),
@@ -346,18 +343,7 @@ fn mark(status: RunStatus, unopened: bool, t: &Theme) -> El {
         RunStatus::Attention => glyph(&CHECK, size::META_ICON).color(p.muted),
         RunStatus::Canceled => glyph(&CLOSE, size::CHECKBOX_ICON).color(p.muted),
         RunStatus::Missed | RunStatus::Skipped => el().size(runs::RING, runs::RING).radius(radii::PILL).border(size::RING, p.muted),
-    };
-    row().w(runs::MARK_W).center().child(mark)
-}
-
-/// A header button that holds its popover's tint while it is open.
-fn popover_button(key: &str, label: &str, says: &str, open: bool, t: &Theme) -> El {
-    let b = header::bordered(key, label, None, says, open, t);
-    if open { b.fill(t.p.tag_fill(t.p.accent)) } else { b }
-}
-
-fn line(t: &Theme) -> El {
-    row().w_full().py(t.space.sm + t.space.xxs).gap(t.space.sm).center_y()
+    }
 }
 
 fn run_line(s: &State, a: &AutomationView, run: &RunView, t: &Theme) -> El {
@@ -368,10 +354,9 @@ fn run_line(s: &State, a: &AutomationView, run: &RunView, t: &Theme) -> El {
     let due = text(due.clone()).key("run-due").font(t.font.mono_control).color(ink);
     let (automation, id) = (a.id.clone(), run.id.clone());
     let label = format!("{}: {}", run_name(Some(run.number)), run.status.label());
-    button(line(t).key(format!("run:{}", run.id)).label(label))
-        .hover_fill(p.surface)
+    let mark = mark(run.status, a.unresolved.iter().any(|r| r.id == run.id), t);
+    line(format!("run:{}", run.id), label, mark, t)
         .on_press(move |s: &mut State| s.open_run(&automation, &id))
-        .child(mark(run.status, a.unresolved.iter().any(|r| r.id == run.id), t))
         .child(row().w(runs::DUE_W).child(due))
         .child(row().w(runs::STATUS_W).child(status_pill(run.status, t)))
         .child(name_text(run_says(run), "run-says", t.font.item).grow(size::FILL).min_w(size::ZERO).color(ink))
@@ -381,11 +366,7 @@ fn run_line(s: &State, a: &AutomationView, run: &RunView, t: &Theme) -> El {
 fn quiet_line(s: &State, folded: &[&RunView], open: bool, t: &Theme) -> El {
     let newest = folded.first().map_or(0, |r| r.number);
     let (says, right) = s.with_clock(|clock| quiet_says(folded, clock));
-    let chevron = glyph(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, size::META_ICON).color(t.p.muted);
-    button(line(t).key(format!("quiet:{newest}")).label(says.clone()))
-        .hover_fill(t.p.surface)
+    fold_line(format!("quiet:{newest}"), says, open, t)
         .on_press(move |s: &mut State| s.fold_runs(newest))
-        .child(row().w(runs::MARK_W).center().child(chevron))
-        .child(name_text(says, "quiet-says", t.font.item).grow(size::FILL).min_w(size::ZERO).color(t.p.muted))
         .child(text(right).key("run-facts").font(t.font.control).color(t.p.muted))
 }

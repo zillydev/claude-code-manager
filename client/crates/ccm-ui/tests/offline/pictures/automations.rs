@@ -1,6 +1,6 @@
 //! Automations' picture cases: the two pinned pages, each group and card of the tab and the overview, runs folded and
-//! opened, a run retried, failed and never started, a question that outlived its run, the conversations' and setup's popovers, the ⋯ with Pause & archive, and
-//! a run's session under its way back.
+//! opened, a run retried, failed and never started, a question that outlived its run, a workspace's sessions at work, folded, unfolded and none, the
+//! setup's popover, the ⋯ with Pause & archive, and a run's session under its way back.
 
 use serde_json::json;
 
@@ -12,7 +12,7 @@ const fn case(name: &'static str, seed: fn() -> Seed, setup: fn(&mut TestApp, (f
     Case { name, seed, setup, shows, sidebar: false }
 }
 
-pub const CASES: [Case; 17] = [
+pub const CASES: [Case; 21] = [
     Case {
         name: "automations-tab",
         seed: pinned,
@@ -20,12 +20,30 @@ pub const CASES: [Case; 17] = [
         shows: &["group-needsyou", "group-active", "group-paused", "automations-badge", "automations-footer"],
         sidebar: true,
     },
-    case("automations-overview-sessions", pinned, chats, &["automation-sessions", "need-waiting", "automation-setup", "runs", "quiet:16"]),
+    Case {
+        name: "automations-tab-sessions",
+        seed: at_work,
+        setup: counted,
+        shows: &["group-needsyou", "group-active", "group-paused", "chats-count"],
+        sidebar: true,
+    },
+    case(
+        "automations-overview-sessions",
+        || working("edit"),
+        |app, _| {
+            work(app, "edit");
+            overview(app, 1);
+        },
+        &["need-waiting", "automation-setup", "chats-caption", "chats-new", "chat-doing", "runs", "quiet:16"],
+    ),
+    case("automations-overview-sessions-folded", many, folded, &["chats-older", "chat-doing", "chats-new"]),
+    case("automations-overview-sessions-older", many, older, &["chats-older", "chat-doing"]),
+    case("automations-overview-sessions-none", pinned, |app, _| overview(app, 5), &["chats-note", "chats-new"]),
     case("automations-overview", pinned, |app, _| overview(app, 1), &["need-waiting", "need-answer", "automation-zed"]),
     case("automations-overview-details", pinned, details, &["automation-details-panel"]),
     case("automations-overview-more", pinned, more, &["menu", "need-failed"]),
     case("automations-runs-open", pinned, unfolded, &["quiet:16"]),
-    case("automations-draft", others, |app, _| overview(app, 6), &["setup-draft", "setup-chat"]),
+    case("automations-draft", others, |app, _| overview(app, 6), &["setup-draft", "setup-chat", "chats-caption", "chat-facts"]),
     case("automations-ready", others, |app, _| overview(app, 7), &["setup-ready", "setup-enable", "automation-drift"]),
     case("automations-stale", others, |app, _| overview(app, 8), &["need-stale", "need-attention"]),
     case("automations-clock", others, |app, _| overview(app, 9), &["need-clock"]),
@@ -73,8 +91,26 @@ fn open(app: &mut TestApp, key: u8, button: &str) {
     settle(&mut app.rt);
 }
 
-fn chats(app: &mut TestApp, _: (f32, f32)) {
-    open(app, 1, "automation-chats");
+/// `pinned` with a session at work in one workspace, and another's asking.
+fn at_work() -> Seed {
+    crate::workers::asking(working("edit"), "backup")
+}
+
+fn counted(app: &mut TestApp, _: (f32, f32)) {
+    on_tab(app);
+    work(app, "edit");
+    crate::workers::prompt(app, "backup", ccm_domain::SessionState::AwaitingInput);
+}
+
+fn folded(app: &mut TestApp, _: (f32, f32)) {
+    ask_long_ago(app);
+    overview(app, 1);
+}
+
+fn older(app: &mut TestApp, size: (f32, f32)) {
+    folded(app, size);
+    click_in_list(app, "automation-overview", "chats-older");
+    settle(&mut app.rt);
 }
 
 fn details(app: &mut TestApp, _: (f32, f32)) {

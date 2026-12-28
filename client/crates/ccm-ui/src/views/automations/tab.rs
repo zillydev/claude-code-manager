@@ -1,14 +1,16 @@
 //! The Automations tab: its name box with Settings and Hide sidebar beside it, "+ New" and the work filter, then every
 //! automation under what it needs: a dot, the repo or space it is under and how long since it moved, its name (semibold
-//! while it needs the user), what it says and its schedule. The footer counts them and names the one due next.
+//! while it needs the user), what it says, and its schedule with its workspace's sessions counted at the right. The footer
+//! counts the automations and names the one due next.
 
 use ccm_domain::backend::automations::{AutomationView, RunStatus};
 use ccm_domain::machines::focus::escape::KeyFocus;
+use ccm_domain::workers::WorkerTally;
 use rune::{El, Tx, col, el, row, text};
 
 use super::super::parts::{boxed, button, dot, field_clear, field_line, glyph, hairline, input, name_text, padded_scrolling, scrolling};
 use super::super::sessions::{new_button, sidebar_tools, work_filter};
-use super::{BETWEEN, run_name};
+use super::{BETWEEN, run_name, sessions};
 use crate::list::automations::{Asks, Group, Need, moved_ms, needs, says, schedule};
 use crate::state::automations::Page;
 use crate::state::menus::FILTER_ROW;
@@ -17,7 +19,7 @@ use crate::tokens::glyphs::PAUSE;
 use crate::tokens::{Theme, radii, size};
 
 pub(in crate::views) fn pane(s: &State, t: &Theme) -> El {
-    let asks = s.automation_asks();
+    let (asks, chats) = (s.automation_asks(), s.chat_tallies());
     let groups = s.listed_automations(&asks);
     let body = if groups.is_empty() {
         empty(s, t)
@@ -25,7 +27,7 @@ pub(in crate::views) fn pane(s: &State, t: &Theme) -> El {
         let mut list = col().key("automation-rows").w_full();
         for (group, rows) in groups {
             list = list.child(group_head(group, rows.len(), t)).child(hairline(t));
-            list = list.children(rows.into_iter().map(|a| automation(s, a, &asks, group, t)));
+            list = list.children(rows.into_iter().map(|a| automation(s, a, &asks, chats.get(a.id.as_str()), group, t)));
         }
         list
     };
@@ -110,7 +112,7 @@ fn gutter(a: &AutomationView, asks: &Asks<'_>, group: Group, t: &Theme) -> El {
     row().w(t.space.lg).h_full().center().child(mark)
 }
 
-fn automation(s: &State, a: &AutomationView, asks: &Asks<'_>, group: Group, t: &Theme) -> El {
+fn automation(s: &State, a: &AutomationView, asks: &Asks<'_>, chats: Option<&WorkerTally>, group: Group, t: &Theme) -> El {
     let name = s.automation_name(&a.id);
     let shown = s.automation_shown().filter(|page| page.automation() == a.id);
     let quiet = group == Group::Paused;
@@ -137,8 +139,13 @@ fn automation(s: &State, a: &AutomationView, asks: &Asks<'_>, group: Group, t: &
         let mark = text("›").font(t.font.detail).color(ink);
         row().key("says").w_full().gap(t.space.xs).center_y().child(mark).child(name_text(says, "says-text", t.font.detail).color(ink))
     });
-    let next = next.map(|says| name_text(says, "schedule", t.font.caption).color(t.p.muted));
-    let body = col().w_full().pl(t.space.lg).gap(t.space.xxs).child(title).children(says).children(next);
+    let next = next.map(|says| name_text(says, "schedule", t.font.caption).min_w(size::ZERO).color(t.p.muted));
+    let chats = chats.map(|tally| sessions::count(tally, t));
+    let facts = (next.is_some() || chats.is_some()).then(|| {
+        let spacer = el().grow(size::FILL).min_w(t.space.sm);
+        row().key("facts").w_full().center_y().children(next).child(spacer).children(chats)
+    });
+    let body = col().w_full().pl(t.space.lg).gap(t.space.xxs).child(title).children(says).children(facts);
     let lines = col().grow(size::FILL).min_w(size::ZERO).py(t.space.sm).pr(t.space.md).gap(t.space.xxs).child(head).child(body);
     let rail = el().w(size::ROW_RAIL).self_stretch();
     let content = row().w_full().child(if shown.is_some() { rail.fill(t.p.accent) } else { rail }).child(lines);
