@@ -39,6 +39,7 @@ pub mod update;
 pub mod usage;
 mod windows;
 pub mod workers;
+pub mod zed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -152,7 +153,7 @@ pub struct State {
     transcript: TranscriptView,
     /// Why the last link this window was handed was refused, until dismissed or another session shows.
     link_refused: Option<String>,
-    /// A remote file sent to Zed, copied as `<machine>:<path>` should Zed fail after the failure count it saw.
+    /// A remote file sent to Zed, copied as `<machine>:<path>` should the open of its ticket fail.
     zed_fallback: Option<(String, u64)>,
     /// The session's id went to the clipboard: for a moment, its `copy` says so.
     copied: Option<moment::Moment<()>>,
@@ -336,9 +337,9 @@ impl State {
         self.data.activity_of(session)
     }
 
-    /// The last failed command, but Open in Zed's, which shows under the filters.
+    /// The last failed command, but Open in Zed's (`zed_error`).
     pub fn load_error(&self) -> Option<&Failure> {
-        self.data.failure.as_ref().filter(|f| f.what != ZED_FAILURE)
+        self.data.failure.as_ref()
     }
 
     pub fn active(&self) -> Option<&SessionRow> {
@@ -432,7 +433,9 @@ impl State {
             self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
-            self.overlays.close_where(|s| matches!(s, Surface::Details | Surface::Workers | Surface::AutomationSessions));
+            let of_session =
+                |s: &Surface| matches!(s, Surface::Details | Surface::Workers | Surface::AutomationSessions | Surface::Menu(Menu::Zed));
+            self.overlays.close_where(of_session);
             self.scroll_target = None;
             self.link_refused = None;
             self.shut_find();

@@ -16,7 +16,7 @@ pub(in crate::state) use self::chat::Ran;
 pub use self::first_send::{FirstSend, LazyStep, Pressed};
 pub use self::route::WindowEvent;
 use super::capture::Draw;
-use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions};
+use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions, ZedAnswer};
 use super::update::Updates;
 use crate::update::{RelaunchFilters, RelaunchSidebar, RelaunchWindow, UpdateHost, valid_placement};
 
@@ -330,6 +330,30 @@ impl Shared {
         if lock(&self.catalog).end_title(session, true) {
             self.wake_all(None);
         }
+    }
+
+    /// Takes Open in Zed's last failure away in every window, for an open about to go; that open's ticket.
+    pub(super) fn opening_zed(&self) -> u64 {
+        let ticket = lock(&self.catalog).opening_zed();
+        self.wake_all(None);
+        ticket
+    }
+
+    /// Takes Open in Zed's last failure away in every window.
+    pub(super) fn dismiss_zed_failure(&self) {
+        let dismissed = lock(&self.catalog).take_zed_failure().is_some();
+        if dismissed {
+            self.wake_all(None);
+        }
+    }
+
+    /// What became of the open `ticket` names; a failure is taken away in every window.
+    pub(super) fn answer_zed(&self, ticket: u64) -> ZedAnswer {
+        let answer = lock(&self.catalog).answer_zed(ticket);
+        if matches!(answer, ZedAnswer::Failed(_)) {
+            self.wake_all(None);
+        }
+        answer
     }
 
     /// Every open window's key, oldest first.

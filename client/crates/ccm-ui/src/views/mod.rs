@@ -21,6 +21,7 @@ pub mod transcript;
 mod update;
 mod usage;
 mod workers;
+mod zed;
 
 use rune::{Anim, Cursor, Cx, El, col, el};
 

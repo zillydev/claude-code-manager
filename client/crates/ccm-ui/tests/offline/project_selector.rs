@@ -1,7 +1,6 @@
 //! The project selector through its real controls: type-to-filter (a name, or a folder once the query holds `/`),
 //! ↑/↓/Return, names by name with each folder as the row's tooltip, folders under a header only where a name collides,
-//! the pick pinned on top over a rule, a long list scrolling inside its `max-h-64` cap, the default from Settings, and
-//! Open in Zed beside it.
+//! the pick pinned on top over a rule, a long list scrolling inside its `max-h-64` cap, and the default from Settings.
 
 use std::collections::BTreeSet;
 
@@ -161,19 +160,6 @@ fn the_filter_rows_menus_span_the_row_under_it_however_long_their_rows() {
 }
 
 #[test]
-fn open_in_zed_shows_only_while_the_filter_names_one_folder() {
-    let mut app = tall(inbox());
-    let rt = &mut app.rt;
-    assert!(!elements(rt).has("open-in-zed"));
-    click(rt, "filter-project");
-    let core = menu_item(rt, "core");
-    click(rt, &core);
-    click(rt, "open-in-zed");
-    rt.frame(0.0);
-    assert!(!elements(rt).has("zed-error") && !elements(rt).has("load-error"), "the opener took the folder");
-}
-
-#[test]
 fn the_default_project_from_settings_filters_a_new_window() {
     let docs = work(&TestApp::read_only(), "docs-site");
     for (setting, pick) in [
@@ -189,7 +175,7 @@ fn the_default_project_from_settings_filters_a_new_window() {
                 && rt.state.visible_len() > 0,
             "{setting}"
         );
-        assert!(elements(rt).has("open-in-zed"), "{setting} names one folder");
+        assert!(rt.state.filter_folder().is_some(), "{setting} names one folder");
     }
 }
 

@@ -309,7 +309,6 @@ fn every_control_fits_the_narrowest_sidebar() {
         "sidebar-collapse",
         "new-session",
         "filter-project",
-        "open-in-zed",
         "filter-tags",
         "filter-time",
         "filter-provider",

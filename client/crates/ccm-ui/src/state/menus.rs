@@ -1,5 +1,5 @@
 //! The drawn menus opened under their triggers: the project selector, the tag, time and provider filters, the
-//! folders "+ New" offers, and the session header's appearance mode. Each lists `MenuItem`s
+//! folders "+ New" offers, and the session header's appearance mode and Open in Zed. Each lists `MenuItem`s
 //! for what the window holds now; ↑/↓ move the highlight, Return picks it, typing filters the searchable ones, and
 //! Escape closes the menu through the resolver.
 
@@ -51,6 +51,8 @@ pub enum Menu {
     Browse,
     /// The shown session's appearance mode, under the session header's trigger.
     Mode,
+    /// The open session's workspace and its worktrees, under the header's Open in Zed.
+    Zed,
     /// The type a new workspace's start screen makes, under its chip.
     Kind,
     /// Settings' pickers.
@@ -74,6 +76,7 @@ impl Menu {
             Menu::AutomationMore | Menu::AutomationRepo => "automation-more",
             Menu::Runs => "run-filter",
             Menu::Mode => "header-mode",
+            Menu::Zed => "header-zed-menu",
             Menu::Kind => "start-kind",
             Menu::DefaultProject => "settings-default-project",
             Menu::DefaultProvider => "settings-default-provider",
@@ -97,6 +100,7 @@ impl Menu {
             Menu::AutomationRepo => "Link to repo",
             Menu::Runs => "Runs",
             Menu::Mode => "Appearance mode",
+            Menu::Zed => "Open in Zed",
             Menu::Kind => "Workspace type",
             Menu::DefaultProject => "Default work",
             Menu::DefaultProvider => "Default provider",
@@ -121,6 +125,7 @@ impl Menu {
             | Menu::AutomationMore
             | Menu::Runs
             | Menu::Mode
+            | Menu::Zed
             | Menu::Kind
             | Menu::DefaultProvider
             | Menu::DefaultMode
@@ -131,7 +136,7 @@ impl Menu {
     /// Which edge of its trigger the menu lines up with: the main pane's menus sit by the window's right edge, so they
     /// hang leftward.
     pub fn align(self) -> Align {
-        let right = matches!(self, Menu::Mode | Menu::AutomationMore | Menu::AutomationRepo | Menu::Runs);
+        let right = matches!(self, Menu::Mode | Menu::Zed | Menu::AutomationMore | Menu::AutomationRepo | Menu::Runs);
         if right { Align::End } else { Align::Start }
     }
 
@@ -181,6 +186,10 @@ pub enum Pick {
     LinkRepo(String),
     /// The shown automation's workspace in Zed.
     AutomationZed,
+    /// The open session's workspace in Zed.
+    ZedWorkspace(Folder),
+    /// One of its worktrees in Zed.
+    ZedWorktree(Folder),
     Runs(RunFilter),
     /// Browse a remote machine's folders in place of the menu.
     Browse(MachineId),
@@ -403,6 +412,7 @@ impl State {
                 .iter()
                 .map(|m| MenuItem::new(Pick::Mode(m.id), m.name, m.id == self.mode().id).detail(Some(m.description.to_owned())))
                 .collect(),
+            Menu::Zed => self.zed_items(),
             Menu::NewAutomation => self.new_automation_items(&query),
             Menu::AutomationMore => self.automation_items(),
             Menu::AutomationRepo => self.automation_repo_items(&query),
@@ -495,6 +505,7 @@ impl State {
             Pick::Lazy(target) => self.open_lazy(target),
             Pick::Automation(edit) => self.take_automation_edit(edit),
             Pick::AutomationZed => self.open_automation_in_zed(),
+            Pick::ZedWorkspace(folder) | Pick::ZedWorktree(folder) => self.open_in_zed(&folder),
             Pick::LinkRepo(repo) => {
                 if let Some(id) = self.automation_page().map(|p| p.automation().to_owned()) {
                     self.set_linked_repo(&id, Some(&repo));

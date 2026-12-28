@@ -15,6 +15,7 @@ use super::{Menu, State, Surface, Tab, keys};
 use crate::list::ProjectPick;
 use crate::list::automations::{Asks, Clock, Group, Line, RunFilter, lines, order};
 use crate::list::filter::last_turn_ms;
+use crate::list::projects::Folder;
 use crate::list::registry::{Project, capitalized};
 use crate::list::time::MINUTE_MS;
 use crate::tokens::glyphs::Status;
@@ -584,11 +585,10 @@ impl State {
 
     /// Opens the page's workspace in Zed.
     pub fn open_automation_in_zed(&mut self) {
-        let Some(path) = self.automations.page.as_ref().and_then(|p| self.automation_workspace(p.automation())).map(|w| w.path.clone())
-        else {
-            return;
-        };
-        self.shared.send_on(&MachineId::Local, ccm_core::Command::OpenInZed { dir: path });
+        let page = self.automations.page.as_ref();
+        if let Some(w) = page.and_then(|p| self.automation_workspace(p.automation())) {
+            self.open_in_zed(&Folder::local(w.path.clone()));
+        }
     }
 }
 

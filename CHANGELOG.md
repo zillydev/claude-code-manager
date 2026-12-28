@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Open a session's workspace or one of its worktrees in Zed from the session header.** The Zed button moved there from the sidebar's filter row, so it works whatever the sidebar is filtered by. When the workspace has worktrees open, the ▾ beside it picks one. If a folder can't be opened, a notice over the session says why until you dismiss it.
+
 - **See and run your automations in the app.** The new Automations tab (⌘5) groups them by what needs you, what is active and what is paused. Open one to see its schedule and past runs, run it now, pause it, or answer the session a run is waiting on. A run shows its output live, with every attempt and the sessions it started. **+ New** sets one up in a chat, and **Pause & archive** puts one away. Sessions that belong to an automation stay out of the Sessions tab; Open (⌘4) and Find (⌘3) still show them.
 
 - **Run scheduled scripts in automation workspaces.** Create a draft with `ccm automation init`, edit `automation.toml`, then use `validate` and `apply`. New automations stay paused until you enable them. With `overlap = "cancel_previous"`, a manual run waits for the active run to stop and starts even if scheduling is paused. Use `cancel` to stop a run, `logs` to read its output, and `doctor` to check service health. Scripts survive daemon reloads, and their timeout pauses while a linked session waits for an answer.

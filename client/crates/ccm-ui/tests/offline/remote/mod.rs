@@ -5,7 +5,7 @@ mod actions;
 mod composer;
 mod details;
 mod new;
-mod seams;
+pub mod seams;
 mod sidebar;
 
 use ccm_domain::SessionState;

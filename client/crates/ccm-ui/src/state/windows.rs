@@ -197,6 +197,7 @@ impl State {
         let shown = |d: &Data| self.active.as_ref().and_then(|id| d.chat.get(id)).map(|c| c.rev);
         let drawn = Versions { chat: was.chat, ..now } != was || shown(&self.data) != shown(&data);
         let highlighted = (now.projects != was.projects || now.sessions != was.sessions).then(|| self.highlighted_row()).flatten();
+        let in_zed_menu = self.zed_highlighted();
         self.data = data;
         self.seen = now;
         if now.sessions != was.sessions || now.meta != was.meta || now.projects != was.projects {
@@ -230,6 +231,7 @@ impl State {
         if now.machines != was.machines && self.open_menu_kind() == Some(super::Menu::Browse) {
             self.relist_browsed();
         }
+        self.follow_zed_menu(in_zed_menu.as_ref());
         let listed = now.sessions != was.sessions || now.meta != was.meta || now.projects != was.projects;
         if listed || seeded.is_some() {
             self.relist();

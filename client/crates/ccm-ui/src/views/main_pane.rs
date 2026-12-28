@@ -1,4 +1,4 @@
-//! The main pane on the canvas: the notices a refused link or a failed command left, then an attached worker's path to
+//! The main pane on the canvas: the notices a refused link, a failed command or a failed Open in Zed left, then an attached worker's path to
 //! what spawned it, the open session's header bar, its find bar and banners over the reading column its transcript draws in and the chat dock under it, a new
 //! session's bar over its start screen (or, once its first prompt went, its live transcript and dock), or the empty
 //! state when no session is open. An automation's page takes the pane whole, and a session of one names it above. A new workspace's start screen stands there until its first send.
@@ -41,6 +41,7 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
         report,
         s.link_refused().map(|why| notice("deep-link", &format!("Link refused: {why}"), Tone::Warning, Some(State::dismiss_link), t)),
         s.load_error().map(|failure| notice("load-error", &failure.to_string(), Tone::Danger, None, t)),
+        s.zed_error().map(|failure| notice("zed-error", &failure.error, Tone::Danger, Some(State::dismiss_zed_error), t)),
     ]
     .into_iter()
     .flatten()
@@ -72,7 +73,7 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
         (None, Some(cwd)) => {
             let provider = s.chat_provider().unwrap_or(s.config().ui.default_new_provider);
             let project = s.folder_label(&s.active_machine(), cwd);
-            let pane = pane.child(header::fresh(provider, &project, t)).child(hairline(t));
+            let pane = pane.child(header::fresh(s, provider, &project, t)).child(hairline(t));
             match chat::start(s, t) {
                 Some(start) => pane.child(chat_body(t).child(start)),
                 None => pane.child(below_header(transcript::transcript(s, t), s, t)),
@@ -82,7 +83,7 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
             (Some(_), Some(start)) => {
                 let provider = s.chat_provider().unwrap_or(s.config().ui.default_new_provider);
                 let project = Label { untitled: true, ..Label::plain(s.lazy_says().unwrap_or_default().0) };
-                pane.child(header::fresh(provider, &project, t)).child(hairline(t)).child(chat_body(t).child(start))
+                pane.child(header::fresh(s, provider, &project, t)).child(hairline(t)).child(chat_body(t).child(start))
             }
             _ => pane.child(empty(s, t)),
         },

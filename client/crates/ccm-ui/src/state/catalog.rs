@@ -15,6 +15,7 @@ use ccm_domain::lineage::LineageNode;
 use ccm_domain::usage::UsageBoard;
 use ccm_domain::{DirListing, Event, MachineId, Provider, SessionId, SessionRow};
 
+use super::ZED_FAILURE;
 use super::names::display_name;
 use super::shared::FirstSend;
 use crate::list::unread::{self, Viewed};
@@ -97,6 +98,15 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.what, self.error)
     }
+}
+
+/// What an open in Zed has come to.
+pub(super) enum ZedAnswer {
+    /// Nothing yet, which is all an open that works ever says.
+    Waiting,
+    /// Something was opened since, in any window: a failure is that one's.
+    Superseded,
+    Failed(Failure),
 }
 
 /// A session `NewSession` minted: the ask it answered, the CLI its first send chose (the start screen's tab, named to
@@ -208,8 +218,12 @@ pub struct Data {
     pub composer: Arc<ComposerDoc>,
     /// The backend's clock as the last drain read it, which folded events are stamped with.
     pub(super) now_ms: i64,
-    /// The last command that failed; a fresh session list clears it.
+    /// The last command that failed, Open in Zed's aside; a fresh session list clears it.
     pub failure: Option<Failure>,
+    /// Why the last Open in Zed failed, until dismissed or the next one.
+    pub zed_failure: Option<Failure>,
+    /// How many times any window opened something in Zed: the last one's ticket.
+    zed_opens: u64,
     /// What every window has shown of each session (`list::unread`), seeded by the first list.
     pub viewed: Arc<Viewed>,
     /// The call of the last card the user read in each session, whose live reply may carry no time to hold to `viewed`.
@@ -561,7 +575,10 @@ impl Data {
                     docs.composer_pending = docs.composer_pending.saturating_sub(1);
                     docs.composer_answered();
                 }
-                if !CONNECTION_FAILURES.contains(&what.as_str()) {
+                if what == ZED_FAILURE {
+                    self.zed_failure = Some(Failure { what, error });
+                    self.versions.failure += 1;
+                } else if !CONNECTION_FAILURES.contains(&what.as_str()) {
                     self.failure = Some(Failure { what, error });
                     self.versions.failure += 1;
                 }
@@ -671,6 +688,27 @@ impl Data {
         for command in held {
             self.write(machine.clone(), command);
         }
+    }
+
+    /// Something goes to Zed, which answers only a failure, so the last one's goes; the ticket this open is known by.
+    pub(super) fn opening_zed(&mut self) -> u64 {
+        self.take_zed_failure();
+        self.zed_opens += 1;
+        self.zed_opens
+    }
+
+    pub(super) fn take_zed_failure(&mut self) -> Option<Failure> {
+        let taken = self.zed_failure.take();
+        self.versions.failure += u64::from(taken.is_some());
+        taken
+    }
+
+    /// What became of the open `ticket` names, its failure taken away.
+    pub(super) fn answer_zed(&mut self, ticket: u64) -> ZedAnswer {
+        if self.zed_opens != ticket {
+            return ZedAnswer::Superseded;
+        }
+        self.take_zed_failure().map_or(ZedAnswer::Waiting, ZedAnswer::Failed)
     }
 
     /// The writes to send, each with its machine.

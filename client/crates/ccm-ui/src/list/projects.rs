@@ -1,7 +1,7 @@
 //! The project selector:
 //! projects by name across every machine, split into their folders under the name only where one machine holds two
 //! folders of it; the selected one pinned on top; type-to-filter by name, or by folder once the query holds `/`; and
-//! the one folder a pick names, which the Open in Zed button and a new session use.
+//! the one folder a pick names, which a new session uses.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -19,6 +19,7 @@ mod fork_title;
 mod gpu_slots;
 mod guards;
 mod header;
+mod header_zed;
 mod lineage;
 mod motion;
 mod open_tab;

@@ -17,7 +17,7 @@ use rune::Tx;
 use super::{EstimateMetrics, FoldKey, Land, Landing, Sources, TranscriptView};
 use crate::list::projects::Folder;
 use crate::search::calendar::clock;
-use crate::state::catalog::SessionChat;
+use crate::state::catalog::{SessionChat, ZedAnswer};
 use crate::state::moment::{self, Moment};
 use crate::state::{State, Surface, display_name};
 use crate::tokens::size;
@@ -420,21 +420,27 @@ impl State {
             self.link_refused = Some(format!("Copied {named}"));
             return;
         }
-        self.zed_fallback = Some((named, self.data.versions.failure));
-        self.open_folder_in_zed(&Folder { machine, path }, line);
+        self.zed_fallback = self.send_to_zed(&Folder { machine, path }, line).map(|ticket| (named, ticket));
     }
 
-    /// Zed answered a remote file's open with a failure: the file's `<machine>:<path>` goes to the clipboard.
+    /// Zed answered a remote file's open with a failure: the file's `<machine>:<path>` goes to the clipboard, and the
+    /// notice saying so stands in for the failure's own.
     pub(in crate::state) fn follow_zed_fallback(&mut self, tx: &mut Tx) -> bool {
-        let Some((named, seen)) = self.zed_fallback.clone() else { return false };
-        if self.data.versions.failure == seen {
-            return false;
+        let Some((named, ticket)) = self.zed_fallback.take() else { return false };
+        match self.shared.answer_zed(ticket) {
+            ZedAnswer::Waiting => {
+                self.zed_fallback = Some((named, ticket));
+                false
+            }
+            ZedAnswer::Superseded => false,
+            ZedAnswer::Failed(failure) => {
+                self.link_refused = Some(format!("{} Copied {named} instead.", failure.error));
+                tx.copy(named);
+                // This frame draws from the copy taken before the failure went.
+                self.data.zed_failure = None;
+                true
+            }
         }
-        self.zed_fallback = None;
-        let Some(failure) = self.data.failure.as_ref().filter(|f| f.what == crate::state::ZED_FAILURE) else { return false };
-        tx.copy(named.clone());
-        self.link_refused = Some(format!("{} Copied {named} instead.", failure.error));
-        true
     }
 }
 

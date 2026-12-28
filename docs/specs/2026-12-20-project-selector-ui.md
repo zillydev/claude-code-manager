@@ -37,7 +37,7 @@ Deriving projects from session `cwd` basenames splits worktrees, drops labels on
 
 ## Selector & inline actions UX
 
-- **Chrome & tokens (`ccm-ui/src/tokens/mod.rs`):** The project popover is `360px` wide (`MENU_MAX_W`), anchored `4px` under the filter row, with a taller scroll cap (`32em`, clamped to viewport height via `anchored_fit`) than standard filter menus. `PICKER_BESIDE_ZED_W` widens to `124.0` so project labels stay readable beside `Open in Zed`.
+- **Chrome & tokens (`ccm-ui/src/tokens/mod.rs`):** The project popover is `360px` wide (`MENU_MAX_W`), anchored `4px` under the filter row, with a taller scroll cap (`32em`, clamped to viewport height via `anchored_fit`) than standard filter menus. `PICKER_MAX_W` (`140`) caps the project label.
 - **Top bar & browse-only space pills:** Left side shows `All` followed by configured space pills (`Personal`, `Acme`, display-capitalized); right side shows the `Archived` toggle pill (always resets OFF on reopen). Single-clicking a space pill or pressing `Tab`/`⇧Tab` scopes the popover without changing the sidebar filter and highlights the top `All of <Space>` row (`Enter` or click applies `ProjectPick::Space`; double-clicking a space pill applies immediately). Search field directly beneath matches `name`, `aliases`, and `path` case-insensitively.
 - **Fixed sections & recency ordering:** Under `All`, section headers include the space (`PERSONAL · PROJECTS`, `PERSONAL · SPIKES`, `ACME · FEATURES`, `ACME · CASES`); under a space pill, headers drop the space prefix. Repo-grouped spaces come before flat ones, then by name; every list orders by newest session recency (ties by `created_at` desc):
   - **Repo-grouped spaces (`Personal`):** `Projects` lists `kind: "repo"` rows ordered by newest child-workspace session, showing aggregate `N sessions · <ago>` and a left chevron (`▾`/`▸`, `→`/`←`) toggling child `feature` rows on a vertical tree guide. Picking a repo filters to sessions in its child workspaces, never direct base-repo sessions. A feature goes away with its repos: once every parent repo is archived it shows only with `Archived` on, dimmed under them, its own `archived` flag untouched, so unarchiving a repo brings its features back. One active parent repo keeps it listed there. `Spikes` lists `kind: "spike"` workspaces.
@@ -74,7 +74,7 @@ Deriving projects from session `cwd` basenames splits worktrees, drops labels on
 
 - **All-accent labels:** Sidebar session rows and the main session header render the full project label in accent ink (`t.p.accent`). Unfiltered labels show `<Repo> · <Workspace>` for features under a repo-grouped parent, `<Workspace>` for flat named workspaces, `<Space> · New spike` / `<Space> · New case` for untitled parentless workspaces (untitled segment italic), and folder basename for unregistered paths.
 - **Prefix dropping:** Filtered on a `Space`, drop `<Space> · ` (keep `<Repo> · `). Filtered on a `Repo` or one of its child `Feature`s, drop `<Repo> · ` in **both** sidebar session rows and the main session header.
-- **`Open in Zed`:** Rendered beside the project trigger **strictly** when the active filter is a single runnable workspace (`feature`, `spike`, `case`), active, archived or under an archived repo, or a single stray `Dir(Folder)` — never for a `repo`, `kb`, `space`, `All`, or grouped `Other`. Opening an archived workspace's folder starts no session there.
+- **`Open in Zed`:** Lives in the session header, not beside the project trigger, and follows the open session rather than the filter (`ccm-ui/src/state/zed.rs`): its workspace's root, active or archived, with a `▾` listing the worktrees of an active one, or its own folder outside a workspace.
 
 ## State & invariants
 
@@ -89,7 +89,7 @@ Deriving projects from session `cwd` basenames splits worktrees, drops labels on
 | Lazy `+ New` | Opening lazy start screen vs first send failure | No dir/registry write before first send; draft & attachments preserved on create or scaffold failure |
 | Scaffold retry | `Retry hook` vs `Discard workspace` | `Retry hook` reuses existing `w/<uuid>/`; `Discard` deletes empty dir+entry (or archives non-empty), keeps draft |
 | Auto-naming | First AI title arrives (Claude, Agy, Codex) | Sets `name` under lock iff `name == ""` and `!archived`; manual/existing names never overwritten |
-| Labels & Zed | Filtered on `Repo`/`Feature` vs `Space`/`Other` | Drops `<Repo> · ` in rows + header; `Open in Zed` only on a single runnable workspace, archived or not, or a single stray folder |
+| Labels & Zed | Filtered on `Repo`/`Feature` vs `Space`/`Other` | Drops `<Repo> · ` in rows + header; `Open in Zed` follows the open session, whatever the filter |
 
 ## Verification
 

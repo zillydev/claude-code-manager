@@ -97,10 +97,8 @@ pub mod size {
     /// A drawn menu's widest, and its gap under the trigger.
     pub const MENU_MAX_W: f32 = 360.0;
     pub const MENU_GAP: f32 = 4.0;
-    /// The project selector's widest label before it truncates, and narrower beside Open in Zed so the filters keep
-    /// to one line.
+    /// The project selector's widest label before it truncates.
     pub const PICKER_MAX_W: f32 = 140.0;
-    pub const PICKER_BESIDE_ZED_W: f32 = 124.0;
     /// The dashes round what a start screen has not made yet, and the gaps between them.
     pub const DASH: (f32, f32) = (3.0, 2.0);
     /// The widest a project name draws beside a session's name, which it gives way to.

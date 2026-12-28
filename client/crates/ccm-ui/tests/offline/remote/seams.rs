@@ -14,12 +14,12 @@ use crate::projects::{in_personal, made, new_under, playing, send_first, went};
 use crate::registry::{registry_seed, start};
 use crate::support::{click, elements};
 
-fn zed_targets(fleet: &crate::test_app::fleet::Fleet) -> Vec<String> {
+pub fn zed_targets(fleet: &crate::test_app::fleet::Fleet) -> Vec<String> {
     fleet.sent_to("This Mac").into_iter().filter_map(|c| if let Command::OpenInZed { dir } = c { Some(dir) } else { None }).collect()
 }
 
 #[test]
-fn a_remote_default_project_filters_the_window_and_opens_in_zed_over_ssh() {
+fn a_remote_default_project_filters_the_window_and_its_session_opens_in_zed_over_ssh() {
     let mut app = fleet().settings(|c| c.ui.default_project = "dir@omarchy:~/my/Dev/beeper-clone".into()).start();
     app.settle();
     let Some(ProjectPick::Dir(folder)) = app.rt.state.filters.project.clone() else { panic!("{:?}", app.rt.state.filters.project) };
@@ -27,6 +27,12 @@ fn a_remote_default_project_filters_the_window_and_opens_in_zed_over_ssh() {
     assert_eq!(folder.machine, fleet.id_of("omarchy"));
     assert!(folder.path.ends_with("/my/Dev/beeper-clone"), "~ is omarchy's home: {}", folder.path);
     assert_eq!(app.rt.state.visible().count(), 1);
+    let id = app.rt.state.visible().next().unwrap().id.clone();
+    app.rt.update(|s, _| s.select(&id));
+    app.settle();
+    let tree = elements(&app.rt);
+    assert!(tree.has("open-in-zed") && !tree.has("header-zed-menu"), "a remote's worktrees are not known here");
+    assert_eq!(tree.label("open-in-zed"), Some("Open ~/my/Dev/beeper-clone · omarchy in Zed"));
     click(&mut app.rt, "open-in-zed");
     assert_eq!(zed_targets(&fleet), [format!("ssh://omarchy/{}", folder.path.trim_start_matches('/'))]);
 }

@@ -3,9 +3,7 @@
 //! call a session's project.
 
 use ccm_core::persist::ConfigDir;
-use ccm_domain::backend::Command;
 use ccm_domain::backend::composer::ComposerCommand;
-use ccm_domain::backend::projects::ProjectsCommand;
 use ccm_domain::backend::settings::FONT_SIZE_RANGE;
 use ccm_ui::State;
 use ccm_ui::list::ProjectPick;
@@ -163,7 +161,6 @@ fn a_pill_browses_without_filtering_and_two_presses_or_return_filter() {
     key(&mut app, Key::Enter);
     assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Space("personal".into())));
     assert_eq!((app.rt.state.open_menu_kind(), says(&app, "project-label").as_str()), (None, "Personal"));
-    assert!(!has(&app, "open-in-zed"), "a space is no one folder");
 
     app.rt.update(|s, _| s.set_project(None));
     open_picker(&mut app);
@@ -741,24 +738,25 @@ fn other_folders_filter_together_or_alone_and_take_no_actions() {
     scroll_to(&mut app.rt, &other);
     click(&mut app.rt, &other);
     assert_eq!((app.rt.state.filters.project.clone(), app.rt.state.visible_len()), (Some(ProjectPick::Other { space: None }), 2));
-    assert!(!has(&app, "open-in-zed"), "the group is no one folder");
+    assert!(app.rt.state.filter_folder().is_none(), "the group is no one folder");
     app.rt.update(|s, _| s.set_project(strays[1].pick.clone()));
     settle(&mut app.rt);
     assert_eq!(app.rt.state.visible_len(), 1);
-    assert!(has(&app, "open-in-zed"), "a single stray folder is");
+    assert!(app.rt.state.filter_folder().is_some(), "a single stray folder is");
 }
 
 #[test]
-fn open_in_zed_shows_for_any_one_workspace_or_folder_and_for_nothing_wider() {
+fn a_filter_names_a_folder_for_any_one_workspace_or_folder_and_for_nothing_wider() {
     let mut app = start(registry_seed());
-    assert!(!has(&app, "open-in-zed"), "All is no one folder");
+    assert!(app.rt.state.filter_folder().is_none(), "All is no one folder");
     let stray = Folder::local(app.root.join("scratch/rune-bench").display().to_string());
     let kb = Folder::local(folder(&app.root, "pkb").display().to_string());
     let check = |app: &mut TestApp, pick: ProjectPick, shown: bool| {
         let says = format!("{pick:?}");
         app.rt.update(|s, _| s.set_project(Some(pick)));
         settle(&mut app.rt);
-        assert_eq!(has(app, "open-in-zed"), shown, "{says}");
+        assert_eq!(app.rt.state.filter_folder().is_some(), shown, "{says}");
+        assert!(!has(app, "open-in-zed"), "{says}: the sidebar opens nothing in Zed");
     };
     for name in ["uuid", "hooks", "rune", "checkout", "claims", "todocli"] {
         check(&mut app, project(name), true);
@@ -776,7 +774,7 @@ fn open_in_zed_shows_for_any_one_workspace_or_folder_and_for_nothing_wider() {
 }
 
 #[test]
-fn open_in_zed_opens_an_archived_workspace_and_one_of_an_archived_repo() {
+fn an_archived_workspace_and_one_of_an_archived_repo_keep_their_folder_and_start_nothing() {
     let mut app = start(registry_seed());
     put_away(&mut app, "cm");
     for name in ["claims", "uuid"] {
@@ -784,19 +782,10 @@ fn open_in_zed_opens_an_archived_workspace_and_one_of_an_archived_repo() {
         settle(&mut app.rt);
         let there = folder(&app.root, name);
         assert_eq!(app.rt.state.filter_folder(), Some(Folder::local(there.display().to_string())), "{name}");
-        let label = elements(&app.rt).label("open-in-zed").unwrap().to_owned();
-        assert!(label.contains(&pid(name)), "{label}");
-        click(&mut app.rt, "open-in-zed");
-        // An open that works answers nothing; the registry's load is queued behind it and wakes the window once it ran.
-        app.backend.send(Command::Projects(ProjectsCommand::Load));
-        let (opener, opened) = (app.opener.clone(), ("zed".to_owned(), there.display().to_string()));
-        app.pump_until("the folder opened in Zed", |_| opener.effects().last() == Some(&opened));
-
         click(&mut app.rt, "new-session");
         settle(&mut app.rt);
-        assert!(has(&app, "start-refused") && app.rt.state.fresh_session().is_none(), "{name}: opening it starts no session there");
+        assert!(has(&app, "start-refused") && app.rt.state.fresh_session().is_none(), "{name}: no session starts there");
     }
-    assert_eq!(app.opener.effects().len(), 2, "each once: {:?}", app.opener.effects());
 }
 
 #[test]
@@ -1161,7 +1150,7 @@ fn archiving_a_repo_puts_its_workspaces_away_everywhere_and_unarchiving_brings_t
     // A filter left on one of its workspaces starts nothing there, whichever way it is asked.
     app.rt.update(|s, _| s.set_project(Some(project("uuid"))));
     settle(&mut app.rt);
-    assert!(has(&app, "open-in-zed"), "its folder still opens");
+    assert!(app.rt.state.filter_folder().is_some(), "it still names its folder");
     let there = folder(&app.root, "uuid").display().to_string();
     let path = there.clone();
     for asked in [true, false] {

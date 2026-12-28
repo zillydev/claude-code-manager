@@ -1,6 +1,6 @@
 //! The list's controls over a hairline: the name box (its own ✕ while it holds text) with Settings and Hide sidebar beside it, then one wrapping line
 //! of "+ New" (a start screen in the filtered workspace or folder, or for a new workspace under the filtered space or
-//! repo, else the popover first), the project selector with Open in Zed while it names one folder, the tag filter, the time
+//! repo, else the popover first), the project selector, the tag filter, the time
 //! and provider filters behind their glyphs, and one ✕ that clears every filter.
 
 use ccm_domain::machines::focus::escape::KeyFocus;
@@ -12,7 +12,7 @@ use crate::list::projects::{groups, pick_label};
 use crate::state::menus::{FILTER_ROW, provider_filter_label};
 use crate::state::{Menu, State};
 use crate::tokens::glyphs::chat::CHEVRON_DOWN;
-use crate::tokens::glyphs::{CLOCK, CLOSE, COLLAPSE, LAYERS, SERVER, SETTINGS, ZED};
+use crate::tokens::glyphs::{CLOCK, CLOSE, COLLAPSE, LAYERS, SERVER, SETTINGS};
 use crate::tokens::{Theme, Tone, radii, size};
 
 /// The name box's key.
@@ -20,10 +20,7 @@ const FILTER_FIELD: &str = "session-filter";
 
 pub(super) fn bar(s: &State, t: &Theme) -> El {
     let top = row().key("filter-top").w_full().gap(t.space.xs).center_y().child(name_box(s, t)).child(sidebar_tools(t));
-    let mut bar = col().key("filter-bar").w_full().padding(t.space.sm).gap(t.space.xs).child(top).child(controls(s, t));
-    if let Some(failure) = s.zed_error() {
-        bar = bar.child(text(failure.error.clone()).key("zed-error").role("alert").wrap().w_full().font(t.font.caption).color(t.p.danger));
-    }
+    let bar = col().key("filter-bar").w_full().padding(t.space.sm).gap(t.space.xs).child(top).child(controls(s, t));
     col().w_full().child(bar).child(hairline(t))
 }
 
@@ -132,32 +129,18 @@ pub(in crate::views) fn new_button(menu: Menu, label: &str, makes: Option<String
     shell.fill(t.p.accent_emphasis).child(button)
 }
 
-/// The project selector, and Open in Zed beside it while the filter names exactly one folder; one unit, so a wrap
-/// never parts them.
+/// The project selector.
 pub(in crate::views) fn work_filter(s: &State, t: &Theme) -> El {
     let places = s.data().places();
     let set = s.work_pick().is_some();
     let label = s.work_pick().map_or_else(|| s.all_work().to_owned(), |p| pick_label(p, &groups(s.rows()), &places, &s.data().projects));
-    let folder = s.filter_folder().filter(|_| !s.on_automations());
-    let widest = if folder.is_some() { size::PICKER_BESIDE_ZED_W } else { size::PICKER_MAX_W };
     let picker = boxed_trigger(Menu::Project, "Work filter", set, t)
         .help("Work filter (⌘P)")
         .shrink()
         .min_w(size::ZERO)
-        .child(control_text(label, set, t).key("project-label").dir(Direction::Auto).shrink().max_w(widest).truncate());
+        .child(control_text(label, set, t).key("project-label").dir(Direction::Auto).shrink().max_w(size::PICKER_MAX_W).truncate());
     // The one selector that stands alone says it opens, as the pinned target draws it.
-    let picker =
-        if s.on_automations() { picker.gap(t.space.xs).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(t.p.muted)) } else { picker };
-    let unit = row().key("project-unit").shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(picker);
-    match folder {
-        Some(folder) => {
-            let zed = boxed(row().key("open-in-zed").label(format!("Open {} in Zed", places.show(&folder))), false, t)
-                .on_press(State::open_in_zed)
-                .child(glyph(&ZED, size::FILTER_ICON).color(t.p.muted));
-            unit.child(zed)
-        }
-        None => unit,
-    }
+    if s.on_automations() { picker.gap(t.space.xs).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(t.p.muted)) } else { picker }
 }
 
 /// A bordered trigger that opens `menu`, in the accent while its filter is `set`.

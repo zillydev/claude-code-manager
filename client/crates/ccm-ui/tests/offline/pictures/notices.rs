@@ -1,4 +1,4 @@
-//! The notices' picture cases: a refused link and a failed load (a rename the Manager could not save) over the main
+//! The notices' picture cases: a refused link and a failed load (a rename the Manager could not save) and Open in Zed's failure for a folder that is gone, over the main
 //! pane; the chat dock's notice for a server error; the line under a command the CLI does not list, with Send anyway; a
 //! fork made here, opened with no notice over its rows, and one its read-only folder refused; and the banner of a jump
 //! that missed onto a rewound branch.
@@ -14,9 +14,10 @@ use crate::support::{Replay, Seed, TestApp, click, cmd, inbox, press, prompt, re
 use crate::test_app::session_file;
 use crate::transcript::open;
 
-pub const CASES: [Case; 8] = [
+pub const CASES: [Case; 9] = [
     Case { name: "deep-link", seed: inbox, setup: deep_link, shows: &["deep-link", "deep-link-dismiss"], sidebar: false },
     Case { name: "load-error", seed: inbox, setup: load_error, shows: &["load-error", "bookmark-list"], sidebar: true },
+    Case { name: "zed-error", seed: inbox, setup: zed_error, shows: &["zed-error", "zed-error-dismiss", "open-in-zed"], sidebar: false },
     Case { name: "chat-server-error", seed: server_error, setup: |app, _| replied(app, Idle), shows: &["chat-notice"], sidebar: false },
     Case { name: "chat-refused", seed: hosted, setup: refused, shows: &["chat-line", "line-send-anyway", "line-dismiss"], sidebar: false },
     Case { name: "fork-opened", seed: copied, setup: fork, shows: &["fork-marker"], sidebar: false },
@@ -41,6 +42,17 @@ fn copied() -> Seed {
 fn deep_link(app: &mut TestApp, _: (f32, f32)) {
     app.rt.update(|s, tx| open_url(s, "https://example.com/not-a-session", tx));
     app.pump_until("the router refuses the link", |rt| rt.state.link_refused().is_some());
+    settle(&mut app.rt);
+}
+
+/// The captured `/tmp/demo` sessions name a folder this Mac does not have: Open in Zed refuses it.
+fn zed_error(app: &mut TestApp, _: (f32, f32)) {
+    let demo = app.rt.state.rows().iter().find(|r| r.cwd.as_deref() == Some("/tmp/demo")).map(|r| r.id.clone());
+    let demo = demo.unwrap_or_else(|| panic!("no session in /tmp/demo"));
+    app.rt.update(|s, _| s.select(&demo));
+    app.until_shown(&demo);
+    click(&mut app.rt, "open-in-zed");
+    app.pump_until("the refusal", |rt| crate::support::elements(rt).has("zed-error"));
     settle(&mut app.rt);
 }
 

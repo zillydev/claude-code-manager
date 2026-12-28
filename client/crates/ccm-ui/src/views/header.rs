@@ -1,9 +1,9 @@
 //! The main pane's header bar on the surface: the provider's mark, the
 //! project in the accent, the session's name and its latest prompt (when that says more) on one line, then at the right
-//! the workers' count (when it, or what it works for, spawned any), `⑂ Tree` (when it has a fork or copy family), the appearance mode's menu (⇧⌘D steps through the modes) and
+//! the workers' count (when it, or what it works for, spawned any), `⑂ Tree` (when it has a fork or copy family), Open in Zed, the appearance mode's menu (⇧⌘D steps through the modes) and
 //! the Details button, whose popover is `details`. A right-click on it opens the session's actions. While a regenerated
 //! title is out the name is muted and its state stands in the prompt's place, as on the row. A new session's bar names
-//! its folder.
+//! its folder and opens it in Zed.
 
 use ccm_domain::appearance;
 use ccm_domain::{Provider, SessionRow};
@@ -12,7 +12,7 @@ use rune::{El, Icon, row, text};
 
 use super::details::{DETAILS, HEADER};
 use super::parts::{button, glyph, mono_provider, name_text, project_label, short};
-use super::workers;
+use super::{workers, zed};
 use crate::list::registry::Label;
 use crate::state::{Menu, MenuAnchor, State, TitleStatus, display_name, title_status};
 use crate::tokens::glyphs::FORK_THIN;
@@ -31,6 +31,7 @@ pub(super) fn header(s: &State, r: &SessionRow, t: &Theme) -> El {
         controls = controls.child(tree.on_press(move |s: &mut State| s.open_lineage(focus.clone())));
     }
     let controls = controls
+        .children(zed::control(s, t))
         .child(
             bordered(Menu::Mode.anchor(), "Appearance mode (⌘⇧D)", None, mode.name, changed, t)
                 .on_press(|s: &mut State| s.open_menu(Menu::Mode)),
@@ -55,9 +56,10 @@ enum Aside {
     Title(TitleStatus),
 }
 
-/// A session with no file yet, or whose workspace its first send makes: its project, as nothing else is known.
-pub(super) fn fresh(provider: Provider, project: &Label, t: &Theme) -> El {
-    bar("new-session-header", t).child(heading(provider, project, "New session".to_owned(), None, t))
+/// A session with no file yet, or whose workspace its first send makes: its project, and Open in Zed once it has a folder.
+pub(super) fn fresh(s: &State, provider: Provider, project: &Label, t: &Theme) -> El {
+    let heading = heading(provider, project, "New session".to_owned(), None, t);
+    bar("new-session-header", t).child(heading).children(zed::control(s, t))
 }
 
 /// The bar at its height, or taller when the controls wrap under a heading that would go narrower than its least.
@@ -86,36 +88,44 @@ fn heading(provider: Provider, label: &Label, name: String, aside: Option<Aside>
         least + t.space.xs
     });
     let least = size::PROVIDER_SMALL + t.space.xs + before + t.min_text_w();
-    let marked = if short(&label.text()) { marked } else { marked.shrink().min_w(least) };
+    let marked = if short(&label.text()) { marked } else { marked.shrink_by(BEFORE_STATUS).min_w(least) };
     let asking = matches!(&aside, Some(Aside::Title(retitle)) if !retitle.failed);
-    let name = name_text(name, "session-name", t.font.name).min_w(t.min_text_w()).color(if asking { t.p.muted } else { t.p.text });
+    let name = name_text(name, "session-name", t.font.name).shrink_by(BEFORE_STATUS).min_w(t.min_text_w()).color(if asking {
+        t.p.muted
+    } else {
+        t.p.text
+    });
     let line = row().grow(size::FILL).min_w(size::HEADING_MIN_W).gap(t.space.md).center_y().child(marked).child(name);
     match aside {
         Some(Aside::Prompt(prompt)) => line.child(
             name_text(format!("› {prompt}"), "session-prompt", t.font.control).grow(size::FILL).min_w(t.min_text_w()).color(t.p.muted),
         ),
         // A title's state gives way only once the name has: it says what is happening now.
-        Some(Aside::Title(TitleStatus { says, failed })) => line.child(
-            name_text(says, "session-title-status", t.font.control).shrink_by(STATUS_SHRINK).min_w(t.min_text_w()).color(if failed {
+        Some(Aside::Title(TitleStatus { says, failed })) => {
+            line.child(name_text(says, "session-title-status", t.font.control).shrink().min_w(t.min_text_w()).color(if failed {
                 t.p.danger
             } else {
                 t.p.muted
-            }),
-        ),
+            }))
+        }
         None => line,
     }
 }
 
-/// A title's state shrinks only once the name beside it is at its least: shrinking is weighted by size times this.
-const STATUS_SHRINK: f32 = 0.001;
+/// How many times faster than a title's state the project and name beside it shrink. The state's own weight stays 1: flex
+/// hands out only a weight's fraction of the shortfall when those still shrinking sum to less.
+const BEFORE_STATUS: f32 = 1000.0;
 
 /// A header button: bordered, its glyph and text dim, all in the accent while `on` (a mode other than Default, Details
 /// open).
 pub(super) fn bordered(key: &str, label: &str, icon: Option<&'static Icon>, says: &str, on: bool, t: &Theme) -> El {
-    let (edge, ink) = if on { (t.p.accent, t.p.accent) } else { (t.p.border, t.p.muted) };
-    let b = button(row().key(key).label(label).help(label).px(t.space.sm).py(t.space.xs).gap(t.space.xs).center_y().radius(radii::CONTROL))
-        .border(size::BORDER, edge)
-        .hover_border(t.p.accent)
-        .children(icon.map(|i| glyph(i, size::META_ICON).color(ink)));
+    let ink = if on { t.p.accent } else { t.p.muted };
+    let b = button(row().key(key).label(label).help(label).px(t.space.sm).py(t.space.xs).gap(t.space.xs).center_y());
+    let b = edged(b, on, t).children(icon.map(|i| glyph(i, size::META_ICON).color(ink)));
     b.child(text(says.to_owned()).key("value").font(t.font.control).color(ink))
+}
+
+/// A header control's rounded edge, in the accent while `on` or hovered.
+pub(super) fn edged(el: El, on: bool, t: &Theme) -> El {
+    el.radius(radii::CONTROL).border(size::BORDER, if on { t.p.accent } else { t.p.border }).hover_border(t.p.accent)
 }

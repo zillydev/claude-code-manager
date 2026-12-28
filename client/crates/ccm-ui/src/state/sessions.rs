@@ -1,19 +1,18 @@
-//! The Sessions tab's actions: pressing a row (plain, ⌘ and ⇧), the filters and the sort, Open in Zed, new sessions
-//! and deleting the picked sessions.
+//! The Sessions tab's actions: pressing a row (plain, ⌘ and ⇧), the filters and the sort, new sessions and deleting the
+//! picked sessions.
 
-use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
 use ccm_domain::backend::projects::Place;
 use ccm_domain::{MachineId, Provider, SessionId};
 use rune::{Mods, Tx};
 
-use super::catalog::{Deleted, Failure};
+use super::catalog::Deleted;
 use super::chat::lazy::LazyTarget;
 use super::menus::{MenuItem, PROJECTS, Pick, item_key};
 use super::overlays::Surface;
-use super::{Menu, State, ZED_FAILURE};
+use super::{Menu, State};
 use crate::list::filter::range;
-use crate::list::paths::{absolute, ssh_url};
+use crate::list::paths::absolute;
 use crate::list::projects::Folder;
 use crate::list::registry::Project;
 use crate::list::{Column, ProjectPick, TimeWindow};
@@ -126,33 +125,11 @@ impl State {
         self.resort();
     }
 
-    /// The one folder the project filter names, which Open in Zed opens.
+    /// The one folder the project filter names, which "+ New" starts in.
     pub fn filter_folder(&self) -> Option<Folder> {
         let folder = self.filters.project.as_ref()?.folder(&self.data.rows, &self.data.projects)?;
         let hidden = folder.machine == MachineId::Local && self.data.projects.place(&folder.path) == Place::Hidden;
         (!hidden).then_some(folder)
-    }
-
-    pub fn open_in_zed(&mut self) {
-        if let Some(folder) = self.filter_folder() {
-            self.zed_fallback = None;
-            self.open_folder_in_zed(&folder, None);
-        }
-    }
-
-    /// Opens `folder` (at `line` of a file) in Zed: a remote's over SSH, `ssh://<target>/<path>`.
-    pub(super) fn open_folder_in_zed(&mut self, folder: &Folder, line: Option<u32>) {
-        let dir = match self.data.ssh_target(&folder.machine).filter(|_| folder.machine != MachineId::Local) {
-            Some(target) => ssh_url(target, &folder.path, line),
-            None if folder.machine == MachineId::Local => format!("{}{}", folder.path, line.map(|l| format!(":{l}")).unwrap_or_default()),
-            None => return,
-        };
-        self.shared.send_on(&MachineId::Local, Command::OpenInZed { dir });
-    }
-
-    /// Open in Zed's last failure, until a fresh session list.
-    pub fn zed_error(&self) -> Option<&Failure> {
-        self.data.failure.as_ref().filter(|f| f.what == ZED_FAILURE)
     }
 
     /// What "+ New" makes under a space's or a repo's filter: a workspace there, on its first send.

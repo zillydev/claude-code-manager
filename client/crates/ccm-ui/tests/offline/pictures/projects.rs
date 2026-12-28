@@ -1,24 +1,25 @@
 //! The registry's pictures: the selector on All, browsing a space and after picking it; its edits in place (the ⋯ menu,
 //! the repos to link to, a rename of a named and an untitled workspace, aliases with one refused, an archive refused by todos and by a checkout,
 //! the undo); archived projects in place and folded under a search; "+ New" under no filter, the start screens it opens
-//! under a space and a repo, a repo being opened and one that could not be, and the labels and Open in Zed each filter
-//! leaves.
+//! under a space and a repo, a repo being opened and one that could not be, and the labels each filter leaves; and a
+//! session's header with Open in Zed's worktrees listed.
 
 use ccm_domain::backend::settings::FONT_SIZE_RANGE;
 use ccm_ui::list::ProjectPick;
 use rune::{Key, Mods};
 
 use super::Case;
+use crate::header_zed::{LINKS, link, show};
 use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_to, send_first, unfold};
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 37] = [
+pub const CASES: [Case; 38] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-fold", seed: registry_seed, setup: |app, _| over(app, "fold"), shows: &["menu"], sidebar: false },
-    Case { name: "projects-picked", seed: registry_seed, setup: picked, shows: &["check", "open-in-zed"], sidebar: true },
+    Case { name: "projects-picked", seed: registry_seed, setup: picked, shows: &["check"], sidebar: true },
     Case { name: "projects-repo-reopened", seed: registry_seed, setup: repo_reopened, shows: &["menu", "check"], sidebar: false },
     Case { name: "projects-long-names", seed: registry_seed, setup: long_names, shows: &["check", "alias"], sidebar: false },
     Case { name: "projects-space", seed: registry_seed, setup: browsed, shows: &["menu", "filter-hint"], sidebar: true },
@@ -62,8 +63,23 @@ pub const CASES: [Case; 37] = [
     Case { name: "projects-lazy-repo", seed: registry_seed, setup: lazy_repo, shows: &["start-repo"], sidebar: false },
     Case { name: "projects-lazy-working", seed: registry_seed, setup: lazy_working, shows: &["lazy-waiting"], sidebar: false },
     Case { name: "projects-lazy-failed", seed: registry_seed, setup: lazy_failed, shows: &["lazy-failed", "lazy-copy"], sidebar: false },
+    Case {
+        name: "header-zed-menu",
+        seed: registry_seed,
+        setup: zed_menu,
+        shows: &["header-zed", "menu", "menu-section-1"],
+        sidebar: false,
+    },
     Case { name: "projects-repo-picked", seed: registry_seed, setup: repo_picked, shows: &["session-project"], sidebar: true },
 ];
+
+/// The header's ▾ over a workspace's worktrees, one of them its repo's under another name.
+fn zed_menu(app: &mut TestApp, _: (f32, f32)) {
+    link(app, "uuid", &LINKS);
+    show(app, 0);
+    click(&mut app.rt, "header-zed-menu");
+    settle(&mut app.rt);
+}
 
 /// Reads the fixture's folders as the user's own, from `~`.
 fn at_home(app: &mut TestApp) {

@@ -27,7 +27,7 @@ pub const CASES: [Case; 18] = [
         name: "filters-set",
         seed: rich,
         setup: filters_set,
-        shows: &["session-filter-clear", "open-in-zed", "filters-clear", "list-count"],
+        shows: &["session-filter-clear", "filters-clear", "list-count"],
         sidebar: true,
     },
     Case { name: "filter-menu", seed: rich, setup: tag_menu, shows: &["menu", "menu-items"], sidebar: true },
@@ -152,8 +152,8 @@ fn pick_three(app: &mut TestApp, _: (f32, f32)) {
     reveal(&mut app.rt, &root);
 }
 
-/// Every filter the controls' line holds, set: the provider, a project naming one folder (so Open in Zed shows), a time
-/// window and a tag, so each trigger draws in the accent and the ✕ shows.
+/// Every filter the controls' line holds, set: the provider, a project naming one folder, a time window and a
+/// tag, so each trigger draws in the accent and the ✕ shows.
 fn filters_set(app: &mut TestApp, _: (f32, f32)) {
     let rt = &mut app.rt;
     click(rt, "session-filter");

@@ -12,6 +12,7 @@ use super::super::parts::{boxed, button, dot, field, glyph, hairline, hard_scrol
 use super::picker;
 use crate::state::menus::{FILTER_ROW, header_at, item_key, on_menu_key, rule_at};
 use crate::state::{Menu, MenuItem, Pick, State};
+use crate::tokens::glyphs::chat::GIT_BRANCH;
 use crate::tokens::glyphs::{CHECK, FOLDER, PLUS};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, ems, radii, size};
@@ -190,13 +191,15 @@ pub(super) fn search(s: &State, placeholder: &str, inset: f32, t: &Theme) -> El 
 
 fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme) -> El {
     let plain = matches!(item.pick, Pick::Folder(_) | Pick::Lazy(_) | Pick::OtherFolder | Pick::Browse(_) | Pick::Enter(_) | Pick::Note)
-        || matches!(item.pick, Pick::Automation(_) | Pick::AutomationZed | Pick::LinkRepo(_));
+        || matches!(item.pick, Pick::Automation(_) | Pick::AutomationZed | Pick::LinkRepo(_))
+        || matches!(item.pick, Pick::ZedWorkspace(_) | Pick::ZedWorktree(_));
     let role = if plain { "menuitem" } else { "menuitemcheckbox" };
     let pick = item.pick.clone();
     let line = row().key(item_key(at)).label(item.label.clone()).w_full().px(t.space.md).py(t.space.xs + t.space.xxs).gap(t.space.sm);
     let line = if menu == Menu::Mode { line } else { line.center_y() };
     let lead = match item.pick {
-        Pick::Enter(_) => glyph(&FOLDER, size::META_ICON).color(t.p.muted),
+        Pick::ZedWorktree(_) => glyph(&GIT_BRANCH, size::META_ICON).color(t.p.muted),
+        Pick::Enter(_) | Pick::ZedWorkspace(_) => glyph(&FOLDER, size::META_ICON).color(t.p.muted),
         Pick::Lazy(_) => glyph(&PLUS, size::META_ICON).color(t.p.muted),
         _ => check(item.checked, t),
     };
