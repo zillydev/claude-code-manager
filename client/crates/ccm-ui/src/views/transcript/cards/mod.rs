@@ -12,6 +12,8 @@ pub mod images;
 mod input;
 mod output;
 
+use std::borrow::Cow;
+
 use ccm_domain::appearance::{Height, SCROLL_PX};
 use rune::{El, col, row, text};
 
@@ -77,9 +79,12 @@ pub fn whole_input(card: &Card, embed: &dyn Embed, cx: &RowCtx) -> El {
     input::body(&card.input, card.input_lines, sizing, embed, None, cx)
 }
 
-/// A question option's Markdown preview, plain (its code unboxed) at the meta size.
+/// A question option's preview, its code unboxed. One with no code fence is a mockup laid out in columns, so it draws
+/// as code: Markdown would strip its indents and set it in the UI font.
 pub fn preview(md: &str, cx: &RowCtx) -> El {
-    super::prose::plain("preview", md, &cx.md.preview, cx.c.card_inset(), None, cx)
+    let fenced = md.lines().map(str::trim_start).any(|l| l.starts_with("```") || l.starts_with("~~~"));
+    let src = if fenced { Cow::Borrowed(md) } else { Cow::Owned(format!("```\n{md}\n```")) };
+    super::prose::plain("preview", &src, &cx.md.preview, cx.c.card_inset(), None, cx)
 }
 
 /// `1 line`, `12 lines`.

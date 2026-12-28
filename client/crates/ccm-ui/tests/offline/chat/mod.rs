@@ -8,7 +8,7 @@
 
 mod agy_steer;
 mod agy_waiting;
-mod cards;
+pub(crate) mod cards;
 pub mod codex;
 pub mod codex_queue;
 pub mod codex_secret;

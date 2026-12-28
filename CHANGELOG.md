@@ -91,6 +91,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Mockups on a question card keep their columns.** An option's preview is drawn in the mono font exactly as Claude wrote it, so boxes and indents line up. A preview with a fenced code block is still drawn as Markdown.
+
 - **Run Detail keeps sessions that receive their final ID after the run ends.** A linked session stays with its automation even when it runs in a different workspace.
 
 - **Workspace archive checks for active sessions.** Archive requires a responding daemon and refuses while another session is starting or working, even with `--force`. New prompts and session starts are blocked during archive and until the workspace is restored.

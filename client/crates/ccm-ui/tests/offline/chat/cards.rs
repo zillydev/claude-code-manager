@@ -278,3 +278,30 @@ impl Painter {
         }
     }
 }
+
+/// An option's preview as Claude writes one: columns with an indent, a list marker and a rule, and no code fence.
+const MOCKUP: &str = "New feature in [ app v ]\n  +--------------------+\n  | REPOS              |\n  |   app-core     12m |\n  + Spike in Personal  |\n\n    Other folder...    |\n---";
+
+/// The recorded question with previews, its first option's made `MOCKUP`.
+pub(crate) fn mockup_question() -> Replay {
+    let recorded = r"```python\\ndef add(a, b):\\n    return a + b\\n```";
+    Replay::new("claude-wire/requests-preview").edit(recorded, &MOCKUP.replace('\n', r"\\n"))
+}
+
+/// What the highlighted option's preview draws: each text and the family it is set in.
+fn preview_texts(app: &TestApp) -> Vec<(String, Option<String>)> {
+    let shown = app.rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains("card-preview/"));
+    shown.filter_map(|e| Some((e.text?, e.text_style?.family))).collect()
+}
+
+#[test]
+fn a_preview_draws_in_the_mono_font_and_without_a_fence_exactly_as_written() {
+    let mut app = playing_to_card(Seed::new(), mockup_question());
+    let mockup = preview_texts(&app);
+    crate::support::press(&mut app.rt, Key::Down, rune::Mods::default());
+    settle(&mut app.rt);
+    let fenced = preview_texts(&app);
+    let [(code, mono)] = fenced.as_slice() else { panic!("the second option's fenced code alone: {fenced:?}") };
+    assert!(code.starts_with("def add(") && !code.contains("```"), "a fence is Markdown's, not text: {code}");
+    assert_eq!(mockup, [(MOCKUP.to_owned(), mono.clone())], "one text, its indents and columns kept, in the code's font");
+}
