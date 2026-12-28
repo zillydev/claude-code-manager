@@ -21,12 +21,11 @@ use crate::tokens::{Theme, Tone, ems, opacity, radii, size};
 
 /// The default legend under the rows.
 const LEGEND: [(&str, &str); 4] = [("↑↓", "move"), ("←→", "fold"), ("↵", "open"), ("⌘J", "close")];
-/// Cap nested visual indentation so deep chains still leave the worker name readable in a 360 pt popover.
+/// Cap nested visual indentation so deep chains still leave the worker name readable in the narrowest pane.
 const MAX_INDENT_DEPTH: usize = 4;
 
 pub(in crate::views) fn popover(s: &State, t: &Theme) -> Option<El> {
     let owner = s.workers_owner()?;
-    let width = hung_w(s).min(size::MENU_MAX_W);
     let entries = s.worker_entries();
     let cursor = s.worker_cursor(&entries);
     let live = s.workers.tally(&owner).is_some_and(|t| active(t) > 0);
@@ -43,7 +42,7 @@ pub(in crate::views) fn popover(s: &State, t: &Theme) -> Option<El> {
         rows.push(line(s, entry, cursor == Some(at), t));
     }
     let list = hard_scrolling(col().key("worker-lines").w_full().shrink().min_h(size::ZERO).children(rows), t);
-    let surface = col().key(WORKERS_POPOVER).role("dialog").label("Workers").w(width).shrink().min_h(size::ZERO);
+    let surface = col().key(WORKERS_POPOVER).role("dialog").label("Workers").w(hung_w(s)).shrink().min_h(size::ZERO);
     let surface = menu_surface(surface, t)
         .on_key_preview(on_workers_key)
         .child(head(s, &owner, t))
@@ -242,7 +241,8 @@ fn finished_row(s: &State, entry: &Entry, under: Option<&SessionId>, lit: bool, 
     if lit { row_el.fill(t.p.highlight) } else { row_el }
 }
 
-/// Right-aligned compact tail matching the project picker: live status dot, model and elapsed time separated by `·`.
+/// Right-aligned compact tail: live status dot, model and elapsed time separated by `·`. It never shrinks, so a long
+/// worker name truncates before the model does.
 fn tail(s: &State, r: &SessionRow, waiting: bool, lit: bool, t: &Theme) -> El {
     let muted = t.p.muted_on(lit);
     let since = s.workers.waiting_since(&r.id).unwrap_or_else(|| last_turn_ms(r));
@@ -251,7 +251,7 @@ fn tail(s: &State, r: &SessionRow, waiting: bool, lit: bool, t: &Theme) -> El {
     let live_dot = (state != SessionState::Idle).then(|| dot(s.own_status(r), size::ROW_DOT, t));
     let model = row_model_label(s.data(), r).map(|m| {
         let short = m.split(" · ").next().unwrap_or(&m);
-        text(format!("{short}{BETWEEN}")).key("model").shrink_by(1000.0).min_w(size::ZERO).truncate().font(t.font.caption).color(muted)
+        text(format!("{short}{BETWEEN}")).key("model").font(t.font.caption).color(muted)
     });
     let time_text = if waiting { format!("waiting{BETWEEN}{when}") } else { when };
     let time = text(time_text).key(if waiting { "waiting" } else { "since" }).font(t.font.caption).color(if waiting {
@@ -259,8 +259,8 @@ fn tail(s: &State, r: &SessionRow, waiting: bool, lit: bool, t: &Theme) -> El {
     } else {
         muted
     });
-    let detail = row().shrink().min_w(size::ZERO).center_y().children(model).child(time);
-    row().key("tail").shrink().min_w(size::ZERO).gap(t.space.xs + t.space.xxs).center_y().children(live_dot).child(detail)
+    let detail = row().center_y().children(model).child(time);
+    row().key("tail").gap(t.space.xs + t.space.xxs).center_y().children(live_dot).child(detail)
 }
 
 fn foot(t: &Theme) -> El {

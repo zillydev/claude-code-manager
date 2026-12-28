@@ -1,13 +1,16 @@
 //! The Workers popover over 86 workers two deep: what it opens on, its folds, its keys, its filter and Delete finished….
 
 use ccm_domain::SessionState;
+use ccm_domain::backend::settings::FONT_SIZE_RANGE;
 use ccm_ui::State;
 use ccm_ui::list::workers::Key as Line;
+use ccm_ui::tokens::size::DETAILS_W;
+use ccm_ui::tokens::{MIN_WINDOW, WINDOW};
 use rune::{Key, Runtime};
 
-use super::family::{MIN, ROOT, eighty_six, family, small, worker};
+use super::family::{MIN, ROOT, Worker, eighty_six, family, small, worker};
 use super::{asking, key, prompt, running};
-use crate::support::{TALL, TestApp, click, cmd, elements, escape, focused, rect, settle};
+use crate::support::{NARROW, TALL, TestApp, click, cmd, elements, escape, focused, rect, settle};
 use crate::transcript::open;
 
 /// The popover's lines as drawn, each indented by its depth.
@@ -53,7 +56,7 @@ fn eighty_six_workers_open_on_what_runs_with_the_rest_folded() {
     let folded = ["Phase 2 step 3", "Build phase", "  Sidebar rows", "  25 finished in Build phase", "4 finished · 54 workers below"];
     assert_eq!(lines(&app.rt), folded);
     let (pop, header) = (rect(&app.rt, "workers-popover"), rect(&app.rt, "session-header"));
-    assert_eq!(pop[2], 360.0);
+    assert_eq!(pop[2], DETAILS_W);
     assert!(pop[1] >= header[1] + header[3] && pop[0] + pop[2] <= header[0] + header[2], "{pop:?} under {header:?}");
     click(&mut app.rt, "workers-finished");
     settle(&mut app.rt);
@@ -64,6 +67,34 @@ fn eighty_six_workers_open_on_what_runs_with_the_rest_folded() {
     settle(&mut app.rt);
     assert_eq!(lines(&app.rt).len(), folded.len() + 4 + 14);
     assert!(app.rt.state.workers_open(), "a fold opens no session");
+}
+
+#[test]
+fn a_long_name_gives_way_and_its_model_stays_whole_at_every_window_size() {
+    const LONG: &str = "Review the auth patch for the session refresh race, its retries and the sign-in tests";
+    for font_size in [14, FONT_SIZE_RANGE.1] {
+        for size in [WINDOW, NARROW, MIN_WINDOW] {
+            let long = Worker { model: "claude-sonnet-5-5", ..worker(LONG, "Build phase", 6 * MIN) };
+            let seed = family(vec![worker("Build phase", ROOT, 5 * MIN), long]).size(size);
+            let mut app = asking(seed.settings(move |c| c.typography.font_size = font_size), LONG).start();
+            prompt(&mut app, LONG, SessionState::AwaitingInput);
+            let root = app.sid(ROOT);
+            app.rt.update(|s, _| s.select(&root));
+            app.until_shown(&root);
+            cmd(&mut app.rt, 'j');
+            settle(&mut app.rt);
+            let line = format!("worker:{}", app.id(LONG));
+            let drawn = app.rt.elements();
+            let part = |key: &str| drawn.iter().find(|e| e.key.as_deref() == Some(key) && e.path.contains(&line)).unwrap();
+            let (name, model, pop) = (part("name"), part("model"), rect(&app.rt, "workers-popover"));
+            let whole = |e: &rune::ElementInfo| !e.text_cut && e.text_size.is_some_and(|text| text[0] <= e.rect[2] + 0.5);
+            assert!(whole(model), "{font_size}pt at {size:?}: the model is whole: {:?} in {:?}", model.text_size, model.rect);
+            assert!(name.text_cut || size != MIN_WINDOW, "{font_size}pt: the name gives way in the smallest window: {:?}", name.rect);
+            assert!(name.rect[2] >= 80.0 && name.rect[0] + name.rect[2] <= model.rect[0], "{font_size}pt at {size:?}: {:?}", name.rect);
+            let tail = part("waiting").rect;
+            assert!(tail[0] + tail[2] <= pop[0] + pop[2], "{font_size}pt at {size:?}: {tail:?} inside {pop:?}");
+        }
+    }
 }
 
 #[test]

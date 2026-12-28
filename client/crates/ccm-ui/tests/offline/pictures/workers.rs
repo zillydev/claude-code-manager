@@ -26,6 +26,9 @@ pub const CASES: [Case; 6] = [
     Case { name: "workers-delete", seed: finished, setup: delete, shows: &["delete-dialog", "delete-more"], sidebar: false },
 ];
 
+/// Waits for the user, under a name too long for its row.
+const WAITS: &str = "Review auth patch for the session refresh race, its retries and the sign-in tests";
+
 /// 86 workers on models of their own, the owner titled.
 fn at_work() -> Seed {
     let mut workers = eighty_six();
@@ -33,10 +36,10 @@ fn at_work() -> Seed {
         w.model = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"][at % 3];
     }
     workers.retain(|w| w.name != "Phase 4 step 13");
-    workers.push(worker("Review auth patch", ROOT, 4 * MIN));
+    workers.push(worker(WAITS, ROOT, 4 * MIN));
     let seed = titled(family(workers));
     let seed = running(running(running(seed, "Build phase", "a"), "Sidebar rows", "b"), "Header button", "c");
-    asking(seed, "Review auth patch")
+    asking(seed, WAITS)
 }
 
 fn titled(seed: Seed) -> Seed {
@@ -53,7 +56,7 @@ fn live(app: &mut TestApp) {
     for name in ["Build phase", "Sidebar rows", "Header button"] {
         prompt(app, name, SessionState::Running);
     }
-    prompt(app, "Review auth patch", SessionState::AwaitingInput);
+    prompt(app, WAITS, SessionState::AwaitingInput);
     app.advance_clock(3 * MIN);
 }
 
