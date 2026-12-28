@@ -75,8 +75,8 @@ fn new_steps_through_the_unsent_prompts_no_window_shows_each_with_its_type_and_t
     other.update(ccm_ui::state::on_close);
     leave(&mut app);
     let shown = |app: &TestApp| (draft(&app.rt).to_owned(), says(app, "start-lead"), app.rt.state.start_tab());
-    let first = ("First task".to_owned(), "New spike in ".to_owned(), Some(Provider::Claude));
-    let second = ("Second task".to_owned(), "New feature in ".to_owned(), Some(Provider::Codex));
+    let first = ("First task".to_owned(), "New spike in".to_owned(), Some(Provider::Claude));
+    let second = ("Second task".to_owned(), "New feature in".to_owned(), Some(Provider::Codex));
     for want in [&first, &second, &first] {
         new_under(&mut app, in_personal());
         assert_eq!(shown(&app), *want);
@@ -125,7 +125,7 @@ fn a_draft_after_a_sent_one_starts_as_the_default_type() {
     type_text(&mut app.rt, "Second task");
     leave(&mut app);
     new_under(&mut app, in_personal());
-    assert_eq!((draft(&app.rt), says(&app, "start-lead").as_str()), ("Second task", "New spike in "));
+    assert_eq!((draft(&app.rt), says(&app, "start-lead").as_str()), ("Second task", "New spike in"));
 }
 
 #[test]

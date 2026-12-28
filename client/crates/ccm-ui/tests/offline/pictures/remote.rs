@@ -55,7 +55,7 @@ fn browser(app: &mut TestApp, _: (f32, f32)) {
     app.rt.update(|s, _| s.menu.cursor = at);
     press(&mut app.rt, Key::Enter, Mods::default());
     type_text(&mut app.rt, "my/Dev/");
-    app.pump_until("~/my/Dev listed", |rt| rt.state.menu_items(Menu::Browse { here: false }).len() > 2);
+    app.pump_until("~/my/Dev listed", |rt| rt.state.menu_items(Menu::Browse).len() > 2);
 }
 
 /// A new session's start screen in a folder on omarchy.

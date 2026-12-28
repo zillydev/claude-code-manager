@@ -30,7 +30,7 @@ pub(super) fn more_key(at: usize) -> String {
     format!("project-more-{at}")
 }
 
-pub(super) fn picker(s: &State, t: &Theme) -> El {
+pub(super) fn picker(s: &State, menu: Menu, t: &Theme) -> El {
     let rows = s.picker_rows();
     let edited = s.inline_row(&rows);
     let mut list = Vec::with_capacity(rows.len());
@@ -53,8 +53,8 @@ pub(super) fn picker(s: &State, t: &Theme) -> El {
     let surface = col()
         .key("menu")
         .role("menu")
-        .label(Menu::Project.label())
-        .anchored_fit(FILTER_ROW, Side::Bottom, Align::Start, size::MENU_GAP)
+        .label(menu.label())
+        .anchored_fit(if menu.spans_row() { FILTER_ROW } else { menu.anchor() }, Side::Bottom, Align::Start, size::MENU_GAP)
         .w(size::MENU_MAX_W);
     menu_surface(surface, t)
         .on_key_preview(on_picker_key)
@@ -87,7 +87,7 @@ fn pills(s: &State, t: &Theme) -> El {
         let (one, two) = (space.clone(), space.clone());
         pill(&key, &label, None, *browsed == space, t)
             .on_press(move |s: &mut State| s.browse_space(one.clone()))
-            .on_double_press(move |s: &mut State| s.pick_space(two.clone()))
+            .on_double_press(move |s: &mut State, tx: &mut Tx| s.pick_space(two.clone(), tx))
     });
     let archived = pill("projects-archived", "Archived", Some(&ARCHIVE), s.menu.picker.archived, t)
         .label("Show archived work")
@@ -173,7 +173,7 @@ fn line(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
         .children(r.checked.then(|| check(true, t).key("check")))
         .children(r.alias.as_ref().map(|alias| alias_hit(s, alias, lit, t)))
         .child(el().key("spacer").grow(size::FILL))
-        .children(tail(r, lit, edited, t));
+        .children(tail(s, r, lit, edited, t));
     let line = button(row().key(item_key(at)).label(says).w_full().px(t.space.md).gap(t.space.sm))
         .role("menuitemcheckbox")
         .checked(r.checked)
@@ -226,7 +226,7 @@ fn alias_hit(s: &State, alias: &str, lit: bool, t: &Theme) -> El {
 }
 
 /// What ends a row: the dot of what runs there, its count and its time; a row being edited leaves its ⋯ the room.
-fn tail(r: &PickerRow, lit: bool, edited: bool, t: &Theme) -> Vec<El> {
+fn tail(s: &State, r: &PickerRow, lit: bool, edited: bool, t: &Theme) -> Vec<El> {
     if edited && r.project.is_some() {
         return vec![el().w(size::MORE)];
     }
@@ -238,7 +238,12 @@ fn tail(r: &PickerRow, lit: bool, edited: bool, t: &Theme) -> Vec<El> {
     };
     let filters = lit && r.kind == RowKind::All && r.pick.is_some() && !r.checked;
     let says = text(says).key("detail").font(t.font.caption).color(muted);
-    let hint = filters.then(|| text("↵ filter").key("filter-hint").font(t.font.caption).color(t.p.accent));
+    let hint = filters.then(|| {
+        text(if s.open_menu_kind() == Some(Menu::Place) { "↵ pick" } else { "↵ filter" })
+            .key("filter-hint")
+            .font(t.font.caption)
+            .color(t.p.accent)
+    });
     let times = row().key("times").gap(t.space.xs + t.space.xxs).center_y();
     let times = times.children(r.status.map(|status| dot(status, size::ROW_DOT, t))).child(says).children(hint);
     vec![if r.project.is_some() { times.group_opacity(opacity::SHOWN, opacity::HIDDEN) } else { times }]

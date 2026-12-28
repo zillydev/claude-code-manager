@@ -1,6 +1,6 @@
 //! A remote machine's folders inline in "+ New"'s menu: the query is a path there (`~` its home), the first row
 //! starts a session in the folder it names and the rest are that folder's subfolders, which Return enters and Tab
-//! completes; Backspace at a segment's start goes up, and Escape goes back to the menu that led here.
+//! completes; Backspace at a segment's start goes up, and Escape goes back to "+ New".
 
 use ccm_core::Command;
 use ccm_domain::{DirEntry, MachineId};
@@ -12,9 +12,9 @@ use crate::list::projects::Folder;
 use crate::state::State;
 
 impl State {
-    /// Browses `machine`'s folders from its home, for "+ New" or, `here`, for the shown start screen.
-    pub(super) fn browse(&mut self, machine: MachineId, here: bool) {
-        self.open_menu(Menu::Browse { here });
+    /// Browses `machine`'s folders from its home.
+    pub(super) fn browse(&mut self, machine: MachineId) {
+        self.open_menu(Menu::Browse);
         self.menu.browsing = Some(machine);
         self.menu.query.replace_text("~/");
         self.want_listing();
@@ -93,7 +93,7 @@ fn git(entry: &DirEntry) -> Option<String> {
 }
 
 /// The browser's own keys: Tab completes into the highlighted (else the first) folder, Backspace at a segment's start
-/// goes up a folder, Escape goes back to the menu that led here. Anything else is the menu's.
+/// goes up a folder, Escape goes back to "+ New". Anything else is the menu's.
 pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let bare = !(ev.mods.cmd || ev.mods.alt || ev.mods.ctrl || ev.mods.shift);
     if !bare {
@@ -117,8 +117,7 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Escape => {
-            let here = s.open_menu_kind() == Some(Menu::Browse { here: true });
-            s.open_menu(if here { Menu::Place } else { Menu::NewSession });
+            s.open_menu(Menu::NewSession);
             true
         }
         _ => false,

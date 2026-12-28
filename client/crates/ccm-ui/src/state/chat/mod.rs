@@ -37,8 +37,6 @@ pub use keys::{CARD, DOCK, on_composer_key, on_composer_paste, on_window_paste, 
 pub use menus::Slash;
 pub use tasks::TasksPanel;
 
-pub(in crate::state) use place::StartPlace;
-
 use super::State;
 use super::catalog::SessionChat;
 use super::moment::{self, Moment};

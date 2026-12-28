@@ -56,7 +56,7 @@ fn each_row_of_new_makes_its_type_where_it_says() {
         let at = app.rt.state.menu_items(Menu::NewSession).iter().position(|i| i.label == row).unwrap();
         click(&mut app.rt, &ccm_ui::state::menus::item_key(at));
         settle(&mut app.rt);
-        assert_eq!((says(&app, "start-lead"), says(&app, "start-project")), (format!("New {kind} in "), space.to_owned()));
+        assert_eq!((says(&app, "start-lead"), says(&app, "start-project")), (format!("New {kind} in"), space.to_owned()));
         crate::projects::send_first(&mut app, "Begin");
         app.pump_until("the prompt", |rt| went(rt, "Begin"));
         let known: Vec<_> = crate::registry::all_stored(&app)["workspaces"].as_object().unwrap().values().cloned().collect();
@@ -74,11 +74,11 @@ fn each_row_of_new_makes_its_type_where_it_says() {
 fn the_chip_switches_between_two_types_through_its_menu_and_keeps_the_draft() {
     let mut app = start(playing(registry_seed()));
     new_under(&mut app, ProjectPick::Space("personal".into()));
-    assert_eq!((chip(&app).as_str(), says(&app, "start-lead").as_str()), ("Type: spike. Change type", "New spike in "));
+    assert_eq!((chip(&app).as_str(), says(&app, "start-lead").as_str()), ("Type: spike. Change type", "New spike in"));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Keep me");
     switch(&mut app, "Feature");
-    assert_eq!((chip(&app).as_str(), says(&app, "start-lead").as_str()), ("Type: feature. Change type", "New feature in "));
+    assert_eq!((chip(&app).as_str(), says(&app, "start-lead").as_str()), ("Type: feature. Change type", "New feature in"));
     assert_eq!((app.rt.state.chat.draft.text.as_str(), app.rt.state.open_menu_kind()), ("Keep me", None));
     type_text(&mut app.rt, " too");
     assert_eq!(app.rt.state.chat.draft.text, "Keep me too", "the box never lost the keys");
@@ -90,7 +90,7 @@ fn the_chip_switches_between_two_types_through_its_menu_and_keeps_the_draft() {
     reveal(&mut app.rt, &row);
     click(&mut app.rt, &row);
     new_under(&mut app, ProjectPick::Space("personal".into()));
-    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.chat.draft.text.as_str()), ("New feature in ", "Keep me too"));
+    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.chat.draft.text.as_str()), ("New feature in", "Keep me too"));
 
     let held = hold_repo(&app, "wb");
     click(&mut app.rt, "composer");
@@ -124,12 +124,12 @@ fn a_start_screen_reopens_as_the_type_last_chosen_over_the_one_an_attempt_failed
     app.pump_until("the failure", |rt| elements(rt).has("lazy-again"));
     away(&mut app);
     new_under(&mut app, personal());
-    assert_eq!(lead(&app), "New spike in ", "unswitched, it is what failed");
+    assert_eq!(lead(&app), "New spike in", "unswitched, it is what failed");
     switch(&mut app, "Feature");
     away(&mut app);
     new_under(&mut app, personal());
     assert!(has(&app, "lazy-failed"));
-    assert_eq!(lead(&app), "New feature in ", "the chip's choice came after");
+    assert_eq!(lead(&app), "New feature in", "the chip's choice came after");
 
     // In any window, and a later attempt is the latest choice in its turn.
     away(&mut app);
@@ -137,7 +137,7 @@ fn a_start_screen_reopens_as_the_type_last_chosen_over_the_one_an_attempt_failed
     let target = ccm_ui::state::chat::lazy::LazyTarget::space("personal");
     other.update(move |s, _| s.open_lazy(target));
     settle(&mut other);
-    assert_eq!(elements(&other).text("start-lead"), Some("New feature in "));
+    assert_eq!(elements(&other).text("start-lead"), Some("New feature in"));
     other.update(ccm_ui::state::on_close);
     new_under(&mut app, personal());
     std::fs::remove_file(&dir).unwrap();
@@ -148,14 +148,14 @@ fn a_start_screen_reopens_as_the_type_last_chosen_over_the_one_an_attempt_failed
     assert_eq!(crate::registry::all_stored(&app)["workspaces"][&id]["kind"], json!("feature"));
     app.rt.update(|s, _| s.set_project(None));
     new_under(&mut app, personal());
-    assert_eq!(lead(&app), "New spike in ", "with nothing waiting, work starts as the space's default");
+    assert_eq!(lead(&app), "New spike in", "with nothing waiting, work starts as the space's default");
 }
 
 #[test]
 fn a_repo_starts_the_type_grouped_by_repo_and_locks_the_chip() {
     let mut app = start(registry_seed());
     new_under(&mut app, project("core"));
-    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in ", "acme-core"));
+    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in", "acme-core"));
     assert_eq!(chip(&app), "Type: feature");
     assert!(has(&app, "start-repo"));
     assert!(app.rt.state.lazy_kinds().is_empty());
@@ -166,13 +166,13 @@ fn a_repo_starts_the_type_grouped_by_repo_and_locks_the_chip() {
     assert_eq!(app.rt.state.open_menu_kind(), None);
     app.rt.update(|s, _| s.set_lazy_kind("case"));
     settle(&mut app.rt);
-    assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in ", "Type: feature"));
+    assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in", "Type: feature"));
 
     // Opening a repo target tagged with another kind still resolves to the type grouped by repo.
     let target = ccm_ui::state::chat::lazy::LazyTarget::repo(app.rt.state.data().projects.repo(&pid("core")).unwrap()).of_kind("case");
     app.rt.update(move |s, _| s.open_lazy(target));
     settle(&mut app.rt);
-    assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in ", "Type: feature"));
+    assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in", "Type: feature"));
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn the_chip_s_menu_works_from_the_keyboard_and_lists_every_type() {
     assert_eq!(items, [("Feature".into(), false), ("Case".into(), true), ("Bug hunt".into(), false)]);
     key(&mut app, Key::Down);
     key(&mut app, Key::Enter);
-    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.open_menu_kind()), ("New bug hunt in ", None));
+    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.open_menu_kind()), ("New bug hunt in", None));
     type_text(&mut app.rt, "Go");
     assert_eq!(app.rt.state.chat.draft.text, "Go", "the box has the keys again");
 }

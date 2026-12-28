@@ -202,8 +202,21 @@ impl State {
         tallies
     }
 
+    /// The selector's popover over a registry is open, from the sidebar's filter or a start screen's title.
+    pub(super) fn picker_open(&self) -> bool {
+        self.has_registry() && matches!(self.open_menu_kind(), Some(Menu::Project | Menu::Place))
+    }
+
+    /// What the open selector has picked: the filter, or where the start screen's session goes.
+    fn picker_picked(&self) -> Option<ProjectPick> {
+        if self.open_menu_kind() == Some(Menu::Place) { self.start_pick() } else { self.work_pick().cloned() }
+    }
+
     /// The selector's rows as the popover stands.
     pub fn picker_rows(&self) -> Vec<PickerRow> {
+        let placing = self.open_menu_kind() == Some(Menu::Place);
+        let automations = self.on_automations() && !placing;
+        let picked = self.picker_picked();
         let picker = &self.menu.picker;
         let query = self.menu.query.text.trim().to_lowercase();
         let folds = Folds { matches: picker.matches, ..self.projects.folds.clone() };
@@ -211,20 +224,24 @@ impl State {
             space: picker.space.as_deref(),
             query: &query,
             archived: picker.archived,
-            picked: self.work_pick(),
+            picked: picked.as_ref(),
             folds: &folds,
             places: &self.data.places(),
             now_ms: self.shared.now_ms(),
-            counts: if self.on_automations() { "automation" } else { "session" },
+            counts: if automations { "automation" } else { "session" },
         };
-        let doc = if self.on_automations() { &self.data.automated } else { &self.data.work };
-        picker_rows(doc, &self.tallies(), scope)
+        let (doc, tallies) = if automations { (&self.data.automated, self.tallies()) } else { (&self.data.work, self.work_tallies()) };
+        let mut rows = picker_rows(doc, &tallies, scope);
+        // A session starts in one place, so the row for every space is the filter's alone.
+        rows.retain(|r| !placing || r.kind != RowKind::All || r.pick.is_some());
+        rows
     }
 
-    /// The space that owns the active project filter, when it is in the registry.
+    /// The space that owns what is picked, when it is in the registry.
     fn picked_space(&self) -> Option<String> {
         let doc = &self.data.projects;
-        let space = match self.work_pick()? {
+        let picked = self.picker_picked()?;
+        let space = match &picked {
             ProjectPick::Space(space) | ProjectPick::Other { space: Some(space) } => Some(space.as_str()),
             ProjectPick::Project(id) => Project::find(doc, id).map(Project::space),
             ProjectPick::Dir(dir) if dir.machine == MachineId::Local => doc.space_at(&dir.path).map(|s| s.name.as_str()),
@@ -258,10 +275,10 @@ impl State {
         self.menu.cursor = 0;
     }
 
-    /// A pill pressed twice filters by its space at once.
-    pub fn pick_space(&mut self, space: Option<String>) {
-        self.close_menu();
-        self.set_project(space.map(ProjectPick::Space));
+    /// A pill pressed twice picks its space at once; All is no place to start in, so there it only browses.
+    pub fn pick_space(&mut self, space: Option<String>, tx: &mut Tx) {
+        let Some(menu) = self.open_menu_kind().filter(|m| *m != Menu::Place || space.is_some()) else { return };
+        self.pick(menu, Pick::Project(space.map(ProjectPick::Space)), tx);
     }
 
     /// The Archived pill and ⌘⇧A: an open edit stays on its row unless the toggle takes that row away.
@@ -279,12 +296,14 @@ impl State {
         self.menu.picker.inline = None;
     }
 
-    /// A press on a row or Return on the highlighted one: it filters and closes, or unfolds what it counts.
+    /// A press on a row or Return on the highlighted one: it is picked and the popover closes, or it unfolds what it counts,
+    /// as Other does where one folder is wanted.
     pub fn pick_row(&mut self, row: &PickerRow, tx: &mut Tx) {
-        if matches!(row.kind, RowKind::Matches | RowKind::MoreRepos) {
+        let Some(menu) = self.open_menu_kind() else { return };
+        if matches!(row.kind, RowKind::Matches | RowKind::MoreRepos) || menu == Menu::Place && row.kind == RowKind::Other {
             return self.fold_row(row);
         }
-        self.pick(Menu::Project, Pick::Project(row.pick.clone()), tx);
+        self.pick(menu, Pick::Project(row.pick.clone()), tx);
     }
 
     /// The chevron, and → or ←, on a row with rows under it.
@@ -318,7 +337,7 @@ impl State {
     /// Keeps the highlight on a row: the one the open edit is on, so its keys act on what is drawn; an edit whose row is
     /// gone closes.
     pub(super) fn seat_inline(&mut self) {
-        if self.open_menu_kind() != Some(Menu::Project) || !self.has_registry() {
+        if !self.picker_open() {
             return;
         }
         let rows = self.picker_rows();
@@ -427,7 +446,7 @@ impl State {
 
     /// The row the highlight is on.
     pub(super) fn highlighted_row(&self) -> Option<PickerRow> {
-        if self.open_menu_kind() != Some(Menu::Project) || !self.has_registry() {
+        if !self.picker_open() {
             return None;
         }
         self.picker_rows().into_iter().nth(self.menu.cursor)

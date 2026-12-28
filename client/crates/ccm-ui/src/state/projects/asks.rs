@@ -7,7 +7,7 @@ use ccm_domain::{MachineId, SessionRow};
 
 use super::{Inline, Refusal};
 use crate::list::registry::Project;
-use crate::state::{Menu, State};
+use crate::state::State;
 use crate::tokens::glyphs::Status;
 
 /// What a finished ask left to say: why it failed, or what an unarchive could not restore.
@@ -175,7 +175,7 @@ impl State {
     /// Says `text` of `about` (a project's id, or a start screen's draft key) where the user is: in the open popover, else
     /// in a notice, as while the popover's footer says what is under way.
     pub(in crate::state) fn report(&mut self, about: String, failed: bool, text: String) {
-        let shows = self.open_menu_kind() == Some(Menu::Project) && self.moving_now().is_none();
+        let shows = self.picker_open() && self.moving_now().is_none();
         let reports = if shows { &mut self.menu.picker.reports } else { &mut self.projects.reports };
         reports.say(about, Report { failed, text });
     }
@@ -198,7 +198,7 @@ impl State {
     fn show_refusal(&mut self, project: String, name: &str, refusal: Inline) {
         let listed = || self.picker_rows().iter().any(|r| r.project.as_ref() == Some(&project));
         let editing = self.menu.picker.inline.as_ref().is_some_and(|(id, _)| *id != project);
-        if self.open_menu_kind() == Some(Menu::Project) && !editing && listed() {
+        if self.picker_open() && !editing && listed() {
             self.menu.query.focused = false;
             self.menu.picker.inline = Some((project, refusal));
             self.menu.picker.reveal = true;
@@ -286,7 +286,7 @@ impl State {
             (Asked::Archive { project, name }, ProjectActionOutcome::Done) => {
                 let automation = self.data.projects.workspace(&project).is_some_and(|w| w.automation);
                 // Its page went with it, and the popover that would offer it back may never have been open.
-                if automation && self.open_menu_kind() != Some(Menu::Project) {
+                if automation && !self.picker_open() {
                     let says = format!("{name} is paused and archived. The work filter (⌘P) lists it under Archived.");
                     self.report(project.clone(), false, says);
                 }

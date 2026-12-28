@@ -6,7 +6,9 @@ use ccm_domain::{MachineId, Provider, SessionId};
 
 use super::Attached;
 use super::lazy::LazyTarget;
-use crate::list::projects::Folder;
+use crate::list::ProjectPick;
+use crate::list::projects::{Folder, groups};
+use crate::list::registry::Project;
 use crate::state::State;
 
 /// What a start screen's box and model chip held, on the way to another place.
@@ -25,29 +27,61 @@ impl Carried {
     }
 }
 
-/// Where the shown start screen's session goes.
-pub(in crate::state) enum StartPlace<'a> {
-    Lazy(&'a LazyTarget),
-    Folder(Folder),
-}
-
 impl State {
-    pub(in crate::state) fn start_place(&self) -> Option<StartPlace<'_>> {
-        if let Some(lazy) = &self.chat.lazy {
-            return Some(StartPlace::Lazy(&lazy.target));
-        }
+    /// The folder of the new session on the shown start screen, once it has one.
+    fn start_folder(&self) -> Option<Folder> {
         let path = self.fresh_session().filter(|_| self.chat.start_screen())?.to_owned();
-        Some(StartPlace::Folder(Folder { machine: self.active_machine(), path }))
+        Some(Folder { machine: self.active_machine(), path })
+    }
+
+    /// Where the shown start screen's session goes, as the selector picks it.
+    pub(in crate::state) fn start_pick(&self) -> Option<ProjectPick> {
+        if let Some(LazyTarget { space, repo, .. }) = self.chat.lazy.as_ref().map(|l| &l.target) {
+            return Some(repo.clone().map_or_else(|| ProjectPick::Space(space.clone()), ProjectPick::Project));
+        }
+        let folder = self.start_folder()?;
+        if folder.machine == MachineId::Local
+            && let Some(w) = self.data.projects.owner(&folder.path)
+        {
+            return Some(ProjectPick::Project(w.id.clone()));
+        }
+        // Without a registry the selector lists a project by name until one machine holds two of it.
+        let named = || groups(&self.data.rows).into_iter().find(|g| g.cwds.contains(&folder) && !g.split());
+        let named = if self.has_registry() { None } else { named() };
+        Some(named.map_or_else(|| ProjectPick::Dir(folder.clone()), |g| ProjectPick::Name(g.name)))
     }
 
     /// The start screen's title can change its place: until its send is under way, and never away from an automation.
     pub fn start_moves(&self) -> bool {
-        match self.start_place() {
-            Some(StartPlace::Lazy(target)) => !target.automation && !self.lazy_busy(),
-            Some(StartPlace::Folder(f)) => {
-                f.machine != MachineId::Local || !self.data.projects.owner(&f.path).is_some_and(|w| w.automation)
+        if let Some(lazy) = &self.chat.lazy {
+            return !lazy.target.automation && !self.lazy_busy();
+        }
+        self.start_folder()
+            .is_some_and(|f| f.machine != MachineId::Local || !self.data.projects.owner(&f.path).is_some_and(|w| w.automation))
+    }
+
+    /// The shown start screen goes to `place`: a new workspace in a space or under a repo, or a workspace's or project's
+    /// folder. One put away says so and nothing moves.
+    pub(in crate::state) fn move_start_to(&mut self, place: &ProjectPick) {
+        let doc = &self.data.projects;
+        let repo = match place {
+            ProjectPick::Space(space) => return self.move_start(LazyTarget::space(space)),
+            ProjectPick::Project(id) => doc.repo(id),
+            _ => None,
+        };
+        if let Some(repo) = repo {
+            if let Some(blocker) = self.start_blocker(Project::Repo(repo)).map(|p| p.id().to_owned()) {
+                return self.refuse_start(&blocker);
             }
-            None => false,
+            let target = LazyTarget::repo(repo);
+            if target.makes(doc).is_some() {
+                self.move_start(target);
+            }
+            return;
+        }
+        let newest = || self.data.rows.iter().filter(|r| place.admits(r, self.place_of(r), doc)).find_map(Folder::of);
+        if let Some(folder) = place.folder(&self.data.rows, doc).or_else(newest) {
+            self.move_start_in(&folder);
         }
     }
 
@@ -81,12 +115,12 @@ impl State {
     }
 
     /// The shown start screen's session starts in `folder` instead, once it exists (`carry_to`).
-    pub(in crate::state) fn move_start_in(&mut self, folder: &Folder) {
+    fn move_start_in(&mut self, folder: &Folder) {
         if !self.start_moves() {
             return;
         }
         self.chat.draft.focused = true;
-        if matches!(self.start_place(), Some(StartPlace::Folder(now)) if now == *folder) {
+        if self.start_folder().as_ref() == Some(folder) {
             self.pending_new = None;
             return;
         }

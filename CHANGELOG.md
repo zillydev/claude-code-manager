@@ -8,7 +8,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
-- **Pick the repo or workspace on the new session page.** The name in the title is now a menu: search for a repo, a recent workspace, a space or any folder, and the session starts there. Your prompt, its images and the model you chose come along, and the sidebar's filter stays as it was. The page still opens on whatever the filter names.
+- **Pick the repo or workspace on the new session page.** The title holds the sidebar's own work selector: pick a repo, a workspace, a space or a folder and the session starts there. Your prompt, its images and the model you chose come along, and the sidebar's filter stays as it was. The page still opens on whatever the filter names.
 
 - **See the images a question names.** When Claude asks you something and names an image file in the question or in an option's description, a small thumbnail shows above the options. Click it to see the picture whole. The answered question keeps its thumbnails in the chat, even after the files are deleted.
 

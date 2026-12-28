@@ -61,7 +61,7 @@ pub const CASES: [Case; 41] = [
     Case { name: "projects-lazy-space", seed: registry_seed, setup: lazy_space, shows: &["start-later", "start-kind"], sidebar: false },
     Case { name: "projects-lazy-types", seed: three_kinds_seed, setup: lazy_types, shows: &["start-kind", "menu"], sidebar: false },
     Case { name: "projects-lazy-repo", seed: registry_seed, setup: lazy_repo, shows: &["start-repo"], sidebar: false },
-    Case { name: "projects-place", seed: registry_seed, setup: place_repo, shows: &["start-place", "menu", "new-hints"], sidebar: false },
+    Case { name: "projects-place", seed: registry_seed, setup: place_repo, shows: &["start-place", "menu", "space-pills"], sidebar: false },
     Case { name: "projects-place-found", seed: registry_seed, setup: place_found, shows: &["start-place", "menu"], sidebar: false },
     Case { name: "projects-place-workspace", seed: registry_seed, setup: place_workspace, shows: &["start-place"], sidebar: false },
     Case { name: "projects-lazy-working", seed: registry_seed, setup: lazy_working, shows: &["lazy-waiting"], sidebar: false },

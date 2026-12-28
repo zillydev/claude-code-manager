@@ -228,7 +228,7 @@ impl State {
         self.seat_inline();
         self.follow_moved();
         self.check_default_project();
-        if now.machines != was.machines && matches!(self.open_menu_kind(), Some(super::Menu::Browse { .. })) {
+        if now.machines != was.machines && self.open_menu_kind() == Some(super::Menu::Browse) {
             self.relist_browsed();
         }
         self.follow_zed_menu(in_zed_menu.as_ref());

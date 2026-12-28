@@ -134,13 +134,16 @@ pub(in crate::views) fn work_filter(s: &State, t: &Theme) -> El {
     let places = s.data().places();
     let set = s.work_pick().is_some();
     let label = s.work_pick().map_or_else(|| s.all_work().to_owned(), |p| pick_label(p, &groups(s.rows()), &places, &s.data().projects));
-    let picker = boxed_trigger(Menu::Project, "Work filter", set, t)
+    let picker = work_trigger(Menu::Project, "Work filter", set, t)
         .help("Work filter (⌘P)")
-        .shrink()
-        .min_w(size::ZERO)
         .child(control_text(label, set, t).key("project-label").dir(Direction::Auto).shrink().max_w(size::PICKER_MAX_W).truncate());
     // The one selector that stands alone says it opens, as the pinned target draws it.
     if s.on_automations() { picker.gap(t.space.xs).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(t.p.muted)) } else { picker }
+}
+
+/// The work selector's button, which gives way to its row; the caller names what is picked in it.
+pub(in crate::views) fn work_trigger(menu: Menu, label: &str, set: bool, t: &Theme) -> El {
+    boxed_trigger(menu, label, set, t).shrink().min_w(size::ZERO)
 }
 
 /// A bordered trigger that opens `menu`, in the accent while its filter is `set`.

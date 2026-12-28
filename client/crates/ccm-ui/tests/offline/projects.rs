@@ -1319,7 +1319,7 @@ fn new_offers_a_workspace_per_space_and_type_the_recent_ones_and_one_in_the_repo
     key(&mut app, Key::Enter);
     let target = app.rt.state.chat.lazy.as_ref().map(|l| l.target.clone()).unwrap();
     assert_eq!((target.space.as_str(), target.repo), ("personal", Some(pid("wb"))));
-    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in ", "workbench"));
+    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in", "workbench"));
     assert!(has(&app, "start-repo"));
 }
 

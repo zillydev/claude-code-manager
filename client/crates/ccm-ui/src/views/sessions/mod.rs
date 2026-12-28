@@ -27,7 +27,7 @@ use crate::tokens::{Theme, Tone, size};
 
 pub(super) use confirm::confirm;
 pub(super) use editors::editor;
-pub(super) use filters::{new_button, sidebar_tools, work_filter};
+pub(super) use filters::{new_button, sidebar_tools, work_filter, work_trigger};
 pub(super) use menu::{check, key_hints, menu, section_head};
 pub(super) use picker::project_actions;
 pub(super) use row_menu::row_menu;

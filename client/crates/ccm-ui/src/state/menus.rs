@@ -31,7 +31,10 @@ pub const FILTER_ROW: &str = "filter-controls";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
+    /// The work selector, over the sidebar's filter.
     Project,
+    /// The same selector in a start screen's title: a pick moves the screen there and leaves the filter alone.
+    Place,
     Tags,
     Time,
     Provider,
@@ -47,13 +50,8 @@ pub enum Menu {
     AutomationRepo,
     /// Which of the shown automation's runs are listed.
     Runs,
-    /// Where the shown start screen's session goes, under its title.
-    Place,
-    /// A remote machine's folders, from "+ New" or, `here`, from the start screen's title: the query is a path on it
-    /// (`MenuState::browsing`).
-    Browse {
-        here: bool,
-    },
+    /// A remote machine's folders, from "+ New": the query is a path on it (`MenuState::browsing`).
+    Browse,
     /// The shown session's appearance mode, under the session header's trigger.
     Mode,
     /// The open session's workspace and its worktrees, under the header's Open in Zed.
@@ -72,12 +70,12 @@ impl Menu {
     pub fn anchor(self) -> &'static str {
         match self {
             Menu::Project => "filter-project",
+            Menu::Place => "start-place",
             Menu::Tags => "filter-tags",
             Menu::Time => "filter-time",
             Menu::Provider => "filter-provider",
             Menu::Machine => "filter-machine",
-            Menu::NewSession | Menu::Browse { here: false } => "new-session",
-            Menu::Place | Menu::Browse { here: true } => "start-place",
+            Menu::NewSession | Menu::Browse => "new-session",
             Menu::NewAutomation => "new-automation",
             Menu::AutomationMore | Menu::AutomationRepo => "automation-more",
             Menu::Runs => "run-filter",
@@ -94,14 +92,13 @@ impl Menu {
 
     pub fn label(self) -> &'static str {
         match self {
-            Menu::Project => "Work",
+            Menu::Project | Menu::Place => "Work",
             Menu::Tags => "Tags",
             Menu::Time => "Updated within",
             Menu::Provider => "Provider",
             Menu::Machine => "Machine",
             Menu::NewSession => "New session in",
-            Menu::Place => "Start in",
-            Menu::Browse { .. } => "Browse a remote machine",
+            Menu::Browse => "Browse a remote machine",
             Menu::NewAutomation => "New automation in",
             Menu::AutomationMore => "Automation actions",
             Menu::AutomationRepo => "Link to repo",
@@ -120,12 +117,12 @@ impl Menu {
     /// The menus that filter as you type, and their field's placeholder.
     pub fn search(self) -> Option<&'static str> {
         match self {
-            Menu::Project | Menu::DefaultProject => Some("Filter work"),
+            Menu::Project | Menu::Place | Menu::DefaultProject => Some("Filter work"),
             Menu::Tags => Some("Filter tags"),
-            Menu::NewSession | Menu::Place => Some("Filter folders, or type a path"),
+            Menu::NewSession => Some("Filter folders, or type a path"),
             Menu::NewAutomation => Some("Search spaces and repos…"),
             Menu::AutomationRepo => Some("Find a repo…"),
-            Menu::Browse { .. } => Some("A folder, or ~/path"),
+            Menu::Browse => Some("A folder, or ~/path"),
             Menu::Time
             | Menu::Provider
             | Menu::Machine
@@ -159,13 +156,13 @@ impl Menu {
                 | Menu::Machine
                 | Menu::NewSession
                 | Menu::NewAutomation
-                | Menu::Browse { here: false }
+                | Menu::Browse
         )
     }
 
     /// The menus whose list stops growing at `ems::MENU_LIST` (`max-h-64`) and scrolls past it.
     pub fn capped(self) -> bool {
-        !matches!(self, Menu::NewSession | Menu::Place | Menu::Mode)
+        !matches!(self, Menu::NewSession | Menu::Mode)
     }
 }
 
@@ -334,7 +331,7 @@ impl State {
     pub fn open_menu(&mut self, menu: Menu) {
         self.open_menu_surface(Surface::Menu(menu));
         self.menu.query.focused = menu.search().is_some();
-        if menu == Menu::Project && self.has_registry() {
+        if self.picker_open() {
             self.picker_opened();
         }
         if menu == Menu::Kind {
@@ -404,6 +401,11 @@ impl State {
                 let rows: Vec<SessionRow> = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider)).cloned().collect();
                 self.project_items(&rows, self.filters.project.as_ref(), &query, self.all_work(), Pick::Project)
             }
+            Menu::Place => {
+                let picked = self.start_pick();
+                let items = self.project_items(&self.data.rows, picked.as_ref(), &query, self.all_work(), Pick::Project);
+                items.into_iter().filter(|i| i.pick != Pick::Project(None)).collect()
+            }
             Menu::Tags => self.tag_items(&query),
             Menu::Time => {
                 let any = MenuItem::new(Pick::Window(None), "Any time", self.filters.window.is_none());
@@ -413,9 +415,8 @@ impl State {
             Menu::Provider => provider_items(self.filters.provider, Pick::Provider),
             Menu::Machine => self.machine_items(),
             Menu::NewSession if self.has_registry() => self.new_items(&query),
-            Menu::NewSession => self.folder_items(&query, self.filters.project.as_ref()),
-            Menu::Place => self.place_items(&query),
-            Menu::Browse { .. } => self.browse_items(),
+            Menu::NewSession => self.folder_items(&query),
+            Menu::Browse => self.browse_items(),
             Menu::Mode => MODES
                 .iter()
                 .map(|m| MenuItem::new(Pick::Mode(m.id), m.name, m.id == self.mode().id).detail(Some(m.description.to_owned())))
@@ -492,7 +493,7 @@ impl State {
     /// Takes `pick` from `menu`; every pick but a tag's, a browse step's or a note closes it.
     pub fn pick(&mut self, menu: Menu, pick: Pick, tx: &mut Tx) {
         match pick {
-            Pick::Browse(machine) => return self.browse(machine, menu == Menu::Place),
+            Pick::Browse(machine) => return self.browse(machine),
             Pick::Enter(path) => return self.enter_folder(&path),
             Pick::Note => return,
             _ => {}
@@ -504,13 +505,17 @@ impl State {
             return;
         }
         match pick {
+            Pick::Project(project) if menu == Menu::Place => {
+                if let Some(place) = project {
+                    self.move_start_to(&place);
+                }
+            }
             Pick::Project(project) => self.set_project(project),
             Pick::Tag(tag) => self.toggle_tag(&tag),
             Pick::Window(window) => self.set_window(window),
             Pick::Provider(provider) => self.set_provider(provider),
             Pick::Machine(machine) => self.set_machine(machine),
             Pick::Mode(id) => self.set_mode(id),
-            Pick::Lazy(target) if menu == Menu::Place => self.move_start(target),
             Pick::Lazy(target) => self.open_lazy(target),
             Pick::Automation(edit) => self.take_automation_edit(edit),
             Pick::AutomationZed => self.open_automation_in_zed(),
@@ -525,11 +530,11 @@ impl State {
                 self.set_lazy_kind(&kind);
                 self.chat.draft.focused = true;
             }
-            Pick::Folder(folder) => match menu {
-                Menu::NewSession | Menu::Browse { here: false } => self.new_session_on(&folder.machine, &folder.path),
-                Menu::Place | Menu::Browse { here: true } => self.move_start_in(&folder),
-                _ => {}
-            },
+            Pick::Folder(folder) => {
+                if matches!(menu, Menu::NewSession | Menu::Browse) {
+                    self.new_session_on(&folder.machine, &folder.path);
+                }
+            }
             Pick::DefaultProject(_)
             | Pick::DefaultProvider(_)
             | Pick::DefaultMode(_)
@@ -538,7 +543,7 @@ impl State {
             | Pick::Enter(_)
             | Pick::Note => {}
             Pick::OtherFolder => {
-                if !matches!(menu, Menu::NewSession | Menu::Place) {
+                if menu != Menu::NewSession {
                     return;
                 }
                 let options = FileDialogOptions {
@@ -546,9 +551,9 @@ impl State {
                     directory: self.shared.home().map(Into::into),
                     ..Default::default()
                 };
-                tx.open_folder(options, move |s: &mut State, picked, tx| {
+                tx.open_folder(options, move |s: &mut State, picked, _tx| {
                     if let Ok(Some(folder)) = picked {
-                        s.pick(menu, Pick::Folder(Folder::local(folder.display().to_string())), tx);
+                        s.new_session(&folder.display().to_string());
                     }
                 });
             }
@@ -587,7 +592,7 @@ pub(super) fn navigate(
 /// A filter or folder menu's `on_key_preview`: the highlight steps over rows that cannot be picked.
 pub fn on_menu_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(menu) = s.open_menu_kind() else { return keys::on_preview(s, ev, tx) };
-    if matches!(menu, Menu::Browse { .. }) && browse::on_key(s, ev, tx) {
+    if menu == Menu::Browse && browse::on_key(s, ev, tx) {
         return true;
     }
     let items = s.menu_items(menu);
@@ -610,7 +615,6 @@ pub fn on_menu_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 mod automations;
 mod browse;
 mod folders;
-mod place;
 #[cfg(test)]
 mod tests;
 mod workspaces;
