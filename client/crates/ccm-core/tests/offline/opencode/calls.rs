@@ -9,7 +9,7 @@ use ccm_core::hosts::{Clis, wall_clock};
 use ccm_core::opencode::{GONE, WORKING, unguarded};
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::ChatInfo;
-use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot};
+use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, WEEK_MS};
 use claude_code_manager_core::store::opencode::ids::message_uuid;
 use serde_json::{Value, json};
 
@@ -87,36 +87,27 @@ fn what_opencode_offers_is_asked_of_a_running_service_and_starts_one_only_once_i
 }
 
 #[test]
-fn the_go_allowance_and_each_budget_are_limits() {
+fn the_go_allowances_week_is_the_only_limit() {
     let place = Place::new();
     let meter = |percent: f64, resets: i64| json!({"percent": percent, "limited": false, "resetsAt": resets});
-    let budget = |id: &str, spent: f64, limit: f64, models: Value| json!({"id": id, "limit": limit, "spent": spent, "models": models, "vendors": [], "resetsAt": 9000});
-    let models = |names: &[&str]| names.iter().map(|n| json!({"providerID": "p", "modelID": n, "name": n})).collect::<Value>();
-    let info = json!({"data": {
-        "workspace": {"id": "w", "usageURL": "https://example.org"},
-        "go": {"rolling": meter(12.4, 1000), "weekly": meter(99.6, 2000), "monthly": meter(0.0, 3000)},
-        "budgets": [budget("all", 5.0, 20.0, json!([])), budget("two", 30.0, 20.0, models(&["A", "B"])), budget("four", 0.0, 0.0, models(&["A", "B", "C", "D"]))]
-    }});
+    let budgets = json!([{"id": "all", "limit": 20.0, "spent": 5.0, "models": [], "vendors": [], "resetsAt": 9000}]);
+    let go = json!({"rolling": meter(12.4, 1000), "weekly": meter(99.6, 2000), "monthly": meter(0.0, 3000)});
+    let info = json!({"data": {"workspace": {"id": "w", "usageURL": "https://example.org"}, "go": go, "budgets": budgets.clone()}});
     let asked = place.serve(move |_| (200, info.clone()));
-    let bucket = |id: &str, label: &str, used_percent: u8, resets: i64, window_ms: Option<i64>| UsageBucket {
-        id: id.into(),
-        label: label.into(),
-        used_percent,
-        resets_at_ms: Some(resets),
-        window_ms,
+    let weekly = UsageBucket {
+        id: "go/weekly".into(),
+        label: "Go · Weekly".into(),
+        used_percent: 100,
+        resets_at_ms: Some(2000),
+        window_ms: Some(WEEK_MS),
     };
-    let buckets = vec![
-        bucket("go/rolling", "Go · 5-hour", 12, 1000, Some(5 * 60 * 60 * 1000)),
-        bucket("go/weekly", "Go · Weekly", 100, 2000, Some(7 * 24 * 60 * 60 * 1000)),
-        bucket("go/monthly", "Go · Monthly", 0, 3000, None),
-        bucket("budget/all", "Monthly budget", 25, 9000, None),
-        bucket("budget/two", "Monthly budget · A, B", 100, 9000, None),
-        bucket("budget/four", "Monthly budget · A and 3 more", 100, 9000, None),
-    ];
-    assert_eq!(usage(&place), Ok(UsageSnapshot { plan: None, buckets, meter: Meter::default() }));
+    assert_eq!(usage(&place), Ok(UsageSnapshot { plan: None, buckets: vec![weekly], meter: Meter::default() }));
     assert!(calls(&asked)[0].0.starts_with("GET /api/experimental/usage/limits?location[directory]="));
+    let none = Err(UsageFailure::NoLimits("OpenCode reports no weekly limit for this sign-in".into()));
+    place.serve(move |_| (200, json!({"data": {"budgets": budgets}})));
+    assert_eq!(usage(&place), none, "a budget alone");
     place.serve(|_| (200, json!({"data": null})));
-    assert_eq!(usage(&place), Err(UsageFailure::NoLimits("OpenCode reports no limits for this sign-in".into())));
+    assert_eq!(usage(&place), none);
     place.serve(|_| (404, json!({"message": "no such route"})));
     assert_eq!(usage(&place), Err(UsageFailure::Missing), "an experiment that a later version may drop");
 }

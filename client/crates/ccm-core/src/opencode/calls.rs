@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::session::{Provider, SessionId};
-use ccm_domain::usage::{HOUR_MS, Meter, UsageBucket, UsageSnapshot, WEEK_MS};
+use ccm_domain::usage::{Meter, UsageBucket, UsageSnapshot, WEEK_MS};
 use claude_code_manager_core::registry::guard::OPENCODE_PLUGIN;
 use claude_code_manager_core::store::opencode::transcript::fork_before;
 use serde_json::Value;
@@ -109,7 +109,7 @@ pub fn probe(spec: &DriverSpec) -> Result<ChatInfo, DriverError> {
     Ok(lists.describe(&ChatInfo { provider: Provider::OpenCode, version: Some(client.version), ..ChatInfo::default() }))
 }
 
-/// The limits of the account that `spec`'s folder is signed in to. A service that does not run, or that does not know
+/// The weekly limit of the account that `spec`'s folder is signed in to. A service that does not run, or that does not know
 /// this experimental call, shows none.
 pub fn usage(spec: &DriverSpec) -> Result<UsageSnapshot, UsageFailure> {
     let service = Service::of(spec).map_err(|_| UsageFailure::Missing)?;
@@ -121,39 +121,22 @@ pub fn usage(spec: &DriverSpec) -> Result<UsageSnapshot, UsageFailure> {
     limits(&body["data"])
 }
 
-/// The Go allowance's windows as OpenCode's own dialog names them, and how long each runs; a month has no one length.
-const GO: [(&str, &str, Option<i64>); 3] =
-    [("rolling", "Go · 5-hour", Some(5 * HOUR_MS)), ("weekly", "Go · Weekly", Some(WEEK_MS)), ("monthly", "Go · Monthly", None)];
-
+/// The Go allowance's weekly window alone: its 5-hour and monthly ones and any budgets are left out of the popover.
 fn limits(info: &Value) -> Result<UsageSnapshot, UsageFailure> {
-    let none = || UsageFailure::NoLimits("OpenCode reports no limits for this sign-in".into());
-    let bucket = |id: String, label: String, used: f64, resets: &Value, window_ms: Option<i64>| {
-        #[allow(clippy::cast_possible_truncation)]
-        let resets_at_ms = resets.as_f64().map(|at| at as i64);
-        UsageBucket { id, label, used_percent: percent(used), resets_at_ms, window_ms }
+    let weekly = &info["go"]["weekly"];
+    let Some(used) = weekly["percent"].as_f64() else {
+        return Err(UsageFailure::NoLimits("OpenCode reports no weekly limit for this sign-in".into()));
     };
-    let go = GO.into_iter().filter_map(|(id, label, window)| {
-        let meter = &info["go"][id];
-        Some(bucket(format!("go/{id}"), label.to_owned(), meter["percent"].as_f64()?, &meter["resetsAt"], window))
-    });
-    let budgets = info["budgets"].as_array().into_iter().flatten().filter_map(|budget| {
-        let (limit, spent) = (budget["limit"].as_f64()?, budget["spent"].as_f64()?);
-        let used = if limit > 0.0 { spent / limit * 100.0 } else { 100.0 };
-        Some(bucket(format!("budget/{}", str_at(budget, "id")?), budget_label(budget), used, &budget["resetsAt"], None))
-    });
-    let buckets: Vec<UsageBucket> = go.chain(budgets).collect();
-    if buckets.is_empty() { Err(none()) } else { Ok(UsageSnapshot { plan: None, buckets, meter: Meter::default() }) }
-}
-
-/// What a budget covers, by its vendors' and models' names.
-fn budget_label(budget: &Value) -> String {
-    let listed = |key: &str| budget[key].as_array().into_iter().flatten();
-    let names: Vec<&str> = listed("vendors").filter_map(Value::as_str).chain(listed("models").filter_map(|m| str_at(m, "name"))).collect();
-    match names.as_slice() {
-        [first, _, _, ..] => format!("Monthly budget · {first} and {} more", names.len() - 1),
-        [] => "Monthly budget".to_owned(),
-        few => format!("Monthly budget · {}", few.join(", ")),
-    }
+    #[allow(clippy::cast_possible_truncation)]
+    let resets_at_ms = weekly["resetsAt"].as_f64().map(|at| at as i64);
+    let bucket = UsageBucket {
+        id: "go/weekly".into(),
+        label: "Go · Weekly".into(),
+        used_percent: percent(used),
+        resets_at_ms,
+        window_ms: Some(WEEK_MS),
+    };
+    Ok(UsageSnapshot { plan: None, buckets: vec![bucket], meter: Meter::default() })
 }
 
 /// Forks or archives a session through the service, which is started for it.

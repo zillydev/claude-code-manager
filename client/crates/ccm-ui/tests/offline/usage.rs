@@ -4,7 +4,7 @@
 //! once; a stale board fetches again on hover; Refresh and Retry fetch; the footer's dot takes the worst limit; a weekly
 //! limit marks where its window stands now; the footer fits the narrowest sidebar; picked rows put the bulk bar in its place.
 
-use ccm_domain::usage::{HOUR_MS, Meter, STALE_MS, UsageBucket, UsageSnapshot, UsageStatus, UsageUpdate, WEEK_MS, rfc3339_ms, weekly_pace};
+use ccm_domain::usage::{Meter, STALE_MS, UsageBucket, UsageSnapshot, UsageStatus, UsageUpdate, WEEK_MS, rfc3339_ms, weekly_pace};
 use ccm_domain::{Command, Event, MachineId, Provider};
 use ccm_ui::State;
 use ccm_ui::state::usage::LEAVE_GRACE;
@@ -100,21 +100,16 @@ pub fn peek(app: &mut TestApp) {
     app.rt.frame(0.0);
 }
 
-/// OpenCode's limits as its service has them for a Go plan with a budget over it.
+/// OpenCode's one limit as ccm reads it from the service: a Go plan's week.
 pub fn opencodes_limits(app: &mut TestApp) {
-    let bucket = |id: &str, label: &str, used_percent, resets: &str, window_ms| UsageBucket {
-        id: id.into(),
-        label: label.into(),
-        used_percent,
-        resets_at_ms: rfc3339_ms(resets),
-        window_ms,
+    let weekly = UsageBucket {
+        id: "go/weekly".into(),
+        label: "Go · Weekly".into(),
+        used_percent: 18,
+        resets_at_ms: rfc3339_ms("2026-12-12T09:00:00Z"),
+        window_ms: Some(WEEK_MS),
     };
-    let buckets = vec![
-        bucket("go/rolling", "Go · 5-hour", 41, "2026-12-07T03:10:00Z", Some(5 * HOUR_MS)),
-        bucket("go/weekly", "Go · Weekly", 18, "2026-12-12T09:00:00Z", Some(WEEK_MS)),
-        bucket("go/monthly", "Go · Monthly", 9, "2027-01-01T00:00:00Z", None),
-    ];
-    let usage = Ok(UsageSnapshot { plan: None, buckets, meter: Meter::default() });
+    let usage = Ok(UsageSnapshot { plan: None, buckets: vec![weekly], meter: Meter::default() });
     let update = UsageUpdate::Fetched { at_ms: app.now_ms(), usage, no_limits: false };
     let fleet = app.fleet.clone().unwrap_or_else(|| panic!("a `Seed::on_fleet`"));
     fleet.push_local(Event::Usage { provider: Provider::OpenCode, update });
@@ -189,7 +184,7 @@ fn opencodes_limits_show_while_its_service_runs_and_a_hover_asks_for_them_again(
     opencodes_limits(&mut app);
     app.rt.frame(0.0);
     let labels: Vec<String> = labels(&app.rt, Provider::OpenCode).into_iter().map(|(label, _)| label).collect();
-    assert_eq!(labels, ["Go · 5-hour", "Go · Weekly", "Go · Monthly"]);
+    assert_eq!(labels, ["Go · Weekly"]);
     assert!(holds(&app.rt, "usage-opencode", "usage-bar"));
     again(&mut app);
     assert_eq!(asked(&app), 2, "fetched a moment ago");
