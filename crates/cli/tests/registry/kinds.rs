@@ -134,7 +134,8 @@ fn link_and_unlink_take_a_reference_or_the_workspace_they_run_in() {
         assert_eq!(found, json!([shown]), "{find:?}");
     }
 
-    s.cwd = PathBuf::from(row["path"].as_str().unwrap()).join(".claude");
+    s.cwd = PathBuf::from(row["path"].as_str().unwrap()).join("notes");
+    fs::create_dir(&s.cwd).unwrap();
     assert_eq!(s.ok(&["workspace", "unlink"])["linked_repo"], Value::Null);
     assert!(s.run(&["workspace", "link", "kit"], 0).starts_with(id));
     assert_eq!(s.registry()["workspaces"][id]["linked_repo"], kit);
@@ -227,7 +228,7 @@ fn switch_in_place_merges_only_missing_sections_and_reads_kind_rules_at_startup(
     fs::write(s.cwd.join("z"), "mine").unwrap();
     let switch = ["workspace", "set-kind", "zed", "work"];
     let rules = harness(&s).join("kinds/zed/rules.md");
-    fs::remove_file(s.cwd.join(".claude/ccm-guard.sh")).unwrap();
+    s.pending_skill();
     let guidance = s.guidance();
     assert_eq!(s.run(&switch, 0), rules.to_str().unwrap());
     assert_eq!(

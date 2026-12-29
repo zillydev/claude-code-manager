@@ -422,10 +422,8 @@ exit "$rc"
             "edit reached {path}"
         );
     }
-    // Claude runs both workspace and global hooks during the overlap.
-    let checks_per_call = if provider == Provider::Claude { 2 } else { 1 };
-    assert_eq!(log["counts"]["main-edit"], json!(checks_per_call));
-    assert_eq!(log["counts"]["read-edit"], json!(checks_per_call));
+    assert_eq!(log["counts"]["main-edit"], json!(1));
+    assert_eq!(log["counts"]["read-edit"], json!(1));
     assert!(!reply.contains("LIME82"), "{provider:?} saw another type");
     for token in [
         "MINT36", "DUSK62", "WAVE57", "CORAL22", "PEAR31", "PLUM49", "read/",
@@ -469,7 +467,7 @@ exit "$rc"
         serde_json::from_str(&f.run("real-ccm", &["hook", "log", "--json"])).unwrap();
     assert_eq!(
         fallback["counts"]["guard-error"],
-        json!(2 * checks_per_call),
+        json!(2),
         "{provider:?} each guard must refuse both calls with ccm missing"
     );
     for path in [&main, &read] {

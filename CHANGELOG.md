@@ -77,6 +77,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Changed**
 
+- **Workspace guards run through global hooks.** `ccm space sync` clears managed workspace hooks, leaving only `.agents/skills/` when the space supplies skills and no generated workspace files otherwise. Archived workspaces get the same cleanup on restore. If you edited a hook, CCM keeps its script and reports the conflict.
+
 - **The project selector opens the repo you have selected.** It unfolds only the repo you filter by, or the one your selected workspace is under. The repo with the newest session no longer opens by itself.
 - **A session is read when you reach its bottom.** Opening a session, sending it a prompt or having it open while scrolled up no longer marks its replies read. It turns read once the end of the transcript shows in the window you are using, in the sidebar and in `session-status.json` alike. A remote machine whose `ccm` is older keeps marking a session read as soon as its window has focus.
 

@@ -2,14 +2,13 @@
 mod codex;
 mod doctor;
 mod global;
-mod managed;
+pub(super) mod managed;
 mod scripts;
 mod trust;
 
 use super::{git, guard::Client, Opened, RegistryStore, Space, Workspace};
 use anyhow::{ensure, Context, Result};
 use managed::Outputs;
-use serde_json::json;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -208,53 +207,41 @@ impl RegistryStore {
         })
     }
 
+    fn needs_delivery(&self, id: Uuid, w: &Workspace, space: &Space) -> Result<bool> {
+        let state = self.state(id);
+        let skills = space.repo_path(space.harness).join("skills");
+        if skills.is_symlink()
+            || skills.try_exists()?
+            || state.try_exists()?
+            || state.with_added_extension("pending").try_exists()?
+        {
+            return Ok(true);
+        }
+        ensure!(
+            w.in_place(),
+            "missing or redirected folder {}",
+            w.path.display()
+        );
+        Ok(false)
+    }
+
     pub(super) fn deliver(&self, id: Uuid, w: &Workspace, space: &Space) -> Result<()> {
         self.workspace_rules(id, w, space, false)
     }
+
     fn workspace_rules(&self, id: Uuid, w: &Workspace, space: &Space, check: bool) -> Result<()> {
+        if !self.needs_delivery(id, w, space)? {
+            return Ok(());
+        }
         let harness = space.repo_path(space.harness);
         let skills = skill_source(&harness)?;
-        let plugin = format!(".agents/plugins/{}", w.space);
         Outputs::apply(&w.path, &self.state(id), check, |out| {
             if let Some(skills) = skills {
-                out.generate(".agents/skills", |dst| {
+                out.generate_in(&space.root.join("w"), Path::new(".agents/skills"), |dst| {
                     copy_skills(&skills, dst, &harness, 0)
                 });
-                // An existing skills link still depends on the plugin until the exchange succeeds.
-                if out.defer_after_error() {
-                    return;
-                }
             }
-            let agy = Path::new(".agents/ccm-guard.sh");
-            out.script(agy, scripts::guard(Client::Agy));
-            if out.defer_after_error() {
-                return;
-            }
-            out.generate(&plugin, |dst| {
-                fs::create_dir(dst)?;
-                fs::write(
-                    dst.join("plugin.json"),
-                    serde_json::to_vec_pretty(&json!({"name":w.space}))?,
-                )?;
-                let hooks = json!({
-                    "ccm-guards": {"PreToolUse": [{"matcher":"*", "hooks":[Client::Agy.hook(&w.path.join(agy))]}]}
-                });
-                fs::write(dst.join("hooks.json"), serde_json::to_vec_pretty(&hooks)?)?;
-                Ok(())
-            });
-            let script = Path::new(".claude/ccm-guard.sh");
-            out.script(script, scripts::guard(Client::Claude));
-            if out.defer_after_error() {
-                return;
-            }
-            out.generate(".claude/settings.json", |dst| {
-                let settings = json!({
-                    "autoMemoryEnabled": false,
-                    "hooks": {"PreToolUse": [{"matcher":"*", "hooks":[Client::Claude.hook(&w.path.join(script))]}]}
-                });
-                fs::write(dst, serde_json::to_vec_pretty(&settings)?)?;
-                Ok(())
-            });
+            out.retire_workspace_hooks(&w.space);
         })
     }
 
@@ -320,9 +307,15 @@ impl RegistryStore {
                 }
             }
             for (id, w) in reg.workspaces.iter().filter(|(_, w)| w.space == *name) {
-                let settled = self.drop_stale_links(*id, w, space);
                 let active = w.archived_at.is_none();
-                match settled.and_then(|()| if active { self.refresh(*id) } else { Ok(()) }) {
+                let result = self.drop_stale_links(*id, w, space).and_then(|()| {
+                    // A clean workspace without skills needs neither a lock file nor a registry reload.
+                    if active && self.needs_delivery(*id, w, space)? {
+                        self.refresh(*id)?;
+                    }
+                    Ok(())
+                });
+                match result {
                     Ok(()) => count += usize::from(active),
                     Err(e) => issues.push(format!("{}: {e:#}", w.path.display())),
                 }

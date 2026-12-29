@@ -125,9 +125,9 @@ fn doctor_checks_registry_outputs_hooks_and_kb_then_runs_the_harness_without_rep
     assert_eq!(snapshot(&s.root), before);
     let hook = main.join(".git/hooks/pre-commit");
     fs::remove_file(&hook).unwrap();
-    let rule = s.cwd.join(".agents/plugins/dev/plugin.json");
-    fs::remove_file(&rule).unwrap();
-    let settings = s.cwd.join(".claude/settings.json");
+    let skills = s.cwd.join(".agents/skills");
+    fs::remove_dir_all(&skills).unwrap();
+    let settings = s.root.join(".claude/settings.json");
     fs::remove_file(&settings).unwrap();
     executable(&s.root.join("codex"), "exit 1");
     fs::write(s.root.join(".codex/hooks.json"), "{}").unwrap();
@@ -152,7 +152,7 @@ fn doctor_checks_registry_outputs_hooks_and_kb_then_runs_the_harness_without_rep
     let error = s.error(&["space", "doctor"]);
     for msg in [
         "pre-commit",
-        "plugins/dev",
+        ".agents/skills",
         "settings.json",
         "Codex",
         "unregistered workspace",
@@ -170,9 +170,8 @@ fn doctor_checks_registry_outputs_hooks_and_kb_then_runs_the_harness_without_rep
     );
     fs::remove_file(s.root.join("codex")).unwrap();
     fs::remove_dir(unknown).unwrap();
-    fs::remove_dir_all(s.cwd.join(".agents/plugins/dev")).unwrap();
     s.ok(&["space", "sync"]);
-    assert!(hook.is_file() && settings.is_file() && rule.is_file());
+    assert!(hook.is_file() && settings.is_file() && skills.join("demo/SKILL.md").is_file());
 }
 
 #[test]

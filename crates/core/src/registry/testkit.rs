@@ -1,4 +1,6 @@
 //! A local space with a template for consumers that do not exercise git.
+#[cfg(feature = "testkit")]
+pub use super::sync::managed::record_outputs;
 use super::*;
 use std::{fs, path::Path};
 

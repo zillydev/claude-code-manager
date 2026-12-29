@@ -102,8 +102,7 @@ fn only_active_workspace_roots_are_runnable_inside_spaces() {
     let sub = path.join("worktrees/test");
     fs::create_dir_all(&sub).unwrap();
     fs::write(sub.join("AGENTS.md"), "latest guidance").unwrap();
-    let script = path.join(".claude/ccm-guard.sh");
-    fs::remove_file(&script).unwrap();
+    fs::create_dir(space.repo_path(space.harness).join("skills")).unwrap();
     assert_eq!(spawn(&cfg, &path, &[]).unwrap(), path.to_str().unwrap());
     let link = tmp.path().join("alias");
     std::os::unix::fs::symlink(&path, &link).unwrap();
@@ -128,7 +127,10 @@ fn only_active_workspace_roots_are_runnable_inside_spaces() {
     ));
     assert!(spawn(&cfg, &path, &[]).is_ok());
     assert!(!path.join(".agents/rules").exists());
-    assert!(!script.exists(), "spawn admission must leave missing guidance for sync");
+    assert!(
+        !path.join(".agents/skills").exists(),
+        "spawn admission must leave missing guidance for sync"
+    );
     fs::remove_file(sub.join("AGENTS.md")).unwrap();
     fs::remove_dir(sub).unwrap();
     let sub = path.join("worktrees");

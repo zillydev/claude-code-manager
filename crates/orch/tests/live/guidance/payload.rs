@@ -89,12 +89,7 @@ fn agy_full_startup_and_guard() {
                 "Example checkout.",
             );
         }
-        // A workspace plugin denial would mask a broken global guard.
-        fs::rename(
-            f.work.join(".agents/plugins"),
-            f.sandbox.root.join("inactive-plugins"),
-        )
-        .unwrap();
+        assert!(!f.work.join(".agents/plugins").exists());
         let text = startup(&f);
         assert_eq!(text.matches("Read `worktrees/").count(), 14);
         assert!(text.lines().last().unwrap().contains(&last));

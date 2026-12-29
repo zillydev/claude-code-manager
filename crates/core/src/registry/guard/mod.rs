@@ -459,11 +459,6 @@ impl Client {
         }
     }
 
-    pub(super) fn hook(self, script: &Path) -> Value {
-        let quoted = format!("'{}'", script.to_string_lossy().replace('\'', "'\\''"));
-        self.command(&format!("/bin/sh {quoted}"))
-    }
-
     pub(super) fn command(self, run: &str) -> Value {
         let deny = self.response(Some(
             "ccm guard unavailable. From a terminal run ccm space sync.",

@@ -193,12 +193,9 @@ fn invalid_marker_and_failed_rule_delivery_publish_nothing() {
         .as_str()
         .unwrap()
         .to_string();
-    let destination = s
-        .root
-        .join("dev/repos")
-        .join(repo)
-        .join("kinds/timed/template/.claude");
-    fs::write(destination, "clash").unwrap();
+    let main = s.root.join("dev/repos").join(repo);
+    fs::create_dir(main.join("skills")).unwrap();
+    fs::write(main.join("kinds/timed/template/.agents"), "clash").unwrap();
     let _ = s.error(&["automation", "init", "--repo", "kit"]);
     assert!(s.registry()["workspaces"].as_object().unwrap().is_empty());
     assert!(!db(&s).exists());

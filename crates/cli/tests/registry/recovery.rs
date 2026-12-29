@@ -3,12 +3,14 @@ use super::*;
 #[test]
 fn files_in_generated_guidance_never_fail_a_command_that_did_its_work() {
     let s = Sandbox::repos();
-    let plugin = s.cwd.join(".agents/plugins/dev");
-    fs::create_dir(plugin.join("__pycache__")).unwrap();
-    fs::write(plugin.join("__pycache__/tool.pyc"), "bytecode").unwrap();
-    fs::write(plugin.join(".DS_Store"), "finder").unwrap();
+    s.pending_skill();
+    s.ok(&["space", "sync"]);
+    let skills = s.cwd.join(".agents/skills");
+    fs::create_dir(skills.join("__pycache__")).unwrap();
+    fs::write(skills.join("__pycache__/tool.pyc"), "bytecode").unwrap();
+    fs::write(skills.join(".DS_Store"), "finder").unwrap();
     // A file of the user's own stays while the generated ones around it are kept current.
-    let own = plugin.join("own.md");
+    let own = skills.join("own.md");
     fs::write(&own, "mine").unwrap();
     assert_eq!(s.ok(&["repo", "add", "app"])["warnings"], json!([]));
     let harness = s.registry()["spaces"]["dev"]["harness"].clone();
@@ -19,7 +21,7 @@ fn files_in_generated_guidance_never_fail_a_command_that_did_its_work() {
     assert!(rules.contains("fresh"), "{rules}");
     assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
 
-    let edited = plugin.join("plugin.json");
+    let edited = skills.join("example/SKILL.md");
     fs::write(&edited, "edited").unwrap();
     let id = s.cwd.file_name().unwrap().to_str().unwrap();
     for (args, warns) in [
@@ -119,13 +121,13 @@ fn a_file_added_to_the_guidance_outlives_what_the_harness_drops() {
         fs::write(skill(name).join("SKILL.md"), name).unwrap();
     }
     s.ok(&["space", "sync"]);
-    let plugin = s.cwd.join(".agents");
-    let own = plugin.join("skills/dropped/own.md");
+    let skills = s.cwd.join(".agents/skills");
+    let own = skills.join("dropped/own.md");
     fs::write(&own, "mine").unwrap();
     fs::remove_dir_all(skill("dropped")).unwrap();
     s.ok(&["space", "sync"]);
-    assert!(!plugin.join("skills/dropped/SKILL.md").exists());
-    assert!(plugin.join("skills/kept/SKILL.md").is_file());
+    assert!(!skills.join("dropped/SKILL.md").exists());
+    assert!(skills.join("kept/SKILL.md").is_file());
     assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
     s.ok(&["space", "sync"]);
 
@@ -139,12 +141,12 @@ fn a_file_added_to_the_guidance_outlives_what_the_harness_drops() {
     fs::write(&state, before).unwrap();
     fs::write(skill("kept").join("SKILL.md"), "third").unwrap();
     s.ok(&["space", "sync"]);
-    let rules = fs::read_to_string(plugin.join("skills/kept/SKILL.md")).unwrap();
+    let rules = fs::read_to_string(skills.join("kept/SKILL.md")).unwrap();
     assert!(rules.contains("third"), "{rules}");
     assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
     fs::remove_dir_all(harness.join("skills")).unwrap();
     s.ok(&["space", "sync"]);
-    assert!(!plugin.join("skills/kept/SKILL.md").exists());
+    assert!(!skills.join("kept/SKILL.md").exists());
     assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
 }
 

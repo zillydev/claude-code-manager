@@ -11,8 +11,10 @@ fn ordinary_land_reports_hook_stderr_and_skips_workspace_delivery() {
             &main.join(".git/hooks/post-merge"),
             "echo install-failed >&2; exit 1",
         );
-        let settings = s.cwd.join(".claude/settings.json");
-        fs::write(&settings, "custom").unwrap();
+        s.pending_skill();
+        s.ok(&["space", "sync"]);
+        let skill = s.cwd.join(".agents/skills/example/SKILL.md");
+        fs::write(&skill, "custom").unwrap();
         let mut cmd = s.cli();
         cmd.args(["repo", "land", "topic", "-m", "ship"]);
         if json {
@@ -34,8 +36,8 @@ fn ordinary_land_reports_hook_stderr_and_skips_workspace_delivery() {
         };
         assert!(warnings.contains("install-failed"), "{warnings}");
         assert!(!warnings.contains("delivery failed"), "{warnings}");
-        assert_eq!(fs::read_to_string(&settings).unwrap(), "custom");
-        fs::remove_file(settings).unwrap();
+        assert_eq!(fs::read_to_string(&skill).unwrap(), "custom");
+        fs::write(skill, "sample").unwrap();
         s.ok(&["space", "sync"]);
     }
 }

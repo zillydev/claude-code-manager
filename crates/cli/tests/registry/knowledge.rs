@@ -125,7 +125,7 @@ fn pointer_read_add_audit_and_land_on_a_non_main_branch() {
         NOTE.replace("unique", "changed"),
     )
     .unwrap();
-    fs::remove_file(s.cwd.join(".claude/ccm-guard.sh")).unwrap();
+    s.pending_skill();
     let guidance = s.guidance();
     let result = s.ok(&LAND);
     assert_eq!(

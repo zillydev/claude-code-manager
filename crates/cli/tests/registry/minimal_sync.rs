@@ -3,39 +3,78 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
+#[path = "minimal_sync/migration.rs"]
+mod migration;
+
 type Tree = BTreeMap<PathBuf, (u64, u32, SystemTime, Vec<u8>)>;
 
 fn collect(root: &Path, dir: &Path, tree: &mut Tree) {
     for entry in fs::read_dir(dir).unwrap() {
-        let p = entry.unwrap().path();
-        let meta = p.symlink_metadata().unwrap();
-        if meta.is_dir() {
-            collect(root, &p, tree);
-        } else {
-            let data = if meta.is_symlink() {
-                fs::read_link(&p)
-                    .unwrap()
-                    .into_os_string()
-                    .into_encoded_bytes()
-            } else {
-                fs::read(&p).unwrap()
-            };
-            tree.insert(
-                p.strip_prefix(root).unwrap().to_owned(),
-                (meta.ino(), meta.mode(), meta.modified().unwrap(), data),
-            );
-        }
+        collect_entry(root, &entry.unwrap().path(), tree);
     }
 }
 
+fn collect_entry(root: &Path, p: &Path, tree: &mut Tree) {
+    let meta = p.symlink_metadata().unwrap();
+    let data = if meta.is_dir() {
+        collect(root, p, tree);
+        vec![]
+    } else if meta.is_symlink() {
+        fs::read_link(p)
+            .unwrap()
+            .into_os_string()
+            .into_encoded_bytes()
+    } else {
+        fs::read(p).unwrap()
+    };
+    tree.insert(
+        p.strip_prefix(root).unwrap().to_owned(),
+        (meta.ino(), meta.mode(), meta.modified().unwrap(), data),
+    );
+}
+
 impl Sandbox {
+    fn minimal(skills: bool) -> Self {
+        let mut s = Self::new();
+        let mut files = vec![
+            ("space.toml","clone='owner/{name}'\ngithub_account='test'\n[kinds.sample]\ntitle='Samples'\ndefault=true"),
+            ("rules.md","space"), ("kinds/sample/rules.md","type"),
+            ("kinds/sample/template/AGENTS.md","personal notes"),
+        ];
+        if skills {
+            files.push(("skills/example/SKILL.md", "content"));
+        }
+        s.add("dev", &s.bare("kit", &files));
+        s.new_work();
+        s
+    }
+
+    fn delivery_state(&self) -> PathBuf {
+        let id = self.cwd.file_name().unwrap().to_str().unwrap();
+        self.root.join(format!("config/delivery/{id}.json"))
+    }
+
     pub(crate) fn guidance(&self) -> Tree {
         let mut tree = Tree::new();
         for dir in [".agents", ".claude"] {
-            collect(&self.root, &self.cwd.join(dir), &mut tree);
+            let path = self.cwd.join(dir);
+            if path.exists() || path.is_symlink() {
+                collect_entry(&self.root, &path, &mut tree);
+            }
         }
         collect(&self.root, &self.root.join("config/delivery"), &mut tree);
         tree
+    }
+
+    pub(crate) fn pending_skill(&self) {
+        let harness = &self.registry()["spaces"]["dev"]["harness"];
+        let skill = self
+            .root
+            .join("dev/repos")
+            .join(harness.as_str().unwrap())
+            .join("skills/example");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "sample").unwrap();
     }
 
     fn check_scripts(&self) {
@@ -44,8 +83,6 @@ impl Sandbox {
             self.root.join(".claude/settings.json"),
             self.root.join(".gemini/config/hooks.json"),
             self.root.join(".codex/hooks.json"),
-            self.cwd.join(".claude/settings.json"),
-            self.cwd.join(".agents/plugins/dev/hooks.json"),
         ] {
             let doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
             if file.ends_with(".gemini/config/hooks.json") {
@@ -82,9 +119,6 @@ impl Sandbox {
             for file in ["ccm-guard.sh", "ccm-roots.sh"] {
                 expected.insert(self.root.join(home).join(file));
             }
-        }
-        for dir in [".agents", ".claude"] {
-            expected.insert(self.cwd.join(dir).join("ccm-guard.sh"));
         }
         assert_eq!(found, expected);
     }
@@ -135,21 +169,12 @@ fn scripts_in(cmd: &str, home: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn landing_one_exact_trees_scripts_and_idempotent_sync() {
+fn exact_trees_scripts_and_idempotent_sync() {
     for skills in [false, true] {
-        let mut s = Sandbox::new();
-        let mut files = vec![
-            ("space.toml","clone='owner/{name}'\ngithub_account='test'\n[kinds.sample]\ntitle='Samples'\ndefault=true"),
-            ("rules.md","space"), ("kinds/sample/rules.md","type"),
-            ("kinds/sample/template/AGENTS.md","personal notes"),
-        ];
-        if skills {
-            files.push(("skills/example/SKILL.md", "content"));
-        }
-        let kit = s.add("dev", &s.bare("kit", &files));
+        let s = Sandbox::minimal(skills);
         let root = s.root.join("dev");
-        let harness = kit["harness"].as_str().unwrap();
-        s.cwd = s.run(&["workspace", "create", "--space", "dev"], 0).into();
+        let registry = s.registry();
+        let harness = registry["spaces"]["dev"]["harness"].as_str().unwrap();
         for enabled in [true, false].into_iter().filter(|on| skills || !on) {
             if skills && !enabled {
                 fs::remove_dir_all(root.join("repos").join(harness).join("skills")).unwrap();
@@ -162,20 +187,7 @@ fn landing_one_exact_trees_scripts_and_idempotent_sync() {
                     if p.ends_with("repos") || p.ends_with("w") {
                         continue;
                     }
-                    if p.is_dir() && !p.is_symlink() {
-                        collect(&s.root, &p, &mut tree);
-                    } else {
-                        let meta = p.symlink_metadata().unwrap();
-                        tree.insert(
-                            p.strip_prefix(&s.root).unwrap().to_owned(),
-                            (
-                                meta.ino(),
-                                meta.mode(),
-                                meta.modified().unwrap(),
-                                fs::read(&p).unwrap(),
-                            ),
-                        );
-                    }
+                    collect_entry(&s.root, &p, &mut tree);
                 }
                 for dir in [".claude", ".codex", ".gemini/config"] {
                     collect(&s.root, &s.root.join(dir), &mut tree);
@@ -184,18 +196,16 @@ fn landing_one_exact_trees_scripts_and_idempotent_sync() {
             };
             let mut workspace = Tree::new();
             collect(&s.cwd, &s.cwd, &mut workspace);
-            let mut expected = vec![
-                "AGENTS.md",
-                ".claude/settings.json",
-                ".claude/ccm-guard.sh",
-                ".agents/ccm-guard.sh",
-                ".agents/plugins/dev/plugin.json",
-                ".agents/plugins/dev/hooks.json",
-            ];
+            let mut expected = vec!["AGENTS.md"];
             let mut space = vec!["dev/AGENTS.md", "dev/.ccm-space"];
             if enabled {
-                expected.push(".agents/skills/example/SKILL.md");
-                space.push("dev/.claude/skills");
+                expected.extend([
+                    ".agents",
+                    ".agents/skills",
+                    ".agents/skills/example",
+                    ".agents/skills/example/SKILL.md",
+                ]);
+                space.extend(["dev/.claude", "dev/.claude/skills"]);
                 assert_eq!(
                     fs::read_link(root.join(".claude/skills")).unwrap(),
                     PathBuf::from(format!("../repos/{harness}/skills"))
@@ -211,30 +221,12 @@ fn landing_one_exact_trees_scripts_and_idempotent_sync() {
                     b"content"
                 );
             }
-            for absent in [
-                root.join(".agents/skills"),
-                s.cwd.join(".claude/skills"),
-                s.cwd.join(".agents/rules"),
-                s.cwd.join(".claude/rules"),
-            ] {
-                assert!(
-                    absent.symlink_metadata().is_err(),
-                    "unexpected path {absent:?}"
-                );
-            }
-            if !enabled {
-                for absent in [root.join(".claude/skills"), s.cwd.join(".agents/skills")] {
-                    assert!(
-                        absent.symlink_metadata().is_err(),
-                        "stale skills {absent:?}"
-                    );
-                }
-            }
             assert_eq!(fs::read(root.join(".ccm-space")).unwrap(), b"");
             assert_eq!(
                 workspace.keys().cloned().collect::<BTreeSet<_>>(),
                 expected.into_iter().map(PathBuf::from).collect()
             );
+            let modified = s.cwd.metadata().unwrap().modified().unwrap();
             let before = outputs();
             assert_eq!(
                 before
@@ -249,6 +241,12 @@ fn landing_one_exact_trees_scripts_and_idempotent_sync() {
             let mut second_workspace = Tree::new();
             collect(&s.cwd, &s.cwd, &mut second_workspace);
             assert_eq!(workspace, second_workspace);
+            assert_eq!(s.cwd.metadata().unwrap().modified().unwrap(), modified);
+            if !skills {
+                assert!(!s.cwd.with_added_extension("lock").exists());
+                let state = s.delivery_state();
+                assert!(!state.exists() && !state.with_added_extension("lock").exists());
+            }
             assert_eq!(
                 before,
                 outputs(),
@@ -383,8 +381,8 @@ fn a_global_install_error_stops_sync_and_only_ordinary_commands_restore_hooks() 
     let s = Sandbox::repos();
     let config = s.root.join(".gemini/config/hooks.json");
     let original = fs::read(&config).unwrap();
-    let script = s.cwd.join(".claude/ccm-guard.sh");
-    fs::remove_file(&script).unwrap();
+    s.pending_skill();
+    let skill = s.cwd.join(".agents/skills/example/SKILL.md");
     fs::write(&config, "{").unwrap();
     let before = s.guidance();
     assert!(s.error(&["space", "sync"]).contains("hooks.json"));
@@ -405,7 +403,8 @@ fn a_global_install_error_stops_sync_and_only_ordinary_commands_restore_hooks() 
         restored,
         serde_json::from_slice::<Value>(&original).unwrap()
     );
-    assert!(!script.exists());
+    assert!(!skill.exists());
     s.ok(&["space", "sync"]);
+    assert!(skill.is_file());
     s.check_scripts();
 }

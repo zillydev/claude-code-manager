@@ -37,13 +37,15 @@ Once a space exists, use an active workspace's own folder for `ccm session spawn
 
 ### Agent guidance
 
-Run `ccm space sync [space]` to refresh one space or all registered spaces. Sync installs the global hooks for Claude Code, Codex and Antigravity before updating active workspaces. It preserves unrelated settings and reports conflicts with edited files. Save conflicting edits elsewhere or incorporate them into the harness, then run sync again. Creating or restoring a workspace populates its skills and guards. Landing the harness refreshes the whole space.
+Run `ccm space sync [space]` to refresh one space or all registered spaces. Sync installs the global hooks for Claude Code, Codex and Antigravity before updating active workspaces. Sync preserves unrelated settings and reports conflicts with edited files. Landing the harness refreshes the whole space. Creating or restoring a workspace populates its skills.
 
 Each client reads the workspace’s `AGENTS.md`. Keep workspace notes there so Claude can also discover the parent space’s `AGENTS.md`. That file combines CCM’s built-in instructions with the harness’s `rules.md`. Codex discovers it through the space’s empty `.ccm-space` marker when `project_root_markers = [".git", ".ccm-space"]` is set in `~/.codex/config.toml`. Codex receives space rules at startup when discovery is blocked. Antigravity receives them at startup in every workspace.
 
 Startup hooks supply the current workspace type’s optional `rules.md` (up to 6,000 characters) and list the instruction files for open checkouts. Read the file named by `ccm repo add` before changing a checkout. The notice goes to stderr, including with `--json`. Each checkout supplies the first safe file among `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md`. Read-only snapshots supply no rules.
 
-If the harness has skills, Claude finds them through the space’s `.claude/skills` link. Codex and Antigravity share a copy in each workspace’s `.agents/skills/`. Workspace guards also remain active for sessions that started before the global hooks were installed.
+When the harness has a `skills/` directory, Claude finds it through the space’s `.claude/skills` link. The only generated workspace directory is `.agents/skills/`, a plain copy shared by Codex and Antigravity. Without harness skills, sync generates no workspace files or directories. Workspace templates and personal notes stay in place.
+
+Sync removes managed workspace hooks and their empty directories. Archived workspaces get the same cleanup on `ccm workspace unarchive`. If you edited a workspace hook in `.claude/settings.json` or `.agents/plugins/<space>/hooks.json`, CCM keeps the registration and its guard script together. Save your edits elsewhere, restore or remove the conflicting registration, then run `ccm space sync` again.
 
 To approve Codex’s hooks, start Codex, choose “Review hooks” or enter `/hooks`, then press `t` to trust the reviewed hooks. Check setup with `ccm space doctor`. Adding or removing spaces preserves approval. Run sync separately in each alternate client home.
 

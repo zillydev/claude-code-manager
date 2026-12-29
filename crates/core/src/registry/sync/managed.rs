@@ -1,3 +1,5 @@
+mod cleanup;
+
 use crate::store::json_file;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -27,7 +29,10 @@ pub(super) fn disposable(name: &OsStr) -> bool {
 #[serde(untagged)]
 enum Record {
     Whole(String),
-    Folder { hash: String, own: BTreeSet<PathBuf> },
+    Folder {
+        hash: String,
+        own: BTreeSet<PathBuf>,
+    },
 }
 
 impl Record {
@@ -153,7 +158,7 @@ fn digest_of(path: &Path, own: Option<&BTreeSet<PathBuf>>) -> Result<Option<Stri
 fn publish(src: &Path, dst: &Path, replace: bool) -> Result<()> {
     let src = CString::new(src.as_os_str().as_bytes())?;
     let dst = CString::new(dst.as_os_str().as_bytes())?;
-    // Exchange keeps a complete plugin visible to clients walking the directory during a sync.
+    // Exchange keeps a complete skills directory visible while clients discover skills.
     #[cfg(target_os = "macos")]
     let rc = unsafe {
         libc::renamex_np(
@@ -194,6 +199,15 @@ fn records(path: &Path) -> Result<Records> {
     }
 }
 
+#[cfg(feature = "testkit")]
+pub fn record_outputs(root: &Path, state: &Path, paths: &[&str]) -> Result<()> {
+    let mut owned = records(state)?;
+    for path in paths {
+        owned.insert(PathBuf::from(path), Record::of(&root.join(path))?);
+    }
+    json_file::save(state, &owned)
+}
+
 pub(super) struct Outputs<'a> {
     root: &'a Path,
     check: bool,
@@ -231,19 +245,11 @@ impl<'a> Outputs<'a> {
                 out.recover(state)?;
             }
             build(&mut out);
-            for (rel, record) in std::mem::take(&mut out.previous) {
-                if let Err(err) = out.remove(&rel, &record) {
-                    out.errors
-                        .push(format!("{}: {err:#}", root.join(&rel).display()));
-                    out.current.insert(rel, record);
-                }
+            while let Some((rel, record)) = out.previous.pop_first() {
+                out.discard(rel, record);
             }
-            let bytes = serde_json::to_vec_pretty(&out.current)?;
-            if !check && fs::read(state).ok().as_ref() != Some(&bytes) {
-                json_file::write_atomic(state, &bytes)?;
-            }
-            if !check && out.sidecar.try_exists()? {
-                fs::remove_file(&out.sidecar)?;
+            if !check {
+                out.save(state)?;
             }
             ensure!(out.errors.is_empty(), "{}", out.errors.join("\n"));
             Ok(())
@@ -255,12 +261,21 @@ impl<'a> Outputs<'a> {
         }
     }
 
-    pub fn defer_after_error(&mut self) -> bool {
-        if self.check || self.errors.is_empty() {
-            return false;
+    fn save(&self, state: &Path) -> Result<()> {
+        if self.current.is_empty() {
+            if state.try_exists()? {
+                fs::remove_file(state)?;
+            }
+        } else {
+            let bytes = serde_json::to_vec_pretty(&self.current)?;
+            if fs::read(state).ok().as_ref() != Some(&bytes) {
+                json_file::write_atomic(state, &bytes)?;
+            }
         }
-        self.current.append(&mut self.previous);
-        true
+        if self.sidecar.try_exists()? {
+            fs::remove_file(&self.sidecar)?;
+        }
+        Ok(())
     }
 
     fn recover(&mut self, state: &Path) -> Result<()> {
@@ -292,36 +307,8 @@ impl<'a> Outputs<'a> {
                 "refusing symlink {}",
                 parent.display()
             );
-            if !self.check && !parent.try_exists()? {
-                fs::create_dir(&parent)?;
-            }
         }
         Ok(self.root.join(rel))
-    }
-
-    fn remove(&self, rel: &Path, record: &Record) -> Result<()> {
-        ensure!(!self.check, "stale generated output");
-        let dest = self.target(rel)?;
-        let actual = digest(&dest)?;
-        if actual.is_some() {
-            ensure!(record.holds(&dest)?, "preserving modified file");
-            let added = record.added(&dest)?;
-            if !added.is_empty() {
-                let stage = tempfile::Builder::new()
-                    .prefix(".ccm-")
-                    .tempdir_in(dest.parent().context("missing parent")?)?;
-                let src = stage.path().join("new");
-                fs::create_dir(&src)?;
-                copy_additions(&dest, &src, &added)?;
-                ensure!(digest(&dest)? == actual, "file changed during sync");
-                publish(&src, &dest, true)?;
-            } else if dest.is_symlink() || dest.is_file() {
-                fs::remove_file(dest)?;
-            } else {
-                fs::remove_dir_all(dest)?;
-            }
-        }
-        Ok(())
     }
 
     pub fn copy_text(&mut self, rel: &Path, text: String) {
@@ -336,7 +323,15 @@ impl<'a> Outputs<'a> {
     }
 
     pub fn generate(&mut self, rel: impl AsRef<Path>, write: impl FnOnce(&Path) -> Result<()>) {
-        let rel = rel.as_ref();
+        self.generate_in(self.root, rel.as_ref(), write);
+    }
+
+    pub fn generate_in(
+        &mut self,
+        staging: &Path,
+        rel: &Path,
+        write: impl FnOnce(&Path) -> Result<()>,
+    ) {
         let old = self.previous.remove(rel);
         let result = (|| -> Result<Record> {
             let dst = self.target(rel)?;
@@ -346,7 +341,7 @@ impl<'a> Outputs<'a> {
             } else {
                 tempfile::Builder::new()
                     .prefix(".ccm-")
-                    .tempdir_in(dst.parent().context("missing parent")?)?
+                    .tempdir_in(staging)?
             };
             let src = stage.path().join("new");
             write(&src)?;
@@ -381,6 +376,7 @@ impl<'a> Outputs<'a> {
                     "preserving an unmanaged or modified file"
                 );
                 ensure!(!self.check, "missing or stale generated output");
+                fs::create_dir_all(dst.parent().context("missing parent")?)?;
                 copy_additions(&dst, &src, &added)?;
                 self.pending.insert(rel.to_owned(), new.clone());
                 json_file::save(&self.sidecar, &self.pending)?;
@@ -411,6 +407,65 @@ impl<'a> Outputs<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_outputs_never_recreate_their_parents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let state = root.join("delivery.json");
+        let path = Path::new(".agents/rules/sample.md");
+        Outputs::apply(&root, &state, false, |out| {
+            out.copy_text(path, "body".into())
+        })
+        .unwrap();
+        fs::remove_dir_all(root.join(".agents")).unwrap();
+        for check in [true, false] {
+            let result = Outputs::apply(&root, &state, check, |out| {
+                assert_eq!(out.target(path).unwrap(), root.join(path));
+                assert!(!root.join(".agents").exists());
+            });
+            assert_eq!(result.is_err(), check);
+            assert!(!root.join(".agents").exists());
+        }
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn a_redirected_plugin_parent_blocks_guard_removal_until_repaired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let state = root.join("delivery.json");
+        let script = ".agents/ccm-guard.sh";
+        let plugin = ".agents/plugins/dev";
+        Outputs::apply(&root, &state, false, |out| {
+            out.script(script, "guard".into());
+            out.generate(plugin, |dst| {
+                fs::create_dir(dst)?;
+                fs::write(dst.join("hooks.json"), "hook")?;
+                fs::write(dst.join("plugin.json"), "manifest")?;
+                Ok(())
+            });
+        })
+        .unwrap();
+        let plugins = root.join(".agents/plugins");
+        let away = root.join("away");
+        fs::rename(&plugins, &away).unwrap();
+        symlink(&away, &plugins).unwrap();
+        let sync = || {
+            Outputs::apply(&root, &state, false, |out| {
+                out.retire_workspace_hooks("dev")
+            })
+        };
+        assert!(sync().unwrap_err().to_string().contains("refusing symlink"));
+        assert!(plugins.is_symlink());
+        assert_eq!(fs::read(away.join("dev/hooks.json")).unwrap(), b"hook");
+        assert_eq!(fs::read(root.join(script)).unwrap(), b"guard");
+        assert_eq!(records(&state).unwrap().len(), 2);
+        fs::remove_file(&plugins).unwrap();
+        fs::rename(away, plugins).unwrap();
+        sync().unwrap();
+        assert!(!root.join(".agents").exists());
+    }
 
     fn interrupt(root: &Path, state: &Path, name: &str) {
         let stopped = std::panic::catch_unwind(|| {
@@ -541,9 +596,8 @@ mod tests {
         );
         assert!(state.with_added_extension("pending").exists());
         store.refresh(id).unwrap();
-        assert!(fs::read_to_string(w.path.join(name))
-            .unwrap()
-            .contains("pre-tool-use"));
+        assert!(!w.path.join(name).exists());
+        assert!(!w.path.join(".claude").exists());
         assert!(!state.with_added_extension("pending").exists());
     }
 }

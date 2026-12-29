@@ -67,24 +67,24 @@ echo "$CCM_SPACE" > "$CCM_SPACE_ROOT/installed"
 }
 
 #[test]
-fn sync_repairs_a_stale_manifest_only_when_the_plugin_matches_staged_output() {
+fn sync_repairs_a_stale_manifest_only_when_the_copy_matches_staged_output() {
     let s = Sandbox::new();
     s.add("dev", &s.harness("kit", "one"));
     let workspace = s.make_workspace("dev");
     let id = workspace.file_name().unwrap().to_str().unwrap();
     let state = s.root.join(format!("config/delivery/{id}.json"));
-    let plugin = ".agents/skills";
+    let skills = ".agents/skills";
     let read = || serde_json::from_slice::<Value>(&fs::read(&state).unwrap()).unwrap();
     let expected = read();
-    assert!(expected[plugin]["hash"].is_string());
+    assert!(expected[skills]["hash"].is_string());
     let mut stale = expected.clone();
-    stale[plugin] = json!("interrupted");
+    stale[skills] = json!("interrupted");
     let interrupt = || fs::write(&state, stale.to_string()).unwrap();
-    let inode = workspace.join(plugin).metadata().unwrap().ino();
+    let inode = workspace.join(skills).metadata().unwrap().ino();
     interrupt();
     s.ok(&["space", "sync"]);
     assert_eq!(read(), expected);
-    assert_eq!(workspace.join(plugin).metadata().unwrap().ino(), inode);
+    assert_eq!(workspace.join(skills).metadata().unwrap().ino(), inode);
     interrupt();
     let harness = s.registry()["spaces"]["dev"]["harness"]
         .as_str()
@@ -99,7 +99,7 @@ fn sync_repairs_a_stale_manifest_only_when_the_plugin_matches_staged_output() {
     assert!(s
         .error(&["space", "sync"])
         .contains("unmanaged or modified"));
-    assert_eq!(workspace.join(plugin).metadata().unwrap().ino(), inode);
+    assert_eq!(workspace.join(skills).metadata().unwrap().ino(), inode);
 }
 
 #[test]
@@ -190,7 +190,6 @@ fn concurrent_spaces_keep_client_layers_local_and_swap_complete_skills() {
     s.add("south", &s.harness("second", "beta"));
     let north = s.make_workspace("north");
     let south = s.make_workspace("south");
-    let plugin = north.join(".agents/plugins/north");
     let rule = north.join(".agents/skills/helper/SKILL.md");
     let mut session = fs::File::open(&rule).unwrap();
     assert_eq!(
@@ -207,22 +206,8 @@ fn concurrent_spaces_keep_client_layers_local_and_swap_complete_skills() {
         fs::read_to_string(space.join(".claude/skills/helper/SKILL.md")).unwrap(),
         "alpha"
     );
-    assert!(!plugin.join("skills").exists() && !plugin.join("rules").exists());
-    let hooks: Value =
-        serde_json::from_slice(&fs::read(plugin.join("hooks.json")).unwrap()).unwrap();
-    assert_eq!(hooks.as_object().unwrap().len(), 1);
-    assert!(hooks["ccm-guards"]["PreToolUse"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .contains("ccm-guard.sh"));
-    let settings: Value =
-        serde_json::from_slice(&fs::read(north.join(".claude/settings.json")).unwrap()).unwrap();
-    assert_eq!(settings["autoMemoryEnabled"], false);
-    assert!(settings.get("language").is_none());
-    assert!(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .contains("ccm-guard.sh"));
+    assert!(!north.join(".agents/plugins").exists());
+    assert!(!north.join(".claude").exists());
     let main = s
         .root
         .join("north/repos")
@@ -266,7 +251,7 @@ fn missing_folders_and_foreign_files_are_preserved_without_stopping_other_update
     let conflict = s.make_workspace("dev");
     let good = s.make_workspace("dev");
     fs::remove_dir_all(&missing).unwrap();
-    let file = conflict.join(".agents/plugins/dev/user.txt");
+    let file = conflict.join(".agents/skills/user.txt");
     fs::write(&file, "mine").unwrap();
     let own = s.root.join("dev/AGENTS.md");
     fs::write(&own, "mine").unwrap();
@@ -359,7 +344,7 @@ fn the_binary_instructions_match_the_contract_and_failed_creation_leaves_no_deli
         .root
         .join("dev/repos")
         .join(info["harness"].as_str().unwrap())
-        .join("kinds/sample/template/.claude/settings.json");
+        .join("kinds/sample/template/.agents/skills/helper/SKILL.md");
     fs::create_dir_all(collision.parent().unwrap()).unwrap();
     fs::write(&collision, "mine").unwrap();
     let records = || {
@@ -430,10 +415,10 @@ fn doctor_ignores_umask_but_checks_generated_content_and_executability() {
     let s = Sandbox::new();
     s.add("dev", &s.harness("kit", "one"));
     let workspace = s.make_workspace("dev");
-    let settings = workspace.join(".claude/settings.json");
-    let plugin = workspace.join(".agents/plugins/dev");
-    fs::remove_file(&settings).unwrap();
-    fs::remove_dir_all(&plugin).unwrap();
+    let marker = s.root.join("dev/.ccm-space");
+    let skills = workspace.join(".agents/skills");
+    fs::remove_file(&marker).unwrap();
+    fs::remove_dir_all(&skills).unwrap();
     for (mask, op) in [("077", "sync"), ("022", "doctor")] {
         let out = s
             .command("/bin/sh")
@@ -449,12 +434,12 @@ fn doctor_ignores_umask_but_checks_generated_content_and_executability() {
             .unwrap();
         assert!(out.status.success(), "{op}: {out:?}");
     }
-    assert_eq!(settings.metadata().unwrap().mode() & 0o777, 0o600);
-    fs::set_permissions(&settings, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(plugin.join("plugin.json"), "edited").unwrap();
+    assert_eq!(marker.metadata().unwrap().mode() & 0o777, 0o600);
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(skills.join("helper/SKILL.md"), "edited").unwrap();
     let message = s.error(&["space", "doctor"]);
     assert!(
-        message.contains("settings.json") && message.contains("plugins/dev"),
+        message.contains(".ccm-space") && message.contains(".agents/skills"),
         "{message}"
     );
 }
