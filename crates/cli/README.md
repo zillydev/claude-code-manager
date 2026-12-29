@@ -1,6 +1,6 @@
 # ccm
 
-`ccm` reads [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) (`agy`) and Codex CLI sessions without loading their files, asks questions across all of them, and spawns and steers live ones. It runs on macOS and Linux and needs neither the Claude Code Manager app nor its UI toolkit.
+`ccm` manages spaces, workspaces, repos, knowledge-base notes, todos, and pre-tool agent hooks, reads [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) (`agy`) and Codex CLI sessions without loading their files, queries across all of them, and spawns and steers live ones. It runs on macOS and Linux and needs neither the Claude Code Manager app nor its UI toolkit.
 
 ## Install
 
@@ -29,7 +29,7 @@ Use `ccm workspace set-kind <key> [ref]` to switch an active workspace in place.
 
 Use `ccm workspace get [ref] --path` to locate a workspace by ID, path, name or alias. Without a reference it finds the workspace containing the current directory. `ccm workspace rename <ref> <name>` keeps the old name as an alias when available. Use `ccm workspace alias add|rm <ref> <alias>...` to manage aliases.
 
-`ccm workspace link <repo> [ref]` lists an active workspace under a repo, and `ccm workspace unlink [ref]` lists it on its own. Neither touches its worktrees, and opening or removing worktrees never changes the link. `ccm workspace get` shows it.
+`ccm workspace link <repo> [ref]` lists an active workspace under a repo (requires a repo-grouped type and rejects the knowledge base), and `ccm workspace unlink [ref]` lists it on its own. Neither touches its worktrees, and opening or removing worktrees never changes the link. `ccm workspace get` shows it.
 
 Target todos with `--repo <repo>`, `--workspace <ref>`, `-w` for the current workspace, or `--space <space>`. With exactly one repo open, new todos default to that repo, and with none open to the linked one. `ccm workspace archive [ref]` lists any open workspace todos that block the archive. Move or finish them, or pass `--force` to keep them open. `ccm workspace unarchive <ref>` reactivates the same folder.
 
@@ -39,7 +39,7 @@ Once a space exists, use an active workspace's own folder for `ccm session spawn
 
 Run `ccm space sync [space]` to refresh one space or all registered spaces. Creating or restoring a workspace and opening or removing a worktree refresh that workspace. Landing a harness refreshes every active workspace in its space. Start a new session to pick up new guidance.
 
-Dotfiles supply global rules and skills. The harness supplies `rules.md` and `skills/`. Claude Code finds the space’s generated `AGENTS.md` by walking up. Codex runs `ccm hook codex-session-start` from its shared hooks file. Start `codex`, choose "Review hooks" or enter `/hooks`, then press `t` to approve the reviewed hooks. Check both with `ccm space doctor`. Adding or removing spaces preserves approval. Antigravity reads a plugin inside the workspace. Keep workspace guidance in the template’s `AGENTS.md`. Codex and Antigravity use each open repo’s `AGENTS.md`, falling back to `CLAUDE.md`. Antigravity loads an always-on copy at `.agents/rules/<dir>.md`. The source in the worktree takes precedence. Run `ccm space sync` after editing it to refresh the copy immediately. Read-only snapshots supply no rules.
+Dotfiles supply global rules and skills. Sync prepends built-in workspace instructions (`instructions.md`) to the harness’s `rules.md` for the space’s generated `AGENTS.md`, each workspace’s Antigravity plugin rules, and Codex’s session-start context. When a workspace type has `kinds/<kind>/rules.md`, sync appends it there and writes `.claude/rules/<kind>.md`; when the harness has `skills/`, sync links `.agents/skills` (space root and workspace) and `.claude/skills` (workspace) to the harness skills (copied into the workspace plugin). Claude Code finds the space’s generated `AGENTS.md` by walking up. Codex runs `ccm hook codex-session-start` from its shared hooks file. Start `codex`, choose "Review hooks" or enter `/hooks`, then press `t` to approve the reviewed hooks. Check both with `ccm space doctor`. Adding or removing spaces preserves approval. Antigravity reads a plugin inside the workspace. Keep workspace guidance in the template’s `AGENTS.md`—never a sibling `CLAUDE.md`, or Claude Code skips the parent space’s `AGENTS.md`. Codex and Antigravity use each open repo’s `AGENTS.md`, falling back to `CLAUDE.md`. Antigravity loads an always-on copy at `.agents/rules/<dir>.md`. The source in the worktree takes precedence. Run `ccm space sync` after editing it to refresh the copy immediately. Read-only snapshots supply no rules.
 
 Sync generates the client hooks and disables Claude auto-memory. It ignores `settings.json` and `hooks.json` at the harness root. Sync replaces generated outputs as a whole. If it reports an unmanaged or modified path, save the file elsewhere or incorporate your changes in the harness, then run sync again. Missing workspace folders stay missing.
 

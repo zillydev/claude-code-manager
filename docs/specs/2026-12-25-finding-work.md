@@ -46,12 +46,6 @@ Checkout timeout  case      -                        3           5h
 - `--json` has the ID, path, aliases and full lists. `ccm workspace get` prints the same details for one workspace, one per line, including its linked repo (`linked_repo` and `linked_repo_name` in `--json`), its path and its running sessions' IDs.
 - **`ccm session ls`** shows the workspace's label in place of its folder, and the folder elsewhere.
 
-`ccm`'s instruction block gains:
-
-```markdown
-- **Existing work:** before starting something new, look for it with `ccm workspace ls <text>` or `--repo <repo>`. If another workspace covers it, tell the user instead of starting a second one.
-```
-
 ## Verification
 
 - Each filter alone and combined, with archived workspaces, a repo in two spaces, a renamed repo and workspace, a repo linked or opened after the session started, one linked with nothing open, one only read, former folders that exist, are gone and clash, and folders from before workspaces, including `<repo>/worktrees/<branch>` and `<feature>/worktrees/<repo>`.

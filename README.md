@@ -69,7 +69,7 @@ make install
 | --- | --- |
 | `make app` | build the bundle without installing it |
 | `make test` | every offline gate: lint, the shared crates' and scripts' tests, then the app's (`make test-client`) |
-| `make test-live` | the app's live tests against the installed `claude` and `agy` (real model turns) |
+| `make test-live` | the app's and the session daemon's live tests against the installed `claude`, `agy` and `codex` (real model turns) |
 | `make perf` | the app's frame-time and memory gates |
 | `make help` | every target |
 
@@ -90,7 +90,7 @@ Settings and session metadata live in a JSON config directory, resolved in order
 - `hooks.jsonl` — append-only refusal log recorded by `ccm hook` (omits tool input and command text).
 - `media/` — per-machine content-addressed archive of inline session images (512 MiB LRU cap).
 
-Claude Code's own files under `~/.claude/` are never written to by these.
+Session metadata never writes to `~/.claude/`, while `ccm space sync` writes hooks under `~/.codex/` and generated rules, skills, and hooks inside registered spaces and workspaces.
 
 ## Session status for other tools
 

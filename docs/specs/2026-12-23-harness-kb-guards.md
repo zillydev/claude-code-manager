@@ -75,20 +75,19 @@ Codex hook entries stay constant across space changes and sync. Sync saves the r
 ```markdown
 ## Workspace and repos
 
-Your session starts in a workspace. Repos you change are in `worktrees/`; repos you only read are in `read/`.
-
 - **Find a repo:** `ccm repo ls [text]`.
-- **Read one:** `ccm repo read <repo>` prints a private copy of the latest code. Run it again when you need newer code. Don't edit there.
-- **Change, build or test one:** `ccm repo add <repo>` opens it in `worktrees/<repo>` on its own branch. Read its `AGENTS.md` first.
+- **Read one:** `ccm repo read <repo>` prints a read-only copy under `read/`. Run it again for newer code; don't edit there.
+- **Change, build or test one:** `ccm repo add <repo>` opens it in `worktrees/<repo>` on its own branch (`--as <dir>` for a second checkout; `ccm repo rm <dir>` drops it). Read its `AGENTS.md` (or `CLAUDE.md`) first.
 - **Before the first push,** rename the branch: `git branch -m <name>`.
-- **Main copy:** `ccm repo ls <repo> --path`, only to install from.
+- **Main copy:** `ccm repo ls <repo> --path` is merge-only (never edit or commit directly there); use it only to install or run a repo's land or setup script.
 - **Repos outside the catalog:** clone them into `scratch/`.
-- **Pending work:** `ccm todo feature "<title>" --workspace`. Archiving waits until these are done.
+- **Guards:** obey guard refusals; follow the path a refusal names instead of routing around it, and tell the user if a refusal is wrong.
+- **Todos:** `ccm todo bug|feature "<title>"` (`-w` for this workspace, `--repo <repo>`, or `--space <space>`; optional `--body "<details>"`, `--tag <tag>`, `--attach <path>`); `ccm todo ls|ready|claim|done`. Archiving waits until workspace todos are done.
 
 ## Knowledge base
 
 - **Search before exploring:** `ccm kb search <query>`, then `ccm kb show <note>`.
-- **Update without asking:** `ccm repo add kb`, edit the notes, then `ccm kb land -m "<message>"`.
+- **Update without asking:** `ccm repo add kb`, edit the notes, then `ccm kb land -m "<message>"` (checks, commits, rebases, pushes, and removes `worktrees/kb`).
 ```
 
 ## Knowledge base

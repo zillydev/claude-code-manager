@@ -63,8 +63,7 @@ The type's rules come after the space's `rules.md` and before the workspace's `A
 `ccm`'s instruction block gains:
 
 ```markdown
-- **Type:** `ccm workspace get` shows what this workspace is. When the work becomes something else, such as a case that now needs a code change, switch it yourself with `ccm workspace set-kind <kind>` and read the rules file it prints. Stay in this workspace.
-- **Repo it is listed under:** `ccm workspace link <repo>` lists this workspace under a repo. `ccm workspace unlink` lists it on its own, such as when the work grows to several repos. Opening or removing worktrees changes neither.
+- **Type & repo link:** switch type with `ccm workspace set-kind <kind>` (read any rules file it prints). For a repo-grouped type, `ccm workspace link <repo>` lists this workspace under one repo (never `kb`); `ccm workspace unlink` lists it on its own. Opening or removing worktrees changes neither.
 ```
 
 ## App
