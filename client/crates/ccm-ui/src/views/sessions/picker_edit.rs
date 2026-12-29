@@ -1,6 +1,6 @@
 //! What the project selector edits in place: a row's ⋯ menu, the types it can change to and the repos it can be listed
-//! under, its name as a field, its aliases as chips over a field, and what refused its archive: open todos, a section its
-//! type needs, or checkouts with work kept nowhere else.
+//! under, its name as a field, its aliases as chips over a field, and what refused its archive: open todos, an enabled
+//! automation, or checkouts with work kept nowhere else.
 
 use ccm_domain::MachineId;
 use ccm_domain::backend::projects::{CopyBlocker, WorkspaceRecord};
@@ -170,9 +170,9 @@ fn folder_stays(s: &State, p: &WorkspaceRecord, t: &Theme) -> El {
     row().key("folder-stays").w_full().gap(t.space.xs).center_y().child(says).child(path)
 }
 
-/// Nothing was archived: the open todos that live there or the section its type needs, how to clear that, and the choice
+/// Nothing was archived: the open todos that live there or an enabled automation, how to clear that, and the choice
 /// to keep the workspace (the default) or archive it all the same.
-pub(super) fn refused(s: &State, project: &str, why: &Refusal, force: bool, t: &Theme) -> El {
+pub(super) fn refused(project: &str, why: &Refusal, force: bool, t: &Theme) -> El {
     let (says, listed, ways, anyway): (String, Vec<El>, El, &str) = match why {
         Refusal::Todos(todos) => {
             let count = if todos.len() == 1 { "1 open todo".to_owned() } else { format!("{} open todos", todos.len()) };
@@ -190,12 +190,6 @@ pub(super) fn refused(s: &State, project: &str, why: &Refusal, force: bool, t: &
         Refusal::Enabled => {
             let ways = advice("blocked-ways", "Pausing stops its schedule. Bringing it back never enables it again.", t);
             ("the automation is enabled".to_owned(), Vec::new(), ways, "Pause & archive also skips the open-todo check.")
-        }
-        Refusal::Empty { path, section } => {
-            let path = text(abbreviate(path, s.data().home_of(&MachineId::Local))).key("empty-path").w_full().wrap_anywhere();
-            let path = path.font(t.font.mono_control).color(t.p.warning);
-            let ways = advice("blocked-ways", &format!("Fill in ## {section}, then archive again."), t);
-            (format!("{section} is empty"), vec![path], ways, "Archive anyway skips this check and the open-todo check.")
         }
     };
     let id = project.to_owned();

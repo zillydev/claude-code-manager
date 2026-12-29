@@ -1,6 +1,6 @@
 use super::*;
 
-const CONFIG:&str = "clone='owner/{name}'\ngithub_account='tester'\n[kinds.zed]\ntitle='Zeds'\nby_repo=true\n[kinds.alpha]\ntitle='Alphas'\ndefault=true\narchive_needs='Answer'";
+const CONFIG:&str = "clone='owner/{name}'\ngithub_account='tester'\n[kinds.zed]\ntitle='Zeds'\nby_repo=true\n[kinds.alpha]\ntitle='Alphas'\ndefault=true";
 fn typed() -> Sandbox {
     let mut s = Sandbox::new();
     let kit = s.bare(
@@ -34,7 +34,6 @@ fn harness_order_and_settings_survive_registration_and_create() {
     assert_eq!(kinds[0]["key"], "zed", "{kinds}");
     assert_eq!(kinds[0]["by_repo"], true);
     assert_eq!(kinds[1]["default"], true);
-    assert_eq!(kinds[1]["archive_needs"], "Answer");
     for (choice, kind, file) in [
         (None, "alpha", "a"),
         (Some("alpha"), "alpha", "a"),
@@ -314,50 +313,13 @@ fn simultaneous_type_changes_leave_one_consistent_delivery() {
 }
 
 #[test]
-fn required_section_follows_copy_safety_and_precedes_todos() {
-    let mut s = typed();
-    s.cwd = s.run(&["workspace", "create"], 0).into();
-    let agents = s.cwd.join("AGENTS.md");
-    s.ok(&["todo", "bug", "open", "--workspace"]);
-    fs::remove_file(&agents).unwrap();
-    assert!(s.error(&["workspace", "archive"]).contains("AGENTS.md"));
-    for text in [
-        "# Other",
-        "## Answer\n \n## Next\ntext",
-        "## Answer\n<!-- first\nsecond -->\n <!-- next -->",
-        "```\n## Answer\nyes\n```",
-    ] {
-        fs::write(&agents, text).unwrap();
-        let msg = s.error(&["workspace", "archive"]);
-        assert!(
-            msg.contains("## Answer") && msg.contains(agents.to_str().unwrap()),
-            "{msg}"
-        );
-    }
-    fs::write(&agents, "## Answer\n<!-- first --> text").unwrap();
-    assert!(s.error(&["workspace", "archive"]).contains("open todos"));
-    fs::write(&agents, "## Answer\n").unwrap();
-    let work = PathBuf::from(s.run(&["repo", "add", "kit"], 0));
-    fs::write(work.join("dirty"), "local").unwrap();
-    for args in [
-        &["workspace", "archive"][..],
-        &["workspace", "archive", "--force"],
-    ] {
-        assert!(s.error(args).contains("uncommitted"));
-    }
-    fs::remove_file(work.join("dirty")).unwrap();
-    s.ok(&["workspace", "archive", "--force"]);
-}
-
-#[test]
-fn switching_to_a_type_without_rules_and_back_allows_a_filled_archive() {
+fn switching_to_a_type_without_rules_and_back_allows_archiving() {
     let mut s = typed();
     s.cwd = s.run(&["workspace", "create"], 0).into();
     fs::remove_file(harness(&s).join("kinds/zed/rules.md")).unwrap();
     assert_eq!(s.run(&["workspace", "set-kind", "zed"], 0), "");
     assert!(!s.cwd.join(".claude/rules/alpha.md").exists());
     s.ok(&["workspace", "set-kind", "alpha"]);
-    fs::write(s.cwd.join("AGENTS.md"), "## Answer\nDone.").unwrap();
     s.ok(&["workspace", "archive"]);
 }
 

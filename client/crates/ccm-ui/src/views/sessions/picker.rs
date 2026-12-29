@@ -128,7 +128,7 @@ fn entry(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
             let under = picker_edit::aliases(s, id, refused.as_deref(), t);
             entry.child(line()).child(beside_guide(r, under, t))
         }
-        Some((id, Inline::Refused { why, force })) => entry.child(line()).child(picker_edit::refused(s, id, why, *force, t)),
+        Some((id, Inline::Refused { why, force })) => entry.child(line()).child(picker_edit::refused(id, why, *force, t)),
         Some((id, Inline::Unsafe { copies })) => entry.child(line()).child(picker_edit::unsafe_copies(s, id, copies, t)),
         Some((_, Inline::Working { sessions })) => entry.child(line()).child(picker_edit::working(sessions, t)),
         Some((_, Inline::Menu { .. } | Inline::Kinds { .. } | Inline::Repos { .. })) | None => entry.child(line()),

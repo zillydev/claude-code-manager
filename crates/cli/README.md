@@ -68,7 +68,7 @@ Run the following commands from a workspace or one of its subdirectories.
 - `ccm repo rm <dir>` removes the checkout. A branch with unique commits stays in the main copy.
 - `ccm repo land <dir> -m <message>` squash-merges a personal branch in a temporary checkout. After the push succeeds, it fast-forwards the main copy and removes the worktree and branch. Use a PR for a team repo. With `--json`, the result includes the landed `sha`.
 
-Workspace archive checks every checkout, including detached snapshots and submodules. Save uncommitted work and give detached commits a branch before archiving. A type can require text under a `##` heading in `AGENTS.md` with `archive_needs = "<heading>"`. Blank lines and HTML comments do not count. `--force` skips only that requirement and open workspace todos. If Git refuses cleanup, fix the reported checkout and run archive again. Unarchive fetches with pruning and reopens recorded branches. It reports missing branches and uses local refs when offline.
+Workspace archive checks every checkout, including detached snapshots and submodules. Save uncommitted work and give detached commits a branch before archiving. `--force` skips only open workspace todos. If Git refuses cleanup, fix the reported checkout and run archive again. Unarchive fetches with pruning and reopens recorded branches. It reports missing branches and uses local refs when offline.
 
 ## Knowledge base
 

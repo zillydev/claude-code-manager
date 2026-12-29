@@ -140,7 +140,7 @@ The catalog is everything on GitHub under the space's `clone` owner, plus every 
 | An agent holds a `read/` path | `ccm` never changes its files while the workspace is active |
 | Two commands touch one repo | They run one after the other |
 | Any refusal | Checkouts, branches and commits stay as they were |
-| Work exists only locally | No command deletes it; `--force` skips only the todo and `archive_needs` checks |
+| Work exists only locally | No command deletes it; `--force` skips only the todo check |
 
 ## Verification
 

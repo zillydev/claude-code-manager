@@ -395,9 +395,6 @@ impl Workspaces {
                         bail!("automation {id} is enabled. Use --force to pause and archive")
                     }
                     ArchiveResult::Archived(_, w) => row(id, &w, json),
-                    ArchiveResult::MissingSection { path, section } => {
-                        bail!("## {section} is empty or missing in {}. Fill it before archiving or use --force.",path.display())
-                    }
                     ArchiveResult::Unsafe(blockers) => {
                         let lines = blockers
                             .into_iter()

@@ -14,7 +14,7 @@ use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_t
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 41] = [
+pub const CASES: [Case; 40] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
@@ -43,7 +43,6 @@ pub const CASES: [Case; 41] = [
     Case { name: "projects-aliases", seed: registry_seed, setup: aliases, shows: &["alias-box", "alias-refused"], sidebar: true },
     Case { name: "projects-blocked", seed: registry_seed, setup: blocked, shows: &["project-blocked"], sidebar: true },
     Case { name: "projects-change-type", seed: registry_seed, setup: change_type, shows: &["project-kinds"], sidebar: false },
-    Case { name: "projects-empty", seed: registry_seed, setup: empty, shows: &["project-blocked", "empty-path"], sidebar: true },
     Case { name: "projects-unsafe", seed: registry_seed, setup: unsafe_copy, shows: &["project-blocked", "unsafe-ways"], sidebar: true },
     Case { name: "projects-working", seed: registry_seed, setup: working, shows: &["project-blocked", "working-ways"], sidebar: true },
     Case { name: "projects-archived", seed: registry_seed, setup: archived, shows: &["archive-undo"], sidebar: true },
@@ -236,14 +235,6 @@ fn change_type(app: &mut TestApp, at: (f32, f32)) {
     act(app, "Checkout timeout");
     click(&mut app.rt, "project-kind");
     settle(&mut app.rt);
-}
-
-/// A case whose verdict was never written.
-fn empty(app: &mut TestApp, at: (f32, f32)) {
-    acme(app, at);
-    act(app, "Checkout timeout");
-    click(&mut app.rt, "project-archive");
-    app.pump_until("the refusal", |rt| crate::support::elements(rt).has("project-blocked"));
 }
 
 fn unsafe_copy(app: &mut TestApp, _: (f32, f32)) {

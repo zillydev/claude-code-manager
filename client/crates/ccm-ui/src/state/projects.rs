@@ -49,11 +49,6 @@ pub enum Inline {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Todos(Vec<ArchiveBlocker>),
-    /// The section of the file at `path` its type needs filled in.
-    Empty {
-        path: String,
-        section: String,
-    },
     /// It is an automation, enabled since the user asked.
     Enabled,
 }

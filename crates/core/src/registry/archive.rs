@@ -128,21 +128,6 @@ impl RegistryStore {
             if !pause && self.automations().enabled(id)? {
                 return Ok(ArchiveResult::Enabled);
             }
-            if !force {
-                if let Some(section) = reg.spaces[&w.space]
-                    .kind(&w.kind)
-                    .ok()
-                    .and_then(|k| k.settings.archive_needs.as_ref())
-                {
-                    let path = w.path.join("AGENTS.md");
-                    if !super::template::filled(&path, section)? {
-                        return Ok(ArchiveResult::MissingSection {
-                            path,
-                            section: section.clone(),
-                        });
-                    }
-                }
-            }
             w.repos = links;
             for repo in done {
                 w.record_landed(repo, reg.spaces[&w.space].kb);

@@ -7,13 +7,7 @@ const NOW: i64 = 1_800_000_000_000;
 
 /// A space whose harness defines features, which are grouped by repo, then `other`, which work starts as.
 fn space(name: &str, other: (&str, &str), kb: Option<&str>) -> SpaceView {
-    let kind = |key: &str, title: &str, by_repo| WorkspaceKind {
-        key: key.into(),
-        title: title.into(),
-        by_repo,
-        default: !by_repo,
-        archive_needs: None,
-    };
+    let kind = |key: &str, title: &str, by_repo| WorkspaceKind { key: key.into(), title: title.into(), by_repo, default: !by_repo };
     SpaceView {
         kinds: vec![kind("feature", "Features", true), kind(other.0, other.1, false)],
         name: name.into(),

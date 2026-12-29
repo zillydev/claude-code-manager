@@ -208,7 +208,6 @@ impl State {
             Inline::Refused { why: Refusal::Todos(todos), .. } => {
                 todos.iter().map(|t| format!("Open todo [{}] {}", t.id, t.title)).collect()
             }
-            Inline::Refused { why: Refusal::Empty { path, section }, .. } => vec![format!("{section} is empty in {path}")],
             Inline::Refused { why: Refusal::Enabled, .. } => vec!["It is enabled now. Archive it again to pause it first.".to_owned()],
             Inline::Unsafe { copies } => copies.iter().map(|c| format!("{} ({}): {}", c.repo, c.folder, c.reason_there())).collect(),
             Inline::Working { sessions } => sessions.iter().map(|name| format!("“{name}” is still working")).collect(),
@@ -273,9 +272,6 @@ impl State {
         match (what, outcome) {
             (Asked::Archive { project, name }, ProjectActionOutcome::ArchiveBlocked { blockers }) => {
                 self.show_refusal(project, &name, Inline::Refused { why: Refusal::Todos(blockers), force: false });
-            }
-            (Asked::Archive { project, name }, ProjectActionOutcome::MissingSection { path, section }) => {
-                self.show_refusal(project, &name, Inline::Refused { why: Refusal::Empty { path, section }, force: false });
             }
             (Asked::Archive { project, name }, ProjectActionOutcome::AutomationEnabled) => {
                 self.show_refusal(project, &name, Inline::Refused { why: Refusal::Enabled, force: false });

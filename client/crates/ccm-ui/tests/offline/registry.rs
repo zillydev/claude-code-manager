@@ -32,13 +32,12 @@ const REPOS: [(&str, &str, &str, Option<i64>); 7] = [
 /// Each space, its folder under the home, its harness and its knowledge base.
 const SPACES: [(&str, &str, &str, Option<&str>); 2] = [("personal", "Personal", "wb", Some("pkb")), ("acme", "Acme", "acme-harness", None)];
 
-/// A type: its space, key, title, whether it is grouped by repo and the section its archive needs. Work starts as the one
-/// not grouped.
-const KINDS: [(&str, &str, &str, bool, Option<&str>); 4] = [
-    ("personal", "feature", "Features", true, None),
-    ("personal", "spike", "Spikes", false, None),
-    ("acme", "feature", "Features", true, None),
-    ("acme", "case", "Cases", false, Some("Verdict")),
+/// A type: its space, key, title, and whether it is grouped by repo. Work starts as the one not grouped.
+const KINDS: [(&str, &str, &str, bool); 4] = [
+    ("personal", "feature", "Features", true),
+    ("personal", "spike", "Spikes", false),
+    ("acme", "feature", "Features", true),
+    ("acme", "case", "Cases", false),
 ];
 
 /// The repo no session or checkout has a folder of yet, so opening it clones it.
@@ -149,7 +148,7 @@ fn when(ago: i64) -> String {
 
 fn kinds_of(space: &str) -> Vec<Value> {
     let kinds = KINDS.iter().filter(|k| k.0 == space);
-    let kind = |(_, key, title, by_repo, needs): &(_, _, _, bool, _)| json!({"key": key, "title": title, "by_repo": by_repo, "default": !by_repo, "archive_needs": needs});
+    let kind = |(_, key, title, by_repo): &(_, _, _, bool)| json!({"key": key, "title": title, "by_repo": by_repo, "default": !by_repo});
     kinds.map(kind).collect()
 }
 
@@ -256,10 +255,9 @@ pub fn registry_seed() -> Seed {
         for name in REPOS.iter().map(|r| r.0).chain(WORKSPACES.iter().map(|w| w.0)).filter(|name| *name != UNCLONED) {
             std::fs::create_dir_all(folder(root, name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        for (space, key, _, _, needs) in KINDS {
+        for (space, key, ..) in KINDS {
             let harness = SPACES.iter().find(|s| s.0 == space).unwrap().2;
-            let section = needs.map_or(String::new(), |needs| format!("\n## {needs}\n"));
-            write(&folder(root, harness).join(format!("kinds/{key}/template/AGENTS.md")), &format!("# {key} {{{{NAME}}}}\n{section}"));
+            write(&folder(root, harness).join(format!("kinds/{key}/template/AGENTS.md")), &format!("# {key} {{{{NAME}}}}\n"));
         }
         for at in 0..SESSIONS.len() {
             session(root, at);
@@ -351,7 +349,7 @@ pub fn three_kinds_seed() -> Seed {
         write(&folder(Path::new(&ids[ROOT]), "acme-harness").join("kinds/bug-hunt/template/AGENTS.md"), "# bug-hunt\n");
         let path = config.path().join("registry.json");
         let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let hunt = json!({"key": "bug-hunt", "title": "Bug hunts", "by_repo": false, "default": false, "archive_needs": null});
+        let hunt = json!({"key": "bug-hunt", "title": "Bug hunts", "by_repo": false, "default": false});
         doc["spaces"]["acme"]["kinds"].as_array_mut().unwrap().push(hunt);
         write(&path, &doc.to_string());
     })

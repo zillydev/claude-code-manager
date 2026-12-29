@@ -12,7 +12,6 @@ use uuid::Uuid;
 struct Section<'a> {
     title: &'a str,
     text: &'a str,
-    body: &'a str,
 }
 
 fn sections(doc: &str) -> Vec<Section<'_>> {
@@ -31,12 +30,11 @@ fn sections(doc: &str) -> Vec<Section<'_>> {
     while let Some(start) = headings.next() {
         let Some(&end) = headings.peek() else { break };
         let text = &doc[start..end];
-        let (heading, body) = text.split_once('\n').unwrap_or((text, ""));
+        let heading = text.split_once('\n').map_or(text, |(h, _)| h);
         if let Some(title) = heading.strip_prefix("##") {
             sections.push(Section {
                 title: title.trim().trim_end_matches('#').trim_end(),
                 text,
-                body,
             });
         }
     }
@@ -61,34 +59,6 @@ fn append_sections(original: &str, template: &str) -> String {
         }
     }
     out
-}
-
-fn has_text(mut body: &str) -> bool {
-    loop {
-        let trimmed = body.trim_start();
-        let Some(comment) = trimmed.strip_prefix("<!--") else {
-            return !trimmed.is_empty();
-        };
-        let Some((_, rest)) = comment.split_once("-->") else {
-            return false;
-        };
-        body = rest;
-    }
-}
-
-pub(super) fn filled(path: &Path, title: &str) -> Result<bool> {
-    if !path.try_exists()? {
-        return Ok(false);
-    }
-    ensure!(
-        path.canonicalize()? == path && path.is_file(),
-        "expected a regular file at {}",
-        path.display()
-    );
-    let doc = fs::read_to_string(path)?;
-    Ok(sections(&doc)
-        .iter()
-        .any(|s| s.title == title && has_text(s.body)))
 }
 
 #[derive(Default)]

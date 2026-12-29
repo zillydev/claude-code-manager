@@ -23,7 +23,7 @@ pub struct ArchiveBlocker {
     pub title: String,
 }
 
-/// What an archive may go past: `force` open todos and an empty section, `pause` an enabled automation.
+/// What an archive may go past: `force` open todos, `pause` an enabled automation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ArchiveOptions {
     pub force: bool,
@@ -38,10 +38,6 @@ pub enum ArchiveResult {
     Unsafe(Vec<super::CopyBlocker>),
     /// An automation still scheduled, which only `ArchiveOptions::pause` puts away.
     Enabled,
-    MissingSection {
-        path: PathBuf,
-        section: String,
-    },
 }
 
 impl RegistryStore {

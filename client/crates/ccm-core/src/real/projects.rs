@@ -144,9 +144,6 @@ impl Projects {
                 let options = ArchiveOptions { force, pause };
                 match self.store.archive_with(id(&workspace)?, options).map_err(|e| format!("{e:#}"))? {
                     ArchiveResult::Enabled => Ok(ProjectActionOutcome::AutomationEnabled),
-                    ArchiveResult::MissingSection { path, section } => {
-                        Ok(ProjectActionOutcome::MissingSection { path: path.display().to_string(), section })
-                    }
                     ArchiveResult::Unsafe(copies) => Ok(ProjectActionOutcome::UnsafeCopies {
                         blockers: copies
                             .into_iter()

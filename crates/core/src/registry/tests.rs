@@ -155,7 +155,7 @@ fn kinds_require_one_default_valid_keys_titles_and_unique_repo_grouping() {
         "[kinds.a]\ntitle='  '\ndefault=true",
         "[kinds.a]\ntitle='A'",
         "[kinds.a]\ntitle='A'\ndefault=true\nunknown=1",
-        "[kinds.a]\ntitle='A'\ndefault=true\narchive_needs=' '",
+        "[kinds.a]\ntitle='A'\ndefault=true\narchive_needs='Verdict'",
         "[kinds.a]\ntitle='A'\ndefault=true\nby_repo=1",
         "[kinds.a]\ntitle='A'\ndefault=true\n[kinds.b]\ntitle='B'\ndefault=true",
         "[kinds.a]\ntitle='A'\ndefault=true\nby_repo=true\n[kinds.b]\ntitle='B'\nby_repo=true",
@@ -247,4 +247,21 @@ fn session_folders_ignore_ascii_case_but_have_one_owner() {
         reg.workspaces.get_mut(&b).unwrap().former_paths = vec![space.root.join(path)];
         assert!(reg.validate().is_err(), "{path}");
     }
+}
+
+#[test]
+fn registry_load_ignores_retired_archive_needs_field_and_drops_it_on_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = RegistryStore::new(tmp.path());
+    testkit::space(&store, "dev", tmp.path()).unwrap();
+    let file = crate::store::paths::registry_json(tmp.path());
+    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    data["spaces"]["dev"]["kinds"][1]["archive_needs"] = serde_json::json!("Verdict");
+    fs::write(&file, data.to_string()).unwrap();
+
+    let reg = store.load().unwrap();
+    assert_eq!(reg.spaces["dev"].kinds.len(), 2);
+    store.create("dev", "demo", &[]).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(saved["spaces"]["dev"]["kinds"][1].get("archive_needs").is_none());
 }

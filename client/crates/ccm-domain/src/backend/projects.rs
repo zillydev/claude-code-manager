@@ -23,7 +23,6 @@ pub struct WorkspaceKind {
     pub title: String,
     pub by_repo: bool,
     pub default: bool,
-    pub archive_needs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,7 +347,7 @@ pub enum ProjectAction {
         workspace: String,
         alias: String,
     },
-    /// Force bypasses open todos and the required section, never unsafe checkouts.
+    /// Force bypasses open todos, never unsafe checkouts.
     Archive {
         workspace: String,
         force: bool,
@@ -377,10 +376,6 @@ pub enum ProjectActionOutcome {
     /// `Archive` without `force`: nothing changed.
     ArchiveBlocked {
         blockers: Vec<ArchiveBlocker>,
-    },
-    MissingSection {
-        path: String,
-        section: String,
     },
     /// `Archive` of an enabled automation without `pause`: nothing changed. Only a desktop with `wire::AUTOMATIONS`
     /// decodes it.

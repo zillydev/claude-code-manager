@@ -219,34 +219,29 @@ fn a_held_registry_stalls_no_other_command_and_one_workspace_s_edits_keep_their_
 }
 
 #[test]
-fn kind_changes_wait_their_turn_off_worker_and_report_the_required_section() {
+fn kind_changes_wait_their_turn_off_worker() {
     let mut rig = rig();
     let dirs = rig.dirs();
     rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()), automation: false });
     let made = rig.prepared(1);
     let workspace = made.id;
-    rig.act(2, ProjectAction::Archive { workspace: workspace.clone(), force: false, pause: false });
-    assert_eq!(
-        rig.outcome(2),
-        ProjectActionOutcome::MissingSection { path: path(&Path::new(&made.path).join("AGENTS.md")), section: "Result".into() }
-    );
-    rig.act(3, ProjectAction::SetKind { workspace: workspace.clone(), kind: "sample".into() });
-    assert_eq!(rig.outcome(3), ProjectActionOutcome::Done);
+    rig.act(2, ProjectAction::SetKind { workspace: workspace.clone(), kind: "sample".into() });
+    assert_eq!(rig.outcome(2), ProjectActionOutcome::Done);
     let title = Path::new(&made.path).join("title");
     std::fs::remove_file(&title).unwrap();
     let held = hold(&dirs.config.join("registry.json.lock"));
-    rig.act(4, ProjectAction::Rename { workspace: workspace.clone(), name: "During".into() });
-    rig.act(5, ProjectAction::SetKind { workspace: workspace.clone(), kind: "review".into() });
-    rig.act(6, ProjectAction::Rename { workspace: workspace.clone(), name: "After".into() });
+    rig.act(3, ProjectAction::Rename { workspace: workspace.clone(), name: "During".into() });
+    rig.act(4, ProjectAction::SetKind { workspace: workspace.clone(), kind: "review".into() });
+    rig.act(5, ProjectAction::Rename { workspace: workspace.clone(), name: "After".into() });
     rig.send(Command::LoadSettings);
     rig.until("worker remains responsive", |e| matches!(e, Event::Settings(_)));
     drop(held);
-    for ask in 4..=6 {
+    for ask in 3..=5 {
         assert_eq!(rig.outcome(ask), ProjectActionOutcome::Done);
     }
     assert_eq!(std::fs::read_to_string(title).unwrap(), "During");
-    rig.act(7, ProjectAction::Archive { workspace, force: true, pause: false });
-    assert_eq!(rig.outcome(7), ProjectActionOutcome::Done);
+    rig.act(6, ProjectAction::Archive { workspace, force: false, pause: false });
+    assert_eq!(rig.outcome(6), ProjectActionOutcome::Done);
 }
 
 #[test]

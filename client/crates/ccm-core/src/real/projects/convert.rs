@@ -27,7 +27,6 @@ pub(super) fn doc(registry: Result<Registry, String>, automations: &BTreeSet<Str
                     title: k.settings.title.clone(),
                     by_repo: k.settings.by_repo,
                     default: k.settings.default,
-                    archive_needs: k.settings.archive_needs.clone(),
                 })
                 .collect(),
             name: name.clone(),

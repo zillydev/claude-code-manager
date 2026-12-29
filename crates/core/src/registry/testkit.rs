@@ -17,7 +17,6 @@ pub fn space(store: &RegistryStore, name: &str, root: &Path) -> Result<Space> {
                         title: "Samples".into(),
                         default: true,
                         by_repo: true,
-                        archive_needs: None,
                     },
                 },
                 WorkspaceKind {
@@ -26,7 +25,6 @@ pub fn space(store: &RegistryStore, name: &str, root: &Path) -> Result<Space> {
                         title: "Reviews".into(),
                         default: false,
                         by_repo: false,
-                        archive_needs: Some("Result".into()),
                     },
                 },
             ],

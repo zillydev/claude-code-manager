@@ -47,8 +47,7 @@ pub(crate) fn repo(id: &str, path: &str) -> RepoRecord {
     }
 }
 pub(crate) fn space(name: &str, root: &str) -> SpaceView {
-    let kind =
-        |key: &str, by_repo| WorkspaceKind { key: key.into(), title: format!("{key}s"), by_repo, default: !by_repo, archive_needs: None };
+    let kind = |key: &str, by_repo| WorkspaceKind { key: key.into(), title: format!("{key}s"), by_repo, default: !by_repo };
     SpaceView {
         kinds: vec![kind("sample", true), kind("review", false)],
         name: name.into(),
@@ -89,7 +88,6 @@ fn every_action_and_outcome_survives_both_encodings() {
         ProjectActionOutcome::Done,
         ProjectActionOutcome::AutomationEnabled,
         ProjectActionOutcome::ArchiveBlocked { blockers: vec![ArchiveBlocker { id: "a1b2c3".into(), title: "Fix it".into() }] },
-        ProjectActionOutcome::MissingSection { path: "/w/id/AGENTS.md".into(), section: "Review".into() },
         ProjectActionOutcome::UnsafeCopies {
             blockers: vec![CopyBlocker { repo: "app".into(), folder: "/w/id/worktrees/app".into(), reason: "uncommitted changes".into() }],
         },

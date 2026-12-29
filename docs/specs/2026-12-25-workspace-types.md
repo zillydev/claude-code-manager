@@ -27,14 +27,12 @@ title   = "Features"
 by_repo = true
 
 [kinds.case]
-title         = "Cases"
-default       = true
-archive_needs = "Verdict"
+title   = "Cases"
+default = true
 ```
 
 - A type's key matches `[a-z][a-z0-9-]*` and has a `title` and a `template/`. Sections appear in the order the file lists them. The root `template/` does not exist.
 - `default` marks the one type used when nothing chooses another. At most one type has `by_repo`: it is grouped by repo in the app and is the type of work started under a repo other than the kb.
-- `archive_needs` names a `##` section of the workspace's `AGENTS.md` that must have text before archiving.
 - `space add` and `space sync` save each type's key, title and settings under `spaces.<space>.kinds` in `registry.json`, so the app reads one file. `space.toml` errors, `doctor` and the harness's pre-commit check cover all of the above.
 
 ## Commands
@@ -52,9 +50,8 @@ ccm workspace ls [--kind <kind>] …
   3. Print the path of the new type's `rules.md`, if it has one, so a running session can read it.
 
   A failure before the save changes nothing it cannot undo. Setting the current kind again repairs missing files and rules.
-- **`archive`** gains a check between its steps 1 and 2: refuse when the `archive_needs` section is missing, or holds only blank lines and HTML comments, naming the file and section. `--force` skips this check and the todo check; it never skips step 1.
 - A session cannot start in a current or former folder of an archived workspace, even with the spawn overrides. Unarchive the workspace and start from its current root.
-- A kind the harness no longer defines stays valid on existing workspaces: they list, open, archive and change type, with no type rules and no `archive_needs`.
+- A kind the harness no longer defines stays valid on existing workspaces: they list, open, archive and change type, with no type rules.
 
 ## Rules delivery
 
@@ -86,7 +83,6 @@ ACME · CASES
 - **⋯ → Change type** lists the space's other types. The row moves to its new section and stays selected.
 - **⋯ → Link to repo, Change repo, Unlink from repo** set the repo an active `by_repo` workspace is listed under. The first two open a list of its space's active repos, those open in the workspace first, then by name. Typing finds a repo by name or alias, ↑↓ move, ↵ links and esc goes back to the rows. The row moves under the repo, unfolding it, or out of it, and stays selected and in view. A refusal is said under the rows.
 - **Untitled** workspaces read *New case*, from the type's key.
-- **An archive refusal** for an empty section reads "Verdict is empty" with the file's path, and offers **Archive anyway**.
 - A kind the harness no longer defines gets a section titled with its key, after the others.
 
 ## Harness contents

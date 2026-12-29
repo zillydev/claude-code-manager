@@ -18,14 +18,22 @@ pub struct WorkspaceKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct KindSettings {
     pub title: String,
     #[serde(default)]
     pub default: bool,
     #[serde(default)]
     pub by_repo: bool,
-    pub archive_needs: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpaceKindSettings {
+    title: String,
+    #[serde(default)]
+    default: bool,
+    #[serde(default)]
+    by_repo: bool,
 }
 
 pub(super) fn ordered<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<WorkspaceKind>, D::Error> {
@@ -37,8 +45,15 @@ pub(super) fn ordered<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<WorkspaceKi
         }
         fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
             let mut kinds = Vec::new();
-            while let Some((key, settings)) = map.next_entry()? {
-                kinds.push(WorkspaceKind { key, settings });
+            while let Some((key, settings)) = map.next_entry::<String, SpaceKindSettings>()? {
+                kinds.push(WorkspaceKind {
+                    key,
+                    settings: KindSettings {
+                        title: settings.title,
+                        default: settings.default,
+                        by_repo: settings.by_repo,
+                    },
+                });
             }
             Ok(kinds)
         }
@@ -63,10 +78,6 @@ pub(super) fn validate(kinds: &[WorkspaceKind]) -> Result<()> {
         );
         let valid = |s: &str| !s.trim().is_empty() && !s.contains(['\n', '\r']);
         ensure!(valid(&kind.settings.title), "kind {key} needs a title");
-        ensure!(
-            kind.settings.archive_needs.as_deref().is_none_or(valid),
-            "invalid archive_needs section for kind {key}"
-        );
     }
     ensure!(
         kinds.iter().filter(|k| k.settings.default).count() == 1,

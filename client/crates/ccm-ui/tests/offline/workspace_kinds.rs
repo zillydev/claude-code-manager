@@ -1,5 +1,5 @@
-//! What a workspace's type does in the app: "+ New" of each, the chip that switches it before the first send, Change type
-//! from a row's ⋯ or the CLI, and the archive its type refuses.
+//! What a workspace's type does in the app: "+ New" of each, the chip that switches it before the first send, and Change type
+//! from a row's ⋯ or the CLI.
 
 use ccm_ui::list::ProjectPick;
 use ccm_ui::state::Menu;
@@ -7,9 +7,7 @@ use rune::{Key, Mods};
 use serde_json::json;
 
 use crate::projects::{act, has, key, labels, made, new_under, open_picker, pill, playing, project, row_key, rows, says, unfold, went};
-use crate::registry::{
-    commit, edit_entry, folder, hold_repo, is_archived, open_todos, pid, put_away, registry_seed, start, stored, three_kinds_seed,
-};
+use crate::registry::{commit, edit_entry, folder, hold_repo, pid, put_away, registry_seed, start, stored, three_kinds_seed};
 use crate::support::{TestApp, click, elements, escape, focused, press, reveal, settle, type_text};
 
 /// Acme's `space.toml`, as `three_kinds_seed` registers its types.
@@ -332,59 +330,4 @@ fn only_an_active_workspace_changes_type() {
         assert_eq!(has(&app, "project-kind"), offered, "{label}");
         escape(&mut app.rt);
     }
-}
-
-/// Asks to archive Checkout timeout, whose type needs a verdict.
-fn refused(app: &mut TestApp) {
-    act(app, "Checkout timeout");
-    click(&mut app.rt, "project-archive");
-    app.pump_until("the refusal", |rt| elements(rt).has("project-blocked"));
-    settle(&mut app.rt);
-}
-
-#[test]
-fn an_empty_section_refuses_an_archive_until_it_is_written_or_forced() {
-    let mut app = start(registry_seed());
-    let guide = folder(&app.root, "checkout").join("AGENTS.md");
-    std::fs::write(&guide, "## Verdict\n<!-- the answer -->\n").unwrap();
-    app.rt.state.shared().set_home_for_test(app.root.to_str().unwrap());
-    settle(&mut app.rt);
-    open_picker(&mut app);
-    refused(&mut app);
-    assert_eq!(says(&app, "blocked-title"), "Not archived — Verdict is empty");
-    assert_eq!(says(&app, "empty-path"), format!("~/Acme/w/{}/AGENTS.md", pid("checkout")));
-    assert_eq!(says(&app, "blocked-ways"), "Fill in ## Verdict, then archive again.");
-    assert_eq!(says(&app, "blocked-force"), "Archive anyway skips this check and the open-todo check.");
-    assert_eq!(elements(&app.rt).texts_under("projects-legend"), ["↵ choose", "⇥ switch", "esc back"]);
-    key(&mut app, Key::Enter);
-    assert!(!has(&app, "project-blocked") && !is_archived(&app, "checkout"), "↵ keeps the workspace");
-
-    // With todos open as well, the one press of Archive anyway is for both, as the card said.
-    open_todos(&app, "checkout", &[("2e41aa", "Tell the customer")]);
-    refused(&mut app);
-    key(&mut app, Key::Tab);
-    key(&mut app, Key::Enter);
-    app.pump_until("the forced archive", |rt| elements(rt).has("archive-undo"));
-    assert!(is_archived(&app, "checkout"));
-
-    let mut app = start(registry_seed());
-    std::fs::write(folder(&app.root, "checkout").join("AGENTS.md"), "## Verdict\nA slow index.\n").unwrap();
-    open_picker(&mut app);
-    act(&mut app, "Checkout timeout");
-    click(&mut app.rt, "project-archive");
-    app.pump_until("the archive", |rt| elements(rt).has("archive-undo"));
-}
-
-#[test]
-fn an_empty_section_is_said_in_a_notice_once_the_popover_closed() {
-    let mut app = start(registry_seed());
-    let held = hold_repo(&app, "core");
-    open_picker(&mut app);
-    act(&mut app, "Checkout timeout");
-    click(&mut app.rt, "project-archive");
-    escape(&mut app.rt);
-    drop(held);
-    app.pump_until("the refusal", |rt| elements(rt).has("project-report"));
-    let said = elements(&app.rt).texts_under("project-report").join(" ");
-    assert!(said.contains("Checkout timeout was not archived.") && said.contains("Verdict is empty in "), "{said}");
 }
