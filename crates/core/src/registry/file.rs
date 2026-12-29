@@ -11,6 +11,8 @@ use crate::store::paths::registry_json;
 
 pub struct RegistryStore {
     pub(super) dir: PathBuf,
+    pub(super) claude_home: Option<PathBuf>,
+    pub(super) agy_config: Option<PathBuf>,
     pub(super) codex_home: Option<PathBuf>,
 }
 
@@ -46,15 +48,21 @@ impl RegistryStore {
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: config_dir.into(),
+            claude_home: None,
+            agy_config: None,
             codex_home: None,
         }
     }
 
     pub fn load(&self) -> Result<Registry> {
+        Ok(self.read_registry()?.unwrap_or_default())
+    }
+
+    pub(super) fn read_registry(&self) -> Result<Option<Registry>> {
         let path = registry_json(&self.dir);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Registry::default()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         let registry: Registry = serde_json::from_slice(&bytes)
@@ -62,7 +70,7 @@ impl RegistryStore {
         registry
             .validate()
             .with_context(|| format!("invalid {} registry", path.display()))?;
-        Ok(registry)
+        Ok(Some(registry))
     }
 
     /// Returns one snapshot for admission and any further checks on the same working directory.

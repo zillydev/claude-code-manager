@@ -1,4 +1,4 @@
-use super::{Client, Refusal, RegistryStore};
+use super::{Client, RegistryStore};
 use anyhow::{ensure, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -19,18 +19,24 @@ pub struct Log {
 }
 
 impl RegistryStore {
-    pub(super) fn record(&self, client: Client, block: &Refusal) {
+    pub fn guard_error(&self, client: Client, error: anyhow::Error) -> anyhow::Error {
+        // Only the outer diagnosis is safe to log. Parser errors can quote the input.
+        let message = format!(
+            "{} guard failed: {error}. Run ccm space doctor, then ccm space sync.",
+            client.name()
+        );
+        self.record(client, "guard-error", &message);
+        anyhow::Error::msg(message)
+    }
+
+    pub(super) fn record(&self, client: Client, rule: &str, reason: &str) {
         // A log failure cannot turn a refusal into an approval. Never store tool input or edit content.
         let append = || -> Result<()> {
             let entry = Entry {
                 at: Utc::now(),
                 client: client.name().into(),
-                rule: block.rule.into(),
-                reason: if block.rule == "guard-error" {
-                    "Could not verify the tool call".into()
-                } else {
-                    block.reason.clone()
-                },
+                rule: rule.into(),
+                reason: reason.into(),
             };
             let mut bytes = serde_json::to_vec(&entry)?;
             bytes.push(b'\n');

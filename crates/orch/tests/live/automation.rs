@@ -7,7 +7,7 @@ use claude_code_manager_core::{
         config::Snapshot,
         plan::{Outcome, Phase},
     },
-    registry::{RegistryStore, testkit},
+    registry::RegistryStore,
 };
 use claude_code_manager_orch::{
     protocol::AnswerSpec,
@@ -25,9 +25,9 @@ impl Drop for Running {
 }
 
 pub(super) fn verify(provider: Provider) {
-    let sandbox = Sandbox::new();
+    let (sandbox, path) = guidance::automation_space();
     let socket = tempfile::tempdir().unwrap();
-    let mut cfg = OrchConfig::in_dir(&sandbox.root.join("automation"));
+    let mut cfg = OrchConfig::in_dir(&sandbox.root);
     cfg.custom_roots = true;
     cfg.runtime_dir = socket.path().join("run");
     let exe = PathBuf::from(std::env::var_os("CCM_SHIM_TEST_EXE").expect("scripts/orch-live.sh"));
@@ -38,9 +38,8 @@ pub(super) fn verify(provider: Provider) {
     cfg.home = Some(sandbox.agy_home.clone());
     cfg.agy_home = Ok(sandbox.agy_home.clone());
     cfg.agy_root = sandbox.agy_store();
-    cfg.path = std::env::var("PATH").ok();
+    cfg.path = Some(path);
     let reg = RegistryStore::new(&cfg.config_dir);
-    testkit::space(&reg, "sandbox", &sandbox.root.join("space")).unwrap();
     let (id, w) = reg.init_automation("sandbox", "ask", None).unwrap();
     let db = reg.automations();
     const MARKER: &str = "ccm-automation-approval";
@@ -128,6 +127,12 @@ id=$("$CCM" session spawn --provider {} {model} '{prompt}')
     assert!(matches!(run, Response::Automation { .. }), "{run:?}");
     let active = || db.load().unwrap().automations[&id].active.clone();
     assert!(poll_until(TURN, || active().is_none_or(|a| a.phase == Phase::Waiting)));
+    let log = reg.hook_log(1).unwrap();
+    assert!(
+        log.entries.is_empty(),
+        "unexpected automation refusals: {}",
+        serde_json::to_string(&log).unwrap()
+    );
     let a = active().expect("the provider must block on a card before settling");
     assert_eq!(a.phase, Phase::Waiting);
     let link = &a.sessions[0];

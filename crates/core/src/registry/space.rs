@@ -206,8 +206,8 @@ impl RegistryStore {
                 .clean_orphans()
                 .context("space removed but automation cleanup failed")?;
         }
-        self.sync_codex()
-            .context("space removed but Codex hook update failed. Run ccm space sync")?;
+        self.sync_hooks()
+            .context("space removed but global hook update failed. Run ccm space sync")?;
         Ok(removed)
     }
 }

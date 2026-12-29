@@ -32,7 +32,9 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Start a workspace from a type defined by its space.** Use `ccm workspace create --kind <kind>` to choose a starting template, or omit it to use the space’s default. Filter with `ls --kind` and switch in place with `set-kind`. Each type can supply agent guidance and require a completed section in `AGENTS.md` before archiving.
 
-- **Guard workspace edits and diagnose refusals.** `ccm space sync` installs pre-tool checks and refreshes Antigravity’s always-on repo rules. Use `ccm hook log` to see refusals and `ccm space doctor` to find stale guidance, missing hooks and other setup problems.
+- **Start with the right workspace instructions.** Claude Code, Codex and Antigravity receive the workspace type’s rules and a list of checkout instruction files at startup. `ccm repo add` also names the file on stderr. Run `ccm space sync` to install the global hooks and refresh workspace skills.
+
+- **Guard workspace edits and diagnose refusals.** `ccm space sync` installs pre-tool checks. File protections apply everywhere, and sessions launched inside registered spaces must start agents at an active workspace root. Use `ccm hook log` to see refusals and `ccm space doctor` to find stale guidance, missing hooks and other setup problems.
 
 - **Sync workspace guidance and search a shared knowledge base.** `ccm space sync` delivers a space’s rules and skills to Claude Code, Codex and Antigravity. `ccm kb search` and `show` read committed notes, `audit` flags stale or oversized notes, and `land` validates and publishes edits.
 

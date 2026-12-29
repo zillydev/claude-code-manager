@@ -1,16 +1,16 @@
 //! Local client guidance. Dotfiles supply the global layer and clients load workspace AGENTS.md natively.
 mod codex;
 mod doctor;
+mod global;
 mod managed;
-mod rules;
+mod scripts;
 mod trust;
 
-use super::{git, guard::Client, RegistryStore, Space, Workspace};
+use super::{git, guard::Client, Opened, RegistryStore, Space, Workspace};
 use anyhow::{ensure, Context, Result};
 use managed::Outputs;
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -41,38 +41,92 @@ fn kind_rules(space: &Space, w: &Workspace) -> Result<Option<String>> {
     if space.kind(&w.kind).is_err() {
         return Ok(None);
     }
-    read_optional(&space.kind_dir(&w.kind).join("rules.md"))
+    let file = space.kind_dir(&w.kind).join("rules.md");
+    let text = read_optional(&file)?;
+    if let Some(text) = &text {
+        super::kinds::check_rules(&file, text)?;
+    }
+    Ok(text)
 }
 
-fn repo_rules(w: &Workspace) -> Result<BTreeMap<String, PathBuf>> {
-    let mut files = BTreeMap::new();
+fn checkout_name(checkout: &Path) -> String {
+    let dir = checkout.file_name().unwrap_or_default().to_string_lossy();
+    let mut name = String::new();
+    for c in dir.chars() {
+        if c.is_control() || c == '\\' {
+            name.extend(c.escape_debug());
+        } else if c == '`' {
+            name.push_str("\\`");
+        } else {
+            name.push(c);
+        }
+    }
+    name
+}
+
+fn repo_rule(checkout: &Path) -> Option<String> {
+    if !checkout.is_dir() || checkout.canonicalize().ok()? != checkout {
+        return None;
+    }
+    let file = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"]
+        .into_iter()
+        .find(|name| {
+            checkout
+                .join(name)
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(checkout) && path.is_file())
+        })?;
+    let dir = checkout_name(checkout);
+    Some(format!(
+        "Read `worktrees/{dir}/{file}` before changing this repo."
+    ))
+}
+
+impl Opened {
+    pub fn instruction_notice(&self) -> String {
+        repo_rule(&self.path).unwrap_or_else(|| {
+            let dir = checkout_name(&self.path);
+            format!("Opened `worktrees/{dir}` without repo instructions.")
+        })
+    }
+}
+
+fn worktrees_root(w: &Workspace) -> Result<Option<PathBuf>> {
     let base = w.path.join("worktrees");
     if !base.try_exists()? {
-        return Ok(files);
+        return Ok(None);
     }
     ensure!(base.canonicalize()? == base, "redirected worktrees folder");
-    for entry in fs::read_dir(&base)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("invalid worktree name"))?;
-        for filename in ["AGENTS.md", "CLAUDE.md"] {
-            let file = entry.path().join(filename);
-            if file.is_file() && file.canonicalize()?.starts_with(&w.path) {
-                files.insert(name, file);
-                break;
-            }
-        }
-    }
-    Ok(files)
+    Ok(Some(base))
 }
 
-pub(super) fn out_of_date(e: &anyhow::Error) -> String {
+fn repo_rules(w: &Workspace) -> Result<Vec<String>> {
+    let Some(base) = worktrees_root(w)? else {
+        return Ok(Vec::new());
+    };
+    let mut entries = fs::read_dir(base)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_cached_key(|entry| entry.file_name());
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| repo_rule(&entry.path()))
+        .collect())
+}
+
+fn out_of_date(e: &anyhow::Error) -> String {
     format!("done, but this workspace's guidance is out of date: {e:#}. Move your changes out of any file it preserved, delete that file and run ccm space sync")
+}
+
+fn skill_source(harness: &Path) -> Result<Option<PathBuf>> {
+    let path = harness.join("skills");
+    if !path.try_exists()? && !path.is_symlink() {
+        return Ok(None);
+    }
+    ensure!(
+        path.is_dir() && path.canonicalize()?.starts_with(harness),
+        "unsafe skills directory {}",
+        path.display()
+    );
+    Ok(Some(path))
 }
 
 fn copy_skills(src: &Path, dst: &Path, harness: &Path, depth: usize) -> Result<()> {
@@ -99,11 +153,6 @@ fn copy_skills(src: &Path, dst: &Path, harness: &Path, depth: usize) -> Result<(
 }
 
 impl RegistryStore {
-    pub fn with_codex_home(mut self, home: PathBuf) -> Self {
-        self.codex_home = Some(home);
-        self
-    }
-
     pub(super) fn state(&self, id: Uuid) -> PathBuf {
         self.dir.join("delivery").join(format!("{id}.json"))
     }
@@ -133,11 +182,28 @@ impl RegistryStore {
             })?;
         }
         let guidance = rules(&harness)?;
+        let skills = skill_source(&harness)?.is_some();
+        if skills && !check {
+            for w in self
+                .load()?
+                .workspaces
+                .values()
+                .filter(|w| w.space == name && w.archived_at.is_none())
+            {
+                let link = w.path.join(".claude/skills");
+                ensure!(
+                    !link.is_symlink(),
+                    "resolve the workspace skills link at {} before publishing space skills",
+                    link.display()
+                );
+            }
+        }
         Outputs::apply(&space.root, &self.state(space.harness), check, |out| {
             out.generate("AGENTS.md", |dst| Ok(fs::write(dst, guidance)?));
-            if harness.join("skills").is_dir() {
+            out.copy_text(Path::new(".ccm-space"), String::new());
+            if skills {
                 let target = format!("../repos/{}/skills", space.harness);
-                out.link(".agents/skills", &target);
+                out.link(".claude/skills", &target);
             }
         })
     }
@@ -147,41 +213,40 @@ impl RegistryStore {
     }
     fn workspace_rules(&self, id: Uuid, w: &Workspace, space: &Space, check: bool) -> Result<()> {
         let harness = space.repo_path(space.harness);
-        let mut guidance = rules(&harness)?;
-        let kind = kind_rules(space, w)?;
-        if let Some(text) = &kind {
-            guidance.push('\n');
-            guidance.push_str(text);
-        }
-        let files = repo_rules(w)?;
+        let skills = skill_source(&harness)?;
         let plugin = format!(".agents/plugins/{}", w.space);
         Outputs::apply(&w.path, &self.state(id), check, |out| {
-            if let Some(text) = kind {
-                out.copy_text(
-                    &Path::new(".claude/rules").join(format!("{}.md", w.kind)),
-                    Ok(text),
-                );
+            if let Some(skills) = skills {
+                out.generate(".agents/skills", |dst| {
+                    copy_skills(&skills, dst, &harness, 0)
+                });
+                // An existing skills link still depends on the plugin until the exchange succeeds.
+                if out.defer_after_error() {
+                    return;
+                }
             }
             let agy = Path::new(".agents/ccm-guard.sh");
-            out.copy_text(agy, Ok(Client::Agy.script("")));
+            out.script(agy, scripts::guard(Client::Agy));
+            if out.defer_after_error() {
+                return;
+            }
             out.generate(&plugin, |dst| {
-                fs::create_dir_all(dst.join("rules"))?;
+                fs::create_dir(dst)?;
                 fs::write(
                     dst.join("plugin.json"),
                     serde_json::to_vec_pretty(&json!({"name":w.space}))?,
                 )?;
-                fs::write(dst.join("rules/AGENTS.md"), guidance)?;
                 let hooks = json!({
                     "ccm-guards": {"PreToolUse": [{"matcher":"*", "hooks":[Client::Agy.hook(&w.path.join(agy))]}]}
                 });
                 fs::write(dst.join("hooks.json"), serde_json::to_vec_pretty(&hooks)?)?;
-                if harness.join("skills").is_dir() {
-                    copy_skills(&harness.join("skills"), &dst.join("skills"), &harness, 0)?;
-                }
                 Ok(())
             });
             let script = Path::new(".claude/ccm-guard.sh");
-            out.copy_text(script, Ok(Client::Claude.script("")));
+            out.script(script, scripts::guard(Client::Claude));
+            if out.defer_after_error() {
+                return;
+            }
             out.generate(".claude/settings.json", |dst| {
                 let settings = json!({
                     "autoMemoryEnabled": false,
@@ -190,11 +255,6 @@ impl RegistryStore {
                 fs::write(dst, serde_json::to_vec_pretty(&settings)?)?;
                 Ok(())
             });
-            if harness.join("skills").is_dir() {
-                out.link(".agents/skills", format!("plugins/{}/skills", w.space));
-                out.link(".claude/skills", format!("../{plugin}/skills"));
-            }
-            rules::copies(out, w, files);
         })
     }
 
@@ -214,15 +274,11 @@ impl RegistryStore {
         self.refresh(id).err().map(|e| out_of_date(&e))
     }
 
-    pub(super) fn sync_codex(&self) -> Result<()> {
-        if let Some(home) = &self.codex_home {
-            codex::install(home, self)?;
-        }
-        Ok(())
-    }
-
     /// Drops worktree entries with nothing to open or restore, keeping their repos as landed.
     fn drop_stale_links(&self, id: Uuid, w: &Workspace, space: &Space) -> Result<()> {
+        if w.archived_at.is_none() {
+            worktrees_root(w)?;
+        }
         if w.stale_links()?.is_empty() {
             return Ok(());
         }
@@ -244,6 +300,7 @@ impl RegistryStore {
         if let Some(key) = key {
             ensure!(reg.spaces.contains_key(key), "unknown space {key}");
         }
+        self.sync_hooks()?;
         let mut issues = Vec::new();
         let mut count = 0;
         for (name, space) in reg
@@ -251,9 +308,6 @@ impl RegistryStore {
             .iter()
             .filter(|(name, _)| key.is_none_or(|k| k == *name))
         {
-            if let Err(e) = self.root_rules(name, space, false) {
-                issues.push(format!("{name}: {e:#}"));
-            }
             for (id, repo) in reg.repos.iter().filter(|(_, r)| r.space == *name) {
                 let path = space.repo_path(*id);
                 if path.join(".git").is_dir() {
@@ -273,9 +327,9 @@ impl RegistryStore {
                     Err(e) => issues.push(format!("{}: {e:#}", w.path.display())),
                 }
             }
-        }
-        if let Err(e) = self.sync_codex() {
-            issues.push(format!("{e:#}"));
+            if let Err(e) = self.root_rules(name, space, false) {
+                issues.push(format!("{name}: {e:#}"));
+            }
         }
         ensure!(
             issues.is_empty(),
@@ -318,7 +372,7 @@ impl RegistryStore {
         Ok(())
     }
 
-    pub fn session_context(&self, cwd: &Path) -> Result<Option<String>> {
+    pub fn session_context(&self, client: Client, cwd: &Path) -> Result<Option<String>> {
         let reg = self.load()?;
         let Ok(cwd) = cwd.canonicalize() else {
             return Ok(None);
@@ -329,30 +383,93 @@ impl RegistryStore {
         else {
             return Ok(None);
         };
-        if Outputs::interrupted(&self.state(id)) {
-            self.refresh(id)?;
-        } else {
-            self.refresh_repo_rules(id, w)?;
-        }
         let space = &reg.spaces[&w.space];
         let _guard = space.lock_repos([space.harness])?;
         let (w, space) = self.location(id)?;
-        if w.archived_at.is_some() {
+        if w.archived_at.is_some() || !cwd.starts_with(&w.path) || !w.in_place() {
             return Ok(None);
         }
-        let mut out = rules(&space.repo_path(space.harness))?;
+        let mut layers = Vec::new();
+        let needs_space = match client {
+            Client::Claude => false,
+            Client::Agy => true,
+            Client::Codex => {
+                !space.root.join(".ccm-space").is_file()
+                    || !self
+                        .codex_home
+                        .as_deref()
+                        .is_some_and(codex::marker_configured)
+                    || cwd
+                        .ancestors()
+                        .take_while(|dir| *dir != space.root)
+                        .any(|dir| dir.join(".git").exists())
+            }
+        };
+        if needs_space {
+            layers.push(rules(&space.repo_path(space.harness))?);
+        }
         if let Some(text) = kind_rules(&space, &w)? {
-            out.push('\n');
-            out.push_str(&text);
+            layers.push(text);
         }
-        for file in repo_rules(&w)?.into_values() {
-            let rel = file.strip_prefix(&w.path)?;
-            out.push_str(&format!(
-                "\n<!-- {} -->\n{}\n",
-                rel.display(),
-                fs::read_to_string(&file)?.trim()
-            ));
+        if cwd
+            .strip_prefix(w.path.join("worktrees"))
+            .is_ok_and(|p| p.components().next().is_some())
+        {
+            let space_file = space.root.join("AGENTS.md");
+            let workspace_file = w.path.join("AGENTS.md");
+            let parents = format!(
+                "Read the space instructions at `{}` and the workspace instructions at `{}`.",
+                space_file.to_string_lossy().escape_debug(),
+                workspace_file.to_string_lossy().escape_debug()
+            );
+            layers.push(if matches!(client, Client::Claude) && parents.chars().count() > 2800 {
+                "From the workspace root, read `../../AGENTS.md` for the space and `AGENTS.md` for the workspace.".into()
+            } else {
+                parents
+            });
         }
-        Ok(Some(out))
+        let pointers = repo_rules(&w)?;
+        let mut text = layers.join("\n");
+        if !pointers.is_empty() {
+            let list = pointers.join("\n");
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            if matches!(client, Client::Claude)
+                && text.chars().count() + list.chars().count() > 9000
+            {
+                text.push_str("Read the instruction file in each `worktrees/<dir>` before changing that repo.");
+            } else {
+                text.push_str(&list);
+            }
+        }
+        Ok(Some(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn pointers_reject_redirected_roots_and_nested_escape_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("worktrees");
+        let checkout = base.join("app");
+        let other = root.join("other");
+        fs::create_dir_all(&checkout).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("CLAUDE.md"), "outside").unwrap();
+        symlink(&other, checkout.join(".claude")).unwrap();
+        symlink(&other, base.join("alias")).unwrap();
+        assert!(repo_rule(&checkout).is_none());
+        assert!(repo_rule(&base.join("alias")).is_none());
+        fs::write(checkout.join("AGENTS.md"), "inside").unwrap();
+        assert!(repo_rule(&checkout).is_some());
+        fs::rename(&base, root.join("away")).unwrap();
+        symlink("away", &base).unwrap();
+        assert!(repo_rule(&checkout).is_none());
     }
 }

@@ -143,7 +143,7 @@ test-client:
 # `finished in` must stay under the budget. Real model turns, so never part of `test`.
 # Then crates/orch's live tests (scripts/orch-live.sh): `ran` fails the run when one named here did not run.
 LIVE_BUDGET_S := 45
-ORCH_LIVE := claude_session_lifecycle agy_session_lifecycle codex_session_lifecycle claude_workspace_guidance agy_workspace_guidance codex_workspace_guidance claude_automation_reload agy_automation_reload codex_automation_reload
+ORCH_LIVE := claude_session_lifecycle agy_session_lifecycle codex_session_lifecycle claude_workspace_guidance agy_workspace_guidance guidance::payload::agy_full_startup_and_guard codex_workspace_guidance claude_automation_reload agy_automation_reload codex_automation_reload
 test-live:
 	client/scripts/live-tests.sh --budget $(LIVE_BUDGET_S)
 	@$(call ran,scripts/orch-live.sh,$(ORCH_LIVE))

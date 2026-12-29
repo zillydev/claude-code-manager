@@ -457,8 +457,6 @@ impl RegistryStore {
         if journal.try_exists()? {
             fs::remove_file(journal)?;
         }
-        drop(_lock);
-        drop(_workspace);
-        Ok(left.into_iter().chain(self.refresh_warning(id)).collect())
+        Ok(left.into_iter().collect())
     }
 }

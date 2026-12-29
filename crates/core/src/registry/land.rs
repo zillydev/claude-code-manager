@@ -369,16 +369,13 @@ impl RegistryStore {
         fs::remove_file(journal)?;
         drop(_lock);
         drop(_workspace);
-        let delivery = if space.harness == repo {
-            self.sync(Some(&w.space)).map(|_| ())
-        } else {
-            self.refresh(id)
-        };
-        if let Err(e) = delivery {
-            warnings.push(format!(
-                "landed {}, delivery failed: {e:#}. Run ccm space sync {}",
-                landing.sha, w.space
-            ));
+        if space.harness == repo {
+            if let Err(e) = self.sync(Some(&w.space)) {
+                warnings.push(format!(
+                    "landed {}, delivery failed: {e:#}. Run ccm space sync {}",
+                    landing.sha, w.space
+                ));
+            }
         }
         Ok(Landed {
             warnings,

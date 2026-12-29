@@ -125,7 +125,7 @@ fn doctor_checks_registry_outputs_hooks_and_kb_then_runs_the_harness_without_rep
     assert_eq!(snapshot(&s.root), before);
     let hook = main.join(".git/hooks/pre-commit");
     fs::remove_file(&hook).unwrap();
-    let rule = s.cwd.join(".agents/plugins/dev/rules/AGENTS.md");
+    let rule = s.cwd.join(".agents/plugins/dev/plugin.json");
     fs::remove_file(&rule).unwrap();
     let settings = s.cwd.join(".claude/settings.json");
     fs::remove_file(&settings).unwrap();

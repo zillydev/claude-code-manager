@@ -194,3 +194,31 @@ fn removals_name_what_a_glob_a_brace_or_find_reaches() {
         assert_eq!(super::shell::matches(glob, name), yes, "{glob} {name}");
     }
 }
+
+#[test]
+fn tool_overrides_are_relative_to_the_event_regardless_of_launch_scope() {
+    use super::{Call, Client};
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let event_dir = root.join("event");
+    let launch = root.join("project");
+    let event = json!({
+        "cwd": event_dir,
+        "workspace_cwd": "/ignored",
+        "tool_name": "Bash",
+        "tool_input": {"command":"pwd", "workdir":"sub"},
+        "toolCall": {"name":"run_command", "args":{"CommandLine":"pwd", "Cwd":"sub"}}
+    });
+    for (client, scope, expected) in [
+        (Client::Claude, Some(launch.as_path()), &launch),
+        (Client::Claude, None, &event_dir),
+        (Client::Codex, Some(launch.as_path()), &launch),
+        (Client::Agy, Some(launch.as_path()), &event_dir),
+    ] {
+        let call = Call::parse(client, &event, scope).unwrap();
+        assert_eq!(&call.session, expected);
+        assert_eq!(call.cwd, event_dir.join("sub"));
+    }
+}

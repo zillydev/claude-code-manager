@@ -1,6 +1,9 @@
 use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
-use claude_code_manager_core::registry::{guard::Client, RegistryStore, SpaceConfig};
+use claude_code_manager_core::registry::{
+    guard::{Client, Refusal},
+    RegistryStore, SpaceConfig,
+};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -10,6 +13,9 @@ use std::{
 #[derive(Debug, Subcommand)]
 pub enum Hook {
     CodexSessionStart,
+    SessionStart {
+        client: Protocol,
+    },
     /// Check a harness’s staged space.toml on stdin.
     CheckSpace,
     /// Read a client's tool request from stdin.
@@ -34,18 +40,73 @@ pub enum Protocol {
     Agy,
 }
 
-fn session_start(store: &RegistryStore) -> Result<String> {
+impl From<Protocol> for Client {
+    fn from(value: Protocol) -> Self {
+        match value {
+            Protocol::Claude => Self::Claude,
+            Protocol::Agy => Self::Agy,
+            Protocol::Codex => Self::Codex,
+        }
+    }
+}
+
+fn session_start(store: &RegistryStore, client: Client) -> Result<String> {
     let event: Value = serde_json::from_reader(std::io::stdin().lock())?;
-    let Some(cwd) = event["cwd"]
-        .as_str()
-        .filter(|cwd| Path::new(cwd).is_absolute())
-    else {
+    let name = event["hook_event_name"].as_str().unwrap_or("SessionStart");
+    let source = event["source"].as_str();
+    let skip = match client {
+        Client::Claude => match name {
+            "SubagentStart" => source == Some("resume"),
+            "SessionStart" => !matches!(source, Some("startup" | "clear" | "compact")),
+            _ => true,
+        },
+        Client::Codex => source == Some("resume"),
+        Client::Agy => false,
+    };
+    if skip {
+        return Ok(String::new());
+    }
+    let cwd = event["cwd"].as_str().or_else(|| match client {
+        Client::Agy => event["workspacePaths"][0].as_str(),
+        _ => None,
+    });
+    let Some(cwd) = cwd.map(Path::new).filter(|p| p.is_absolute()) else {
         return Ok(String::new());
     };
-    let Some(context) = store.session_context(Path::new(cwd))? else {
+    let Some(context) = store.session_context(client, cwd)? else {
         return Ok(String::new());
     };
-    Ok(serde_json::json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":context}}).to_string())
+    if context.is_empty() {
+        return Ok(String::new());
+    }
+    let output = match client {
+        Client::Agy => {
+            serde_json::json!({"injectSteps":[{"systemMessage":{"systemMessage":context}}]})
+        }
+        _ => {
+            serde_json::json!({"hookSpecificOutput":{"hookEventName":name,"additionalContext":context}})
+        }
+    };
+    Ok(output.to_string())
+}
+
+fn pre_tool(store: &RegistryStore, client: Client) -> Result<Option<Refusal>> {
+    let event = serde_json::from_reader(std::io::stdin().lock())
+        .context("invalid hook event JSON. Check the client hook input")?;
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .context("missing HOME. Set HOME for the hook process")?;
+    let launch = match client {
+        Client::Claude => std::env::var_os("CLAUDE_PROJECT_DIR")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        Client::Codex => Some(
+            std::env::current_dir()
+                .context("cannot read Codex hook directory. Restart in an accessible folder")?,
+        ),
+        Client::Agy => None,
+    };
+    store.pre_tool(client, &event, launch.as_deref(), Path::new(&home))
 }
 
 impl Hook {
@@ -59,7 +120,12 @@ impl Hook {
                 )?;
                 Ok(ExitCode::SUCCESS)
             }
-            Self::CodexSessionStart => crate::output::print(session_start(store), false),
+            Self::CodexSessionStart => {
+                crate::output::print(session_start(store, Client::Codex), false)
+            }
+            Self::SessionStart { client } => {
+                crate::output::print(session_start(store, (*client).into()), false)
+            }
             Self::Log { days, json } => {
                 let result = store.hook_log(*days).and_then(|log| {
                     if *json {
@@ -84,16 +150,9 @@ impl Hook {
                 crate::output::print(result, *json)
             }
             Self::PreToolUse { client, json } => {
-                let client = match client {
-                    Protocol::Claude => Client::Claude,
-                    Protocol::Agy => Client::Agy,
-                    Protocol::Codex => Client::Codex,
-                };
-                let event: Value =
-                    serde_json::from_reader(std::io::stdin().lock()).unwrap_or_default();
-                let home = PathBuf::from(std::env::var_os("HOME").context("missing HOME")?);
-                let cwd = std::env::current_dir()?;
-                let refusal = store.pre_tool(client, &event, &cwd, &home);
+                let client = (*client).into();
+                let refusal =
+                    pre_tool(store, client).map_err(|err| store.guard_error(client, err))?;
                 if let (Client::Claude, false, Some(block)) = (client, *json, &refusal) {
                     eprintln!("{}", block.reason);
                     return Ok(ExitCode::from(2));

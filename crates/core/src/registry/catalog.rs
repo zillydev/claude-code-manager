@@ -356,10 +356,6 @@ impl RegistryStore {
         }
         let reg = self.load()?;
         let w = workspace.and_then(|id| reg.workspaces.get(&id));
-        if let (Some(id), Some(w)) = (workspace, w) {
-            // Delivery errors belong to doctor and sync, never to a listing.
-            let _ = self.refresh_repo_rules(id, w);
-        }
         let open: std::collections::HashSet<_> = w
             .into_iter()
             .flat_map(super::Workspace::checkouts)

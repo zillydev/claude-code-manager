@@ -109,9 +109,6 @@ impl Repos {
                     .join("\n"));
             }
             Op::Archive { repo } | Op::Unarchive { repo } => {
-                if let Some(id) = workspace {
-                    let _ = store.refresh_repo_rules(id, &reg.workspaces[&id]);
-                }
                 let (id, r) =
                     store.archive_repo(space, repo, matches!(self.op, Op::Archive { .. }))?;
                 if self.json {
@@ -145,6 +142,9 @@ impl Repos {
                 };
             }
         };
+        if matches!(self.op, Op::Add { .. }) {
+            eprintln!("{}", opened.instruction_notice());
+        }
         if self.json {
             Ok(serde_json::to_string(&opened)?)
         } else {

@@ -32,6 +32,12 @@ impl Sandbox {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join(".codex")).unwrap();
+        fs::write(
+            root.join(".codex/config.toml"),
+            r#"project_root_markers = [".git", ".ccm-space"]"#,
+        )
+        .unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ccm"), root.join("ccm")).unwrap();
         fs::write(root.join("gh"), "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(root.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -102,7 +108,13 @@ impl Sandbox {
         self.prepare_archive(args);
         let out = self.cli().args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
-        assert!(out.stderr.is_empty(), "{out:?}");
+        if code == 0 && args.starts_with(&["repo", "add"]) {
+            let notice = std::str::from_utf8(&out.stderr).unwrap();
+            assert_eq!(notice.lines().count(), 1, "{out:?}");
+            assert!(notice.contains("`worktrees/"), "{out:?}");
+        } else {
+            assert!(out.stderr.is_empty(), "{out:?}");
+        }
         String::from_utf8(out.stdout).unwrap().trim_end().into()
     }
     fn json(&self, args: &[&str], code: i32) -> Value {

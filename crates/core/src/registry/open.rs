@@ -3,7 +3,6 @@ use super::{
     git::{self, git, predicate, text},
     reopen::{fetch_or_warn, reopen, Reopened},
     space::directory,
-    sync::out_of_date,
     Link, RegistryStore, Repo, Space, Workspace,
 };
 use anyhow::{ensure, Context, Result};
@@ -432,13 +431,10 @@ impl RegistryStore {
         let cwd = cwd.unwrap_or(&w.path);
         let path = w.path.join("worktrees").join(dir);
         let vacant = !path.try_exists()?;
-        let mut opened = match what {
+        let opened = match what {
             What::Snapshot => {
                 let sha = prepare(&main, r)?;
-                let mut opened = read(&main, w, repo, dir, sha)?;
-                let stale = self.refresh_repo_rules(id, w).err();
-                opened.warnings.extend(stale.map(|e| out_of_date(&e)));
-                return Ok(opened);
+                return read(&main, w, repo, dir, sha);
             }
             What::NewBranch => {
                 available(&path, &main, w, cwd)?;
@@ -462,9 +458,6 @@ impl RegistryStore {
             let path=opened.path.display();
             format!("worktree exists at {path}. Run ccm repo rm {dir} to remove it or archive the workspace to record it")
         })?;
-        drop(_locks);
-        drop(_workspace);
-        opened.warnings.extend(self.refresh_warning(id));
         Ok(opened)
     }
 

@@ -28,18 +28,17 @@ fn edit(client: &str, cwd: &Path, path: &Path) -> Value {
 }
 
 fn check(cmd: &mut Command, payload: &Value) -> Output {
+    check_bytes(cmd, payload.to_string().as_bytes())
+}
+
+fn check_bytes(cmd: &mut Command, payload: &[u8]) -> Output {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.to_string().as_bytes())
-        .unwrap();
+    child.stdin.take().unwrap().write_all(payload).unwrap();
     child.wait_with_output().unwrap()
 }
 fn reason(client: &str, out: Output) -> String {
@@ -78,7 +77,7 @@ impl Sandbox {
     fn delivered(&self, client: &str) -> String {
         let (path, pointer) = match client {
             "claude" => (
-                self.cwd.join(".claude/settings.json"),
+                self.root.join(".claude/settings.json"),
                 "/hooks/PreToolUse/0/hooks/0/command",
             ),
             "codex" => (
@@ -86,7 +85,7 @@ impl Sandbox {
                 "/hooks/PreToolUse/0/hooks/0/command",
             ),
             _ => (
-                self.cwd.join(".agents/plugins/dev/hooks.json"),
+                self.root.join(".gemini/config/hooks.json"),
                 "/ccm-guards/PreToolUse/0/hooks/0/command",
             ),
         };
@@ -293,33 +292,138 @@ fn global_codex_hook_checks_all_protected_files_but_scopes_launches_to_the_sessi
     );
 }
 
+fn guard_error(s: &Sandbox, client: &str, payload: &[u8], cause: &str) {
+    let out = check_bytes(
+        s.cli().args(["hook", "pre-tool-use", client, "--json"]),
+        payload,
+    );
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    let log = fs::read_to_string(s.root.join("config/hooks.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["rule"], "guard-error");
+    assert_eq!(last["client"], client);
+    for message in [err.as_str(), last["reason"].as_str().unwrap()] {
+        assert!(
+            message.contains(cause) && message.contains("ccm space doctor"),
+            "{message}"
+        );
+        assert!(!message.contains("payload-secret"), "{message}");
+    }
+}
+
 #[test]
-fn missing_committed_config_denies_all_calls() {
+fn guard_failures_defer_to_the_wrapper_without_printing_a_decision() {
     let s = guarded();
+    for client in CLIENTS {
+        guard_error(&s, client, br#"{"payload-secret":"#, "event");
+        guard_error(
+            &s,
+            client,
+            br#"{"cwd":"/","command":"payload-secret"}"#,
+            "tool name",
+        );
+    }
+    let event = input("agy", &s.cwd, "echo payload-secret").to_string();
     let main = s
         .root
         .join("dev/repos")
         .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
     fs::rename(main.join(".git/HEAD"), main.join(".git/saved")).unwrap();
-    s.refuse(
+    guard_error(&s, "agy", event.as_bytes(), "committed space.toml for dev");
+    let registry = s.root.join("config/registry.json");
+    fs::remove_file(&registry).unwrap();
+    guard_error(&s, "agy", event.as_bytes(), "registry.json");
+    fs::write(registry, "{").unwrap();
+    guard_error(&s, "agy", event.as_bytes(), "registry.json");
+}
+
+#[test]
+fn outside_sessions_skip_only_launch_checks_for_every_client() {
+    let s = guarded();
+    let outside = &s.root;
+    let main = s
+        .root
+        .join("dev/repos")
+        .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
+    for client in CLIENTS {
+        let call = |event: Value| {
+            check(
+                s.cli()
+                    .current_dir(outside)
+                    .args(["hook", "pre-tool-use", client, "--json"]),
+                &event,
+            )
+        };
+        let allow = call(input(client, outside, "codex"));
+        assert!(
+            allow.status.success() && allow.stderr.is_empty(),
+            "{allow:?}"
+        );
+        if client == "agy" {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&allow.stdout).unwrap()["decision"],
+                "allow"
+            );
+        } else {
+            assert!(allow.stdout.is_empty());
+        }
+        for (path, hint) in [
+            (main.join("file"), "main copy"),
+            (s.cwd.join("read/app/file"), "read-only"),
+            (s.root.join("config/registry.json"), "ccm workspace"),
+            (s.root.join(".private-demo"), "Ask the user"),
+        ] {
+            assert!(reason(client, call(edit(client, outside, &path))).contains(hint));
+        }
+        assert!(reason(
+            client,
+            call(input(client, outside, "codex; rm -rf dev/repos"))
+        )
+        .contains("main copy"));
+    }
+}
+
+#[test]
+fn launch_scope_and_effective_tool_directory_are_independent() {
+    let s = guarded();
+    let claude = |project: &Path, event: Value| {
+        check(
+            s.cli().env("CLAUDE_PROJECT_DIR", project).args([
+                "hook",
+                "pre-tool-use",
+                "claude",
+                "--json",
+            ]),
+            &event,
+        )
+    };
+    assert!(
+        reason("claude", claude(&s.cwd, input("claude", &s.root, "codex")))
+            .contains("workspace ls")
+    );
+    let allow = claude(&s.root, input("claude", &s.cwd, "cd read && codex"));
+    assert!(
+        allow.status.success() && allow.stdout.is_empty(),
+        "{allow:?}"
+    );
+    let event = json!({"cwd":s.root,"tool_name":"Edit","tool_input":{"cwd":"config","file_path":"registry.json"}});
+    assert!(reason("claude", claude(&s.cwd, event)).contains("ccm workspace"));
+    let agy = |event: Value| {
+        check(
+            s.cli()
+                .current_dir(&s.root)
+                .args(["hook", "pre-tool-use", "agy", "--json"]),
+            &event,
+        )
+    };
+    let event = json!({"cwd":s.cwd,"toolCall":{"name":"run_command","args":{"cwd":s.root,"CommandLine":"codex"}}});
+    assert!(reason("agy", agy(event)).contains("workspace ls"));
+    guard_error(
+        &s,
         "agy",
-        edit("agy", &s.cwd, &main.join("notes")),
-        "committed space.toml",
-    );
-    s.refuse(
-        "codex",
-        edit("codex", &s.cwd, &s.root.join("config/todos.json")),
-        "committed space.toml",
-    );
-    s.refuse(
-        "claude",
-        input("claude", &s.cwd, "cd elsewhere; agy"),
-        "committed space.toml",
-    );
-    s.refuse(
-        "codex",
-        edit("codex", &s.cwd, &s.cwd.join("read/foo/item")),
-        "committed space.toml",
+        br#"{"toolCall":{"name":"run_command","args":{"cwd":"/","CommandLine":"pwd"}}}"#,
+        "cwd",
     );
 }
 
@@ -327,8 +431,8 @@ fn missing_committed_config_denies_all_calls() {
 fn missing_scripts_give_native_recovery_without_shell_diagnostics() {
     let s = guarded();
     for (client, script) in [
-        ("claude", s.cwd.join(".claude/ccm-guard.sh")),
-        ("agy", s.cwd.join(".agents/ccm-guard.sh")),
+        ("claude", s.root.join(".claude/ccm-guard.sh")),
+        ("agy", s.root.join(".gemini/config/ccm-guard.sh")),
         ("codex", s.root.join(".codex/ccm-guard.sh")),
     ] {
         let command = s.delivered(client);
@@ -336,10 +440,11 @@ fn missing_scripts_give_native_recovery_without_shell_diagnostics() {
         assert!(command.contains("ccm-guard.sh") && !command.contains("timeout"));
         fs::remove_file(&script).unwrap();
         let text = reason(client, s.hook(client, input(client, &s.cwd, "pwd")));
-        assert_eq!(
-            text,
-            "ccm guard unavailable. From a terminal run ccm space sync."
-        );
+        assert!(text.contains("ccm space sync"), "{text}");
+        let roots = script.with_file_name("ccm-roots.sh");
+        fs::remove_file(&roots).unwrap();
+        let text = reason(client, s.hook(client, input(client, &s.cwd, "pwd")));
+        assert!(text.contains("ccm space sync"), "{text}");
         s.ok(&["space", "sync"]);
         assert!(script.is_file());
     }
@@ -382,7 +487,8 @@ fn delivered_commands_translate_broken_registry_missing_crash_and_timeout_into_n
         });
     }
     let log = s.ok(&["hook", "log"]);
-    assert_eq!(log["counts"]["guard-error"], 12, "{log}");
+    // One bad registry per client and four calls for each unavailable binary.
+    assert_eq!(log["counts"]["guard-error"], 15, "{log}");
 }
 
 #[test]
@@ -469,7 +575,7 @@ fn main_copy_git_writes_and_agy_search_and_workflow_protected_files_are_refused(
 }
 
 #[test]
-fn unreadable_committed_protection_rules_fail_closed_for_every_client() {
+fn unreadable_committed_protection_rules_report_the_space_for_every_client() {
     let s = guarded();
     let main = s
         .root
@@ -495,16 +601,20 @@ fn unreadable_committed_protection_rules_fail_closed_for_every_client() {
         .unwrap();
     assert!(commit.status.success(), "{commit:?}");
     for client in CLIENTS {
-        s.refuse(
-            client,
+        for event in [
             input(client, &s.cwd, "cat ~/.private-demo"),
-            "space.toml",
-        );
-        s.refuse(
-            client,
             edit(client, &s.cwd, &s.cwd.join("notes")),
-            "space.toml",
-        );
+        ] {
+            guard_error(
+                &s,
+                client,
+                event.to_string().as_bytes(),
+                "committed space.toml for dev",
+            );
+        }
     }
     assert_eq!(s.ok(&["hook", "log"])["counts"]["guard-error"], 6);
 }
+
+#[path = "guard_matrix.rs"]
+mod matrix;

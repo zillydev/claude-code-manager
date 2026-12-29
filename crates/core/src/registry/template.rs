@@ -196,9 +196,6 @@ impl RegistryStore {
             }
             Ok((w.clone(), space.clone()))
         })?;
-        self.deliver(id, &w, &space).context(
-            "kind saved, delivery failed. Move the named file aside, then run the command again",
-        )?;
         let rules = space.kind_dir(key).join("rules.md");
         Ok((w, rules.is_file().then_some(rules)))
     }
@@ -233,9 +230,10 @@ mod tests {
             let rule = w.path.join(".claude/rules/review.md");
             assert!(!rule.exists());
             fs::write(w.path.join("title"), "kept").unwrap();
-            let (changed, _) = store.set_kind(id, "review").unwrap();
+            let (changed, source) = store.set_kind(id, "review").unwrap();
             assert_eq!(changed.kind, "review");
-            assert_eq!(fs::read_to_string(rule).unwrap(), "new rules");
+            assert!(!rule.exists());
+            assert_eq!(source, Some(src.join("rules.md")));
             assert_eq!(fs::read_to_string(w.path.join("title")).unwrap(), "kept");
             assert_eq!(
                 fs::read_to_string(w.path.join("AGENTS.md"))

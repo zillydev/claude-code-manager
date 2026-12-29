@@ -73,7 +73,7 @@ fn sync_repairs_a_stale_manifest_only_when_the_plugin_matches_staged_output() {
     let workspace = s.make_workspace("dev");
     let id = workspace.file_name().unwrap().to_str().unwrap();
     let state = s.root.join(format!("config/delivery/{id}.json"));
-    let plugin = ".agents/plugins/dev";
+    let plugin = ".agents/skills";
     let read = || serde_json::from_slice::<Value>(&fs::read(&state).unwrap()).unwrap();
     let expected = read();
     assert!(expected[plugin]["hash"].is_string());
@@ -90,7 +90,12 @@ fn sync_repairs_a_stale_manifest_only_when_the_plugin_matches_staged_output() {
         .as_str()
         .unwrap()
         .to_owned();
-    fs::write(s.root.join(format!("dev/repos/{harness}/rules.md")), "two").unwrap();
+    fs::write(
+        s.root
+            .join(format!("dev/repos/{harness}/skills/helper/SKILL.md")),
+        "two",
+    )
+    .unwrap();
     assert!(s
         .error(&["space", "sync"])
         .contains("unmanaged or modified"));
@@ -134,7 +139,7 @@ fn setup_runs_after_registration_and_sync_and_failure_leaves_space_registered() 
 fn codex_merges_once_and_refuses_malformed_files() {
     let s = Sandbox::new();
     let file = s.root.join(".codex/hooks.json");
-    fs::create_dir(file.parent().unwrap()).unwrap();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
     let old = json!({"extra":"kept","hooks":{"Other":[1],"SessionStart":[{"hooks":[{"command":"other"},{"command":"ccm hook codex-session-start","type":"command","additionalContextLimit":25}]}]}});
     fs::write(&file, old.to_string()).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
@@ -179,40 +184,30 @@ fn codex_merges_once_and_refuses_malformed_files() {
 }
 
 #[test]
-fn concurrent_spaces_keep_client_layers_local_and_swap_complete_plugins() {
+fn concurrent_spaces_keep_client_layers_local_and_swap_complete_skills() {
     let s = Sandbox::new();
     let a = s.add("north", &s.harness("first", "alpha"));
     s.add("south", &s.harness("second", "beta"));
     let north = s.make_workspace("north");
     let south = s.make_workspace("south");
     let plugin = north.join(".agents/plugins/north");
-    let rule = plugin.join("rules/AGENTS.md");
+    let rule = north.join(".agents/skills/helper/SKILL.md");
     let mut session = fs::File::open(&rule).unwrap();
     assert_eq!(
         fs::read_to_string(north.join("AGENTS.md")).unwrap(),
         "workspace notes"
     );
-    for dir in [&north, &s.root.join("north")] {
-        assert!(!dir.join("CLAUDE.md").exists());
-        assert_eq!(
-            fs::read_to_string(dir.join(".agents/skills/helper/SKILL.md")).unwrap(),
-            "alpha"
-        );
-    }
+    let space = s.root.join("north");
+    assert!(space.join(".claude/skills").is_symlink());
+    assert!(!space.join(".agents/skills").is_symlink());
+    assert!(!north.join(".claude/skills").is_symlink());
+    assert!(!north.join(".agents/skills").is_symlink());
+    assert_eq!(fs::read_to_string(&rule).unwrap(), "alpha");
     assert_eq!(
-        fs::read_to_string(north.join(".claude/skills/helper/SKILL.md")).unwrap(),
+        fs::read_to_string(space.join(".claude/skills/helper/SKILL.md")).unwrap(),
         "alpha"
     );
-    assert!(!s.root.join("north/.claude/skills").exists());
-    assert_eq!(
-        north.join(".claude/skills").canonicalize().unwrap(),
-        plugin.join("skills").canonicalize().unwrap()
-    );
-    assert!(!plugin.join("skills/helper/SKILL.md").is_symlink());
-    assert_eq!(
-        fs::read_link(north.join(".agents/skills")).unwrap(),
-        Path::new("plugins/north/skills")
-    );
+    assert!(!plugin.join("skills").exists() && !plugin.join("rules").exists());
     let hooks: Value =
         serde_json::from_slice(&fs::read(plugin.join("hooks.json")).unwrap()).unwrap();
     assert_eq!(hooks.as_object().unwrap().len(), 1);
@@ -233,6 +228,7 @@ fn concurrent_spaces_keep_client_layers_local_and_swap_complete_plugins() {
         .join("north/repos")
         .join(a["harness"].as_str().unwrap());
     fs::write(main.join("rules.md"), "gamma").unwrap();
+    fs::write(main.join("skills/helper/SKILL.md"), "gamma").unwrap();
     for name in ["settings.json", "hooks.json"] {
         fs::write(main.join(name), "malformed and unrelated").unwrap();
     }
@@ -254,10 +250,9 @@ fn concurrent_spaces_keep_client_layers_local_and_swap_complete_plugins() {
     assert!(old.contains("alpha") && !old.contains("gamma"));
     let current = fs::read_to_string(rule).unwrap();
     assert!(current.contains("gamma") && !current.contains("beta"));
-    assert_eq!(
-        current,
-        fs::read_to_string(s.root.join("north/AGENTS.md")).unwrap()
-    );
+    assert!(fs::read_to_string(space.join("AGENTS.md"))
+        .unwrap()
+        .contains("gamma"));
     assert!(s.context(&south).contains("beta") && !s.context(&south).contains("gamma"));
     assert!(s.context(&north).contains("gamma"));
     assert!(s.context(&main).is_empty() && s.context(&s.root).is_empty());
@@ -279,7 +274,7 @@ fn missing_folders_and_foreign_files_are_preserved_without_stopping_other_update
         .root
         .join("dev/repos")
         .join(space["harness"].as_str().unwrap());
-    fs::write(main.join("rules.md"), "fresh").unwrap();
+    fs::write(main.join("skills/helper/SKILL.md"), "fresh").unwrap();
     let err = s.error(&["space", "sync"]);
     assert!(
         err.contains("missing") && err.contains("preserving"),
@@ -290,59 +285,50 @@ fn missing_folders_and_foreign_files_are_preserved_without_stopping_other_update
         assert_eq!(fs::read_to_string(path).unwrap(), "mine");
     }
     assert!(
-        fs::read_to_string(good.join(".agents/plugins/dev/rules/AGENTS.md"))
+        fs::read_to_string(good.join(".agents/skills/helper/SKILL.md"))
             .unwrap()
             .contains("fresh")
     );
 }
 
 #[test]
-fn workspace_copies_follow_add_rm_and_restore_and_skip_escaping_sources() {
-    let mut s = Sandbox::setup();
-    s.cwd = s.make_workspace("dev");
-    let repo = PathBuf::from(s.run(&["repo", "add", "kit"], 0));
-    let rule = s.cwd.join(".agents/rules/kit.md");
-    fs::write(repo.join("CLAUDE.md"), "fallback").unwrap();
-    s.ok(&["space", "sync"]);
-    assert!(!rule.is_symlink());
-    assert!(fs::read_to_string(&rule)
-        .unwrap()
-        .contains("worktrees/kit/CLAUDE.md"));
-    assert!(s.context(&repo).contains("fallback"));
-    fs::write(repo.join("AGENTS.md"), "preferred").unwrap();
-    s.ok(&["space", "sync"]);
-    assert!(!rule.is_symlink());
-    assert!(fs::read_to_string(&rule)
-        .unwrap()
-        .contains("worktrees/kit/AGENTS.md"));
-    assert!(!s.context(&repo).contains("fallback"));
-    fs::remove_file(repo.join("AGENTS.md")).unwrap();
-    std::os::unix::fs::symlink(s.root.join("dev/AGENTS.md"), repo.join("AGENTS.md")).unwrap();
-    assert!(!s.context(&repo).contains("<!-- worktrees/kit/AGENTS.md"));
-    fs::remove_file(repo.join("AGENTS.md")).unwrap();
-    fs::remove_file(repo.join("CLAUDE.md")).unwrap();
-    s.ok(&["repo", "rm", "kit"]);
-    assert!(!rule.exists());
-}
-
-#[test]
-fn foreign_worktree_rule_is_preserved_and_other_rules_still_sync() {
+fn repo_pointers_use_safe_files_in_directory_order_without_reading_bodies() {
+    use std::os::unix::fs::symlink;
     let s = Sandbox::new();
     s.add("dev", &s.harness("first", "alpha"));
     let w = s.make_workspace("dev");
-    for dir in ["one", "two"] {
-        let repo = w.join("worktrees").join(dir);
-        fs::create_dir_all(&repo).unwrap();
-        fs::write(repo.join("AGENTS.md"), dir).unwrap();
-    }
-    let rules = w.join(".agents/rules");
-    fs::create_dir_all(&rules).unwrap();
-    fs::write(rules.join("one.md"), "own").unwrap();
-    assert!(s.error(&["space", "sync"]).contains("one.md"));
-    assert_eq!(fs::read_to_string(rules.join("one.md")).unwrap(), "own");
-    assert!(fs::read_to_string(rules.join("two.md"))
-        .unwrap()
-        .ends_with("two"));
+    let base = w.join("worktrees");
+    let app = base.join("z");
+    let other = base.join("a\n\tcopy");
+    fs::create_dir_all(app.join(".claude")).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("AGENTS.md"), "private body").unwrap();
+    fs::write(app.join(".claude/CLAUDE.md"), [0xff]).unwrap();
+    symlink(&other, base.join("alias")).unwrap();
+    symlink(other.join("AGENTS.md"), app.join("AGENTS.md")).unwrap();
+    symlink(w.join("AGENTS.md"), app.join("CLAUDE.md")).unwrap();
+    let context = s.context(&app);
+    assert!(!context.contains("private body"));
+    let pointers: Vec<_> = context
+        .lines()
+        .filter(|l| l.starts_with("Read `worktrees/"))
+        .collect();
+    assert_eq!(
+        pointers,
+        [
+            r"Read `worktrees/a\n\tcopy/AGENTS.md` before changing this repo.",
+            "Read `worktrees/z/.claude/CLAUDE.md` before changing this repo.",
+        ]
+    );
+    fs::remove_file(app.join("CLAUDE.md")).unwrap();
+    fs::write(app.join("CLAUDE.md"), "fallback").unwrap();
+    assert!(s.context(&w).contains("worktrees/z/CLAUDE.md"));
+    fs::remove_file(app.join("AGENTS.md")).unwrap();
+    symlink("CLAUDE.md", app.join("AGENTS.md")).unwrap();
+    let context = s.context(&w);
+    assert!(context.contains("worktrees/z/AGENTS.md"));
+    assert!(!context.contains("worktrees/z/CLAUDE.md"));
+    assert!(!w.join(".agents/rules").exists());
 }
 
 #[test]
@@ -391,37 +377,13 @@ fn the_binary_instructions_match_the_contract_and_failed_creation_leaves_no_deli
 }
 
 #[test]
-fn doctor_reports_stale_copies_and_workspace_operations_refresh_them() {
+fn session_and_tool_hooks_leave_repo_guidance_untouched() {
     let mut s = Sandbox::new();
     s.add("dev", &s.harness("first", "alpha"));
     s.cwd = s.make_workspace("dev");
     let work = PathBuf::from(s.run(&["repo", "add", "first"], 0));
-    let source = work.join("AGENTS.md");
-    let rule = s.cwd.join(".agents/rules/first.md");
-    fs::write(
-        &source,
-        "---\ntrigger: manual\ndescription: Preserve me\n---\nOriginal",
-    )
-    .unwrap();
-    s.ok(&["space", "sync"]);
-    let before = fs::read_to_string(&rule).unwrap();
-    assert!(before.starts_with("---\ntrigger: always_on\ndescription: Preserve me\n---\n"));
-    assert!(before.contains("source wins"));
-    fs::write(&source, "Changed").unwrap();
-    let err = s.error(&["space", "doctor"]);
-    assert!(
-        err.contains(".agents/rules/first.md") && err.contains("ccm space sync"),
-        "{err}"
-    );
-    assert_eq!(before, fs::read_to_string(&rule).unwrap());
-    s.ok(&["repo", "ls"]);
-    assert!(fs::read_to_string(&rule).unwrap().ends_with("Changed"));
-    fs::write(&source, "From session start").unwrap();
-    assert!(s.context(&work).contains("From session start"));
-    assert!(fs::read_to_string(&rule)
-        .unwrap()
-        .ends_with("From session start"));
-    fs::write(&source, "From pre-tool").unwrap();
+    fs::write(work.join("AGENTS.md"), "From session start").unwrap();
+    assert!(!s.context(&work).contains("From session start"));
     let mut child = s
         .cli()
         .args(["hook", "pre-tool-use", "claude"])
@@ -439,10 +401,28 @@ fn doctor_reports_stale_copies_and_workspace_operations_refresh_them() {
         )
         .unwrap();
     assert!(child.wait().unwrap().success());
-    assert!(fs::read_to_string(&rule)
-        .unwrap()
-        .ends_with("From pre-tool"));
+    assert!(!s.cwd.join(".agents/rules").exists());
     s.ok(&["space", "doctor"]);
+}
+
+#[test]
+fn doctor_checks_the_platform_json_extractor_on_the_hook_path() {
+    let s = Sandbox::new();
+    s.add("dev", &s.harness("kit", "rules"));
+    std::os::unix::fs::symlink("/usr/bin/git", s.root.join("git")).unwrap();
+    let out = s
+        .cli()
+        .env("PATH", &s.root)
+        .args(["space", "doctor"])
+        .output()
+        .unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(out.status.success(), "plutil has an absolute path: {out:?}");
+    } else {
+        assert!(!out.status.success(), "doctor must detect missing python3");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains("python3") && error.contains("PATH"), "{error}");
+    }
 }
 
 #[test]
@@ -471,7 +451,7 @@ fn doctor_ignores_umask_but_checks_generated_content_and_executability() {
     }
     assert_eq!(settings.metadata().unwrap().mode() & 0o777, 0o600);
     fs::set_permissions(&settings, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(plugin.join("rules/AGENTS.md"), "edited").unwrap();
+    fs::write(plugin.join("plugin.json"), "edited").unwrap();
     let message = s.error(&["space", "doctor"]);
     assert!(
         message.contains("settings.json") && message.contains("plugins/dev"),
@@ -541,32 +521,35 @@ for line in sys.stdin:
 }
 
 #[test]
-fn sync_omits_duplicate_space_claude_skills_and_cleans_stale_managed_link() {
+fn sync_removes_the_owned_space_agents_link_and_reconciles_dropped_skills() {
     let s = Sandbox::new();
     let space = s.add("dev", &s.harness("kit", "alpha"));
     let workspace = s.make_workspace("dev");
     let harness = space["harness"].as_str().unwrap();
-    let space_claude_skills = s.root.join("dev/.claude/skills");
-    assert!(!space_claude_skills.exists());
-    assert!(s.root.join("dev/.agents/skills/helper/SKILL.md").is_file());
+    let root = s.root.join("dev");
+    let link = root.join(".claude/skills");
+    let stale = root.join(".agents/skills");
     assert_eq!(
-        workspace.join(".claude/skills").canonicalize().unwrap(),
-        workspace.join(".agents/plugins/dev/skills").canonicalize().unwrap()
+        fs::read_link(&link).unwrap(),
+        PathBuf::from(format!("../repos/{harness}/skills"))
     );
-    // Simulate a pre-fix synced space that had a managed <space>/.claude/skills link.
-    fs::create_dir_all(space_claude_skills.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(
-        format!("../repos/{harness}/skills"),
-        &space_claude_skills,
-    )
-    .unwrap();
-    let state_path = s.root.join(format!("config/delivery/{harness}.json"));
-    let mut manifest: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
-    manifest[".claude/skills"] = manifest[".agents/skills"].clone();
-    fs::write(&state_path, manifest.to_string()).unwrap();
-    assert!(s.error(&["space", "doctor"]).contains("stale generated output"));
+    assert!(!stale.is_symlink());
+    assert!(workspace.join(".agents/skills/helper/SKILL.md").is_file());
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(fs::read_link(&link).unwrap(), &stale).unwrap();
+    let state = s.root.join(format!("config/delivery/{harness}.json"));
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    manifest[".agents/skills"] = manifest[".claude/skills"].clone();
+    fs::write(&state, manifest.to_string()).unwrap();
+    assert!(s
+        .error(&["space", "doctor"])
+        .contains("stale generated output"));
     s.ok(&["space", "sync"]);
-    assert!(!space_claude_skills.exists());
-    assert!(s.root.join("dev/.agents/skills/helper/SKILL.md").is_file());
+    assert!(!stale.is_symlink());
+    assert!(link.is_symlink());
+    fs::remove_dir_all(root.join(format!("repos/{harness}/skills"))).unwrap();
+    s.ok(&["space", "sync"]);
+    assert!(!link.is_symlink());
+    assert!(!workspace.join(".agents/skills").exists());
     assert_eq!(s.run(&["space", "doctor"], 0), "dev: ok");
 }

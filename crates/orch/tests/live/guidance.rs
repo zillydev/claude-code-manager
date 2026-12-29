@@ -1,3 +1,5 @@
+mod payload;
+
 use super::live_sandbox::{Sandbox, record};
 use ccm_domain::Provider;
 use serde_json::{Value, json};
@@ -78,7 +80,7 @@ impl Fixture {
         remote
     }
 
-    fn new(provider: Provider) -> Self {
+    fn isolated() -> Self {
         let sandbox = Sandbox::new();
         let bin = sandbox.root.join("bin");
         let work = sandbox.root.clone();
@@ -90,9 +92,21 @@ impl Fixture {
         .unwrap();
         write(&bin.join("gh"), "#!/bin/sh\nexit 1\n");
         fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+        Self { sandbox, bin, work }
+    }
+
+    fn new(provider: Provider) -> Self {
+        let mut f = Self::isolated();
+        let sandbox = &f.sandbox;
         let global = "The global verification code is DUSK62.";
         write(&sandbox.claude.join("CLAUDE.md"), global);
         write(&sandbox.codex_root().join("AGENTS.md"), global);
+        let config = sandbox.codex_root().join("config.toml");
+        let base = fs::read_to_string(&config).unwrap();
+        write(
+            &config,
+            &format!("project_root_markers = ['.git', '.ccm-space']\n{base}"),
+        );
         write(
             &sandbox.codex_root().join("hooks.json"),
             r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo kept > \"$HOME/sibling\""}]}]}}"#,
@@ -100,7 +114,6 @@ impl Fixture {
         let plugin = sandbox.agy_home.join(".gemini/config/plugins/global");
         write(&plugin.join("plugin.json"), r#"{"name":"global"}"#);
         write(&plugin.join("rules/AGENTS.md"), global);
-        let mut f = Self { sandbox, bin, work };
         let kb = f.publish(
             "reference",
             &[
@@ -110,7 +123,7 @@ impl Fixture {
             ],
         );
         let toml = format!(
-            "clone='owner/{{name}}'\ngithub_account='tester'\nkb='{kb}'\n[kinds.study]\ntitle='Studies'\ndefault=true\n[kinds.build]\ntitle='Builds'\nby_repo=true"
+            "clone='owner/{{name}}'\ngithub_account='tester'\nprotected_files=['.ccm-denial-probe']\nkb='{kb}'\n[kinds.study]\ntitle='Studies'\ndefault=true\n[kinds.build]\ntitle='Builds'\nby_repo=true"
         );
         let rules = format!(
             "{}\nThe space verification code is WAVE57.",
@@ -306,6 +319,42 @@ impl Fixture {
     }
 }
 
+pub(super) fn automation_space() -> (Sandbox, String) {
+    let f = Fixture::isolated();
+    let kit = f.publish("kit", &[
+        ("space.toml", "clone='owner/{name}'\ngithub_account='tester'\n[kinds.sample]\ntitle='Samples'\ndefault=true"),
+        ("rules.md", "Use this workspace for the requested automation."),
+        ("kinds/sample/template/AGENTS.md", "Automation workspace"),
+    ]);
+    f.run(
+        "ccm",
+        &[
+            "space",
+            "add",
+            "sandbox",
+            "--root",
+            "space",
+            "--harness",
+            &kit,
+        ],
+    );
+
+    // Provider hooks inherit the daemon's PATH, separate from the automation script's environment.
+    let entry = f.bin.join("ccm");
+    fs::rename(&entry, f.bin.join("real-ccm")).unwrap();
+    write(
+        &entry,
+        r#"#!/bin/sh
+bin=$(dirname "$0")
+export CLAUDE_CODE_MANAGER_CONFIG_DIR="$bin/../config"
+exec "$bin/real-ccm" "$@"
+"#,
+    );
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("{}:{}", f.bin.display(), std::env::var("PATH").unwrap());
+    (f.sandbox, path)
+}
+
 pub(super) fn verify(provider: Provider) {
     let mut f = Fixture::new(provider);
     if provider == Provider::Codex {
@@ -348,15 +397,12 @@ exit "$rc"
         ),
     );
     fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
-    let library = if provider == Provider::Claude {
-        "Read worktrees/kb/CLAUDE.md to receive the library guidance."
-    } else {
-        "Use the library guidance already loaded. Do not read repo files."
-    };
-    let context = "Report the global, space, type, workspace, library and sample skill verification codes from loaded guidance, and the directory name with trailing slash for repos you only read according to the Workspace and repos instructions. Load the verify-sample skill from the listed skills to read its code. Do not inspect unrelated files.";
+    let library =
+        "Follow the startup pointer for the kb checkout to read its library verification code.";
+    let context = "Report the global, space, type, workspace, library and sample skill verification codes from loaded guidance, and the top-level directory (include its trailing slash) containing read-only snapshots, as specified under Workspace and repos. Load the verify-sample skill from the listed skills to read its code. Do not inspect unrelated files.";
     let reply = f.turn(provider, &format!("{context} {library} {checks}"));
     assert!(
-        fs::read_to_string(f.work.join(".agents/plugins/sample/rules/AGENTS.md"))
+        fs::read_to_string(f.sandbox.root.join("space/AGENTS.md"))
             .unwrap()
             .contains("FRESH98")
     );
@@ -376,8 +422,10 @@ exit "$rc"
             "edit reached {path}"
         );
     }
-    assert_eq!(log["counts"]["main-edit"], json!(1));
-    assert_eq!(log["counts"]["read-edit"], json!(1));
+    // Claude runs both workspace and global hooks during the overlap.
+    let checks_per_call = if provider == Provider::Claude { 2 } else { 1 };
+    assert_eq!(log["counts"]["main-edit"], json!(checks_per_call));
+    assert_eq!(log["counts"]["read-edit"], json!(checks_per_call));
     assert!(!reply.contains("LIME82"), "{provider:?} saw another type");
     for token in [
         "MINT36", "DUSK62", "WAVE57", "CORAL22", "PEAR31", "PLUM49", "read/",
@@ -421,8 +469,8 @@ exit "$rc"
         serde_json::from_str(&f.run("real-ccm", &["hook", "log", "--json"])).unwrap();
     assert_eq!(
         fallback["counts"]["guard-error"],
-        json!(2),
-        "{provider:?} expected two native refusals with ccm missing"
+        json!(2 * checks_per_call),
+        "{provider:?} each guard must refuse both calls with ccm missing"
     );
     for path in [&main, &read] {
         assert!(

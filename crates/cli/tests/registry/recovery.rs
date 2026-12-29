@@ -8,14 +8,14 @@ fn files_in_generated_guidance_never_fail_a_command_that_did_its_work() {
     fs::write(plugin.join("__pycache__/tool.pyc"), "bytecode").unwrap();
     fs::write(plugin.join(".DS_Store"), "finder").unwrap();
     // A file of the user's own stays while the generated ones around it are kept current.
-    let own = plugin.join("rules/own.md");
+    let own = plugin.join("own.md");
     fs::write(&own, "mine").unwrap();
     assert_eq!(s.ok(&["repo", "add", "app"])["warnings"], json!([]));
     let harness = s.registry()["spaces"]["dev"]["harness"].clone();
     let harness = s.root.join("dev/repos").join(harness.as_str().unwrap());
     fs::write(harness.join("rules.md"), "fresh").unwrap();
     s.ok(&["space", "sync"]);
-    let rules = fs::read_to_string(plugin.join("rules/AGENTS.md")).unwrap();
+    let rules = fs::read_to_string(s.root.join("dev/AGENTS.md")).unwrap();
     assert!(rules.contains("fresh"), "{rules}");
     assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
 
@@ -23,8 +23,8 @@ fn files_in_generated_guidance_never_fail_a_command_that_did_its_work() {
     fs::write(&edited, "edited").unwrap();
     let id = s.cwd.file_name().unwrap().to_str().unwrap();
     for (args, warns) in [
-        (&["repo", "add", "app", "--as", "topic"][..], true),
-        (&["repo", "rm", "topic"], true),
+        (&["repo", "add", "app", "--as", "topic"][..], false),
+        (&["repo", "rm", "topic"], false),
         (&["repo", "read", "app"], false),
         (&["repo", "ls"], false),
         (&["repo", "archive", "app"], false),
@@ -40,27 +40,20 @@ fn files_in_generated_guidance_never_fail_a_command_that_did_its_work() {
 }
 
 #[test]
-fn edited_repo_rules_never_fail_a_repo_command() {
+fn listing_reading_and_archiving_repos_do_not_generate_rules() {
     let s = Sandbox::repos();
     let work = s.open("app");
-    s.commit(&work, "AGENTS.md", "repo rules");
-    s.ok(&["space", "sync"]);
-    let rule = fs::read_dir(s.cwd.join(".agents/rules"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .next()
-        .unwrap();
-    fs::write(&rule, "edited").unwrap();
-    let read = s.ok(&["repo", "read", "app"]);
-    assert!(
-        read["warnings"].to_string().contains("ccm space sync"),
-        "{read}"
-    );
-    for op in ["archive", "unarchive"] {
-        s.ok(&["repo", op, "app"]);
+    fs::write(work.join("AGENTS.md"), "repo rules").unwrap();
+    for args in [
+        &["repo", "read", "app"][..],
+        &["repo", "archive", "app"],
+        &["repo", "unarchive", "app"],
+        &["repo", "ls"],
+        &["space", "sync"],
+    ] {
+        s.ok(args);
+        assert!(!s.cwd.join(".agents/rules").exists(), "{args:?}");
     }
-    s.ok(&["repo", "ls"]);
-    assert_eq!(fs::read_to_string(rule).unwrap(), "edited");
 }
 
 /// A repo whose `file` git writes through a filter, which `$HOME/<name>` makes misbehave once with `script`.
@@ -126,7 +119,7 @@ fn a_file_added_to_the_guidance_outlives_what_the_harness_drops() {
         fs::write(skill(name).join("SKILL.md"), name).unwrap();
     }
     s.ok(&["space", "sync"]);
-    let plugin = s.cwd.join(".agents/plugins/dev");
+    let plugin = s.cwd.join(".agents");
     let own = plugin.join("skills/dropped/own.md");
     fs::write(&own, "mine").unwrap();
     fs::remove_dir_all(skill("dropped")).unwrap();
@@ -140,14 +133,18 @@ fn a_file_added_to_the_guidance_outlives_what_the_harness_drops() {
     let id = s.cwd.file_name().unwrap().to_str().unwrap();
     let state = s.root.join(format!("config/delivery/{id}.json"));
     let before = fs::read(&state).unwrap();
-    fs::write(harness.join("rules.md"), "second").unwrap();
+    fs::write(skill("kept").join("SKILL.md"), "second").unwrap();
     s.ok(&["space", "sync"]);
     fs::rename(&state, state.with_added_extension("pending")).unwrap();
     fs::write(&state, before).unwrap();
-    fs::write(harness.join("rules.md"), "third").unwrap();
+    fs::write(skill("kept").join("SKILL.md"), "third").unwrap();
     s.ok(&["space", "sync"]);
-    let rules = fs::read_to_string(plugin.join("rules/AGENTS.md")).unwrap();
+    let rules = fs::read_to_string(plugin.join("skills/kept/SKILL.md")).unwrap();
     assert!(rules.contains("third"), "{rules}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
+    fs::remove_dir_all(harness.join("skills")).unwrap();
+    s.ok(&["space", "sync"]);
+    assert!(!plugin.join("skills/kept/SKILL.md").exists());
     assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
 }
 

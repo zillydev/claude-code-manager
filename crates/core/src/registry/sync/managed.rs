@@ -93,6 +93,15 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn copy_additions(dst: &Path, stage: &Path, added: &[PathBuf]) -> Result<()> {
+    for rel in added {
+        let to = stage.join(rel);
+        fs::create_dir_all(to.parent().context("missing parent")?)?;
+        copy_tree(&dst.join(rel), &to)?;
+    }
+    Ok(())
+}
+
 fn digest(path: &Path) -> Result<Option<String>> {
     digest_of(path, None)
 }
@@ -196,28 +205,10 @@ pub(super) struct Outputs<'a> {
 }
 
 impl<'a> Outputs<'a> {
-    pub fn interrupted(state: &Path) -> bool {
-        state.with_added_extension("pending").exists()
-    }
-
     pub fn apply(
         root: &'a Path,
         state: &Path,
         check: bool,
-        build: impl FnOnce(&mut Self),
-    ) -> Result<()> {
-        Self::run(root, state, check, false, build)
-    }
-
-    pub fn apply_rules(root: &'a Path, state: &Path, build: impl FnOnce(&mut Self)) -> Result<()> {
-        Self::run(root, state, false, true, build)
-    }
-
-    fn run(
-        root: &'a Path,
-        state: &Path,
-        check: bool,
-        rules_only: bool,
         build: impl FnOnce(&mut Self),
     ) -> Result<()> {
         ensure!(
@@ -227,10 +218,6 @@ impl<'a> Outputs<'a> {
         );
         let run = || {
             let sidecar = state.with_added_extension("pending");
-            // Only a full delivery can finish an interrupted change of type.
-            if rules_only && sidecar.try_exists()? {
-                return Ok(());
-            }
             let mut out = Self {
                 root,
                 pending: records(&sidecar)?,
@@ -242,9 +229,6 @@ impl<'a> Outputs<'a> {
             };
             if !out.pending.is_empty() {
                 out.recover(state)?;
-            }
-            if rules_only {
-                out.keep_other_outputs();
             }
             build(&mut out);
             for (rel, record) in std::mem::take(&mut out.previous) {
@@ -271,6 +255,14 @@ impl<'a> Outputs<'a> {
         }
     }
 
+    pub fn defer_after_error(&mut self) -> bool {
+        if self.check || self.errors.is_empty() {
+            return false;
+        }
+        self.current.append(&mut self.previous);
+        true
+    }
+
     fn recover(&mut self, state: &Path) -> Result<()> {
         let mut changed = false;
         for (rel, record) in &self.pending {
@@ -284,16 +276,6 @@ impl<'a> Outputs<'a> {
             json_file::save(state, &self.previous)?;
         }
         Ok(())
-    }
-
-    fn keep_other_outputs(&mut self) {
-        self.previous.retain(|path, record| {
-            if path.starts_with(".agents/rules") {
-                return true;
-            }
-            self.current.insert(path.clone(), record.clone());
-            false
-        });
     }
 
     fn target(&self, rel: &Path) -> Result<PathBuf> {
@@ -320,12 +302,20 @@ impl<'a> Outputs<'a> {
     fn remove(&self, rel: &Path, record: &Record) -> Result<()> {
         ensure!(!self.check, "stale generated output");
         let dest = self.target(rel)?;
-        if digest(&dest)?.is_some() {
-            ensure!(
-                record.holds(&dest)? && record.added(&dest)?.is_empty(),
-                "preserving modified file"
-            );
-            if dest.is_symlink() || dest.is_file() {
+        let actual = digest(&dest)?;
+        if actual.is_some() {
+            ensure!(record.holds(&dest)?, "preserving modified file");
+            let added = record.added(&dest)?;
+            if !added.is_empty() {
+                let stage = tempfile::Builder::new()
+                    .prefix(".ccm-")
+                    .tempdir_in(dest.parent().context("missing parent")?)?;
+                let src = stage.path().join("new");
+                fs::create_dir(&src)?;
+                copy_additions(&dest, &src, &added)?;
+                ensure!(digest(&dest)? == actual, "file changed during sync");
+                publish(&src, &dest, true)?;
+            } else if dest.is_symlink() || dest.is_file() {
                 fs::remove_file(dest)?;
             } else {
                 fs::remove_dir_all(dest)?;
@@ -334,21 +324,15 @@ impl<'a> Outputs<'a> {
         Ok(())
     }
 
-    pub fn copy_text(&mut self, rel: &Path, text: Result<String>) {
-        // Most pre-tool calls find the same source. Avoid staging and swapping an identical rule.
-        if let (Ok(body), Some(old)) = (&text, self.previous.get(rel)) {
-            let dst = self.root.join(rel);
-            if dst.canonicalize().ok().as_ref() == Some(&dst)
-                && dst.is_file()
-                && fs::read_to_string(&dst).as_ref().ok() == Some(body)
-                && old.holds(&dst).unwrap_or_default()
-            {
-                self.current.insert(rel.to_owned(), old.clone());
-                self.previous.remove(rel);
-                return;
-            }
-        }
-        self.generate(rel, |dst| Ok(fs::write(dst, text?)?));
+    pub fn copy_text(&mut self, rel: &Path, text: String) {
+        self.generate(rel, |dst| Ok(fs::write(dst, text)?));
+    }
+
+    pub fn script(&mut self, rel: impl AsRef<Path>, text: String) {
+        self.generate(rel, |dst| {
+            fs::write(dst, text)?;
+            Ok(fs::set_permissions(dst, fs::Permissions::from_mode(0o700))?)
+        });
     }
 
     pub fn generate(&mut self, rel: impl AsRef<Path>, write: impl FnOnce(&Path) -> Result<()>) {
@@ -378,27 +362,26 @@ impl<'a> Outputs<'a> {
                 }
                 _ => false,
             };
-            if (intact && dropped) || !new.holds(&dst)? {
+            let added = match &old {
+                Some(old) if intact => old.added(&dst)?,
+                _ => vec![],
+            };
+            if let Record::Folder { own, .. } = &new {
+                for path in &added {
+                    ensure!(
+                        !own.contains(path),
+                        "preserving {}, which the harness also supplies",
+                        path.display()
+                    );
+                }
+            }
+            if dropped || !new.holds(&dst)? {
                 ensure!(
                     actual.is_none() || intact,
                     "preserving an unmanaged or modified file"
                 );
                 ensure!(!self.check, "missing or stale generated output");
-                // Files somebody added to the folder stay, and its own are still kept current.
-                let added = match &old {
-                    Some(old) if intact => old.added(&dst)?,
-                    _ => vec![],
-                };
-                for rel in &added {
-                    let to = src.join(rel);
-                    ensure!(
-                        to.symlink_metadata().is_err(),
-                        "preserving {}, which the harness now has too",
-                        rel.display()
-                    );
-                    fs::create_dir_all(to.parent().context("missing parent")?)?;
-                    copy_tree(&dst.join(rel), &to)?;
-                }
+                copy_additions(&dst, &src, &added)?;
                 self.pending.insert(rel.to_owned(), new.clone());
                 json_file::save(&self.sidecar, &self.pending)?;
                 ensure!(digest(&dst)? == actual, "file changed during sync");
@@ -432,7 +415,7 @@ mod tests {
     fn interrupt(root: &Path, state: &Path, name: &str) {
         let stopped = std::panic::catch_unwind(|| {
             Outputs::apply(root, state, false, |out| {
-                out.copy_text(Path::new(name), Ok("interrupted".into()));
+                out.copy_text(Path::new(name), "interrupted".into());
                 assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "interrupted");
                 panic!("stop after publish");
             })
@@ -449,7 +432,7 @@ mod tests {
         let state = root.join("delivery.json");
         let write = |body: &str| {
             Outputs::apply(&root, &state, false, |out| {
-                out.copy_text(Path::new("rule"), Ok(body.into()));
+                out.copy_text(Path::new("rule"), body.into());
             })
             .unwrap()
         };
@@ -461,7 +444,7 @@ mod tests {
         interrupt(&root, &state, "orphan");
         Outputs::apply(&root, &state, false, |_| {}).unwrap();
         assert!(!root.join("rule").exists() && !root.join("orphan").exists());
-        assert!(!Outputs::interrupted(&state));
+        assert!(!state.with_added_extension("pending").exists());
     }
 
     #[test]
@@ -472,7 +455,7 @@ mod tests {
         let rule = root.join("rule");
         let write = |body: &str| {
             Outputs::apply(&root, &state, false, |out| {
-                out.copy_text(Path::new("rule"), Ok(body.into()));
+                out.copy_text(Path::new("rule"), body.into());
             })
         };
         write("first").unwrap();
@@ -489,7 +472,52 @@ mod tests {
     }
 
     #[test]
-    fn session_start_finishes_delivery_even_after_a_repo_rules_refresh() {
+    fn a_failed_skill_exchange_keeps_the_plugin_until_a_successful_retry() {
+        use crate::registry::{testkit, RegistryStore};
+        let tmp = tempfile::tempdir().unwrap();
+        let store = RegistryStore::new(tmp.path().join("config"));
+        let space = testkit::space(&store, "dev", &tmp.path().join("dev")).unwrap();
+        let (id, w) = store.create("dev", "demo", &[]).unwrap();
+        let plugin = ".agents/plugins/dev";
+        let skills = w.path.join(".agents/skills");
+        Outputs::apply(&w.path, &store.state(id), false, |out| {
+            out.generate(plugin, |dst| {
+                fs::create_dir_all(dst.join("skills"))?;
+                fs::write(dst.join("skills/example"), "original")?;
+                fs::create_dir(dst.join("rules"))?;
+                fs::write(dst.join("rules/AGENTS.md"), "space")?;
+                Ok(())
+            });
+            out.link(".agents/skills", "plugins/dev/skills");
+            out.link(".claude/skills", "../.agents/plugins/dev/skills");
+            out.copy_text(Path::new(".claude/rules/sample.md"), "kind".into());
+            out.copy_text(Path::new(".agents/rules/app.md"), "repo".into());
+        })
+        .unwrap();
+        let src = space.repo_path(space.harness).join("skills");
+        fs::create_dir(&src).unwrap();
+        symlink(w.path.join("AGENTS.md"), src.join("example")).unwrap();
+        assert!(store.refresh(id).is_err());
+        assert!(skills.is_symlink());
+        assert_eq!(fs::read(skills.join("example")).unwrap(), b"original");
+        fs::remove_file(src.join("example")).unwrap();
+        fs::write(src.join("example"), "updated").unwrap();
+        store.refresh(id).unwrap();
+        assert!(skills.symlink_metadata().unwrap().is_dir());
+        assert_eq!(fs::read(skills.join("example")).unwrap(), b"updated");
+        for stale in [
+            ".agents/plugins/dev/skills",
+            ".agents/plugins/dev/rules",
+            ".claude/skills",
+            ".claude/rules/sample.md",
+            ".agents/rules/app.md",
+        ] {
+            assert!(w.path.join(stale).symlink_metadata().is_err(), "{stale}");
+        }
+    }
+
+    #[test]
+    fn session_start_leaves_interrupted_delivery_for_sync() {
         use crate::registry::{testkit, RegistryStore};
         let tmp = tempfile::tempdir().unwrap();
         let store = RegistryStore::new(tmp.path().join("config"));
@@ -498,18 +526,24 @@ mod tests {
         fs::write(&source, "first").unwrap();
         let (id, w) = store.create("dev", "demo", &[]).unwrap();
         let state = store.state(id);
-        let name = ".claude/rules/sample.md";
+        let name = ".claude/ccm-guard.sh";
         interrupt(&w.path, &state, name);
         fs::write(&source, "latest").unwrap();
-        fs::create_dir(w.path.join("worktrees")).unwrap();
-        store.refresh_repo_rules(id, &w).unwrap();
-        assert!(Outputs::interrupted(&state));
+        assert!(state.with_added_extension("pending").exists());
         assert!(store
-            .session_context(&w.path)
+            .session_context(crate::registry::guard::Client::Claude, &w.path)
             .unwrap()
             .unwrap()
             .contains("latest"));
-        assert_eq!(fs::read_to_string(w.path.join(name)).unwrap(), "latest");
-        assert!(!Outputs::interrupted(&state));
+        assert_eq!(
+            fs::read_to_string(w.path.join(name)).unwrap(),
+            "interrupted"
+        );
+        assert!(state.with_added_extension("pending").exists());
+        store.refresh(id).unwrap();
+        assert!(fs::read_to_string(w.path.join(name))
+            .unwrap()
+            .contains("pre-tool-use"));
+        assert!(!state.with_added_extension("pending").exists());
     }
 }

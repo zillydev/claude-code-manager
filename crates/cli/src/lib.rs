@@ -565,6 +565,7 @@ fn run() -> Result<ExitCode> {
         }
         Err(err) => err.exit(),
     };
+    registry::restore_hooks(cli.command.as_ref());
     match &cli.command {
         Some(Command::Todo(op)) => return todo::run(op),
         Some(Command::Registry(op)) => return op.run(&cli),

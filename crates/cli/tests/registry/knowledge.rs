@@ -125,7 +125,14 @@ fn pointer_read_add_audit_and_land_on_a_non_main_branch() {
         NOTE.replace("unique", "changed"),
     )
     .unwrap();
+    fs::remove_file(s.cwd.join(".claude/ccm-guard.sh")).unwrap();
+    let guidance = s.guidance();
     let result = s.ok(&LAND);
+    assert_eq!(
+        s.guidance(),
+        guidance,
+        "KB land must leave generated guidance alone"
+    );
     assert_eq!(result["sha"], s.head(&s.kb_main()));
     assert_eq!(result["sha"], s.head(&s.root.join("group/manual.git")));
     assert!(!copy.exists());

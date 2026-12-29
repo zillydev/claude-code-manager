@@ -47,16 +47,51 @@ pub(crate) fn session_registry(
     }
 }
 
-impl Command {
-    pub(super) fn run(&self, cli: &crate::Cli) -> Result<ExitCode> {
-        let mut store = RegistryStore::new(paths::default_config_dir());
-        let home = std::env::var_os("CODEX_HOME")
+fn store() -> RegistryStore {
+    let store = RegistryStore::new(paths::default_config_dir());
+    let folder = |key| {
+        std::env::var_os(key)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|d| PathBuf::from(d).join(".codex")));
-        if let Some(home) = home {
-            store = store.with_codex_home(home);
+    };
+    let Some(home) = folder("HOME") else {
+        return store;
+    };
+    store.with_client_homes(
+        folder("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
+        folder("CCM_AGY_HOME")
+            .as_ref()
+            .unwrap_or(&home)
+            .join(".gemini/config"),
+        folder("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+    )
+}
+
+pub(super) fn restore_hooks(command: Option<&crate::Command>) {
+    use crate::Command as Cli;
+    let ordinary = match command {
+        Some(Cli::Registry(Command::Hook(_))) => false,
+        Some(Cli::Registry(Command::Space(args))) => matches!(args.op, SpaceOp::Ls),
+        Some(
+            Cli::Registry(_)
+            | Cli::Todo(_)
+            | Cli::Session { .. }
+            | Cli::Sessions { .. }
+            | Cli::Daemon { .. }
+            | Cli::Machine { .. },
+        ) => true,
+        _ => false,
+    };
+    if ordinary {
+        if let Err(e) = store().restore_hooks() {
+            eprintln!("Warning: cannot restore global hooks: {e:#}");
         }
+    }
+}
+
+impl Command {
+    pub(super) fn run(&self, cli: &crate::Cli) -> Result<ExitCode> {
+        let store = store();
         let (result, json) = match self {
             Self::Automation(args) => (args.execute(&store), args.json()),
             Self::Kb(args) => (args.execute(&store), args.json),
@@ -208,6 +243,10 @@ fn rows(items: impl Iterator<Item = Result<String>>, json: bool) -> Result<Strin
 
 impl Spaces {
     fn execute(&self, store: &RegistryStore) -> Result<String> {
+        if !matches!(self.op, SpaceOp::Ls) && std::env::var_os("HOME").is_none_or(|s| s.is_empty())
+        {
+            bail!("Set HOME so ccm can locate global client hooks");
+        }
         let row = |name: &str, s: &Space| -> Result<String> {
             if self.json {
                 let mut view = serde_json::to_value(s)?;

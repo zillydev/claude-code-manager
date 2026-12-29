@@ -1,4 +1,4 @@
-//! Pre-tool decisions use the supplied working folders, never the guard process's current project.
+//! Launch policy follows the session even when a tool works in another directory.
 mod lexer;
 mod log;
 mod shell;
@@ -91,18 +91,30 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn parse(client: Client, event: &'a Value, default: &Path) -> Result<Self> {
+    fn parse(client: Client, event: &'a Value, launch_dir: Option<&Path>) -> Result<Self> {
         let (tool, args) = match client {
             Client::Agy => (&event["toolCall"]["name"], &event["toolCall"]["args"]),
             _ => (&event["tool_name"], &event["tool_input"]),
         };
-        let tool = tool.as_str().context("missing tool name")?;
-        let cwd = default.join(field(event, &["cwd"]).unwrap_or(""));
-        // Codex reports the tool's workdir in cwd but starts hooks in the session folder.
+        let tool = tool
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("missing tool name")?;
+        let cwd = field(event, &["cwd"])
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .context("hook event requires an absolute cwd")?;
+        ensure!(
+            args.is_object() || (tool == "apply_patch" && args.is_string()),
+            "invalid tool input"
+        );
         let session = match client {
-            Client::Codex => canonical(default),
-            _ => canonical(&cwd.join(field(event, &["workspace_cwd"]).unwrap_or(""))),
+            Client::Claude => launch_dir.unwrap_or(cwd),
+            Client::Codex => launch_dir.context("missing Codex hook directory")?,
+            Client::Agy => cwd,
         };
+        ensure!(session.is_absolute(), "invalid session launch directory");
+        let session = canonical(session);
         let cwd = canonical(
             &cwd.join(
                 field(args, &["Cwd", "workdir", "cwd"])
@@ -179,32 +191,30 @@ impl RegistryStore {
         &self,
         client: Client,
         event: &Value,
-        default: &Path,
+        launch_dir: Option<&Path>,
         home: &Path,
-    ) -> Option<Refusal> {
-        let decision = self.decide(client, event, default, home).unwrap_or_else(|e| {
-            let recovery = "From a terminal, repair space.toml, registry.json or the hook input and run ccm space doctor, then ccm space sync.";
-            Some(deny("guard-error", format!("Cannot verify this call: {e:#}. {recovery}")))
-        });
+    ) -> Result<Option<Refusal>> {
+        let decision = self.decide(client, event, launch_dir, home)?;
         if let Some(block) = &decision {
-            self.record(client, block);
+            self.record(client, block.rule, &block.reason);
         }
-        decision
+        Ok(decision)
     }
 
     fn decide(
         &self,
         client: Client,
         event: &Value,
-        default: &Path,
+        launch_dir: Option<&Path>,
         home: &Path,
     ) -> Result<Option<Refusal>> {
-        let call = Call::parse(client, event, default)?;
-        ensure!(
-            paths::registry_json(&self.dir).is_file(),
-            "missing registry.json"
-        );
-        let reg = self.load()?;
+        let call = Call::parse(client, event, launch_dir).map_err(|err| {
+            anyhow::anyhow!("invalid hook event ({err}). Check the client hook input")
+        })?;
+        let reg = self
+            .read_registry()
+            .context("cannot read or validate registry.json. Repair the registry or restore a valid backup")?
+            .context("missing registry.json. Restore the registry from backup")?;
         let mut files = Vec::new();
         for raw in &call.paths {
             let path =
@@ -212,9 +222,11 @@ impl RegistryStore {
             files.push(canonical(&path));
         }
         for (name, space) in &reg.spaces {
-            let config = space
-                .config()
-                .map_err(|_| anyhow::anyhow!("cannot read committed space.toml for {name}"))?;
+            let config = space.config().map_err(|_| {
+                anyhow::anyhow!(
+                    "cannot read committed space.toml for {name}. Restore a valid harness commit"
+                )
+            })?;
             for file in config.protected_files {
                 let Some(name) = Path::new(&file).file_name().and_then(|n| n.to_str()) else {
                     continue;
@@ -244,12 +256,7 @@ impl RegistryStore {
             let mut protected = None;
             for action in shell::actions(text, &call.cwd, home) {
                 let block = match action {
-                    shell::Action::Launch(_)
-                        if matches!(client, Client::Codex)
-                            && reg.space_at(&call.session).is_none() =>
-                    {
-                        None
-                    }
+                    shell::Action::Launch(_) if reg.space_at(&call.session).is_none() => None,
                     shell::Action::Launch(dir) => launch(&reg, dir.as_deref(), &call.session),
                     shell::Action::Write(file) => self.edit_block(&reg, &call, &canonical(&file)),
                     shell::Action::Remove(removal) => {
@@ -262,10 +269,6 @@ impl RegistryStore {
                     return Ok(block);
                 }
             }
-        }
-        if let Some((id, w)) = reg.containing(&call.session) {
-            // Delivery errors belong to doctor and sync, never to an unrelated tool decision.
-            let _ = self.refresh_repo_rules(id, w);
         }
         Ok(None)
     }
@@ -427,9 +430,6 @@ fn parent_block(all: &[Protected], removal: &shell::Removal) -> Option<Refusal> 
 }
 
 fn launch(reg: &Registry, dir: Option<&Path>, session: &Path) -> Option<Refusal> {
-    if reg.spaces.is_empty() {
-        return None;
-    }
     let home = reg
         .containing(session)
         .filter(|(_, w)| w.archived_at.is_none())
@@ -470,30 +470,6 @@ impl Client {
         ));
         let command = format!("{run} 2>/dev/null || echo '{deny}'");
         serde_json::json!({"type":"command","command":command})
-    }
-
-    pub(super) fn script(self, failure_scope: &str) -> String {
-        let name = self.name();
-        let fallback = self.response(Some(concat!(
-            "ccm guard unavailable (missing, crashed or timed out). ",
-            "From a terminal, restore ccm on PATH, run ccm space doctor and ccm space sync, then restart the session."
-        )));
-        // The recovery path cannot depend on a working ccm, and never interpolates the tool request.
-        format!(
-            r#"#!/bin/sh
-rc=0
-out=$(/usr/bin/timeout -k 1 3 ccm hook pre-tool-use {name} --json 2>/dev/null) || rc=$?
-if [ "$rc" = 0 ]; then
-    if [ -n "$out" ]; then printf '%s\n' "$out"; fi
-else
-    {failure_scope}
-    d=${{CLAUDE_CODE_MANAGER_CONFIG_DIR:-${{XDG_CONFIG_HOME:-$HOME/.config}}/claude-code-manager}}
-    if [ -d "$d" ] && [ ! -L "$d/hooks.jsonl" ]; then
-        (umask 077; printf '{{"at":"%s","client":"{name}","rule":"guard-error","reason":"ccm unavailable (status %s)"}}\n' "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >> "$d/hooks.jsonl") 2>/dev/null || :
-    fi
-    printf '%s\n' '{fallback}'
-fi"#
-        )
     }
 }
 

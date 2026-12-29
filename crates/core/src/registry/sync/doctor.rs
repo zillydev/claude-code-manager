@@ -1,17 +1,33 @@
 use super::super::{catalog::main_of, copies, kb};
-use super::{codex, git, trust, RegistryStore, Space};
+use super::{
+    codex, git,
+    scripts::{Extractor, EXTRACTOR},
+    trust, RegistryStore, Space,
+};
 use anyhow::{ensure, Context, Result};
-use serde_json::Value;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 use uuid::Uuid;
 
-fn codex_hooks(home: &Path, store: &RegistryStore) -> Result<()> {
-    let path = home.join("hooks.json");
-    let original: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    let mut merged = original.clone();
-    codex::merge(&mut merged)?;
-    ensure!(merged == original, "missing or stale Codex hooks");
-    codex::script(home, store, true)
+fn check_extractor(extractor: Extractor) -> Result<()> {
+    let repair = match extractor {
+        Extractor::Plutil => "Restore /usr/bin/plutil for Claude and Antigravity hooks, then rerun ccm space doctor",
+        Extractor::Python => "Install Python 3 and put python3 on PATH for Claude and Antigravity hooks, then rerun ccm space doctor",
+    };
+    let probe = format!(
+        r#"printf '%s' '{{"cwd":"/"}}' | {}"#,
+        extractor.command("cwd")
+    );
+    let out = git::timed(
+        Command::new("/bin/sh").args(["-c", &probe]),
+        "hook JSON extractor",
+        std::time::Duration::from_secs(3),
+    )
+    .context(repair)?;
+    ensure!(
+        out.status.success() && out.stdout.trim_ascii() == b"/",
+        "{repair}"
+    );
+    Ok(())
 }
 
 fn external(name: &str, space: &Space) -> Result<String> {
@@ -55,12 +71,23 @@ impl RegistryStore {
         let mut issues = Vec::new();
         let mut notes = Vec::new();
         let mut warnings = Vec::new();
+        if let Err(e) = check_extractor(EXTRACTOR) {
+            issues.push(format!("Hook JSON extraction failed. {e:#}"));
+        }
+        for installation in self.installations() {
+            if let Err(e) = installation.check() {
+                issues.push(format!("{} {}: {e:#}. Repair any malformed JSON or edited scripts and run ccm space sync", installation.client.name(), installation.path.display()));
+            }
+        }
         if let Some(home) = &self.codex_home {
+            if !codex::marker_configured(home) {
+                issues.push(format!(
+                    "Set project_root_markers = [\".git\", \".ccm-space\"] in {} for Codex",
+                    home.join("config.toml").display()
+                ));
+            }
             let status = trust::status(home);
             if !matches!(status, Ok(trust::Status::Absent)) {
-                if let Err(e) = codex_hooks(home, self) {
-                    issues.push(format!("Codex {}: {e:#}. Repair the JSON if necessary, then run ccm space sync. {}",home.display(),trust::APPROVE));
-                }
                 match status {
                     Ok(trust::Status::Pending(problem)) => issues.push(problem),
                     Err(e) => warnings.push(format!(

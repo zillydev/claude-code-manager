@@ -133,6 +133,15 @@ impl Space {
     }
 }
 
+pub(super) fn check_rules(file: &Path, text: &str) -> Result<()> {
+    ensure!(
+        text.chars().count() <= 6000,
+        "shorten {} to at most 6000 characters for Claude startup context",
+        file.display()
+    );
+    Ok(())
+}
+
 pub(super) fn layout(root: &Path, kinds: &[WorkspaceKind]) -> Result<()> {
     let old = root.join("template");
     ensure!(
@@ -153,6 +162,9 @@ pub(super) fn layout(root: &Path, kinds: &[WorkspaceKind]) -> Result<()> {
             "invalid rules file {}",
             rules.display()
         );
+        if rules.is_file() {
+            check_rules(&rules, &std::fs::read_to_string(&rules)?)?;
+        }
     }
     Ok(())
 }
@@ -190,6 +202,15 @@ impl super::SpaceConfig {
                                 || path.starts_with(&template) && path != template),
                         "invalid staged type file {file}"
                     );
+                    if path == dir.join("rules.md") {
+                        let oid = mode
+                            .split_whitespace()
+                            .nth(1)
+                            .context("missing staged rules blob")?;
+                        let blob = git::command(root, &["cat-file", "blob", oid])?;
+                        ensure!(blob.status.success(), "cannot read staged {file}");
+                        check_rules(path, std::str::from_utf8(&blob.stdout)?)?;
+                    }
                     found |= path.starts_with(&template);
                 }
             }

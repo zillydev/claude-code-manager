@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn landing_reports_hook_stderr_and_delivery_conflicts_without_hiding_success() {
+fn ordinary_land_reports_hook_stderr_and_skips_workspace_delivery() {
     let s = Sandbox::repos();
     for json in [false, true] {
         let work = s.open("topic");
@@ -33,11 +33,7 @@ fn landing_reports_hook_stderr_and_delivery_conflicts_without_hiding_success() {
             String::from_utf8(out.stderr).unwrap()
         };
         assert!(warnings.contains("install-failed"), "{warnings}");
-        assert!(
-            warnings.contains(&format!("landed {sha}, delivery failed")),
-            "{warnings}"
-        );
-        assert!(warnings.contains("ccm space sync dev"));
+        assert!(!warnings.contains("delivery failed"), "{warnings}");
         assert_eq!(fs::read_to_string(&settings).unwrap(), "custom");
         fs::remove_file(settings).unwrap();
         s.ok(&["space", "sync"]);

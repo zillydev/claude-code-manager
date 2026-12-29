@@ -158,17 +158,12 @@ pub fn check_spawn_cwd(
     let store = RegistryStore::new(config_dir);
     let (registry, _) = store.admit_session(cwd)?;
     if !registry.spaces.is_empty() {
-        if let Some((id, w)) = registry.containing(cwd) {
+        if let Some((_, w)) = registry.containing(cwd) {
             if w.path != cwd {
                 bail!(
                     "{} is a workspace subdirectory. Use --cwd {}",
                     cwd.display(),
                     w.path.display()
-                );
-            }
-            if let Err(e) = store.refresh_repo_rules(id, w) {
-                eprintln!(
-                    "Warning: this workspace's guidance is out of date: {e:#}. Move your changes out of any file it preserved, delete that file and run ccm space sync"
                 );
             }
             return Ok(());

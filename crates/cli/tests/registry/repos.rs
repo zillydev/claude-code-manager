@@ -686,3 +686,6 @@ mod recovery;
 
 #[path = "removals.rs"]
 mod removals;
+
+#[path = "minimal_sync.rs"]
+mod minimal_sync;

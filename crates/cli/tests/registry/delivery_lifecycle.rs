@@ -9,26 +9,38 @@ fn landing_the_harness_refreshes_active_workspaces_and_only_main_supplies_rules(
     let active = s.cwd.clone();
     s.new_work();
     let kit = PathBuf::from(s.run(&["repo", "add", "kit"], 0));
-    let text = |folder: &Path| {
-        fs::read_to_string(folder.join(".agents/plugins/dev/rules/AGENTS.md")).unwrap()
-    };
-    s.commit(&kit, "rules.md", "new guidance");
+    let text =
+        |folder: &Path| fs::read_to_string(folder.join(".agents/skills/helper/SKILL.md")).unwrap();
+    fs::create_dir_all(kit.join("skills/helper")).unwrap();
+    s.commit(&kit, "skills/helper/SKILL.md", "new guidance");
     s.ok(&["space", "sync", "dev"]);
-    assert!(!text(&s.cwd).contains("new guidance"));
+    assert!(!s.cwd.join(".agents/skills").exists());
     s.ok(&["repo", "land", "kit", "-m", "guidance"]);
     for w in [&active, &s.cwd] {
         assert!(text(w).contains("new guidance"));
     }
-    assert!(!text(&archived).contains("new guidance"));
+    assert!(!archived.join(".agents/skills").exists());
     s.ok(&["workspace", "unarchive", archived.to_str().unwrap()]);
     assert!(text(&archived).contains("new guidance"));
 }
 
 #[test]
-fn read_stays_unlinked_and_real_add_restore_and_remove_rebuild_the_rule_copy() {
+fn repo_add_reports_only_the_opened_checkout_on_stderr_and_preserves_stdout() {
     let s = Sandbox::repos();
+    let plain = s.cli().args(["repo", "add", "kit"]).output().unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(
+        String::from_utf8(plain.stdout).unwrap(),
+        format!("{}/worktrees/kit\n", s.cwd.display())
+    );
+    assert_eq!(
+        plain.stderr,
+        b"Opened `worktrees/kit` without repo instructions.\n"
+    );
+
     let source = s.root.join("app");
-    s.commit(&source, "CLAUDE.md", "native fallback");
+    fs::create_dir(source.join(".claude")).unwrap();
+    s.commit(&source, ".claude/CLAUDE.md", "native fallback");
     s.git(
         &source,
         &[
@@ -37,21 +49,24 @@ fn read_stays_unlinked_and_real_add_restore_and_remove_rebuild_the_rule_copy() {
             "main",
         ],
     );
-    s.ok(&["repo", "read", "app"]);
-    let rule = s.cwd.join(".agents/rules/app.md");
-    assert!(!rule.exists());
-    let work = PathBuf::from(s.run(&["repo", "add", "app"], 0));
-    assert!(!rule.is_symlink());
-    let copy = fs::read_to_string(&rule).unwrap();
-    assert!(copy.contains("trigger: always_on") && copy.contains("worktrees/app/CLAUDE.md"));
-    s.git(&work, &["branch", "-m", "topic"]);
-    let archived = s.ok(&["workspace", "archive"]);
-    s.ok(&["workspace", "unarchive", archived["id"].as_str().unwrap()]);
-    assert!(fs::read_to_string(&rule)
-        .unwrap()
-        .contains("native fallback"));
-    s.ok(&["repo", "rm", "app"]);
-    assert!(!rule.exists());
+    let out = s
+        .cli()
+        .args(["repo", "add", "app", "--as", "topic", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        out.stderr,
+        b"Read `worktrees/topic/.claude/CLAUDE.md` before changing this repo.\n"
+    );
+    let opened: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(opened["path"], json!(s.cwd.join("worktrees/topic")));
+    assert_eq!(opened["warnings"], json!([]));
+    assert_eq!(opened.as_object().unwrap().len(), 5);
+    assert!(s
+        .context(&s.cwd)
+        .contains(String::from_utf8(out.stderr).unwrap().trim()));
+    assert!(!s.cwd.join(".agents/rules").exists());
 }
 
 #[test]

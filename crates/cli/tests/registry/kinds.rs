@@ -164,12 +164,17 @@ fn delivery_and_filtering_follow_synced_kinds_and_tolerate_retired_ones() {
         .contains("zed, alpha"));
     s.cwd = PathBuf::from(a["path"].as_str().unwrap());
     let claude = s.cwd.join(".claude/rules/alpha.md");
-    let plugin = s.cwd.join(".agents/plugins/dev/rules/AGENTS.md");
-    assert_eq!(fs::read_to_string(&claude).unwrap(), "alpha guidance");
-    for text in [s.context(&s.cwd), fs::read_to_string(&plugin).unwrap()] {
-        assert!(text.find("shared guidance").unwrap() < text.find("alpha guidance").unwrap());
-        assert!(!text.contains("zed guidance"));
-    }
+    assert!(!claude.exists());
+    assert_eq!(s.context(&s.cwd), "alpha guidance");
+    fs::remove_file(s.root.join(".codex/config.toml")).unwrap();
+    let text = s.context(&s.cwd);
+    assert!(text.find("shared guidance").unwrap() < text.find("alpha guidance").unwrap());
+    assert!(!text.contains("zed guidance"));
+    fs::write(
+        s.root.join(".codex/config.toml"),
+        r#"project_root_markers = [".git", ".ccm-space"]"#,
+    )
+    .unwrap();
     let kit = harness(&s);
     let config =
         "clone='owner/{name}'\ngithub_account='tester'\n[kinds.zed]\ntitle='Changed'\ndefault=true";
@@ -205,9 +210,6 @@ fn delivery_and_filtering_follow_synced_kinds_and_tolerate_retired_ones() {
     );
     assert!(!claude.exists());
     assert!(!s.context(&s.cwd).contains("alpha guidance"));
-    assert!(!fs::read_to_string(plugin)
-        .unwrap()
-        .contains("alpha guidance"));
     s.ok(&["space", "doctor"]);
     s.ok(&["workspace", "archive"]);
     s.ok(&["workspace", "unarchive", a["id"].as_str().unwrap()]);
@@ -215,7 +217,7 @@ fn delivery_and_filtering_follow_synced_kinds_and_tolerate_retired_ones() {
 }
 
 #[test]
-fn switch_in_place_merges_only_missing_sections_and_repairs_partial_delivery() {
+fn switch_in_place_merges_only_missing_sections_and_reads_kind_rules_at_startup() {
     let mut s = typed();
     let row = s.ok(&["workspace", "create", "--name", "topic", "--alias", "work"]);
     s.cwd = PathBuf::from(row["path"].as_str().unwrap());
@@ -225,7 +227,14 @@ fn switch_in_place_merges_only_missing_sections_and_repairs_partial_delivery() {
     fs::write(s.cwd.join("z"), "mine").unwrap();
     let switch = ["workspace", "set-kind", "zed", "work"];
     let rules = harness(&s).join("kinds/zed/rules.md");
+    fs::remove_file(s.cwd.join(".claude/ccm-guard.sh")).unwrap();
+    let guidance = s.guidance();
     assert_eq!(s.run(&switch, 0), rules.to_str().unwrap());
+    assert_eq!(
+        s.guidance(),
+        guidance,
+        "set-kind must leave generated guidance alone"
+    );
     assert_eq!(fs::read_to_string(s.cwd.join("z")).unwrap(), "mine");
     let expected = format!("{original}\n\n## Plan\nPlan topic\n");
     assert_eq!(fs::read_to_string(&agents).unwrap(), expected);
@@ -234,19 +243,12 @@ fn switch_in_place_merges_only_missing_sections_and_repairs_partial_delivery() {
         assert_eq!(row[key], current[key]);
     }
     let claude = s.cwd.join(".claude/rules/zed.md");
-    let plugin = s.cwd.join(".agents/plugins/dev/rules/AGENTS.md");
     assert!(!s.cwd.join(".claude/rules/alpha.md").exists());
-    fs::remove_file(&claude).unwrap();
+    assert!(!claude.exists());
     fs::remove_file(s.cwd.join("z")).unwrap();
     assert_eq!(s.ok(&switch)["rules"], json!(rules));
     assert_eq!(fs::read_to_string(s.cwd.join("z")).unwrap(), "zed");
-    for text in [
-        fs::read_to_string(&claude).unwrap(),
-        fs::read_to_string(plugin).unwrap(),
-        s.context(&s.cwd),
-    ] {
-        assert!(text.contains("zed guidance") && !text.contains("alpha guidance"));
-    }
+    assert_eq!(s.context(&s.cwd), "zed guidance");
     for _ in 0..2 {
         s.ok(&["workspace", "set-kind", "alpha"]);
     }
@@ -260,7 +262,7 @@ fn switch_in_place_merges_only_missing_sections_and_repairs_partial_delivery() {
 }
 
 #[test]
-fn switch_refuses_redirected_files_and_recovers_after_a_post_save_conflict() {
+fn switch_refuses_redirected_files_and_leaves_private_rules_untouched() {
     let mut s = typed();
     s.cwd = s.run(&["workspace", "create"], 0).into();
     let initial = s.registry();
@@ -274,19 +276,12 @@ fn switch_refuses_redirected_files_and_recovers_after_a_post_save_conflict() {
     assert_eq!(s.registry(), initial);
     fs::remove_file(dest).unwrap();
     let rule = s.cwd.join(".claude/rules/zed.md");
+    fs::create_dir_all(rule.parent().unwrap()).unwrap();
     fs::write(&rule, "own").unwrap();
-    let message = s.error(&switch);
-    assert!(
-        message.contains("kind saved")
-            && message.contains("Move the named file aside")
-            && message.contains(rule.to_str().unwrap()),
-        "{message}"
-    );
+    s.ok(&switch);
     assert_eq!(s.ok(&["workspace", "get"])["kind"], "zed");
     assert_eq!(fs::read_to_string(&rule).unwrap(), "own");
-    fs::remove_file(&rule).unwrap();
-    s.ok(&switch);
-    assert_eq!(fs::read_to_string(&rule).unwrap(), "zed guidance");
+    assert_eq!(s.context(&s.cwd), "zed guidance");
     assert_eq!(
         fs::read_to_string(agents)
             .unwrap()
@@ -313,10 +308,7 @@ fn simultaneous_type_changes_leave_one_consistent_delivery() {
     let row = s.ok(&["workspace", "get"]);
     let kind = row["kind"].as_str().unwrap();
     assert!(s.context(&s.cwd).contains(&format!("{kind} guidance")));
-    assert_eq!(
-        fs::read_dir(s.cwd.join(".claude/rules")).unwrap().count(),
-        1
-    );
+    assert!(!s.cwd.join(".claude/rules").exists());
     s.ok(&["space", "doctor"]);
 }
 
@@ -366,4 +358,91 @@ fn switching_to_a_type_without_rules_and_back_allows_a_filled_archive() {
     s.ok(&["workspace", "set-kind", "alpha"]);
     fs::write(s.cwd.join("AGENTS.md"), "## Answer\nDone.").unwrap();
     s.ok(&["workspace", "archive"]);
+}
+
+#[test]
+fn startup_context_respects_native_discovery_and_client_limits() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let s = typed();
+    let w = PathBuf::from(s.run(&["workspace", "create"], 0));
+    let hook = |client: &str, event: Value| {
+        let mut child = s
+            .cli()
+            .args(["hook", "session-start", client])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(event.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        if out.stdout.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+    };
+    for client in ["codex", "claude"] {
+        assert!(hook(client, json!({"cwd":w, "source":"resume"})).is_null());
+    }
+    for source in ["startup", "clear", "compact"] {
+        let result = hook("claude", json!({"cwd":w, "source":source}));
+        assert_eq!(
+            result["hookSpecificOutput"],
+            json!({"hookEventName":"SessionStart","additionalContext":"alpha guidance"})
+        );
+    }
+    let agy = hook("agy", json!({"workspacePaths":[w]}));
+    let body = agy["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(body.contains("shared guidance") && body.contains("alpha guidance"));
+    assert_eq!(s.context(&w), "alpha guidance");
+    let checkout = w.join("worktrees/example");
+    fs::create_dir_all(checkout.join(".git")).unwrap();
+    fs::write(checkout.join("CLAUDE.md"), "private-repo-text").unwrap();
+    assert!(s.context(&checkout).contains("shared guidance"));
+    let child = hook(
+        "claude",
+        json!({"cwd":checkout, "hook_event_name":"SubagentStart"}),
+    );
+    let output = &child["hookSpecificOutput"];
+    assert_eq!(output["hookEventName"], "SubagentStart");
+    let body = output["additionalContext"].as_str().unwrap();
+    for file in [
+        w.join("AGENTS.md"),
+        s.cwd.join("AGENTS.md"),
+        PathBuf::from("worktrees/example/CLAUDE.md"),
+    ] {
+        assert!(body.contains(file.to_str().unwrap()), "{body}");
+    }
+    assert!(!body.contains("private-repo-text"));
+    fs::remove_file(s.cwd.join(".ccm-space")).unwrap();
+    assert!(s.context(&w).contains("shared guidance"));
+    let rules = harness(&s).join("kinds/alpha/rules.md");
+    fs::write(&rules, "é".repeat(6000)).unwrap();
+    for n in 0..32 {
+        let repo = w
+            .join("worktrees")
+            .join(format!("repo{n}-{}", "x".repeat(100)));
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("AGENTS.md"), "").unwrap();
+    }
+    let result = hook("claude", json!({"cwd":w, "source":"clear"}));
+    let text = result["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.chars().count() <= 9000);
+    assert_eq!(text.matches('é').count(), 6000);
+    assert!(text.ends_with(
+        "Read the instruction file in each `worktrees/<dir>` before changing that repo."
+    ));
+    fs::write(&rules, "é".repeat(6001)).unwrap();
+    assert!(s.error(&["space", "doctor"]).contains("6000"));
 }

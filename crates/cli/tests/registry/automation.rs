@@ -40,10 +40,10 @@ fn six_verbs_share_previews_and_keep_applied_state_separate_from_edits() {
         "state",
         "scratch",
         "worktrees/kit/space.toml",
-        ".claude/rules/timed.md",
     ] {
         assert!(s.cwd.join(path).exists(), "{path}");
     }
+    assert!(s.context(&s.cwd).contains("local tasks"));
     assert_eq!(s.ok(&["automation", "get"])["status"], "draft");
     assert_eq!(s.ok(&["automation", "validate"])["next"], json!([]));
     let file = s.cwd.join("automation.toml");
