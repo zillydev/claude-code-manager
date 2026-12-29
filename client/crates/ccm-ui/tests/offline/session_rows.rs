@@ -49,8 +49,8 @@ fn rows_carry_three_tag_chips_then_a_count_archived_ones_included_and_the_note_m
 /// provider's cached list; a session whose files name no model shows none.
 #[test]
 fn the_model_and_effort_open_the_facts_line_named_as_the_chip_names_them() {
-    let mut app = crate::chat::start_tabs::three_cached().with_codex().size(TALL).start();
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    let mut app = crate::chat::start_tabs::every_cached().with_codex().size(TALL).start();
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == ccm_domain::Provider::ALL.len());
     let tree = elements(&app.rt);
     let model = |name: &str| tree.text_in(&app.row(name), "model").map(str::to_owned);
     assert_eq!(model("inbox/login").as_deref(), Some("Haiku 5.5 · medium"), "a model the list lacks, read as a name");

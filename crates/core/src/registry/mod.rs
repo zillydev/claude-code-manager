@@ -4,7 +4,7 @@ mod automation;
 mod catalog;
 mod copies;
 mod file;
-mod git;
+pub(crate) mod git;
 pub mod guard;
 pub mod kb;
 mod kinds;

@@ -619,5 +619,134 @@
     },
     "name": "mcp__server__tool",
     "summary": "{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+  },
+  {
+    "input": {
+      "command": "cargo test",
+      "description": "Run the tests",
+      "workdir": "/work/app"
+    },
+    "name": "shell",
+    "summary": "cargo test"
+  },
+  {
+    "input": {
+      "limit": 2,
+      "offset": 1,
+      "path": "src/a.rs"
+    },
+    "name": "read",
+    "summary": "src/a.rs"
+  },
+  {
+    "input": {
+      "newString": "y",
+      "oldString": "x",
+      "path": "src/a.rs"
+    },
+    "name": "edit",
+    "summary": "src/a.rs"
+  },
+  {
+    "input": {
+      "content": "x",
+      "path": "src/b.rs"
+    },
+    "name": "write",
+    "summary": "src/b.rs"
+  },
+  {
+    "input": {
+      "patchText": "*** Begin Patch\n*** Add File: added.txt\n+*** Add File: quoted.txt\n*** Update File: a.txt\n@@\n-alpha\n+ALPHA\n*** Delete File: gone.txt\n*** Update File: old.txt\n*** Move to: moved.txt\n@@\n-old\n+moved\n*** End Patch"
+    },
+    "name": "patch",
+    "summary": "added.txt, a.txt, gone.txt, old.txt"
+  },
+  {
+    "input": {
+      "patchText": "not a patch"
+    },
+    "name": "patch",
+    "summary": "{\"patchText\":\"not a patch\"}"
+  },
+  {
+    "input": {
+      "path": ".",
+      "pattern": "alpha"
+    },
+    "name": "grep",
+    "summary": "alpha"
+  },
+  {
+    "input": {
+      "path": "src",
+      "pattern": "*.txt"
+    },
+    "name": "glob",
+    "summary": "*.txt"
+  },
+  {
+    "input": {
+      "questions": [
+        {
+          "header": "Colour",
+          "options": [],
+          "question": "Which colour?"
+        }
+      ]
+    },
+    "name": "question",
+    "summary": "Which colour?"
+  },
+  {
+    "input": {
+      "todos": [
+        {
+          "content": "First",
+          "priority": "high",
+          "status": "in_progress"
+        }
+      ]
+    },
+    "name": "todowrite",
+    "summary": "First"
+  },
+  {
+    "input": {
+      "agent": "general",
+      "description": "Outer task",
+      "prompt": "Outer work please"
+    },
+    "name": "subagent",
+    "summary": "Outer task"
+  },
+  {
+    "input": {
+      "id": "greet"
+    },
+    "name": "skill",
+    "summary": "greet"
+  },
+  {
+    "input": {
+      "format": "markdown",
+      "url": "https://example.com/page"
+    },
+    "name": "webfetch",
+    "summary": "https://example.com/page"
+  },
+  {
+    "input": {
+      "query": "opencode storage"
+    },
+    "name": "websearch",
+    "summary": "opencode storage"
+  },
+  {
+    "input": {
+      "code": "return 1"
+    },
+    "name": "execute",
+    "summary": "return 1"
   }
 ]

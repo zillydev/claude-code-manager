@@ -219,6 +219,7 @@ fn workspace_activity_is_ordered_scoped_and_readable_during_a_writer() {
         claude: Some(s.root.join("logs")),
         agy: Some(s.root.join("agy")),
         codex: Some(s.root.join(".codex")),
+        ..Roots::default()
     };
     let cache = s.root.join("cache");
     let ls = |opts: &[&str]| {

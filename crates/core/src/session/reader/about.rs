@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use super::family::{Child, Counts, Family};
 use super::view::{commas, Opts};
 use super::{one_line, tokens, Doc, DocKind};
+use crate::store::paths::short_len;
 use crate::store::Provider;
 
 /// A document's relatives: the family it is a child of, and the children it has.
@@ -26,8 +27,8 @@ impl Kin {
         let Some(parent) = parent else { return Kin { parent: None, family: Family::of(doc), of: None } };
         match doc.origin.kind {
             DocKind::SwarmBoard => Kin { parent: Some(parent), ..Kin::default() },
-            // A Claude Code or Codex agent's children are in its session's family, beside it; an Antigravity child has its own.
-            _ if matches!(doc.provider, Provider::Claude | Provider::Codex) => {
+            // An agent's children are in its session's family, beside it; an Antigravity child has its own.
+            _ if doc.provider != Provider::Agy => {
                 let of = parent.children.iter().find(|c| is(c, doc)).map(|c| c.id.clone());
                 Kin { family: parent.clone(), parent: Some(parent), of }
             }
@@ -298,9 +299,9 @@ pub fn duration(ms: u64) -> String {
     }
 }
 
-/// An id's first 8 characters (`wf_` and 8 for a workflow run).
+/// An id's first [`short_len`] characters (`wf_` and 8 for a workflow run).
 pub fn short(id: &str) -> String {
-    let n = if id.starts_with("wf_") { 11 } else { 8 };
+    let n = short_len(id) + if id.starts_with("wf_") { 3 } else { 0 };
     id.chars().take(n).collect()
 }
 

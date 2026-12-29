@@ -1,6 +1,6 @@
 # claude-code-manager
 
-A native macOS app for browsing, searching, branching, and continuing [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) and Codex CLI sessions, written in Rust on the [Rune](https://github.com/anomalyco/rune) UI toolkit.
+A native macOS app for browsing, searching, branching, and continuing [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google), Codex CLI and OpenCode sessions, written in Rust on the [Rune](https://github.com/anomalyco/rune) UI toolkit.
 
 Claude Code stores every session as a JSON-lines file under `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`, linked into a tree by `parentUuid`. That format is great for the CLI and awkward for everything else: you can't easily find the session where you solved something, fork a conversation before it went sideways, or trim a bloated context. This reads those files directly and gives you a real interface over them.
 
@@ -8,7 +8,7 @@ Claude Code stores every session as a JSON-lines file under `~/.claude/projects/
 
 ## The `ccm` CLI on its own (macOS and Linux)
 
-The repo also ships `ccm`, a standalone command line tool that manages spaces, workspaces, repos, knowledge-base notes, todos, and pre-tool agent hooks, reads Claude Code, Antigravity CLI and Codex CLI sessions without loading their files, queries across all of them, and spawns and steers live ones. It needs neither the app nor Rune, only [Rust](https://rustup.rs):
+The repo also ships `ccm`, a standalone command line tool that manages spaces, workspaces, repos, knowledge-base notes, todos, and pre-tool agent hooks, reads Claude Code, Antigravity CLI, Codex CLI and OpenCode sessions without loading their files, queries across all of them, and spawns and steers live ones. It needs neither the app nor Rune, only [Rust](https://rustup.rs):
 
 ```bash
 cargo install --git https://github.com/zillydev/claude-code-manager --locked claude-code-manager-cli
@@ -37,21 +37,21 @@ See [`crates/cli/README.md`](crates/cli/README.md) for its commands, and [Skills
 - Tags (colored, global, archivable), a local alias (a rename that doesn't touch Claude's own files), and per-session notes. Stored separately from the `.jsonl`.
 
 **Chat**
-- A composer under an open session drives its CLI headless (`claude -p` over stream-json, `agy acp` and `codex app-server`), one process per session app-wide, so you read a session and continue it in the same window: questions and permissions as cards, queued messages, Stop, the `/` menu, and the model and effort shown and switched.
+- A composer under an open session drives its CLI headless (`claude -p` over stream-json, `agy acp`, `codex app-server`, or HTTP + SSE to OpenCode's shared `opencode serve --service`), one host per session app-wide, so you read a session and continue it in the same window: questions and permissions as cards, queued messages, Stop, the `/` menu, and the model and effort shown and switched.
 
 **Lineage**
 - Fork/copy relationships are detected (including Claude's own background session copies) and shown as an explorable tree.
 
 **Antigravity CLI sessions**
 - Sessions from [Antigravity CLI](https://antigravity.google) (`agy`, under `~/.gemini/antigravity-cli`) are listed beside Claude Code's and open as the same kind of transcript, with their titles, projects, fork links and status dots. Search, bookmarks, tags, notes and the lineage tree work on them, the chat drives `agy` on them, and they fork from any turn. Deleting one is permanent, since `agy` keeps no trash.
-- Codex CLI sessions (under `~/.codex`, or `$CODEX_HOME`) are listed and chatted with the same way.
+- Codex CLI sessions (under `~/.codex`, or `$CODEX_HOME`) and OpenCode sessions (from `$OPENCODE_DB` or `~/.local/share/opencode/opencode.db`) are listed and chatted with the same way. Deleting a Codex or OpenCode session archives it.
 
 ## Requirements
 
 - **macOS** 14+ (the app ships as a macOS bundle)
 - [Rust](https://rustup.rs) via rustup: `client/rust-toolchain.toml` pins the app's toolchain, and the shared crates build on stable
 - [Python](https://www.python.org) 3.13+ for `make lint` / `make test` (macOS's own `/usr/bin/python3` is older; put a newer `python3` first on `PATH`)
-- [Claude Code](https://claude.com/claude-code), and `agy` or `codex` if you use them: the app reads the sessions they write and drives them
+- [Claude Code](https://claude.com/claude-code), and `agy`, `codex` or `opencode` (or OpenCode Desktop) if you use them: the app reads the sessions they write and drives them
 
 ## Install
 
@@ -69,7 +69,7 @@ make install
 | --- | --- |
 | `make app` | build the bundle without installing it |
 | `make test` | every offline gate: lint, the shared crates' and scripts' tests, then the app's (`make test-client`) |
-| `make test-live` | the app's and the session daemon's live tests against the installed `claude`, `agy` and `codex` (real model turns) |
+| `make test-live` | the app's and the session daemon's live tests against the installed `claude`, `agy`, `codex` and `opencode` (real model turns) |
 | `make perf` | the app's frame-time and memory gates |
 | `make help` | every target |
 
@@ -115,7 +115,7 @@ With **Publish session status** enabled (Settings → Integrations), ccm keeps `
 }
 ```
 
-`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than what you have read: a session is read while the focused window shows the bottom of its transcript), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `awaiting_input` is also `true` while its CLI waits on a question or a permission, which Claude Code writes to the session file only once it is answered. `window` is the macOS window id (the same integer yabai and similar tools use) of the session's host's home window, the one that last sent to it or answered it, `null` when the app hosts no CLI for it; `hosted` says which. `provider` is the tool the session belongs to: `claude`, `agy` or `codex`. Only sessions that are running, unread, or hosted appear.
+`state` is ccm's opinion — `running` (Claude is mid-turn), `unread` (your turn, and newer than what you have read: a session is read while the focused window shows the bottom of its transcript), `idle` (seen) — while `awaiting_input` and `last_event_at` are the raw facts, so a consumer can apply its own rules. For a session ccm hosts, `awaiting_input` is also `true` while its CLI waits on a question or a permission, which Claude Code writes to the session file only once it is answered. `window` is the macOS window id (the same integer yabai and similar tools use) of the session's host's home window, the one that last sent to it or answered it, `null` when the app hosts no CLI for it; `hosted` says which. `provider` is the tool the session belongs to: `claude`, `agy`, `codex` or `opencode`. Only sessions that are running, unread, or hosted appear.
 
 A **dev build writes `session-status.dev.json` instead**, so a dev build running next to the installed app leaves the real file — and whatever polls it — alone.
 

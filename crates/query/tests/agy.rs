@@ -1,5 +1,5 @@
-//! Antigravity CLI sessions in the store: the same rows as Claude Code's for the same conversation, copies
-//! across forks, what is a session, and a sync that keeps up with how `agy` writes.
+//! Antigravity CLI sessions in the store: copies across forks, what is a session, and a sync that keeps up with how
+//! `agy` writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,190 +12,16 @@ use serde_json::json;
 use uuid::Uuid;
 
 use claude_code_manager_core::session::reader::Doc;
-use claude_code_manager_core::store::agy::testkit::{write_summaries, Fixture, SummaryFixture};
-use claude_code_manager_core::store::agy::{agy_step_uuid, fork, transcript, SessionFiles};
+use claude_code_manager_core::store::agy::testkit::{write_summaries, SummaryFixture};
+use claude_code_manager_core::store::agy::{agy_step_uuid, fork, transcript};
 use claude_code_manager_query::store::{self, Store};
 use claude_code_manager_query::{report, sql, Scope, Sessions};
+use kit::twins::{agy_id, agy_twin, fixture, twins, AGY};
 use kit::*;
-
-const AGY: &str = "aaaaaaaa-1111-0000-0000-000000000009";
-
-fn agy_id() -> Uuid {
-    Uuid::parse_str(AGY).unwrap()
-}
-
-/// A fixture under the root's Antigravity root, started when the Claude kit's sessions are.
-fn fixture(root: &Root, id: Uuid, cwd: &str) -> Fixture {
-    let mut f = Fixture::new(&root.agy(), id, cwd);
-    f.start = "2026-03-01T10:00:00Z".parse().unwrap();
-    f
-}
 
 fn rows(s: &Sessions, query: &str) -> Vec<Vec<String>> {
     let t = sql::query(s.conn(), query, sql::TIME_LIMIT).unwrap();
     t.rows.iter().map(|r| r.iter().map(|v| format!("{v:?}")).collect()).collect()
-}
-
-/// One conversation as Claude Code writes it: a fix with a read, a failing command and an edit; a slash command;
-/// an Esc before anything came back; a command and two questions; a compaction; one more prompt.
-fn claude_twin() -> Lines {
-    let mut l = Lines::new("/work/app");
-    l.user("a1", "fix the failing test")
-        .assistant("b1", "m1", "Looking first.", &[("t1", "Read", json!({ "file_path": "/work/app/src/lib.rs" }))])
-        .result("c1", "t1", "fn add(a: i32, b: i32) -> i32 { a - b }", false)
-        .assistant("b2", "m2", "", &[("t2", "Bash", json!({ "command": "cd /work/app && cargo test" }))])
-        .result("c2", "t2", "Exit code 101\nassertion failed: add(2, 2) == 4", true)
-        .assistant("b3", "m3", "", &[("t3", "Edit", json!({ "file_path": "/work/app/src/lib.rs", "old_string": "a - b", "new_string": "a + b" }))])
-        .result("c3", "t3", "The file has been updated.", false)
-        .assistant("b4", "m4", "Fixed.", &[])
-        .harness("a2", "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>")
-        .user("a3", "now run the whole suite")
-        .harness("91", "[Request interrupted by user]")
-        .user("a4", "run it again, then ask me")
-        .assistant("b5", "m5", "", &[("t4", "Bash", json!({ "command": "cargo test --workspace" }))])
-        .result("c4", "t4", "ok", false)
-        .assistant(
-            "b6",
-            "m6",
-            "Two things.",
-            &[("t5", "AskUserQuestion", json!({ "questions": [
-                { "header": "Commit", "question": "Commit now?", "options": [{ "label": "Yes" }, { "label": "No" }], "multiSelect": false },
-                { "header": "Scope", "question": "Which files?", "options": [{ "label": "All" }, { "label": "Only lib.rs" }], "multiSelect": false },
-            ] }))],
-        )
-        .result_with("c5", "t5", "Your questions have been answered.", false, json!({ "answers": { "Commit now?": "Yes", "Which files?": "Only lib.rs" } }))
-        .assistant("b7", "m7", "Committed.", &[])
-        .compact("d1", "This session is being continued from a previous conversation.")
-        .user("a5", "anything left?")
-        .assistant("b8", "m8", "Nothing left.", &[]);
-    l
-}
-
-/// The same conversation as the Antigravity CLI writes it.
-fn agy_twin(root: &Root, id: Uuid) -> SessionFiles {
-    let mut f = fixture(root, id, "/work/app");
-    f.user("fix the failing test")
-        .planner("Looking first.", &[("read_file", json!({ "Path": "/work/app/src/lib.rs" }))])
-        .result("fn add(a: i32, b: i32) -> i32 { a - b }")
-        .planner("", &[("run_command", json!({ "CommandLine": "cd /work/app && cargo test", "WaitMsBeforeAsync": 5000 }))])
-        .failed_result("assertion failed: add(2, 2) == 4")
-        .planner("", &[("replace_file_content", json!({ "TargetFile": "/work/app/src/lib.rs", "TargetContent": "a - b", "ReplacementContent": "a + b" }))])
-        .result("The file has been updated.")
-        .planner("Fixed.", &[])
-        .user("/model")
-        .user("now run the whole suite")
-        // Esc mid-reply: the database keeps the canceled step and the text it had, the export does not.
-        .planner("", &[])
-        .step(|s| {
-            s.status = 6;
-            s.line = None;
-        })
-        .user("run it again, then ask me")
-        .planner("", &[("run_command", json!({ "CommandLine": "cargo test --workspace", "WaitMsBeforeAsync": 5000 }))])
-        .result("ok")
-        .planner(
-            "Two things.",
-            &[("ask_question", json!({ "questions": [
-                { "question": "Commit now?", "options": ["Yes", "No"], "is_multi_select": false },
-                { "question": "Which files?", "options": ["All", "Only lib.rs"], "is_multi_select": false },
-            ] }))],
-        )
-        .result("A1: Yes\nA2: Only lib.rs")
-        .planner("Committed.", &[])
-        .checkpoint("The user asked for a fix, a suite run and a commit.")
-        .user("anything left?")
-        .planner("Nothing left.", &[]);
-    f.write()
-}
-
-fn twins() -> Root {
-    let root = Root::new();
-    root.write(A, &claude_twin());
-    agy_twin(&root, agy_id());
-    root
-}
-
-fn one_provider(root: &Root, provider: &str) -> Sessions {
-    root.open(Scope { provider: Some(provider.into()), ..Scope::default() })
-}
-
-#[test]
-fn the_same_conversation_gives_the_same_rows_whichever_cli_recorded_it() {
-    let root = twins();
-    let (claude, agy) = (one_provider(&root, "claude"), one_provider(&root, "agy"));
-    // tool, input, ids, cache_write, version, skill and meta are the columns allowed to differ.
-    let same = [
-        "select n, turn_kind as kind, interrupted from turns order by n",
-        "select n, turn_kind as kind, text, after_interrupt from prompts order by n",
-        "select n, trigger, turns, calls, failed from replies order by n",
-        "select n, k, op, is_error, rejected, program, programs, path from calls order by n, k",
-        "select n, k, q, question, options, answer, rejected from questions order by n, k, q",
-        "select type, json_extract(data, '$.preTokens') is not null from events where type = 'compaction'",
-        "select prompts, calls, failed, compactions, abandoned, subagents, workflows from sessions",
-    ];
-    for query in same {
-        assert_eq!(rows(&agy, query), rows(&claude, query), "{query}");
-    }
-    insta::assert_snapshot!(q(&agy, "select n, turn_kind as kind, interrupted, reply_n, model, effort, calls, failed, in_tok, out_tok, cache_write, cache_read from turns order by n"), @r"
-        n   kind       interrupted  reply_n  model          effort  calls  failed  in_tok  out_tok  cache_write  cache_read
-        1   user       0                                            0      0
-        2   assistant  0            1        gemini-4-neon  high    3      1       4016    200                   800
-        3   command    0                                            0      0
-        4   user       0                                            0      0
-        5   interrupt  1            4                               0      0
-        6   user       0                                            0      0
-        7   assistant  0            6        gemini-4-neon  high    2      0       3042    150                   600
-        8   recap      0            6                               0      0
-        9   user       0                                            0      0
-        10  assistant  0            9        gemini-4-neon  high    0      0       1019    50                    200
-        ");
-    insta::assert_snapshot!(q(&agy, "select sid, provider, workspace, turns, prompts, in_tok, out_tok, cache_write, cache_read, versions from sessions"), @r"
-        sid         provider  workspace  turns  prompts  in_tok  out_tok  cache_write  cache_read  versions
-        aaaaaaaa-1  agy       app        10     5        13077   800                   1600        []
-        ");
-    insta::assert_snapshot!(q(&agy, "select at, op, tool, program, duration_ms, meta from calls order by n, k"), @r"
-        at                     op     tool                  program     duration_ms  meta
-        aaaaaaaa-1 66a5b584.1  read   read_file                         2000
-        aaaaaaaa-1 66a5b584.2  shell  run_command           cargo test  2000
-        aaaaaaaa-1 66a5b584.3  edit   replace_file_content              2000
-        aaaaaaaa-1 fd5e598f.1  shell  run_command           cargo test  2000
-        aaaaaaaa-1 fd5e598f.2  ask    ask_question                      2000
-        ");
-}
-
-#[test]
-fn every_report_finds_in_the_antigravity_twin_what_it_finds_in_the_claude_one() {
-    let root = twins();
-    let (claude, agy) = (one_provider(&root, "claude"), one_provider(&root, "agy"));
-    for r in report::REPORTS.iter().filter(|r| r.name != "hooks") {
-        let count = |s: &Sessions| sql::query(s.conn(), r.sql, sql::TIME_LIMIT).unwrap().rows.len();
-        if r.name == "slow" {
-            assert_eq!((count(&agy), count(&claude)), (5, 0), "only Agy records reply times in these fixtures");
-        } else {
-            assert_eq!(count(&agy), count(&claude), "{}", r.name);
-        }
-    }
-    let stop = |s: &Sessions| rows(s, &format!("select stop, typed_next from ({})", report::find("stops").unwrap().sql));
-    assert_eq!(stop(&agy), vec![vec!["Text(\"interrupt\")".to_string(), "Text(\"run it again, then ask me\")".to_string()]]);
-    assert_eq!(stop(&agy), stop(&claude));
-}
-
-#[test]
-fn both_clis_answer_one_query() {
-    let root = twins();
-    let s = root.all();
-    assert!(s.header.text(false).starts_with("2 sessions (1 claude · 1 agy) · 10 prompts"), "{}", s.header.text(false));
-    insta::assert_snapshot!(q(&s, "select provider, tool, program, count(*) n, sum(is_error) failed from commands group by 1, 2, 3 order by 1, 2, 3"), @r"
-        provider  tool         program     n  failed
-        agy       run_command  cargo test  2  1
-        claude    Bash         cargo test  2  1
-        ");
-    // Short ids are worked out across both CLIs, and --session finds either.
-    assert_eq!(q(&s, "select sid, provider from sessions order by sid"), "sid         provider\naaaaaaaa-0  claude\naaaaaaaa-1  agy\n");
-    let only = root.open(Scope { sessions: vec!["aaaaaaaa-1".into()], ..Scope::default() });
-    assert_eq!(q(&only, "select provider from sessions"), "provider\nagy\n");
-    let err = Sessions::open(&root.roots(), &root.cache(), Scope { provider: Some("gemini".into()), ..Scope::default() }).err().unwrap();
-    assert!(err.to_string().contains("--provider must be claude, agy or codex"), "{err}");
 }
 
 /// Which turns of a session hold only steps another conversation first wrote.

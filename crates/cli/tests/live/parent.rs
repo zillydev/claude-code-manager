@@ -45,3 +45,12 @@ fn spawn_nests_under_the_callers_agy_or_codex_session_and_an_explicit_parent_win
     );
     assert_eq!(spawn_parent(&env, &[], &[]), None);
 }
+
+/// The service sets it on each command a session runs, while the session's `CCM_SESSION_ID` is that of the last terminal
+/// to open it.
+#[test]
+fn spawn_nests_under_the_opencode_session_whose_command_it_is() {
+    let env = Env::sandboxed();
+    let vars = [("CCM_SESSION_ID", "outer"), ("OPENCODE_SESSION_ID", "ses_d43e4c2d8ffe7y0FRdesX63X7G")];
+    assert_eq!(spawn_parent(&env, &vars, &[]).as_deref(), Some("ses_d43e4c2d8ffe7y0FRdesX63X7G"));
+}

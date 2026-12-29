@@ -31,9 +31,9 @@ impl Harness {
                     Placement::Ahead => panic!("{prompt:?} ({mode:?}) written Ahead though no Interrupt's prompt"),
                     Placement::Turn => assert!(!self.cli_busy(), "{prompt:?} ({mode:?}) started a turn while the CLI was busy"),
                     Placement::Steer => {
-                        assert!(self.cli_busy() && self.steers, "{prompt:?} steered with no turn to take it");
+                        assert!((self.cli_busy() || self.unheard_let_go()) && self.steers, "{prompt:?} steered with no turn to take it");
                         assert!(
-                            mode == SendMode::Steer || (mode == SendMode::Queue && self.agy && self.waiting_tasks),
+                            mode == SendMode::Steer || (mode == SendMode::Queue && self.agy() && self.waiting_tasks),
                             "{prompt:?} steered though sent {mode:?}"
                         );
                         self.waiting_tasks = false;
@@ -49,8 +49,9 @@ impl Harness {
                     self.turn.clear();
                     self.turn_open = true;
                 }
-                // With no turn but an unanswered steer's to come, Codex's driver starts one for a steer sent now.
-                let late = place == Placement::Steer && self.only_unanswered();
+                // With no turn but an unanswered steer's to come, Codex's driver starts one for a steer sent now, and
+                // OpenCode's whenever none runs.
+                let late = place == Placement::Steer && (self.only_unanswered() || !self.cli_busy());
                 let place = if late { Placement::Turn } else { place };
                 self.written.push(Written { id: prompt, wire: Wire::Sent, place, crossed: self.ended, unanswered: false, late });
             }
@@ -64,10 +65,12 @@ impl Harness {
                 assert!(!for_prompts.iter().any(waiting), "an interrupt names a prompt still waiting");
                 let unread = self.written.iter().any(|w| w.place == Placement::Steer && w.wire != Wire::Started);
                 // Claude puts a steer it took back on its queue when the stop lands before the model read it.
-                let claude = !self.agy && !self.codex;
-                let taken = claude && self.written.iter().any(|w| w.place == Placement::Steer && w.wire == Wire::Started);
-                // Codex's driver takes no notice of it.
-                assert!(self.codex || cancel_steers == (unread || taken), "cancel_steers against the steers the CLI holds or may put back");
+                let taken = self.claude() && self.written.iter().any(|w| w.place == Placement::Steer && w.wire == Wire::Started);
+                // Codex's and OpenCode's drivers take no notice of it.
+                assert!(
+                    self.codex() || self.opencode() || cancel_steers == (unread || taken),
+                    "cancel_steers against the steers the CLI holds or may put back"
+                );
                 let held_urgent = self.q.prompts().iter().any(|p| p.stage == Stage::Held && self.urgent(&p.id));
                 assert!(!hold_queue || held_urgent, "an interrupt holds the queue with no Interrupt's prompt waiting");
                 self.interrupted(cancel_steers, hold_queue);
@@ -92,6 +95,11 @@ impl Harness {
             }
             QueueEffect::ReturnToComposer { prompts, returned } => {
                 assert_eq!(prompts.len(), returned.len());
+                let with = self.let_go.iter().filter(|id| prompts.contains(id)).count();
+                assert!(with == 0 || with == self.let_go.len(), "{:?} let go together, returned apart: {prompts:?}", self.let_go);
+                let owed = self.written.iter().any(|w| w.unanswered && w.wire != Wire::Started);
+                let let_go = prompts.iter().any(|id| self.ever_written.contains(id));
+                assert!(!(owed && let_go), "{prompts:?} returned before Codex answered a steer it may drop too");
                 let mut last = None;
                 for (id, ReturnedPrompt { text, images }) in prompts.iter().zip(&returned) {
                     let at = self.submitted.iter().position(|(s, _)| s == id).unwrap_or_else(|| panic!("{id:?} never submitted"));
@@ -118,6 +126,12 @@ impl Harness {
     /// `id` runs next once the stopped turn ends: an Interrupt's prompt, or the one Send now chose.
     fn urgent(&self, id: &PromptId) -> bool {
         self.q.prompts().iter().any(|p| &p.id == id && p.mode == SendMode::Interrupt)
+    }
+
+    /// OpenCode ended a turn without taking the prompt that waited to start one, and the client has yet to hear so.
+    fn unheard_let_go(&self) -> bool {
+        let waits = |id: &PromptId| self.q.prompts().iter().any(|p| &p.id == id && matches!(p.stage, Stage::Sending | Stage::Queued));
+        self.opencode() && self.let_go.iter().any(waits)
     }
 
     pub(super) fn check(&mut self, op: &Op) {
@@ -147,5 +161,7 @@ impl Harness {
         }
         let held = self.q.prompts().iter().filter(|p| p.stage == Stage::Held).count();
         assert!(self.cli_busy() || held == 0, "{held} prompts held while the CLI is idle after {op:?}");
+        let returning = self.q.prompts().iter().any(|p| p.stage == Stage::Returning);
+        assert!(self.cli_busy() || self.idle_due || !returning, "a dropped prompt is kept from the box while the CLI is idle after {op:?}");
     }
 }

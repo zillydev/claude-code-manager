@@ -9,9 +9,11 @@ use ccm_core::store::{ACTIVITY_SECS, DiscoverCache, Roots, Store};
 use ccm_domain::{Provider, SessionState};
 use claude_code_manager_core::session::status::RUNNING_STALE_SECS;
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
+use claude_code_manager_core::store::paths::short_id;
 use serde_json::json;
 
 use super::{RICH, RICH_ID, append, line, row, rows, store, temp, user, write_session};
+use crate::sid;
 
 const PLAIN: &str = include_str!("../../fixtures/claude/projects/-tmp-demo/11111111-1111-4111-8111-111111111111.jsonl");
 const PLAIN_ID: &str = "11111111-1111-4111-8111-111111111111";
@@ -116,7 +118,7 @@ fn a_cache_in_an_explicit_dir_is_written_there_and_reused() {
     write_session(&claude, "-work-app", RICH_ID, RICH);
     let cache = DiscoverCache::in_dir(&dir.join("cache"));
     let path = cache.db_path().unwrap_or_else(|| panic!("a cache in a dir has a file"));
-    let store = Store::new(Roots { claude: Some(claude), agy: None, codex: None }, cache);
+    let store = Store::new(Roots { claude: Some(claude), ..Roots::default() }, cache);
     assert_eq!(rows(&store).len(), 1);
     assert!(path.is_file() && path.starts_with(&dir), "{}", path.display());
     assert_eq!(rows(&store).len(), 1, "a second discover reads the cached entry");
@@ -138,6 +140,13 @@ fn the_activity_window_is_cores_running_window() {
 }
 
 /// A turn stopped on a long tool call, its file last written `quiet` ago.
+#[test]
+fn a_session_has_one_short_name_in_the_app_and_the_cli() {
+    for id in [RICH_ID, "ses_0d43eb1c2ffeAbCdEfGhIjKlMn", "ses_0d43eb1c", "ses_0d4", "agy_1"] {
+        assert_eq!(sid(id).short(), short_id(id, []), "{id}");
+    }
+}
+
 fn mid_turn(root: &std::path::Path, id: &str, quiet: Duration) {
     let call = json!({
         "type": "assistant",

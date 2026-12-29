@@ -9,7 +9,7 @@ use rune::{Key, Mods, Runtime};
 use super::{Case, cases};
 use crate::support::{CMD, TestApp, click, click_with, cmd, inbox, press, rect, reveal, right_click, settle, type_text};
 
-pub const CASES: [Case; 16] = [
+pub const CASES: [Case; 17] = [
     Case { name: "quit-guard", seed: cases::quit_seed, setup: quit, shows: &["guard", "guard-title", "guard-confirm"], sidebar: false },
     Case { name: "host-guard", seed: cases::rich_live, setup: end_host, shows: &["guard", "guard-confirm"], sidebar: false },
     Case {
@@ -43,6 +43,13 @@ pub const CASES: [Case; 16] = [
             "setting-codex-sandbox",
             "codex-hint",
         ],
+        sidebar: false,
+    },
+    Case {
+        name: "settings-sessions-opencode",
+        seed: inbox,
+        setup: |app, _| settings_at(&mut app.rt, "opencode-hint"),
+        shows: &["opencode-resolved", "setting-opencode-auto-approve", "opencode-hint"],
         sidebar: false,
     },
     Case {

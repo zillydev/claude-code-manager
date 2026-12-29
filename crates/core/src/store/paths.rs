@@ -3,6 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+use super::opencode;
+
 /// Derive a human label for a project directory name.
 ///
 /// Use the last `-`-separated component of the encoded dir name — this is
@@ -113,16 +115,22 @@ pub struct Roots {
     pub claude: Option<PathBuf>,
     pub agy: Option<PathBuf>,
     pub codex: Option<PathBuf>,
+    pub opencode: Option<opencode::Home>,
 }
 
 impl Roots {
     /// Every provider at its default root.
     pub fn from_env() -> io::Result<Roots> {
-        Ok(Roots { claude: default_claude_root()?, agy: default_agy_root()?, codex: default_codex_root()? })
+        Ok(Roots {
+            claude: default_claude_root()?,
+            agy: default_agy_root()?,
+            codex: default_codex_root()?,
+            opencode: opencode::Home::from_vars(|key| std::env::var_os(key), dirs::home_dir().as_deref())?,
+        })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.claude.is_none() && self.agy.is_none() && self.codex.is_none()
+        self.claude.is_none() && self.agy.is_none() && self.codex.is_none() && self.opencode.is_none()
     }
 }
 
@@ -193,60 +201,75 @@ pub fn agy_db_from_transcript(path: &Path) -> Option<PathBuf> {
 }
 
 /// Resolve a session path, id or unique id prefix to its file under any root, plus the shortest name for it: the
-/// path as given, the prefix as given when it is shorter, or the shortest prefix of the id, from 8 characters, that no
-/// other session's id starts with. A Codex agent's rollout is its session's child, not a session.
+/// path as given, as much of the id as was given when that is shorter, or the shortest prefix of the id that no other
+/// session's id starts with. A Codex agent's rollout is its session's child, not a session.
 pub fn resolve_session(roots: &Roots, session: &str) -> anyhow::Result<(PathBuf, String)> {
     let direct = PathBuf::from(session);
-    if direct.is_file() {
+    if super::exists(&direct) {
         return Ok((direct, session.to_string()));
     }
-    let wanted = session.to_ascii_lowercase();
-    if wanted.len() < 4 {
-        return Err(anyhow::anyhow!("'{}' is too short to name a session: give 4 or more characters of its id", session));
+    if !names_a_session(session) {
+        let after = if id_starts_with(session, OPENCODE_PREFIX) { " after 'ses_'" } else { "" };
+        return Err(anyhow::anyhow!("'{session}' is too short to name a session: give 4 or more characters of its id{after}"));
     }
     let (files, searched) = all_session_files(roots);
-    let mut hits: Vec<&(PathBuf, String)> = files.iter().filter(|(_, id)| id.starts_with(&wanted)).collect();
-    hits.sort_by_key(|(_, id)| *id != wanted);
-    let exact = hits.first().is_some_and(|(_, id)| *id == wanted);
-    match hits.len() {
-        0 => Err(anyhow::anyhow!(
+    let hits: Vec<&(PathBuf, String)> = files.iter().filter(|(_, id)| id_starts_with(id, session)).collect();
+    let exact = hits.iter().find(|(_, id)| id.eq_ignore_ascii_case(session));
+    match (exact, hits.as_slice()) {
+        (Some((path, id)), _) | (None, [(path, id)]) => {
+            let mut name = short_id(id, files.iter().filter(|(p, _)| p != path).map(|(_, other)| other.as_str()));
+            name.truncate(session.len());
+            Ok((path.clone(), name))
+        }
+        (None, []) => Err(anyhow::anyhow!(
             "session '{}' not found: not an existing path, and no session id under {} starts with it",
             session,
             searched.join(" or ")
         )),
-        n if n > 1 && !exact => Err(anyhow::anyhow!("'{}' matches {} sessions: use more characters of the id", session, n)),
-        _ => {
-            let (path, id) = hits[0];
-            let short = short_id(id, files.iter().filter(|(p, _)| p != path).map(|(_, other)| other.as_str()));
-            let name = if wanted.len() < short.len() { wanted } else { short };
-            Ok((path.clone(), name))
-        }
+        (None, many) => Err(anyhow::anyhow!("'{}' matches {} sessions: use more characters of the id", session, many.len())),
     }
 }
 
-/// The shortest prefix of `id`, from 8 characters, that none of `others` starts with.
-pub fn short_id<'a>(id: &str, others: impl IntoIterator<Item = &'a str>) -> String {
-    let shared = others.into_iter().filter(|o| *o != id).map(|o| id.bytes().zip(o.bytes()).take_while(|(x, y)| x == y).count()).max();
-    let len = (shared.unwrap_or(0) + 1).max(8).min(id.len());
-    id[..len].to_string()
+/// What every OpenCode session id opens with, so it tells no two apart.
+const OPENCODE_PREFIX: &str = "ses_";
+
+/// The characters a short name of `id` starts at: 8, counted after the `ses_` every OpenCode id opens with.
+pub fn short_len(id: &str) -> usize {
+    if id_starts_with(id, OPENCODE_PREFIX) { OPENCODE_PREFIX.len() + 8 } else { 8 }
 }
 
-/// A session's id from its file: the stem of a Claude Code `.jsonl` or an Antigravity `.db`, the uuid ending a Codex
-/// rollout's name.
+/// Whether `id` starts with what was typed. OpenCode's ids hold capitals, so case is ignored and neither is rewritten.
+pub fn id_starts_with(id: &str, typed: &str) -> bool {
+    id.get(..typed.len()).is_some_and(|start| start.eq_ignore_ascii_case(typed))
+}
+
+/// Whether `typed` is long enough to look a session up by: 4 characters, after an OpenCode id's `ses_`.
+pub fn names_a_session(typed: &str) -> bool {
+    typed.len() + 4 >= short_len(typed)
+}
+
+/// The shortest prefix of `id`, from [`short_len`], that none of `others` starts with in any case.
+pub fn short_id<'a>(id: &str, others: impl IntoIterator<Item = &'a str>) -> String {
+    let shared = |other: &str| id.bytes().zip(other.bytes()).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count();
+    let longest = others.into_iter().filter(|o| *o != id).map(shared).max().unwrap_or(0);
+    id.get(..(longest + 1).max(short_len(id))).unwrap_or(id).to_string()
+}
+
+/// A session's id from its path: the stem of a Claude Code `.jsonl` or an Antigravity `.db`, the uuid ending a Codex
+/// rollout's name, or the last part of an OpenCode one, whose ids hold no dot.
 pub fn session_id(path: &Path) -> Option<String> {
     if let Some(id) = super::codex::rollout_id(path) {
         return Some(id.to_string());
     }
-    path.file_stem()?.to_str().map(str::to_ascii_lowercase)
+    path.file_stem()?.to_str().map(str::to_string)
 }
 
 /// The top-level session files under any root whose id starts with `prefix` (case ignored).
 pub fn session_matches(roots: &Roots, prefix: &str) -> Vec<PathBuf> {
-    let wanted = prefix.to_ascii_lowercase();
-    all_session_files(roots).0.into_iter().filter(|(_, id)| id.starts_with(&wanted)).map(|(p, _)| p).collect()
+    all_session_files(roots).0.into_iter().filter(|(_, id)| id_starts_with(id, prefix)).map(|(p, _)| p).collect()
 }
 
-/// Every top-level session file under any root with its id, and the directories looked in.
+/// Every top-level session under any root by path, with its id, and the places looked in.
 fn all_session_files(roots: &Roots) -> (Vec<(PathBuf, String)>, Vec<String>) {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut searched: Vec<String> = Vec::new();
@@ -265,6 +288,10 @@ fn all_session_files(roots: &Roots) -> (Vec<(PathBuf, String)>, Vec<String>) {
     if let Some(root) = &roots.codex {
         searched.push(super::codex::sessions_dir(root).display().to_string());
         files.extend(super::codex::index(root).sessions().map(|r| r.path.clone()));
+    }
+    if let Some(home) = &roots.opencode {
+        searched.push(home.db.display().to_string());
+        files.extend(opencode::sessions(&home.db).iter().map(opencode::Locator::path));
     }
     let with_ids = files.into_iter().filter_map(|p| Some((session_id(&p)?, p))).map(|(id, p)| (p, id)).collect();
     (with_ids, searched)
@@ -378,6 +405,30 @@ mod tests {
     }
 
     #[test]
+    fn an_opencode_id_resolves_in_any_case_and_its_short_name_opens_it_alone() {
+        let root = std::env::temp_dir().join(format!("cm-resolve-case-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        let dir = root.join("projects").join("-work-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The first two differ by case alone up to their 19th character.
+        let ids = ["ses_0d43eb1c2ffeAbCdEfGhIjKlMn", "ses_0d43eb1c2ffeaBzdEfGhIjKlMn", "ses_0d43f00c2ffeAbCdEfGhIjKlMn"];
+        for id in ids {
+            std::fs::write(dir.join(format!("{id}.jsonl")), "").unwrap();
+        }
+        let roots = Roots { claude: Some(root.clone()), ..Roots::default() };
+        for (id, short) in ids.iter().zip(["ses_0d43eb1c2ffeAbC", "ses_0d43eb1c2ffeaBz", "ses_0d43f00c"]) {
+            let found = (dir.join(format!("{id}.jsonl")), short.to_string());
+            for typed in [id.to_string(), id.to_ascii_lowercase(), id.to_ascii_uppercase(), short.to_string(), short.to_ascii_uppercase()] {
+                assert_eq!(resolve_session(&roots, &typed).unwrap(), found, "{typed}");
+            }
+        }
+        assert_eq!(resolve_session(&roots, "SES_0D43F").unwrap().1, "ses_0d43f", "a shorter prefix is spelled as the id is");
+        assert_eq!(session_matches(&roots, "ses_0D43EB1C2FFEABC"), [dir.join(format!("{}.jsonl", ids[0]))]);
+        let short = resolve_session(&roots, "ses_0d4").unwrap_err().to_string();
+        assert!(short.ends_with("too short to name a session: give 4 or more characters of its id after 'ses_'"), "{short}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_session_resolves_across_both_roots() {
         let root = std::env::temp_dir().join(format!("cm-resolve-both-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
         let claude = root.join("claude");
@@ -394,7 +445,7 @@ mod tests {
         // Sidecars beside a session's db are not sessions.
         std::fs::write(agy.join("conversations").join(format!("{agy_id}.db-wal")), "").unwrap();
 
-        let roots = Roots { claude: Some(claude.clone()), agy: Some(agy.clone()), codex: None };
+        let roots = Roots { claude: Some(claude.clone()), agy: Some(agy.clone()), ..Roots::default() };
         let (path, name) = resolve_session(&roots, "dddd").unwrap();
         assert_eq!(path, agy.join("conversations").join(format!("{agy_id}.db")));
         assert_eq!(name, "dddd");
@@ -406,7 +457,7 @@ mod tests {
         let claude_only = Roots { claude: Some(claude), ..Roots::default() };
         assert!(resolve_session(&claude_only, "dddd").unwrap_err().to_string().contains("not found"));
         assert_eq!(resolve_session(&claude_only, claude_id).unwrap().1, "cccccccc");
-        let missing = Roots { claude: Some(root.join("nope")), agy: Some(agy), codex: None };
+        let missing = Roots { claude: Some(root.join("nope")), agy: Some(agy), ..Roots::default() };
         assert_eq!(resolve_session(&missing, agy_id).unwrap().1, "dddddddd");
         std::fs::remove_dir_all(&root).ok();
     }

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+use ccm_core::opencode::{HOME_VAR, Home};
 use ccm_core::persist::{ConfigDir, Opener, RecordingOpener};
 use ccm_core::process::wait_group_gone;
 use ccm_core::real::{LoginEnv, RealBackend, RealConfig};
@@ -17,8 +18,11 @@ use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, ChatSnapsh
 use ccm_domain::backend::transcript::{Transcript, Turn};
 use ccm_domain::machines::host::LiveTurn;
 use ccm_domain::{Command, Event, Provider, SessionId};
+use claude_code_manager_core::store::opencode::testkit::model::{Say, script};
+use serde_json::{Value, json};
 
-use crate::live_sandbox::Sandbox;
+use crate::live_sandbox::{OpenCode, Sandbox};
+use crate::scenarios::answers;
 
 pub const MAIN: &str = "main#1";
 
@@ -59,7 +63,8 @@ pub struct Rig {
     pub cwd: PathBuf,
     name: &'static str,
     started: Instant,
-    _sandbox: Sandbox,
+    /// The installed OpenCode, in an OpenCode test. It goes after the backend.
+    opencode: Option<OpenCode>,
     config: tempfile::TempDir,
 }
 
@@ -76,22 +81,53 @@ impl Rig {
     /// and the CLI whose files and log lines the rig reads.
     pub fn minted(name: &'static str, provider: Provider) -> Rig {
         let sandbox = Sandbox::new();
+        let opencode = (provider == Provider::OpenCode).then(|| sandbox.opencode(Some(&Value::Null)));
+        Rig::on(&sandbox, opencode, name, provider)
+    }
+
+    /// `new` for OpenCode, whose settings are the scripted model's and `settings`.
+    pub fn on_opencode(name: &'static str, settings: Value) -> Rig {
+        let rig = Rig::on_opencode_later(name, settings);
+        rig.chat(ChatCommand::SetProvider { provider: Provider::OpenCode });
+        rig
+    }
+
+    /// `on_opencode`, with nothing asked of it yet, so that no service runs.
+    pub fn on_opencode_later(name: &'static str, settings: Value) -> Rig {
+        let sandbox = Sandbox::new();
+        let opencode = sandbox.opencode(Some(&settings));
+        Rig::on(&sandbox, Some(opencode), name, Provider::OpenCode)
+    }
+
+    /// `new` for OpenCode with its own vendor's `key` in place of the scripted model.
+    pub fn signed_in_to_opencode(name: &'static str, key: &str) -> Rig {
+        let sandbox = Sandbox::new();
+        let opencode = sandbox.opencode(None);
+        opencode.service("start");
+        let sign_in = json!({ "integrationID": "opencode", "value": { "type": "key", "key": key } });
+        assert_eq!(opencode.ask("POST", "/api/credential", &sign_in).0, 200, "OpenCode took no key");
+        let rig = Rig::on(&sandbox, Some(opencode), name, Provider::OpenCode);
+        rig.chat(ChatCommand::SetProvider { provider: Provider::OpenCode });
+        rig
+    }
+
+    fn on(sandbox: &Sandbox, opencode: Option<OpenCode>, name: &'static str, provider: Provider) -> Rig {
         let cwd = sandbox.workdir(provider, name);
         let (claude_dir, agy_home, codex_home) = (sandbox.claude.clone(), sandbox.agy_home.clone(), sandbox.codex_root());
         let config = tempfile::tempdir().unwrap_or_else(|e| panic!("config dir: {e}"));
-        let path = std::env::var("PATH").ok();
         let cfg = RealConfig {
             claude_root: claude_dir.clone(),
             claude_config_dir: Some(claude_dir.clone()),
             agy_root: sandbox.agy_store(),
             codex_root: sandbox.codex_root(),
+            opencode: Home::from_vars(|key| (key == HOME_VAR).then(|| sandbox.opencode_home().into()), None).unwrap(),
             agy_home: Ok(agy_home.clone()),
             config_dir: ConfigDir::new(config.path()),
             cache_dir: None,
             open_cache: None,
             claude_binary: None,
-            home: std::env::var_os("HOME").map(PathBuf::from),
-            login_env: Arc::new(LoginEnv::with_path(path)),
+            home: if opencode.is_some() { Some(sandbox.home()) } else { std::env::home_dir() },
+            login_env: Arc::new(LoginEnv::with_path(Some(sandbox.path()))),
             opener: Arc::new(RecordingOpener::new()) as Arc<dyn Opener>,
             dev_build: false,
             local_offset: Arc::new(|_| 0),
@@ -121,7 +157,7 @@ impl Rig {
             cwd,
             name,
             started: Instant::now(),
-            _sandbox: sandbox,
+            opencode,
             config,
         };
         rig.send(Command::WindowOpened { key: MAIN.into(), window_number: Some(1) });
@@ -132,6 +168,11 @@ impl Rig {
         let session = session.clone();
         rig.learn(session);
         rig
+    }
+
+    /// The installed OpenCode, its service and what a user's terminal does beside ccm.
+    pub fn opencode(&self) -> &OpenCode {
+        self.opencode.as_ref().unwrap_or_else(|| panic!("{} runs no OpenCode", self.name))
     }
 
     pub fn send(&self, command: Command) {
@@ -251,11 +292,20 @@ impl Rig {
         self.prompt_as(text, SendMode::Queue)
     }
 
+    /// `text` in the given mode. To OpenCode's scripted model it also says how it is answered.
     pub fn prompt_as(&mut self, text: &str, mode: SendMode) -> PromptId {
+        let scripted = self.opencode.as_ref().is_some_and(|opencode| opencode.model.is_some());
+        let answers = if scripted { answers(text) } else { Vec::new() };
+        self.ask(text, &answers.iter().map(Vec::as_slice).collect::<Vec<_>>(), mode)
+    }
+
+    /// `prompt_as`, answered by OpenCode's scripted model with `answers`, one to each of its requests.
+    pub fn ask(&mut self, text: &str, answers: &[&[Say]], mode: SendMode) -> PromptId {
+        let text = if answers.is_empty() { text.to_owned() } else { format!("{text}{}", script(answers)) };
         let prompt = PromptId(uuid::Uuid::new_v4().to_string());
         let at = self.mark();
-        self.sends.push(Sent { at, prompt: prompt.clone(), text: text.to_owned(), when: Instant::now() });
-        self.chat(ChatCommand::Send { prompt: prompt.clone(), text: text.into(), images: Vec::new(), mode });
+        self.sends.push(Sent { at, prompt: prompt.clone(), text: text.clone(), when: Instant::now() });
+        self.chat(ChatCommand::Send { prompt: prompt.clone(), text, images: Vec::new(), mode });
         prompt
     }
 
@@ -277,9 +327,14 @@ impl Rig {
     /// The conversation's first refusal of `what` at or after `from`, which the test asked for: its reason.
     pub fn refused(&mut self, from: usize, what: &str) -> String {
         let (at, env) = self.chat_wait_at(from, what, |e| matches!(e, ChatEvent::Refused { what: w, .. } if w == what));
-        self.refusals.insert(at);
+        self.asked_for(at);
         let ChatEvent::Refused { reason, .. } = env.event else { panic!("not a Refused") };
         reason
+    }
+
+    /// The test wanted the refusal or the failure at `seen[at]`, so `finish` does not complain of it.
+    pub fn asked_for(&mut self, at: usize) {
+        self.refusals.insert(at);
     }
 
     /// The backend's own config dir: `pending.json`, `chat-info.json` and the rest.
@@ -294,8 +349,12 @@ impl Rig {
         Ended { ok, interrupted, host: env.host, at }
     }
 
-    /// Notes the process group the conversation's CLI runs in now; it must be empty once the test ends.
+    /// Notes the process group the conversation's CLI runs in now; it must be empty once the test ends. OpenCode's sessions
+    /// have none of their own but one service, which is the user's to end: its process then.
     pub fn note_group(&mut self) -> i32 {
+        if let Some(opencode) = &self.opencode {
+            return opencode.pid();
+        }
         let pgid = self.backend.pgid(&self.session()).unwrap_or_else(|| panic!("{}: no CLI runs for {}", self.name, self.session()));
         if self.groups.insert(pgid) {
             crate::live_sandbox::record("groups", &[pgid.to_string()]);
@@ -365,7 +424,8 @@ impl Rig {
         live
     }
 
-    /// Quits the backend, then checks every group the conversation ran in is empty and no process names its ids.
+    /// Quits the backend, then checks every group the conversation ran in is empty and no process names its ids. OpenCode's
+    /// service ends as the rig goes, which fails the test when it does not.
     pub fn finish(mut self) {
         self.drain();
         let complaint = |(at, e): &(usize, &Event)| match e {

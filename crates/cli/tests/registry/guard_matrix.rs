@@ -20,7 +20,8 @@ fn registered_guards_handle_every_launch_folder_when_available_missing_or_timed_
             _ => (),
         }
         std::thread::scope(|scope| {
-            for client in CLIENTS {
+            // Global guards with root-fallback scripts (OpenCode uses a workspace plugin tested in guards.rs).
+            for client in ["claude", "codex", "agy"] {
                 for dir in [&s.cwd, &space, &main, &outside] {
                     let (s, outside) = (&s, &outside);
                     scope.spawn(move || {

@@ -12,6 +12,7 @@ use serde_json::json;
 use claude_code_manager_core::session::reader::find as reader_find;
 use claude_code_manager_core::store::agy::testkit::Fixture;
 use claude_code_manager_core::store::agy::{agy_step_uuid, fork};
+use claude_code_manager_core::store::opencode::testkit::{done, Talk};
 use claude_code_manager_query::out::{self, Entry, Zone};
 use claude_code_manager_query::store::{self, Store};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, rows, sql, Scope, Sessions};
@@ -686,6 +687,26 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
 }
 
 #[test]
+fn a_session_flag_finds_its_id_in_any_case() {
+    let root = Root::new();
+    let (mixed, other) = ("ABCDEFab-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002");
+    for id in [mixed, other] {
+        let mut lines = Lines::new("/work/app");
+        lines.user("a1", id);
+        root.write(id, &lines);
+    }
+    let ids = |scope| {
+        let s = root.open(scope);
+        let mut q = s.conn().prepare("select id from sessions order by id").unwrap();
+        q.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    for typed in ["abcd", "ABCD", "abCDefAB-0000", mixed] {
+        assert_eq!(ids(Scope { sessions: vec![typed.into()], ..Scope::default() }), [mixed], "--session {typed}");
+        assert_eq!(ids(Scope { exclude: vec![typed.into()], ..Scope::default() }), [other], "--exclude-session {typed}");
+    }
+}
+
+#[test]
 fn check_says_whether_each_quote_is_at_its_address() {
     let root = corpus();
     let s = root.open(with_copies());
@@ -833,19 +854,42 @@ enum Op {
     AgyDelete(u8),
     /// agy's database copied and cut by the app's fork.
     AgyFork(u8, u8),
+    /// OpenCode's sessions, all in one database.
+    OpenNew(u8),
+    /// The session goes on, or the subagent it spawned does.
+    OpenAppend(u8, u8),
+    OpenRename(u8, u8),
+    OpenArchive(u8),
+    OpenFork(u8, u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        any::<u8>().prop_map(Op::New),
-        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::Append(s, n)),
-        any::<u8>().prop_map(Op::Delete),
-        (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(s, n, stamp)| Op::Fork(s, n, stamp)),
-        any::<u8>().prop_map(Op::AgyNew),
-        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyAppend(s, n)),
-        any::<u8>().prop_map(Op::AgyDelete),
-        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyFork(s, n)),
+        1 => any::<u8>().prop_map(Op::New),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::Append(s, n)),
+        1 => any::<u8>().prop_map(Op::Delete),
+        1 => (any::<u8>(), any::<u8>(), any::<bool>()).prop_map(|(s, n, stamp)| Op::Fork(s, n, stamp)),
+        1 => any::<u8>().prop_map(Op::AgyNew),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyAppend(s, n)),
+        1 => any::<u8>().prop_map(Op::AgyDelete),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::AgyFork(s, n)),
+        5 => open_op(),
     ]
+}
+
+fn open_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        any::<u8>().prop_map(Op::OpenNew),
+        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::OpenAppend(s, n)),
+        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::OpenRename(s, n)),
+        any::<u8>().prop_map(Op::OpenArchive),
+        (any::<u8>(), any::<u8>()).prop_map(|(s, n)| Op::OpenFork(s, n)),
+    ]
+}
+
+/// Half of the runs are OpenCode's alone, since only there does one file hold what every step changes.
+fn ops() -> impl Strategy<Value = Vec<Op>> {
+    prop_oneof![proptest::collection::vec(op(), 1..9), proptest::collection::vec(open_op(), 1..9)]
 }
 
 /// One prompt and its reply as agy writes them: a command that passes or fails, then text.
@@ -858,6 +902,22 @@ fn agy_exchange(f: &mut Fixture, tag: usize, variant: u8) {
         f.result("ok");
     }
     f.planner(&format!("done {tag}"), &[]);
+}
+
+/// The same as OpenCode writes it, stopped before its end for one variant in five.
+fn open_exchange(talk: &mut Talk, tag: usize, variant: u8) {
+    let state = if variant.is_multiple_of(3) { done("make: *** no rule\nExit code: 2", json!({ "exit": 2 })) } else { done("ok", json!({ "exit": 0 })) };
+    talk.user(&format!("prompt {tag} {variant}")).reply("working", &[("shell", json!({ "command": format!("make step-{variant}") }), state)]);
+    if variant.is_multiple_of(5) {
+        talk.stop();
+    } else {
+        talk.reply(&format!("done {tag}"), &[]).idle("succeeded");
+    }
+}
+
+/// Ids made in one hour, as OpenCode's are: alike in the characters after `ses_` that a short name starts with.
+fn open_id(made: usize) -> String {
+    format!("ses_0d43eb1c{:04x}{made:014}", 0xffff - made)
 }
 
 fn exchange(l: &mut Lines, tag: usize, variant: u8) {
@@ -874,12 +934,15 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
 
     #[test]
-    fn syncing_gives_the_rows_of_a_build_from_nothing(ops in proptest::collection::vec(op(), 1..9)) {
+    fn syncing_gives_the_rows_of_a_build_from_nothing(ops in ops()) {
         let root = Root::new();
         let mut sessions: Vec<(String, Lines)> = Vec::new();
         let mut agy: Vec<Fixture> = Vec::new();
         // Forks the app made: deleted, never appended to.
         let mut agy_forks: Vec<std::path::PathBuf> = Vec::new();
+        let opencode = root.opencode();
+        // OpenCode's sessions, each with the subagent it spawned.
+        let mut open: Vec<(String, Option<String>)> = Vec::new();
         let mut made = 0usize;
         let mut store = Store::open(&root.roots(), &root.cache()).unwrap();
         for (step, op) in ops.iter().enumerate() {
@@ -940,6 +1003,41 @@ proptest! {
                     let forked = fork::fork(&files.db, agy_step_uuid(f.cid, cut)).unwrap();
                     agy_forks.push(forked.new_path.into());
                 }
+                Op::OpenNew(v) => {
+                    let at = kit::twins::TEN + made as i64 * 60_000;
+                    let mut talk = opencode.begin(&open_id(made), if v.is_multiple_of(2) { "/work/app" } else { "/work/site" }, at);
+                    open_exchange(&mut talk, step * 10, *v);
+                    let agent = (!v.is_multiple_of(4)).then(|| open_id(made + 1));
+                    if let Some(agent) = &agent {
+                        talk.user("delegate").spawn(agent, "look around");
+                    }
+                    open.push((open_id(made), agent));
+                    made += 2;
+                }
+                Op::OpenAppend(s, v) => {
+                    let Some(i) = pick(*s, open.len()) else { continue };
+                    let (id, agent) = &open[i];
+                    let on = agent.as_ref().filter(|_| v.is_multiple_of(2)).unwrap_or(id);
+                    open_exchange(&mut opencode.talk(on), step * 10 + 1, *v);
+                }
+                Op::OpenRename(s, v) => {
+                    let Some(i) = pick(*s, open.len()) else { continue };
+                    opencode.talk(&open[i].0).rename(&format!("title {v}"));
+                }
+                Op::OpenArchive(s) => {
+                    let Some(i) = pick(*s, open.len()) else { continue };
+                    opencode.talk(&open.remove(i).0).archive();
+                }
+                Op::OpenFork(s, n) => {
+                    let Some(i) = pick(*s, open.len()) else { continue };
+                    let talk = opencode.talk(&open[i].0);
+                    let mut fork = talk.fork(&open_id(made), n.is_multiple_of(2).then(|| talk.try_newest("user")).flatten().as_deref());
+                    if n.is_multiple_of(3) {
+                        open_exchange(&mut fork, step * 10 + 3, *n);
+                    }
+                    open.push((open_id(made), None));
+                    made += 1;
+                }
             }
             for f in &mut agy {
                 f.write();
@@ -962,9 +1060,9 @@ proptest! {
         repo in prop_oneof![Just(None), Just(Some("APP")), Just(Some("site")), Just(Some("work"))],
         since in prop_oneof![Just(None), Just(Some("2026-03-01T10:05:00.000Z")), Just(Some("2026-03-01T11:00:00.000Z")), Just(Some("2026-03-05T09:10:00.000Z"))],
         until in prop_oneof![Just(None), Just(Some("2026-03-01T10:15:00.250Z")), Just(Some("2026-03-05T09:07:00.500Z")), Just(Some("2026-02-01T00:00:00.000Z"))],
-        only in prop_oneof![Just(vec![]), Just(vec!["aaaaaaaa"]), Just(vec!["bbbb", "cccccccc-0000"])],
+        only in prop_oneof![Just(vec![]), Just(vec!["aaaaaaaa"]), Just(vec!["bbbb", "cccccccc-0000"]), Just(vec!["dddd", "ses_0d43"])],
         copies in any::<bool>(),
-        provider in prop_oneof![Just(None), Just(Some("claude")), Just(Some("agy"))],
+        provider in prop_oneof![Just(None), Just(Some("claude")), Just(Some("agy")), Just(Some("opencode"))],
     ) {
         let root = mixed_corpus();
         let everything = root.open(with_copies());

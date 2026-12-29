@@ -1,12 +1,14 @@
 //! A restarted daemon reading its journal: a turn or question it cut off reads as the host dying, a finished turn whose
 //! background work outlived it keeps its outcome, and a second restart reads the same.
 
-use ccm_domain::backend::chat::{Applied, ChatSnapshot, HostPhase};
+use ccm_domain::backend::chat::{
+    Applied, BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, ChatSnapshot, HostPhase,
+};
 use ccm_domain::backend::shim::{SHIM_PROTOCOL, ShimHello};
 use ccm_domain::session::{Provider, SessionId, SessionState};
 
 use super::super::record::{Entry, Recovered};
-use super::super::{Effect, Fact, Input, Outcome};
+use super::super::{Effect, Fact, HostCmd, Input, Outcome};
 use super::{Rig, exit, permission, question, send};
 use crate::clock::Clock;
 use crate::protocol::{Request, SendAction, State, Wake, code};
@@ -371,4 +373,57 @@ fn rekeys_follow_a_parent_that_finishes_starting_after_its_child() {
         );
         assert_eq!(rig.m.sessions().count(), 2);
     }
+}
+
+/// Its shim ran on alone, and nothing it said meanwhile came to a daemon.
+#[test]
+fn a_reload_finds_what_an_opencode_session_was_switched_to_and_the_work_a_stop_can_end() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::OpenCode, Some("ses_a"));
+    r.fact(
+        &s,
+        Fact::Settings {
+            model: Some("v/a".into()),
+            effort: None,
+        },
+    );
+    r.ended(&s, "done");
+    let mut hello = parked(&s, &[], None);
+    let on = Applied {
+        model: Some("v/b".into()),
+        ..Applied::default()
+    };
+    hello.provider = Provider::OpenCode;
+    (hello.state, hello.turn_active) = (SessionState::Background, Some(false));
+    (hello.wants, hello.snapshot.settings) = (on.clone(), on);
+    hello.snapshot.activity.background = 2;
+    hello.snapshot.activity.background_tasks = [("a", true), ("b", false)]
+        .map(|(id, can_stop)| BackgroundTask {
+            id: id.into(),
+            kind: BackgroundTaskKind::Shell,
+            title: id.into(),
+            detail: None,
+            started_at_ms: None,
+            relation: BackgroundTaskRelation::Running,
+            can_stop,
+            tool_use_id: None,
+        })
+        .into();
+    let now = r.clock.now();
+    let mut found = |hello: &ShimHello| {
+        let effects = r.m.reconcile(hello, now);
+        r.effects.extend(effects);
+        r.recovered()[0].model.clone()
+    };
+    hello.phase = HostPhase::Starting;
+    assert_eq!(found(&hello).as_deref(), Some("v/a"), "it may be refused");
+    hello.phase = HostPhase::Live;
+    assert_eq!(found(&hello).as_deref(), Some("v/b"));
+    let stop = r.request(Request::Stop { session: s.clone() });
+    assert!(!r.replies(stop).is_empty());
+    let ended = r.effects.iter().filter_map(|e| match e {
+        Effect::Host(HostCmd::StopTask { task, .. }) => Some(task.as_str()),
+        _ => None,
+    });
+    assert_eq!(ended.collect::<Vec<_>>(), ["a"]);
 }

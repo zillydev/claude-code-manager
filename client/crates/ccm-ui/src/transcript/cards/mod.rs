@@ -15,14 +15,14 @@ mod tasks;
 mod tests;
 
 use ccm_domain::ansi;
-use ccm_domain::appearance::line_count;
+use ccm_domain::appearance::{is_ask_tool, line_count};
 use ccm_domain::backend::transcript::{ToolResult, ToolTokens};
 use ccm_domain::details::estimate_tool_tokens;
 use serde_json::Value;
 
 pub use ask::{AskItem, AskKind, AskLine, AskOption, AskReply, AskRow, outcome_text};
 pub use diff::{
-    Changes, DiffFile, DiffLine, DiffRow, FileView, Gap, Heading, HeadingRuns, Hunks, LineKind, Placed, files_label, unchanged_lines,
+    Changes, DiffFile, DiffLine, DiffRow, FileView, Gap, Heading, HeadingRuns, Hunks, LineKind, Placed, asked, files_label, unchanged_lines,
 };
 pub use json::pretty_result;
 pub use names::{NameRead, Names};
@@ -60,12 +60,12 @@ pub struct Card {
 pub enum Input {
     /// Markdown: a subagent's brief, a message, a workflow, what a task tool asks.
     Prose(String),
-    /// An `update_steps` plan.
+    /// A plan written down.
     Checklist(Vec<Step>),
     Diff(DiffFile),
     Shell(Vec<ShellLine>),
     Ask(Vec<AskLine>),
-    /// Pretty-printed JSON.
+    /// Pretty-printed JSON, or the patch or script that is the whole of a call.
     Json(String),
 }
 
@@ -132,9 +132,11 @@ pub fn card(
     {
         chips.push(format!("→ {}", names.background(to).as_deref().unwrap_or(to)));
     }
-    let answer = if ask_tool(name) { ask::reply(&input, text) } else { None };
+    let answer = if is_ask_tool(name) { ask::reply(&input, text) } else { None };
     let body = input_view(name, &input, input_json, text);
     let output = result.map(|r| output_view(name, r));
+    // OpenCode says of an edit too what it changed, which its input already shows.
+    let changes = result.and_then(|r| r.file_changes.as_ref()).filter(|_| !matches!(body, Input::Diff(_))).map(diff::changes);
     let tokens = result.map(|r| {
         context_tokens.unwrap_or_else(|| ToolTokens { tokens: estimate_tool_tokens(input_json, &r.text, r.images.len()), exact: false })
     });
@@ -148,7 +150,7 @@ pub fn card(
         input: body,
         output_lines: output.as_ref().map_or(0, Output::lines),
         output,
-        changes: result.and_then(|r| r.file_changes.as_ref()).map(diff::changes),
+        changes,
         tokens,
         answer,
         names: names.into_read(),
@@ -160,20 +162,14 @@ fn one_line(summary: &str) -> String {
     summary.replace('\n', " ").trim().to_owned()
 }
 
-fn ask_tool(name: &str) -> bool {
-    matches!(name, "AskUserQuestion" | "ask_question")
-}
-
 /// The input's body: prose, then a diff, a shell snippet, a question, and JSON for anything else.
 fn input_view(name: &str, input: &Value, raw: &str, result: Option<&str>) -> Input {
     if let Some(p) = prose(name, input).filter(|p| !p.is_empty()) {
         return Input::Prose(p);
     }
-    if name == "update_steps" {
-        let steps = tasks::steps(input);
-        if !steps.is_empty() {
-            return Input::Checklist(steps);
-        }
+    let steps = tasks::steps(name, input);
+    if !steps.is_empty() {
+        return Input::Checklist(steps);
     }
     if let Some(d) = diff::edit(name, input) {
         return Input::Diff(d);
@@ -183,12 +179,25 @@ fn input_view(name: &str, input: &Value, raw: &str, result: Option<&str>) -> Inp
     {
         return Input::Shell(lines);
     }
-    if ask_tool(name)
+    if is_ask_tool(name)
         && let Some(lines) = ask::lines(input, result)
     {
         return Input::Ask(lines);
     }
+    if let Some(text) = written(name, input) {
+        return Input::Json(text.to_owned());
+    }
     Input::Json(if input.is_null() && !raw.trim().is_empty() && raw.trim() != "null" { raw.to_owned() } else { json::pretty(input) })
+}
+
+/// The one text that OpenCode's `patch` or `execute` takes, whose lines JSON would run together.
+fn written<'a>(name: &str, input: &'a Value) -> Option<&'a str> {
+    let key = match name {
+        "patch" => "patchText",
+        "execute" => "code",
+        _ => return None,
+    };
+    input.get(key)?.as_str()
 }
 
 /// A call's input as Markdown, for the tools whose input is something to read.
@@ -207,7 +216,7 @@ fn prose(name: &str, input: &Value) -> Option<String> {
         "swarm" => agents::swarm(input),
         "manage_task" => tasks::manage_task(input),
         "schedule" => tasks::schedule(input),
-        "Skill" => tasks::skill(input),
+        "Skill" | "skill" => tasks::skill(input),
         "TaskUpdate" => tasks::task_update(input),
         "TaskStop" => tasks::task_stop(input),
         "TaskCreate" => tasks::task_create(input),

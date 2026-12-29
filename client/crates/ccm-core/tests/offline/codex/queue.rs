@@ -6,7 +6,8 @@
 
 use ccm_core::driver::{DriverInput, DriverSpec, Placement};
 use ccm_core::line_driver::Wire;
-use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage};
+use ccm_domain::backend::chat::{ChatEvent, PromptId, PromptStage, SendMode};
+use ccm_domain::machines::queue::{Capabilities, Queue, QueueEffect, QueueInput};
 use serde_json::{Value, json};
 
 use super::replay::spec;
@@ -553,6 +554,95 @@ fn a_steer_stopped_before_codex_shows_its_prompt_goes_back_to_the_box() {
     assert!(!open.events.contains(&staged("p3", PromptStage::Steered)), "taken only once Codex shows it: {:?}", open.events);
     assert!(!open.events.contains(&staged("p3", PromptStage::Completed)), "never ran: {:?}", open.events);
     assert_eq!(open.events.iter().filter(|e| **e == staged("p3", PromptStage::Cancelled)).count(), 1, "back to the box once");
+}
+
+/// The queue over the translator, as a host runs them.
+struct Hosted {
+    open: Open,
+    queue: Queue,
+    /// Each hand-back to the box.
+    back: Vec<Vec<PromptId>>,
+}
+
+impl Hosted {
+    fn new(open: Open) -> Hosted {
+        let mut hosted = Hosted { open, queue: Queue::new(Capabilities::codex()), back: Vec::new() };
+        hosted.hear();
+        hosted
+    }
+
+    fn user(&mut self, input: QueueInput) {
+        for effect in self.queue.apply(input, 0) {
+            match effect {
+                QueueEffect::Write { prompt, text, images, place } => self.open.input(DriverInput::Prompt { prompt, text, images, place }),
+                QueueEffect::Interrupt { for_prompts, cancel_steers, hold_queue } => {
+                    self.open.input(DriverInput::Interrupt { for_prompts, cancel_steers, hold_queue });
+                }
+                QueueEffect::Withdraw { prompt } => self.open.input(DriverInput::Withdraw { prompt }),
+                QueueEffect::ReturnToComposer { prompts, .. } => self.back.push(prompts),
+                QueueEffect::Announce { .. } => {}
+            }
+        }
+    }
+
+    /// The queue hears what the translator said since.
+    fn hear(&mut self) {
+        while !self.open.events.is_empty() {
+            for event in self.open.take() {
+                self.user(QueueInput::Event(event));
+            }
+        }
+    }
+
+    fn send(&mut self, id: &str, mode: SendMode) {
+        self.user(QueueInput::Submit { prompt: pid(id), text: id.into(), images: Vec::new(), mode });
+        self.hear();
+    }
+
+    fn name_turn(&mut self) {
+        self.open.reply("turn/start", json!({"turn": {"id": TURN, "status": "inProgress"}}));
+        self.open.hear("turn/started", json!({"threadId": THREAD, "turn": {"id": TURN}}));
+        self.hear();
+    }
+
+    fn accept_steer(&mut self, n: usize) {
+        reply_nth(&mut self.open, "turn/steer", n, json!({"turnId": TURN}));
+        self.hear();
+    }
+}
+
+/// Codex's driver names each prompt a Stop drops on its own, in one output or as each `turn/steer` is answered.
+#[test]
+fn what_a_stop_drops_goes_back_together_in_the_order_it_was_sent() {
+    for mode in [SendMode::Steer, SendMode::Queue] {
+        let mut unopened = Hosted::new(Open::starting(spec()));
+        ["p1", "p2", "p3"].into_iter().for_each(|id| unopened.send(id, mode));
+        unopened.user(QueueInput::Stop);
+        unopened.hear();
+        assert_eq!(unopened.back, [vec![pid("p1"), pid("p2"), pid("p3")]], "{mode:?} before the thread opened");
+    }
+
+    let dropped = [vec![pid("p2"), pid("p3")]];
+    let steered = || {
+        let mut hosted = Hosted::new(Open::new(spec()));
+        ["p1", "p2", "p3"].into_iter().for_each(|id| hosted.send(id, SendMode::Steer));
+        hosted
+    };
+    let mut unnamed = steered();
+    unnamed.user(QueueInput::Stop);
+    unnamed.hear();
+    assert_eq!(unnamed.back, dropped, "before `turn/start` named the turn");
+
+    for answered in 0..=2 {
+        let mut hosted = steered();
+        hosted.name_turn();
+        (0..answered).for_each(|n| hosted.accept_steer(n));
+        hosted.user(QueueInput::Stop);
+        hosted.open.hear("turn/completed", completed(TURN, "interrupted"));
+        hosted.hear();
+        (answered..2).for_each(|n| hosted.accept_steer(n));
+        assert_eq!(hosted.back, dropped, "{answered} of 2 steers answered before the turn ended");
+    }
 }
 
 #[test]

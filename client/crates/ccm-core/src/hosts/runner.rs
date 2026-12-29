@@ -1,16 +1,15 @@
 //! The shim's single local host. The attachment is its home for the lifetime of the CLI.
 
-use super::{EventSink, HostStores, Hosts, Launch, Minted, Session, SessionId, launch::Wants};
-use crate::driver::DriverFactory;
+use super::{Clis, EventSink, HostStores, Hosts, Launch, Minted, Session, SessionId, launch::Wants, wall_clock};
 use crate::persist::{PendingStore, ReturnedStore};
 use crate::session_lock::SessionLock;
 use crate::shim::ShimLaunch;
-use ccm_domain::backend::chat::{Applied, ChatCommand, HostPhase};
+use ccm_domain::backend::chat::{Applied, ChatCommand, HostPhase, ReturnedPrompt};
 use ccm_domain::backend::shim::{SHIM_PROTOCOL, ShimHello};
 use ccm_domain::machines::focus::RouterInput;
 use ccm_domain::machines::host::Claim;
 use ccm_domain::machines::queue::QueueInput;
-use ccm_domain::session::{PARENT_ENV, Provider};
+use ccm_domain::session::PARENT_ENV;
 use ccm_domain::window::WindowKey;
 use std::sync::Arc;
 
@@ -18,16 +17,12 @@ const HOME: &str = "shim#1";
 
 impl Hosts {
     pub(crate) fn single(launch: ShimLaunch, held: SessionLock, events: EventSink) -> Result<Self, String> {
-        let factory: Arc<dyn DriverFactory> = match launch.provider {
-            Provider::Claude => Arc::new(crate::claude::ClaudeDriverFactory),
-            Provider::Agy => Arc::new(crate::agy::AgyDriverFactory),
-            Provider::Codex => Arc::new(crate::codex::CodexDriverFactory),
-        };
         let mut stores = HostStores::returning(Arc::new(ReturnedStore::new(launch.returned)));
         if let Some(path) = launch.pending {
             stores.pending = Arc::new(PendingStore::new(path));
         }
-        let hosts = Hosts::new(factory, Launch { locks: Some(launch.locks), ..Launch::default() }, events, stores);
+        let clis = Arc::new(Clis { clock: wall_clock() });
+        let hosts = Hosts::new(clis, Launch { locks: Some(launch.locks), ..Launch::default() }, events, stores);
         let spec = launch.spec;
         let id = spec.session.clone();
         let mut session = Session::new(launch.provider, spec.cwd.clone());
@@ -65,6 +60,9 @@ impl Hosts {
             let id = step.current(launch);
             if step.st.registry.slot(&id).is_some() {
                 step.chat(&id, HOME, command, owner);
+            } else if let ChatCommand::Send { prompt, text, images, .. } = command {
+                // It crossed the end of the host.
+                step.hand_back(&id, vec![ReturnedPrompt { text, images }], vec![prompt], true);
             }
             step.st.sessions.get(&id).map(|s| s.wants.applied(s.provider)).unwrap_or_default()
         })

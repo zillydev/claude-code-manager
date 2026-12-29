@@ -1,10 +1,11 @@
 //! The panel's rows: one per model its CLI listed, named by the model it resolves to, with Claude's aliases of one
-//! model (`default`, `opus`, both Opus 5.5) as one row, and the model in use added when no row names it.
+//! model (`default`, `opus`, both Opus 5.5) as one row, those of a list with vendors by vendor, and the model in use
+//! added when no row names it.
 
 use ccm_domain::backend::chat::{CLAUDE_EFFORTS, ModelChoice};
-use ccm_domain::details::{model_name, short_model};
+use ccm_domain::details::model_name;
 
-use super::{DEFAULT_ID, SHOWN_ROWS, unlisted_name};
+use super::{DEFAULT_ID, SHOWN_ROWS, named, unlisted_name};
 
 const CUSTOM: &str = "Custom model";
 
@@ -14,6 +15,8 @@ pub struct ModelRow {
     /// The id a pick stores and `SetModel` sends: the row's first id.
     pub value: String,
     pub label: String,
+    /// Who makes or serves it (`ModelChoice::vendor`).
+    pub vendor: Option<String>,
     /// What it is for, beside its name; a model the CLI did not list is `Custom model`.
     pub description: Option<String>,
     /// The model's effort levels, lowest first.
@@ -34,6 +37,7 @@ impl ModelRow {
         ModelRow {
             value: m.id.clone(),
             label,
+            vendor: m.vendor.clone(),
             description,
             efforts: m.efforts.clone(),
             ids: vec![m.id.clone()],
@@ -43,16 +47,15 @@ impl ModelRow {
         }
     }
 
-    /// Whether `value` names this row: one of its ids, the model they resolve to, its label, or the same model without
-    /// the `claude-` prefix and date.
+    /// Whether `value` names one of the row's models.
     pub fn names(&self, value: &str) -> bool {
-        self.label == value || self.ids.iter().chain(&self.resolved).any(|id| id == value || short_model(id) == short_model(value))
+        named(self.vendor.as_deref(), &self.label, self.ids.iter().chain(&self.resolved), value)
     }
 }
 
 /// The listed models, a row per model: Claude rows that resolve to one model join the first that is not `default`,
-/// which stands alone only when nothing else resolves to its model. The model in use joins at `SHOWN_ROWS` (or last)
-/// when no row names it.
+/// which stands alone only when nothing else resolves to its model. The model in use joins when no row names it: over
+/// the vendors, else at `SHOWN_ROWS` (or last).
 pub fn menu_rows(models: &[ModelChoice], current: Option<&str>) -> Vec<ModelRow> {
     let is_default = |m: &ModelChoice| m.id == DEFAULT_ID;
     let (defaults, named): (Vec<&ModelChoice>, Vec<&ModelChoice>) = models.iter().partition(|m| is_default(m));
@@ -71,11 +74,16 @@ pub fn menu_rows(models: &[ModelChoice], current: Option<&str>) -> Vec<ModelRow>
             row.ids.push(m.id.clone());
         }
     }
+    let by_vendor = searched(&rows);
+    if by_vendor {
+        one_run_per_vendor(&mut rows);
+    }
     if let Some(value) = current.filter(|v| !rows.iter().any(|r| r.names(v))) {
         let efforts = if value.starts_with("claude-") { CLAUDE_EFFORTS.map(str::to_string).to_vec() } else { Vec::new() };
         let row = ModelRow {
             value: value.to_string(),
             label: unlisted_name(value),
+            vendor: None,
             description: Some(CUSTOM.into()),
             efforts,
             ids: vec![value.to_string()],
@@ -83,9 +91,25 @@ pub fn menu_rows(models: &[ModelChoice], current: Option<&str>) -> Vec<ModelRow>
             fast_description: None,
             custom: true,
         };
-        rows.insert(SHOWN_ROWS.min(rows.len()), row);
+        rows.insert(if by_vendor { 0 } else { SHOWN_ROWS.min(rows.len()) }, row);
     }
     rows
+}
+
+/// Brings each vendor's rows together, the vendors in the order they first come.
+fn one_run_per_vendor(rows: &mut [ModelRow]) {
+    let mut vendors: Vec<Option<String>> = Vec::new();
+    for row in rows.iter() {
+        if !vendors.contains(&row.vendor) {
+            vendors.push(row.vendor.clone());
+        }
+    }
+    rows.sort_by_key(|r| vendors.iter().position(|v| *v == r.vendor));
+}
+
+/// Whether the panel draws `rows` by vendor under a search line: a CLI that serves many vendors lists too many to number.
+pub fn searched(rows: &[ModelRow]) -> bool {
+    rows.iter().any(|r| r.vendor.is_some())
 }
 
 /// The row a non-`default` model resolving to `m`'s model already has.
@@ -103,9 +127,10 @@ pub fn current_row(rows: &[ModelRow], current: Option<&str>, default_model: Opti
         .or_else(|| rows.iter().position(|r| r.ids.iter().any(|id| id == DEFAULT_ID)))
 }
 
-/// Rows shown before "More models": `SHOWN_ROWS`, one more when the custom row sits among them, all once opened.
+/// Rows shown before "More models": `SHOWN_ROWS`, one more when the custom row sits among them, all once opened or under a
+/// search line.
 pub fn visible_count(rows: &[ModelRow], more: bool) -> usize {
-    if more {
+    if more || searched(rows) {
         return rows.len();
     }
     let custom_shown = rows.iter().position(|r| r.custom).is_some_and(|at| at <= SHOWN_ROWS);

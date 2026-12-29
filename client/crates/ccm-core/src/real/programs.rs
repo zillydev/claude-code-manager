@@ -1,5 +1,6 @@
 //! A Dock launch needs the login shell's PATH and provider settings. Session markers and harness variables must stay out of every CLI.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -7,11 +8,14 @@ use ccm_domain::backend::TitleFailure;
 use ccm_domain::session::{PARENT_ENV, SESSION_ENV};
 use ccm_domain::{Event, Provider};
 
+use crate::claude;
 use crate::driver::{
     ChatDriver, DriverError, DriverFactory, DriverSpec, NativeCall, NativeDone, ProbeDone, Sink, TitleDone, UsageDone, UsageFailure,
 };
+use crate::hosts::Clis;
+use crate::login_shell::{self, Vars};
+use crate::opencode::{HOME_VAR, Home, NO_HOME};
 use crate::util::lock;
-use crate::{agy, claude, codex};
 
 use super::config::RealConfig;
 use super::executable::{Found, Search, is_runnable};
@@ -23,24 +27,25 @@ type StoreRoot = (&'static str, fn(&RealConfig) -> Option<&Path>);
 
 /// Where the CLIs keep their sessions, which the app resolved for itself (`RealConfig`'s roots): a login export of
 /// another would have a Dock-launched CLI write sessions outside the folders the app watches.
-pub(super) const STORE_ROOTS: [StoreRoot; 4] = [
+pub(super) const STORE_ROOTS: [StoreRoot; 5] = [
     ("CLAUDE_CONFIG_DIR", |cfg| cfg.claude_config_dir.as_deref()),
     ("CCM_AGY_ROOT", |cfg| Some(&cfg.agy_root)),
     ("CCM_AGY_HOME", |cfg| cfg.agy_home.as_deref().ok().or(cfg.home.as_deref())),
     ("CODEX_HOME", |cfg| Some(&cfg.codex_root)),
+    // OpenCode's own variables are any shell's to have; `RealFactory::resolve` holds its CLI to the app's folders.
+    (HOME_VAR, |cfg| cfg.opencode.as_ref().and_then(|home| home.data.ancestors().nth(2))),
 ];
 
 /// The prefixes of the other provider's settings and credentials: a login export of one CLI's key never reaches the other.
+/// OpenCode runs every vendor's models, so no vendor's key is foreign to it.
 fn foreign_prefixes(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &["AGY_", "GEMINI_"],
         Provider::Agy => &["ANTHROPIC_", "CLAUDE"],
         Provider::Codex => &["ANTHROPIC_", "CLAUDE", "AGY_", "GEMINI_"],
+        Provider::OpenCode => &[],
     }
 }
-
-/// Environment variables, name then value.
-pub type Vars = Vec<(String, String)>;
 
 /// The login shell's environment, asked for at most once.
 pub struct LoginEnv {
@@ -54,7 +59,7 @@ impl LoginEnv {
     /// Asks `$SHELL -lc` (the login profile, where Homebrew's shellenv and the user's exports live) on first use; the
     /// app's choice.
     pub fn login_shell() -> LoginEnv {
-        LoginEnv::probing(probe_login_shell)
+        LoginEnv::probing(login_shell::login)
     }
 
     /// A login environment of only `path` (none when `None`), running nothing: tests, and a caller that knows the PATH.
@@ -87,30 +92,6 @@ impl LoginEnv {
     pub fn path(&self) -> Option<String> {
         self.vars().iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).filter(|p| !p.is_empty())
     }
-}
-
-/// `$SHELL -lc` printing `env -0` between sentinels, which skip whatever a login profile prints.
-fn probe_login_shell() -> Option<Vars> {
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".to_owned());
-    let out = std::process::Command::new(shell)
-        .args(["-lc", r#"printf '\001'; /usr/bin/env -0; printf '\001'"#])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    parse_env(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// The variables between the probe's sentinels, `NAME=value` each ended by a NUL.
-fn parse_env(printed: &str) -> Option<Vars> {
-    let body = printed.split('\u{1}').nth(1)?;
-    let vars: Vars = body
-        .split('\0')
-        .filter_map(|entry| entry.split_once('='))
-        .filter(|(k, _)| !k.is_empty())
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
-    (!vars.is_empty()).then_some(vars)
 }
 
 /// A login shell can supply missing provider settings, but cannot override launch settings or restore scrubbed markers.
@@ -166,6 +147,10 @@ const SESSION_MARKERS: &[&str] = &[
     "CLAUDE_CODE_STARTER_MAY_HOLD_CONNECTOR_FILE",
     "CLAUDE_EFFORT",
     "CLAUDE_PID",
+    "OPENCODE",
+    "OPENCODE_CLIENT",
+    "OPENCODE_SESSION_ID",
+    "OPENCODE_TERMINAL",
 ];
 
 fn is_marker(key: &str) -> bool {
@@ -188,16 +173,19 @@ pub(super) struct Programs {
     pub(super) agy: Mutex<String>,
     /// Settings → Sessions → Codex's binary path; empty looks codex up.
     pub(super) codex: Mutex<String>,
+    /// Settings → Sessions → OpenCode's binary path; empty looks opencode up.
+    pub(super) opencode: Mutex<String>,
     /// agy's `HOME`, or why this copy may not start agy.
     pub(super) agy_home: Result<PathBuf, String>,
+    pub(super) opencode_home: Option<Home>,
     pub(super) home: Option<PathBuf>,
     pub(super) login: Arc<LoginEnv>,
 }
 
 impl Programs {
     /// `Event::Program` for each provider whose binary Settings names: what a start would run now, or why none would.
-    pub(super) fn found(&self) -> [Event; 2] {
-        [Provider::Agy, Provider::Codex]
+    pub(super) fn found(&self) -> [Event; 3] {
+        [Provider::Agy, Provider::Codex, Provider::OpenCode]
             .map(|provider| Event::Program { provider, found: self.find(provider).map(|found| found.program.display().to_string()) })
     }
 
@@ -209,27 +197,31 @@ impl Programs {
                 lock(&self.agy).clone()
             }
             Provider::Codex => lock(&self.codex).clone(),
+            Provider::OpenCode => lock(&self.opencode).clone(),
         };
         self.login.search().find(provider.as_str(), &explicit, self.home.as_deref(), self.login.path().as_deref(), is_runnable)
     }
 }
 
-/// Starts any provider's CLI: finds its program now (so a Settings change applies to the next start), then hands the spec to
-/// that provider's driver.
+/// `Clis` on the program each provider has now, so a Settings change applies to the next start.
 pub(super) struct RealFactory {
     pub(super) programs: Arc<Programs>,
-    /// The backend's clock, which every driver stamps its events with.
-    pub(super) clock: crate::hosts::Clock,
+    pub(super) clis: Clis,
 }
 
 impl RealFactory {
     /// `spec` running the program a start would find now, on its `PATH`, with the login variables the app lacks first
-    /// so the launch's own `env` still wins.
+    /// so the launch's own `env` still wins. OpenCode's then names the app's folders wherever that environment does not.
     fn resolve(&self, provider: Provider, spec: &mut DriverSpec) -> Result<(), DriverError> {
         let found = self.programs.find(provider).map_err(DriverError::Spawn)?;
         spec.program = found.program;
         self.with_login(provider, spec);
         spec.env.extend(found.path.map(|path| ("PATH".to_owned(), path)));
+        if provider == Provider::OpenCode {
+            let home = self.programs.opencode_home.as_ref().ok_or_else(|| DriverError::Refused(NO_HOME.into()))?;
+            let env = spec.environment(&[]);
+            spec.env.extend(home.env(|key| env.get(key).map(OsString::from), self.programs.home.as_deref()));
+        }
         Ok(())
     }
 
@@ -254,54 +246,39 @@ impl DriverFactory for RealFactory {
 
     fn start(&self, provider: Provider, mut spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
         self.prepare(provider, &mut spec)?;
-        match provider {
-            Provider::Claude => Ok(Box::new(claude::ClaudeDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
-            Provider::Agy => agy::AgyDriver::host(spec, sink, Arc::clone(&self.clock)),
-            Provider::Codex => Ok(Box::new(codex::CodexDriver::start_on(spec, sink, Arc::clone(&self.clock))?)),
-        }
+        self.clis.start(provider, spec, sink)
     }
 
     fn probe(&self, provider: Provider, mut spec: DriverSpec, done: ProbeDone) {
-        if let Err(err) = self.resolve(provider, &mut spec) {
-            return done(Err(err));
-        }
-        match provider {
-            Provider::Claude => claude::ClaudeDriverFactory.probe(provider, spec, done),
-            Provider::Agy => agy::AgyDriverFactory.probe(provider, spec, done),
-            Provider::Codex => codex::CodexDriverFactory.probe(provider, spec, done),
+        match self.resolve(provider, &mut spec) {
+            Ok(()) => self.clis.probe(provider, spec, done),
+            Err(err) => done(Err(err)),
         }
     }
 
     /// A provider whose program is not found (or that this copy may not run) is missing, never an error.
     fn usage(&self, provider: Provider, mut spec: DriverSpec, done: UsageDone) {
-        if self.resolve(provider, &mut spec).is_err() {
-            return done(Err(UsageFailure::Missing));
-        }
-        match provider {
-            Provider::Claude => claude::ClaudeDriverFactory.usage(provider, spec, done),
-            Provider::Agy => agy::AgyDriverFactory.usage(provider, spec, done),
-            Provider::Codex => codex::CodexDriverFactory::usage_on(spec, Arc::clone(&self.clock), done),
+        match self.resolve(provider, &mut spec) {
+            Ok(()) => self.clis.usage(provider, spec, done),
+            Err(_) => done(Err(UsageFailure::Missing)),
         }
     }
 
     fn regenerate_title(&self, mut spec: DriverSpec, description: String, done: TitleDone) {
         match self.resolve(Provider::Claude, &mut spec) {
-            Ok(()) => claude::ClaudeDriverFactory.regenerate_title(spec, description, done),
+            Ok(()) => self.clis.regenerate_title(spec, description, done),
             Err(_) => done(Err(TitleFailure::Missing)),
         }
     }
 
     fn native(&self, provider: Provider, mut spec: DriverSpec, call: NativeCall) -> Result<NativeDone, DriverError> {
-        if !provider.forks_natively() {
-            return Err(DriverError::Unsupported(format!("{} changes no sessions of its own", provider.as_str())));
-        }
         self.resolve(provider, &mut spec)?;
-        codex::CodexDriverFactory.native(provider, spec, call)
+        self.clis.native(provider, spec, call)
     }
 
     fn titles_opted_out(&self, mut spec: DriverSpec) -> bool {
         self.with_login(Provider::Claude, &mut spec);
-        claude::titles_opted_out(&spec)
+        self.clis.titles_opted_out(spec)
     }
 }
 
@@ -357,16 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_reads_every_variable_between_its_sentinels() {
-        let printed = "profile chatter\u{1}PATH=/a:/b\0AGY_CLI_AUTO_COMPACT_OVERRIDE=100%\0MULTI=x\ny=z\0\u{1}more";
-        let vars = parse_env(printed).unwrap_or_default();
-        let names: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(names, ["PATH", "AGY_CLI_AUTO_COMPACT_OVERRIDE", "MULTI"]);
-        assert_eq!(vars[2].1, "x\ny=z", "a value keeps its newlines and `=`");
-        assert_eq!(parse_env("no sentinels"), None);
-    }
-
-    #[test]
     fn a_cli_gets_only_the_login_variables_the_app_lacks() {
         let login: Vec<(String, String)> = [
             ("PATH", "/login"),
@@ -388,6 +355,101 @@ mod tests {
         assert_eq!(names, ["AGY_CLI_AUTO_COMPACT_OVERRIDE"]);
     }
 
+    /// A `Dock` launch's login shell, or another app copy's environment, can name other folders than the ones the app reads.
+    #[test]
+    fn an_opencode_runs_on_the_folders_the_app_reads_with_every_vendors_keys() {
+        let user = std::env::home_dir();
+        let own = Home::from_vars(|key| std::env::var_os(key), user.as_deref()).unwrap().unwrap();
+        let at = |dir: &str| Home::from_vars(|key| (key == HOME_VAR).then(|| dir.into()), None).unwrap().unwrap();
+        let exported = [
+            ("XDG_DATA_HOME", "/login"),
+            ("OPENCODE_DB", "/login/my.db"),
+            ("OPENCODE_CONFIG_DIR", "/login/config"),
+            ("ANTHROPIC_API_KEY", "a"),
+            ("GEMINI_API_KEY", "g"),
+        ];
+        let exported: Vars = exported.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        for home in [own, at("/sandbox")] {
+            for login in [Vec::new(), exported.clone()] {
+                let factory = factory("/usr/bin/env", home.clone(), user.clone(), LoginEnv::fixed(login.clone()));
+                let mut spec = spec();
+                factory.prepare(Provider::OpenCode, &mut spec).unwrap();
+                let printed = String::from_utf8(spec.command(&[], &[]).output().unwrap().stdout).unwrap();
+                let printed: std::collections::BTreeMap<&str, &str> = printed.lines().filter_map(|l| l.split_once('=')).collect();
+                let env = spec.environment(&[]);
+                for key in ["HOME", "PATH", "XDG_DATA_HOME", "OPENCODE_DB", "OPENCODE_CONFIG_DIR", "ANTHROPIC_API_KEY"] {
+                    assert_eq!(env.get(key).map(String::as_str), printed.get(key).copied(), "{key} is what the program itself is given");
+                }
+                let read = Home::from_vars(|key| env.get(key).map(Into::into), env.get("HOME").map(Path::new)).unwrap();
+                assert_eq!(read.as_ref(), Some(&home), "login {login:?}");
+                assert!(login.is_empty() || env["GEMINI_API_KEY"] == "g" && env["ANTHROPIC_API_KEY"] == "a", "OpenCode runs them all");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_opencode_of_the_desktop_app_is_shown_and_started_until_one_is_installed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = |path: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let path = dir.path().join("bin").display().to_string();
+        let login = vec![("PATH".to_owned(), path.clone())];
+        let home = Home::from_vars(|key| (key == HOME_VAR).then(|| dir.path().into()), None).unwrap().unwrap();
+        let factory = factory("", home, Some(dir.path().into()), LoginEnv::probing(move || Some(login.clone())));
+        for runs in ["Applications/OpenCode.app/Contents/Resources/opencode-cli", "bin/opencode"].into_iter().map(program) {
+            let [.., Event::Program { provider: Provider::OpenCode, found }] = factory.programs.found() else { panic!() };
+            assert_eq!(found, Ok(runs.display().to_string()), "what Settings shows");
+            let mut spec = spec();
+            factory.prepare(Provider::OpenCode, &mut spec).unwrap();
+            assert_eq!((spec.program.clone(), &spec.environment(&[])["PATH"]), (runs, &path), "what starts");
+        }
+    }
+
+    fn factory(opencode: &str, opencode_home: Home, home: Option<PathBuf>, login: LoginEnv) -> RealFactory {
+        let programs = Programs {
+            claude: None,
+            claude_path: Mutex::default(),
+            agy: Mutex::default(),
+            codex: Mutex::default(),
+            opencode: Mutex::new(opencode.into()),
+            agy_home: Ok(PathBuf::new()),
+            opencode_home: Some(opencode_home),
+            home,
+            login: Arc::new(login),
+        };
+        RealFactory { programs: Arc::new(programs), clis: Clis { clock: crate::hosts::wall_clock() } }
+    }
+
+    fn spec() -> DriverSpec {
+        DriverSpec {
+            session: ccm_domain::SessionId::new("s").unwrap(),
+            cwd: std::env::temp_dir(),
+            moved: false,
+            resume: false,
+            program: PathBuf::new(),
+            program_args: Vec::new(),
+            env: Vec::new(),
+            env_remove: vec!["ANTHROPIC_API_KEY".into()],
+            model: None,
+            effort: None,
+            mode: None,
+            ultracode: None,
+            fast: None,
+            title: None,
+            permissions: Default::default(),
+            start_service: false,
+            returned: Vec::new(),
+        }
+    }
+
     fn vars(names: &[&str]) -> Vars {
         names.iter().map(|k| ((*k).to_owned(), "login".to_owned())).collect()
     }
@@ -398,16 +460,25 @@ mod tests {
 
     #[test]
     fn login_exports_cannot_restore_scrubbed_markers() {
-        let login = vars(&["ANTIGRAVITY_TOKEN", "CODEX_THREAD_ID", "CCM_WRITE_SNAPS", "CCM_SESSION_ID", "CCM_PARENT_SESSION_ID", "EDITOR"]);
-        for provider in [Provider::Claude, Provider::Agy, Provider::Codex] {
+        let login = vars(&[
+            "ANTIGRAVITY_TOKEN",
+            "CODEX_THREAD_ID",
+            "OPENCODE",
+            "OPENCODE_SESSION_ID",
+            "CCM_WRITE_SNAPS",
+            "CCM_SESSION_ID",
+            "CCM_PARENT_SESSION_ID",
+            "EDITOR",
+        ]);
+        for provider in [Provider::Claude, Provider::Agy, Provider::Codex, Provider::OpenCode] {
             assert_eq!(passed(provider, &login), ["EDITOR"], "{provider:?}");
         }
     }
 
     #[test]
     fn a_login_export_never_moves_a_clis_store_away_from_the_watched_roots() {
-        let login = vars(&["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME", "EDITOR"]);
-        for provider in [Provider::Claude, Provider::Agy] {
+        let login = vars(&["CLAUDE_CONFIG_DIR", "CCM_AGY_ROOT", "CCM_AGY_HOME", "CODEX_HOME", "CCM_OPENCODE_HOME", "EDITOR"]);
+        for provider in [Provider::Claude, Provider::Agy, Provider::Codex, Provider::OpenCode] {
             assert_eq!(passed(provider, &login), ["EDITOR"], "{provider:?}: the app's resolved roots win");
         }
     }

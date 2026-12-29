@@ -7,6 +7,7 @@
 //! scripted lines) and a thin process shell (spawn, a stdin writer thread, a stdout reader thread, exit through
 //! `ChildGroup`'s waiter), so the protocol is tested without processes and the process without a protocol.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -51,6 +52,9 @@ pub struct DriverSpec {
     pub title: Option<TitleHint>,
     /// Settings → Sessions' tool permissions for Agy and Codex: agy takes them as flags, Codex on `thread/start`.
     pub permissions: Permissions,
+    /// A probe may start OpenCode's background service, since the user chose OpenCode; a host and a change always may.
+    #[serde(default)]
+    pub start_service: bool,
     /// Prompts this client handed back to the box that no host has yet made sure of: the CLI must never run one of
     /// them on its own (Codex takes them off the queue its threads keep across processes).
     pub returned: Vec<PromptId>,
@@ -73,6 +77,16 @@ impl DriverSpec {
         }
         command.envs(defaults.iter().copied()).envs(self.env.iter().map(|(k, v)| (k, v)));
         command
+    }
+
+    /// The environment `command` runs with as data: for a CLI this process does not start.
+    pub fn environment(&self, remove: &[&str]) -> BTreeMap<String, String> {
+        let mut env: BTreeMap<String, String> =
+            std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+        self.env_remove.iter().for_each(|key| drop(env.remove(key)));
+        env.extend(self.env.iter().cloned());
+        remove.iter().for_each(|key| drop(env.remove(*key)));
+        env
     }
 
     /// Provider exclusions apply even to explicit settings.
@@ -107,7 +121,7 @@ pub struct TitleAsker {
     pub codex_home: Option<PathBuf>,
 }
 
-/// A title a driver's wire wants asked off its threads (`line_driver::Output::title`), answered by `Wire::titled`.
+/// A title a driver's wire wants asked off its threads (`wire::Output::title`), answered by `Wire::titled`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TitleAsk {
     pub asker: TitleAsker,
@@ -194,6 +208,8 @@ pub enum DriverError {
     Spawn(String),
     /// The CLI has exited; nothing more can be written.
     Gone,
+    /// The CLI's background service does not run, and this was no reason to start it.
+    NotRunning,
     /// The input makes no sense for this CLI (a withdraw to Agy, an answer to a card it never sent).
     Unsupported(String),
     /// The CLI ran and refused a call; the text is what the user reads.
@@ -205,6 +221,7 @@ impl std::fmt::Display for DriverError {
         match self {
             DriverError::Spawn(why) => write!(f, "could not start the CLI: {why}"),
             DriverError::Gone => f.write_str("the CLI has exited"),
+            DriverError::NotRunning => f.write_str("its background service is not running"),
             DriverError::Unsupported(what) => write!(f, "not supported: {what}"),
             DriverError::Refused(why) => f.write_str(why),
         }
@@ -218,6 +235,9 @@ pub trait ChatDriver: Send + Sync {
     fn provider(&self) -> Provider;
     /// Queues `input` for the CLI's stdin; never blocks on the pipe (a writer thread owns it).
     fn input(&self, input: DriverInput) -> Result<(), DriverError>;
+    /// The user sent a prompt that the host keeps until the running turn has ended: a CLI whose turn waits for a service
+    /// they stopped starts that again.
+    fn wake(&self) {}
     /// Ends the CLI and its whole process group (`ChildGroup::terminate`), then returns. Idempotent; the driver's
     /// `ChatEvent::Exit` reports `closed: true`.
     fn close(&self);
@@ -257,8 +277,8 @@ pub type UsageDone = Box<dyn FnOnce(Result<UsageSnapshot, UsageFailure>) + Send>
 /// A change to a session's files that its CLI makes itself (`Provider::forks_natively`), in one short run of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeCall {
-    /// A new session holding `session`'s turns up to and including turn `last_turn`.
-    Fork { session: SessionId, last_turn: String },
+    /// A new session holding `session`'s turns up to and including the one whose `fork_uuid` is `point`.
+    Fork { session: SessionId, point: String },
     /// `session` leaves the CLI's list, kept where the CLI can restore it.
     Archive { session: SessionId },
 }

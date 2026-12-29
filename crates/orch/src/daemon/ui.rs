@@ -56,6 +56,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             PROJECTS.into(),
             READ_AT_BOTTOM.into(),
             AUTOMATIONS.into(),
+            OPENCODE.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),
@@ -109,6 +110,9 @@ impl Peer {
         }
         if self.decodes(AUTOMATIONS) {
             self.client.use_automations();
+        }
+        if self.decodes(OPENCODE) {
+            self.client.use_opencode();
         }
         let projects = attach.local_preferences && self.decodes(PROJECTS);
         let automations = attach.local_preferences && self.decodes(AUTOMATIONS);

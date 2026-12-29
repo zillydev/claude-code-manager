@@ -115,14 +115,15 @@ fn a_headless_run_refuses_folders_it_was_not_given() {
 }
 
 /// `--live` holds every folder it would write to `Scratch`'s rule before the backend starts: a Rune folder that a
-/// symlink takes into `~/Library`, a Claude config dir in `~/.claude` or a Codex home in `~/.codex`, is refused and nothing
-/// lands there.
+/// symlink takes into `~/Library`, a Claude config dir in `~/.claude`, a Codex home in `~/.codex` or OpenCode's folders in
+/// `~/Library`, is refused and nothing lands there.
 #[test]
 fn a_live_run_refuses_folders_that_lead_into_the_users_own() {
     let runs = [
         ("live-linked-dirs", "RUNE_DIRS_ROOT", "leads out"),
         ("live-users-claude", "CLAUDE_CONFIG_DIR", "the user's own"),
         ("live-users-codex", "CODEX_HOME", "the user's own"),
+        ("live-users-opencode", "CCM_OPENCODE_HOME", "the user's own"),
     ];
     for (name, refused, why) in runs {
         let dir = claim(name);
@@ -142,6 +143,9 @@ fn a_live_run_refuses_folders_that_lead_into_the_users_own() {
             command.env("CLAUDE_CONFIG_DIR", &claude).env("CCM_AGY_HOME", dir.join("agy")).env_remove("CCM_AGY_ROOT");
             if refused == "CODEX_HOME" {
                 command.env("CODEX_HOME", home.join(".codex"));
+            }
+            if refused == "CCM_OPENCODE_HOME" {
+                command.env("CCM_OPENCODE_HOME", &library);
             }
         });
         let stderr = String::from_utf8_lossy(&out.stderr);

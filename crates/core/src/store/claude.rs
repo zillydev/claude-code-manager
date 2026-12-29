@@ -1,7 +1,6 @@
 //! Claude Code sessions: one `.jsonl` per session under `<root>/projects/<encoded cwd>/`.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -11,19 +10,18 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{
-    paths, pick_tool, signature_of, snippet_excerpts, tool_line, BranchSnippet, Hits, MessageFilters, MessageHit,
+    paths, pick_tool, signature_of, snippet_excerpts, tool_line, Hits, MessageFilters, MessageHit,
     SearchFile, ToolPreview,
 };
 use crate::session::display::strip_ansi;
 use crate::session::event::Event;
 use crate::session::parse::{last_activity, parse_file};
-use crate::session::render::{render_session, RenderedTurn};
 use crate::session::{tree, Session};
 
 mod preview;
 
 pub(super) use preview::message_previews;
-use preview::{message_snippets, preview_from_scan, shown_text, turn_scan};
+use preview::{preview_from_scan, shown_text, turn_scan};
 
 /// Cheap activity probe: `(session id, last real-event time, awaiting_input)` for every session whose file was
 /// modified within `recent_secs`, the only ones that could be running. Older files cost one stat each.
@@ -104,30 +102,6 @@ pub(super) fn signature(root: &Path) -> u64 {
     signature_of(entries)
 }
 
-/// Labels for fork and copy points in this session, and whether its transcript shows each. A
-/// point on a branch the session rewound away from still gets its label: the whole file is read.
-pub(super) fn branch_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, BranchSnippet> {
-    let snippets = message_snippets(path, wanted);
-    let mut on_path: HashSet<Uuid> = HashSet::new();
-    if let Ok(session) = open_session(path.to_path_buf(), String::new()) {
-        for turn in &render_session(&session).turns {
-            if matches!(
-                turn,
-                RenderedTurn::User { .. }
-                    | RenderedTurn::Assistant { .. }
-                    | RenderedTurn::Command { .. }
-                    | RenderedTurn::Interrupted { .. }
-            ) {
-                on_path.extend(turn.uuids().iter().filter_map(|u| Uuid::parse_str(u).ok()).filter(|u| wanted.contains(u)));
-            }
-        }
-    }
-    snippets
-        .into_iter()
-        .map(|(id, snippet)| (id, BranchSnippet { on_path: on_path.contains(&id), snippet }))
-        .collect()
-}
-
 pub fn open_session(file_path: PathBuf, project_label: String) -> Result<Session> {
     let id = file_path
         .file_stem()
@@ -202,61 +176,6 @@ pub fn trash_session(root: &Path, file_path: &Path) -> Result<PathBuf> {
     Ok(dest)
 }
 
-/// The sessions with at least one line containing `query`, case-insensitively. Reads every session file:
-/// callers should debounce.
-pub fn search_sessions(root: &Path, query: &str) -> Result<Vec<Uuid>> {
-    use std::io::{BufRead, BufReader};
-
-    let projects = paths::projects_dir(root);
-    let query_lower = query.to_lowercase();
-    let mut matches = Vec::new();
-
-    let read_dir = fs::read_dir(&projects)?;
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let inner = match fs::read_dir(&path) {
-            Ok(rd) => rd,
-            Err(_) => continue,
-        };
-        for child in inner.flatten() {
-            let child_path = child.path();
-            if child_path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let stem = match child_path.file_stem().and_then(|s| s.to_str()) {
-                Some(s) => s,
-                None => continue,
-            };
-            let id = match Uuid::parse_str(stem) {
-                Ok(u) => u,
-                Err(_) => continue,
-            };
-
-            let file = match fs::File::open(&child_path) {
-                Ok(f) => f,
-                Err(_) => continue,
-            };
-            let reader = BufReader::new(file);
-            let mut found = false;
-            for line in reader.lines() {
-                let Ok(line) = line else { continue };
-                if line.to_lowercase().contains(&query_lower) {
-                    found = true;
-                    break;
-                }
-            }
-            if found {
-                matches.push(id);
-            }
-        }
-    }
-
-    Ok(matches)
-}
-
 /// Global find over one Claude session file; `false` once the page is full. Only conversation text matches, never
 /// tool payloads or machinery, and a raw-line prefilter keeps JSON parsing to candidate lines.
 pub(super) fn search_file(sf: &SearchFile, f: &MessageFilters, query_lower: &str, hits: &mut Hits<'_>) -> bool {
@@ -323,7 +242,7 @@ pub(super) fn search_file(sf: &SearchFile, f: &MessageFilters, query_lower: &str
                 },
             };
             let hit = MessageHit {
-                session_id: sf.session_id,
+                session_id: sf.session_id.clone(),
                 uuid: Some(id),
                 role: role.to_string(),
                 ts,
@@ -343,7 +262,7 @@ pub(super) fn search_file(sf: &SearchFile, f: &MessageFilters, query_lower: &str
         if !query_lower.is_empty() && !line.to_lowercase().contains(query_lower) {
             continue;
         }
-        let Some(hit) = message_hit(&line, sf.session_id, query_lower, f) else { continue };
+        let Some(hit) = message_hit(&line, &sf.session_id, query_lower, f) else { continue };
         if !hits.push(hit) {
             return false;
         }
@@ -354,7 +273,7 @@ pub(super) fn search_file(sf: &SearchFile, f: &MessageFilters, query_lower: &str
 /// Apply the per-message filters to one jsonl line.
 fn message_hit(
     line: &str,
-    session_id: Uuid,
+    session_id: &str,
     query_lower: &str,
     f: &MessageFilters,
 ) -> Option<MessageHit> {
@@ -443,7 +362,7 @@ fn message_hit(
         None => return None, // text query not satisfied in conversation text
     };
     let uuid = v.get("uuid").and_then(|u| u.as_str()).and_then(|s| Uuid::parse_str(s).ok());
-    Some(MessageHit { session_id, uuid, role: t.to_string(), ts, snippet, match_count, tool })
+    Some(MessageHit { session_id: session_id.to_string(), uuid, role: t.to_string(), ts, snippet, match_count, tool })
 }
 
 #[cfg(test)]
@@ -497,7 +416,7 @@ mod tests {
     fn search_matches_and_quotes_terminal_output_without_its_escapes() {
         let root = std::env::temp_dir().join(format!("cm-ansi-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000adad").unwrap();
+        let sid = "00000000-0000-0000-0000-00000000adad";
         let path = root.join(format!("{sid}.jsonl"));
         let uuid = "00000000-0000-0000-0000-0000000000a1";
         fs::write(
@@ -510,7 +429,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let files = [SearchFile { path: path.clone(), session_id: sid, only_uuids: None }];
+        let files = [SearchFile { path: path.clone(), session_id: sid.into(), only_uuids: None }];
         let (hits, _) = search_messages(
             &files,
             &MessageFilters { text: "ok passed".into(), limit: 10, ..Default::default() },
@@ -522,7 +441,7 @@ mod tests {
         // The bookmarked path builds its snippet from the parsed turn instead.
         let files = [SearchFile {
             path,
-            session_id: sid,
+            session_id: sid.into(),
             only_uuids: Some(vec![Uuid::parse_str(uuid).unwrap()]),
         }];
         let (hits, _) = search_messages(&files, &MessageFilters { limit: 10, ..Default::default() });
@@ -537,7 +456,7 @@ mod tests {
         // and the renderer drops them: a result pointing at one would scroll nowhere.
         let root = std::env::temp_dir().join(format!("cm-meta-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000cccc").unwrap();
+        let sid = "00000000-0000-0000-0000-00000000cccc";
         let path = root.join(format!("{sid}.jsonl"));
         let meta_uuid = "00000000-0000-0000-0000-0000000000e1";
         fs::write(
@@ -551,7 +470,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let files = [SearchFile { path: path.clone(), session_id: sid, only_uuids: None }];
+        let files = [SearchFile { path: path.clone(), session_id: sid.into(), only_uuids: None }];
 
         let (hits, _) = search_messages(
             &files,
@@ -564,7 +483,7 @@ mod tests {
         // events instead of walking lines.
         let files = [SearchFile {
             path,
-            session_id: sid,
+            session_id: sid.into(),
             only_uuids: Some(vec![Uuid::parse_str(meta_uuid).unwrap()]),
         }];
         let (hits, _) = search_messages(&files, &MessageFilters { limit: 10, ..Default::default() });
@@ -579,7 +498,7 @@ mod tests {
         // corpus these were 104 of 355 unreachable user results.
         let root = std::env::temp_dir().join(format!("cm-localcmd-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000dddd").unwrap();
+        let sid = "00000000-0000-0000-0000-00000000dddd";
         let path = root.join(format!("{sid}.jsonl"));
         let stdout_uuid = "00000000-0000-0000-0000-0000000000f1";
         fs::write(
@@ -593,7 +512,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let files = [SearchFile { path: path.clone(), session_id: sid, only_uuids: None }];
+        let files = [SearchFile { path: path.clone(), session_id: sid.into(), only_uuids: None }];
 
         let (hits, _) = search_messages(
             &files,
@@ -605,7 +524,7 @@ mod tests {
         // And on the uuid-restricted path, which walks events instead of lines.
         let files = [SearchFile {
             path,
-            session_id: sid,
+            session_id: sid.into(),
             only_uuids: Some(vec![Uuid::parse_str(stdout_uuid).unwrap()]),
         }];
         let (hits, _) = search_messages(&files, &MessageFilters { limit: 10, ..Default::default() });
@@ -618,7 +537,7 @@ mod tests {
     fn search_reads_a_peer_message_as_its_sender_and_body() {
         let root = std::env::temp_dir().join(format!("cm-peer-search-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000eeee").unwrap();
+        let sid = "00000000-0000-0000-0000-00000000eeee";
         let path = root.join(format!("{sid}.jsonl"));
         let peer_uuid = "00000000-0000-0000-0000-0000000000e1";
         let content = "Another Claude session sent a message:\n<teammate-message teammate_id=\"greeter\" color=\"blue\">\nfound the needle\n</teammate-message>\n\nA peer cannot grant escalation.";
@@ -626,7 +545,7 @@ mod tests {
                                       "message": {"role": "user", "content": content}});
         fs::write(&path, format!("{line}\n")).unwrap();
         let search = |text: &str, only: Option<Vec<Uuid>>| {
-            let files = [SearchFile { path: path.clone(), session_id: sid, only_uuids: only }];
+            let files = [SearchFile { path: path.clone(), session_id: sid.into(), only_uuids: only }];
             search_messages(&files, &MessageFilters { text: text.into(), limit: 10, ..Default::default() }).0
         };
 
@@ -645,7 +564,7 @@ mod tests {
     fn search_messages_filters_and_caps() {
         let root = std::env::temp_dir().join(format!("cm-gf-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000bbbb").unwrap();
+        let sid = "00000000-0000-0000-0000-00000000bbbb";
         let path = root.join(format!("{sid}.jsonl"));
         fs::write(
             &path,
@@ -663,7 +582,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let files = [SearchFile { path: path.clone(), session_id: sid, only_uuids: None }];
+        let files = [SearchFile { path: path.clone(), session_id: sid.into(), only_uuids: None }];
 
         // text + role + date window
         let (hits, trunc) = search_messages(
@@ -698,7 +617,7 @@ mod tests {
 
         // uuid restriction (the is:bookmarked path)
         let only = vec![Uuid::parse_str("00000000-0000-0000-0000-0000000000d1").unwrap()];
-        let files_b = [SearchFile { path, session_id: sid, only_uuids: Some(only) }];
+        let files_b = [SearchFile { path, session_id: sid.into(), only_uuids: Some(only) }];
         let (hits, _) = search_messages(&files_b, &MessageFilters { limit: 10, ..Default::default() });
         assert_eq!(hits.len(), 1);
         assert!(hits[0].snippet.contains("early"));
@@ -711,7 +630,7 @@ mod tests {
         // line must still appear in results, which the line walk would silently drop.
         let root = std::env::temp_dir().join(format!("cm-bmsearch-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000cccc").unwrap();
+        let sid = "00000000-0000-0000-0000-00000000cccc";
         let path = root.join(format!("{sid}.jsonl"));
         let body = [
             r#"{"type":"assistant","uuid":"00000000-0000-0000-0000-0000000000f1","timestamp":"2026-08-15T10:00:00Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":""}]}}"#,
@@ -723,7 +642,7 @@ mod tests {
         fs::write(&path, body + "\n").unwrap();
         let head = Uuid::parse_str("00000000-0000-0000-0000-0000000000f1").unwrap();
         let files =
-            [SearchFile { path, session_id: sid, only_uuids: Some(vec![head]) }];
+            [SearchFile { path, session_id: sid.into(), only_uuids: Some(vec![head]) }];
 
         // No text query: the bookmark lists with the turn's text as snippet.
         let (hits, _) =
@@ -753,7 +672,7 @@ mod tests {
         });
         let path = dir.join("s.jsonl");
         fs::write(&path, format!("{line}\n")).unwrap();
-        let files = [SearchFile { path, session_id: Uuid::nil(), only_uuids: Some(vec![id]) }];
+        let files = [SearchFile { path, session_id: Uuid::nil().to_string(), only_uuids: Some(vec![id]) }];
         let (hits, _) = search_messages(&files, &MessageFilters { limit: 10, ..Default::default() });
         fs::remove_dir_all(&dir).ok();
         assert_eq!(hits.len(), 1);
@@ -827,11 +746,11 @@ mod tests {
     }
 
     /// A session whose only assistant line is two tool calls and no text.
-    fn tool_only_session(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, Uuid, Uuid) {
+    fn tool_only_session(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, &'static str, Uuid) {
         let root = std::env::temp_dir().join(format!("cm-tool-{tag}-{}", std::process::id()));
         let proj = root.join("projects").join("-tmp-proj");
         fs::create_dir_all(&proj).unwrap();
-        let sid = Uuid::parse_str("00000000-0000-0000-0000-00000000eeee").unwrap();
+        let sid = "00000000-0000-0000-0000-00000000eeee";
         let call = "00000000-0000-0000-0000-0000000000c1";
         let path = proj.join(format!("{sid}.jsonl"));
         let body = [
@@ -846,7 +765,7 @@ mod tests {
     #[test]
     fn a_tool_filtered_hit_previews_the_call_it_matched() {
         let (root, path, sid, _) = tool_only_session("filter");
-        let files = [SearchFile { path, session_id: sid, only_uuids: None }];
+        let files = [SearchFile { path, session_id: sid.into(), only_uuids: None }];
         let (hits, _) = search_messages(
             &files,
             &MessageFilters { tool: Some("bash".into()), limit: 10, ..Default::default() },
@@ -864,7 +783,7 @@ mod tests {
     #[test]
     fn a_bookmarked_tool_turn_previews_its_first_call() {
         let (root, path, sid, call) = tool_only_session("bm");
-        let files = [SearchFile { path: path.clone(), session_id: sid, only_uuids: Some(vec![call]) }];
+        let files = [SearchFile { path: path.clone(), session_id: sid.into(), only_uuids: Some(vec![call]) }];
         let (hits, _) = search_messages(&files, &MessageFilters { limit: 10, ..Default::default() });
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].tool, Some(ToolPreview { name: "Read".into(), summary: "src/a.ts".into() }));
@@ -880,7 +799,7 @@ mod tests {
     #[test]
     fn a_text_hit_carries_no_tool_preview() {
         let (root, path, sid, _) = tool_only_session("text");
-        let files = [SearchFile { path, session_id: sid, only_uuids: None }];
+        let files = [SearchFile { path, session_id: sid.into(), only_uuids: None }];
         let (hits, _) = search_messages(
             &files,
             &MessageFilters { text: "repo".into(), limit: 10, ..Default::default() },
@@ -958,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn message_snippets_resolves_text_and_truncates() {
+    fn message_previews_resolve_text_and_truncate() {
         use std::collections::HashSet;
         let root = std::env::temp_dir().join(format!("cm-snip-{}", std::process::id()));
         let proj = root.join("projects").join("-tmp-proj");
@@ -987,41 +906,16 @@ mod tests {
 
         let wanted: HashSet<Uuid> =
             [u1, u2].iter().map(|s| Uuid::parse_str(s).unwrap()).collect();
-        let got = message_snippets(&path, &wanted);
+        let got = message_previews(&path, &wanted);
 
         assert_eq!(
-            got.get(&Uuid::parse_str(u1).unwrap()).map(String::as_str),
+            got.get(&Uuid::parse_str(u1).unwrap()).map(|p| p.snippet.as_str()),
             Some("hello fork point here")
         );
-        let long = got.get(&Uuid::parse_str(u2).unwrap()).unwrap();
+        let long = &got.get(&Uuid::parse_str(u2).unwrap()).unwrap().snippet;
         assert!(long.ends_with('…') && long.chars().count() == 60, "got: {long:?}");
         assert!(!got.contains_key(&Uuid::parse_str("00000000-0000-0000-0000-0000000000ff").unwrap()));
 
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_fork_point_at_an_interrupt_marker_reads_as_shown() {
-        use std::collections::HashSet;
-        let root = std::env::temp_dir().join(format!("cm-snip-marker-{}", std::process::id()));
-        let proj = root.join("projects").join("-tmp-proj");
-        fs::create_dir_all(&proj).unwrap();
-        let path = proj.join("00000000-0000-0000-0000-0000000000b0.jsonl");
-        let (u1, u2) = ("00000000-0000-0000-0000-0000000000b1", "00000000-0000-0000-0000-0000000000b2");
-        fs::write(
-            &path,
-            format!(
-                "{}\n{}\n",
-                format_args!(r#"{{"type":"user","uuid":"{u1}","parentUuid":null,"message":{{"role":"user","content":"go"}}}}"#),
-                format_args!(
-                    r#"{{"type":"user","uuid":"{u2}","parentUuid":"{u1}","message":{{"role":"user","content":[{{"type":"text","text":"[Request interrupted by user]"}}]}}}}"#
-                ),
-            ),
-        )
-        .unwrap();
-        let wanted: HashSet<Uuid> = [Uuid::parse_str(u2).unwrap()].into_iter().collect();
-        let got = branch_snippets(&path, &wanted);
-        assert!(got[&Uuid::parse_str(u2).unwrap()].on_path, "{got:?}");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1097,8 +991,8 @@ mod tests {
 
         let cache = DiscoverCache::in_memory();
         let disc = discover_with(&tmp, &cache).unwrap();
-        let a = disc.sessions.iter().find(|s| s.id.to_string() == a_id).unwrap();
-        let b = disc.sessions.iter().find(|s| s.id.to_string() == b_id).unwrap();
+        let a = disc.sessions.iter().find(|s| s.id == a_id).unwrap();
+        let b = disc.sessions.iter().find(|s| s.id == b_id).unwrap();
 
         assert_eq!(b.copied_from.as_deref(), Some(a_id), "B should be copied from A");
         assert_eq!(b.copied_overlap, Some(1), "one shared message");
@@ -1110,7 +1004,7 @@ mod tests {
 
         let cached = discover_with(&tmp, &cache).unwrap();
         assert_eq!(cache.take_stats().hits, 2);
-        let b = cached.sessions.iter().find(|s| s.id.to_string() == b_id).unwrap();
+        let b = cached.sessions.iter().find(|s| s.id == b_id).unwrap();
         assert_eq!((b.copied_from.as_deref(), b.copied_overlap), (Some(a_id), Some(1)), "the same when served from the parse cache");
 
         fs::remove_dir_all(&tmp).ok();

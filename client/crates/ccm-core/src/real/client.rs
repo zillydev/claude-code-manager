@@ -3,12 +3,15 @@
 use super::{HostEngine, shared::Runtime, views::Views, worker::Job};
 use crate::{Command, Event, outbox::Outbox, util::lock};
 use ccm_domain::backend::automations::LogAt;
-use ccm_domain::backend::chat::ChatCommand;
+use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent};
+use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::{AutomationsCommand, ProjectActionOutcome, ProjectsCommand};
+use ccm_domain::{Provider, SessionId};
 use std::collections::BTreeMap;
 use std::ops::Deref;
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 // The headless CLI sender owns nonce 1. Router checks the nonce independently of the label.
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(2);
@@ -22,6 +25,8 @@ pub(super) struct Shared {
     pub(super) views: Arc<Views>,
     /// Where in an attempt's output each view waits for more.
     pub(super) logs: std::sync::Mutex<BTreeMap<u64, LogAt>>,
+    /// The desktop decodes `wire::OPENCODE`.
+    opencode: AtomicBool,
 }
 
 impl Deref for Shared {
@@ -32,8 +37,23 @@ impl Deref for Shared {
 }
 
 impl Shared {
+    pub(super) fn over(runtime: Arc<Runtime>, outbox: Arc<Outbox>, opencode: bool) -> Shared {
+        Shared {
+            windows: Default::default(),
+            runtime,
+            outbox,
+            views: Arc::default(),
+            logs: Default::default(),
+            opencode: AtomicBool::new(opencode),
+        }
+    }
+
     pub(super) fn attached(&self) -> Vec<Arc<Shared>> {
         lock(&self.clients).iter().filter_map(|client| client.upgrade()).collect()
+    }
+
+    pub(super) fn decodes_opencode(&self) -> bool {
+        self.opencode.load(Ordering::Relaxed)
     }
 }
 
@@ -53,7 +73,7 @@ impl HostEngine {
         let runtime = self.shared.runtime.clone();
         let outbox = Arc::new(Outbox::default());
         outbox.add_waker(runtime.wake.clone());
-        let shared = Arc::new(Shared { runtime, windows: Default::default(), views: Arc::default(), logs: Default::default(), outbox });
+        let shared = Arc::new(Shared::over(runtime, outbox, false));
         lock(&shared.clients).push(Arc::downgrade(&shared));
         EngineClient {
             queued: Default::default(),
@@ -77,6 +97,12 @@ impl EngineClient {
     }
 
     pub fn localize(&self, event: &mut Event) -> bool {
+        if !self.shared.decodes_opencode() {
+            let db = self.shared.store.roots().opencode.as_ref().map(|home| home.db.as_path());
+            if !without_opencode(event, db, |session| self.shared.hosts.provider(session)) {
+                return false;
+            }
+        }
         match event {
             Event::Settings(config) if !self.local_preferences => config.device = Default::default(),
             Event::Automations(_) | Event::AutomationAction { .. } | Event::AutomationRuns(_) | Event::AutomationLog(_)
@@ -112,6 +138,10 @@ impl EngineClient {
 
     pub fn use_automations(&mut self) {
         self.automations = true;
+    }
+
+    pub fn use_opencode(&mut self) {
+        self.shared.opencode.store(true, Ordering::Relaxed);
     }
 
     pub fn use_local_preferences(&mut self) {
@@ -161,6 +191,12 @@ impl EngineClient {
             let reservation = self.shared.hosts.reserve_delete(sessions);
             self.jobs.send(Job::Delete(self.shared.clone(), reservation, self.shared.work(), charge)).ok();
             return;
+        }
+        // An older desktop saves back what it was sent, which leaves OpenCode's settings out.
+        if !self.shared.decodes_opencode()
+            && let Command::SaveSettings(Config { sessions, .. }) | Command::SaveSessions(sessions) = &mut command
+        {
+            sessions.opencode = self.shared.config().sessions.opencode;
         }
         let opened = matches!(command, Command::WindowOpened { .. });
         let closed = matches!(command, Command::WindowClosed { .. });
@@ -247,6 +283,39 @@ impl EngineClient {
     }
 }
 
+/// Leaves OpenCode, whose database is `db`, out of `event` for a desktop that can't decode its name; false when that leaves
+/// nothing to send. Its transcripts are refused as they are opened.
+fn without_opencode(event: &mut Event, db: Option<&Path>, provider: impl Fn(&SessionId) -> Option<Provider>) -> bool {
+    const OPENCODE: Provider = Provider::OpenCode;
+    let runs = |session: &SessionId| provider(session) == Some(OPENCODE);
+    match event {
+        Event::Sessions(rows) => rows.retain(|row| row.provider != OPENCODE),
+        Event::Activity(list) => list.retain(|a| !runs(&a.session)),
+        Event::Lineage { nodes, .. } => nodes.retain(|node| !runs(&node.session)),
+        Event::FindResults(page) | Event::MachineFind { result: Ok(page), .. } => page.hits.retain(|hit| !runs(&hit.session)),
+        Event::Settings(config) => {
+            config.sessions.opencode = Default::default();
+            // As such a desktop reads a provider it does not know.
+            let ui = &mut config.device.ui;
+            ui.default_provider = ui.default_provider.filter(|p| *p != OPENCODE);
+            if ui.default_new_provider == OPENCODE {
+                ui.default_new_provider = Provider::default();
+            }
+        }
+        // It goes out under the id the session was minted with, which nothing knows once this names the CLI's own.
+        Event::Chat(ChatEnvelope { event: ChatEvent::Info { info }, .. }) if info.provider == OPENCODE => return false,
+        Event::Chat(envelope) => return !runs(&envelope.session),
+        // Whatever could not be read there is told by its path.
+        Event::Warnings(lines) => lines.retain(|line| db.is_none_or(|db| !line.contains(&*db.to_string_lossy()))),
+        Event::MessagePreviews { session, .. } => return !runs(session),
+        Event::SessionRekeyed { from, to } => return !runs(from) && !runs(to),
+        Event::ProviderInfo { info } => return info.provider != OPENCODE,
+        Event::Program { provider, .. } | Event::Usage { provider, .. } => return *provider != OPENCODE,
+        _ => {}
+    }
+    true
+}
+
 impl Drop for EngineClient {
     fn drop(&mut self) {
         let client = Arc::downgrade(&self.shared);
@@ -264,5 +333,120 @@ pub(super) struct Charge(Arc<std::sync::atomic::AtomicUsize>, usize);
 impl Drop for Charge {
     fn drop(&mut self) {
         self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ccm_domain::backend::chat::ChatInfo;
+    use ccm_domain::backend::find::{FindHit, FindPage};
+    use ccm_domain::backend::wire::WireEvent;
+    use ccm_domain::lineage::{LineageEdge, LineageNode};
+    use ccm_domain::session::{LineageRefs, SessionRow, SessionState};
+    use ccm_domain::usage::UsageUpdate;
+
+    const OPENCODE: Provider = Provider::OpenCode;
+
+    fn id(raw: &str) -> SessionId {
+        SessionId::new(raw).unwrap()
+    }
+
+    fn row(raw: &str, provider: Provider) -> SessionRow {
+        SessionRow {
+            id: id(raw),
+            machine: Default::default(),
+            title: raw.into(),
+            has_generated_title: false,
+            project: String::new(),
+            state: SessionState::Idle,
+            provider,
+            cwd: None,
+            git_branch: None,
+            file_path: String::new(),
+            mtime_ms: 0,
+            last_event_ms: None,
+            latest_prompt: None,
+            awaiting_input: false,
+            total_tokens: 0,
+            model: None,
+            effort: None,
+            spawned_by: None,
+            automation: None,
+            lineage: LineageRefs::default(),
+        }
+    }
+
+    fn node(raw: &str) -> LineageNode {
+        LineageNode { session: id(raw), parent: None, depth: 0, edge: LineageEdge::Root, branch_message: None, title: raw.into() }
+    }
+
+    fn hit(raw: &str) -> FindHit {
+        FindHit {
+            machine: Default::default(),
+            session: id(raw),
+            message_uuid: "m".into(),
+            role: "user".into(),
+            at_ms: None,
+            snippet: raw.into(),
+            ranges: Vec::new(),
+            match_count: 0,
+        }
+    }
+
+    /// `event` as an older desktop is sent it, the session `ses_1` running on OpenCode and any other on Claude.
+    fn sent(mut event: Event) -> Option<Event> {
+        let provider = |session: &SessionId| Some(if session.as_str() == "ses_1" { OPENCODE } else { Provider::Claude });
+        without_opencode(&mut event, Some(Path::new("/data/opencode.db")), provider).then_some(event)
+    }
+
+    #[test]
+    fn a_list_goes_on_to_an_older_desktop_without_its_opencode_sessions() {
+        let rows = Event::Sessions(vec![row("ses_1", OPENCODE), row("c", Provider::Claude)]);
+        assert_eq!(sent(rows), Some(Event::Sessions(vec![row("c", Provider::Claude)])));
+        let tree = |nodes| Event::Lineage { session: id("c"), nodes };
+        assert_eq!(sent(tree(vec![node("ses_1"), node("c")])), Some(tree(vec![node("c")])));
+        let page = |hits| FindPage { hits, truncated: true, ..FindPage::default() };
+        for found in [Event::FindResults, |page| Event::MachineFind { request_id: 1, result: Ok(page) }] {
+            assert_eq!(sent(found(page(vec![hit("ses_1"), hit("c")]))), Some(found(page(vec![hit("c")]))));
+        }
+        let unread = ["/data/opencode.db/ses_1: no", "/p/c.jsonl: no", "/data/opencode.db is from an older OpenCode"];
+        assert_eq!(sent(Event::Warnings(unread.map(str::to_owned).into())), Some(Event::Warnings(vec![unread[1].to_owned()])));
+    }
+
+    #[test]
+    fn an_event_about_opencode_alone_never_reaches_an_older_desktop() {
+        let info = |provider| ChatInfo { provider, ..ChatInfo::default() };
+        let events = |provider: Provider, session: &str| {
+            let chat = |event| Event::Chat(ChatEnvelope { session: id(session), host: 1, seq: 1, event });
+            [
+                Event::ProviderInfo { info: info(provider) },
+                Event::Program { provider, found: Err("no".into()) },
+                Event::Usage { provider, update: UsageUpdate::Missing },
+                Event::MessagePreviews { session: id(session), previews: Vec::new() },
+                Event::SessionRekeyed { from: id("minted"), to: id(session) },
+                Event::SessionRekeyed { from: id(session), to: id("minted") },
+                chat(ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None }),
+                // The id it was minted under, once nothing knows it any more.
+                Event::Chat(ChatEnvelope { session: id("minted"), host: 1, seq: 1, event: ChatEvent::Info { info: info(provider) } }),
+            ]
+        };
+        for event in events(OPENCODE, "ses_1") {
+            assert_eq!(sent(event.clone()), None, "{event:?}");
+        }
+        for event in events(Provider::Codex, "c") {
+            assert_eq!(sent(event.clone()), Some(event));
+        }
+    }
+
+    #[test]
+    fn an_older_desktops_settings_name_no_opencode() {
+        let mut config = Config::default();
+        config.sessions.opencode.binary_path = "/opt/bin".into();
+        config.sessions.codex.binary_path = "/opt/codex".into();
+        (config.ui.default_provider, config.ui.default_new_provider) = (Some(OPENCODE), OPENCODE);
+        let Some(event) = sent(Event::Settings(config)) else { panic!("settings are always sent") };
+        let raw = serde_json::to_string(&WireEvent(event)).unwrap();
+        assert!(!raw.contains("opencode") && raw.contains("/opt/codex"), "{raw}");
     }
 }

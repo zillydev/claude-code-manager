@@ -1,15 +1,15 @@
+use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ccm_core::agy::AgyDriverFactory;
-use ccm_core::hosts::Cli;
+use ccm_core::hosts::{Cli, Clis, wall_clock};
 use ccm_core::process::wait_group_gone;
 use ccm_core::session_lock::LockDir;
 use ccm_core::shim::ShimConfig;
-use ccm_core::timing::poll_until;
+use ccm_core::timing::{HOST_END, poll_until};
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase};
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::session::SessionState;
@@ -17,6 +17,7 @@ use ccm_domain::{Command, Event, Provider};
 
 use super::{Harness, path};
 use crate::cli::{agy_trace, at_hold, fifo, hold, logged, replay, script};
+use crate::http::Server;
 use crate::{MAIN, NEVER, ended, sid};
 
 const TTL: Duration = Duration::from_millis(500);
@@ -29,7 +30,39 @@ fn subprocess() {
     }
 }
 
-fn setup(dir: &Path) -> (ShimConfig, LockDir) {
+/// Where a test's shims are. One outlives the daemon, and a turn or a card keeps it for good: what a failed test leaves ends
+/// with this.
+pub struct Shims {
+    config: ShimConfig,
+    locks: LockDir,
+}
+
+impl Deref for Shims {
+    type Target = ShimConfig;
+
+    fn deref(&self) -> &ShimConfig {
+        &self.config
+    }
+}
+
+impl DerefMut for Shims {
+    fn deref_mut(&mut self) -> &mut ShimConfig {
+        &mut self.config
+    }
+}
+
+impl Drop for Shims {
+    fn drop(&mut self) {
+        let files = std::fs::read_dir(&self.locks.dir).into_iter().flatten().flatten();
+        let sessions = files.filter_map(|file| Some(file.path().file_stem()?.to_str()?.to_owned()));
+        for shim in sessions.filter_map(|session| self.locks.holder(&session)).filter(|shim| shim.pid != std::process::id() as i32) {
+            // SAFETY: kill(2) reads no memory of ours; the process it names holds the lock right now.
+            unsafe { libc::kill(shim.pid, libc::SIGKILL) };
+        }
+    }
+}
+
+pub fn setup(dir: &Path) -> (Shims, LockDir) {
     let exe = std::env::var_os("CCM_SHIM_TEST_EXE").map(PathBuf::from).unwrap_or_else(|| {
         let test = std::env::current_exe().unwrap();
         script(
@@ -42,12 +75,12 @@ fn setup(dir: &Path) -> (ShimConfig, LockDir) {
     });
     let config = ShimConfig { exe, dir: dir.join("s"), idle_ttl: TTL };
     let locks = LockDir { dir: dir.join("locks"), owner: "offline".into() };
-    (config, locks)
+    (Shims { config, locks: locks.clone() }, locks)
 }
 
 fn daemon(config: &ShimConfig, locks: &LockDir, args: Vec<String>) -> Harness {
     let (config, locks) = (config.clone(), locks.clone());
-    let mut h = Harness::with(Arc::new(AgyDriverFactory), move |launch, _| {
+    let mut h = Harness::with(Arc::new(Clis { clock: wall_clock() }), move |launch, _| {
         launch.shims = Some(config);
         launch.locks = Some(locks);
         launch.agy = Cli { program: replay().into(), args, ..Cli::default() };
@@ -132,6 +165,23 @@ fn rekeys_replays_a_card_accepts_its_answer_and_reaps_after_detached_completion(
     assert!(poll_until(NEVER, || !socket.exists()), "idle shim must unlink its socket");
     assert!(wait_group_gone(pgid, NEVER));
     assert!(locks.holder(to.as_str()).is_none());
+}
+
+#[test]
+fn a_shim_that_a_test_leaves_at_a_card_ends_with_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, locks) = setup(dir.path());
+    let mut h = daemon(&config, &locks, vec![agy_trace("acp-session")]);
+    let launch = h.minted(Provider::Agy);
+    h.send(&launch, MAIN, "reply ok");
+    h.until("the reply", |e| matches!(e, Event::Chat(env) if ended(&env.event)));
+    h.send(&launch, MAIN, "echo hi");
+    h.until("the card", |e| matches!(e, Event::Chat(env) if matches!(env.event, ChatEvent::Request { .. })));
+    let (session, group) = (h.hosts.current(&launch), h.hosts.pgid(&launch).unwrap());
+    h.hosts.detach_for_reload();
+    assert!(!poll_until(TTL * 2, || locks.holder(session.as_str()).is_none()), "it waits for the answer");
+    drop(config);
+    assert!(poll_until(NEVER, || locks.holder(session.as_str()).is_none()) && wait_group_gone(group, NEVER));
 }
 
 #[test]
@@ -286,4 +336,81 @@ fn a_broken_link_reattaches_the_same_rekeyed_generation() {
     second.send(&launch, MAIN, "echo hi");
     second.chat_until(&id, "next card", |e| matches!(e, ChatEvent::Request { .. }));
     second.hosts.shutdown();
+}
+
+/// A daemon attaches to a shim that is up, and then sends it the prompt. A start that OpenCode refuses outright is over
+/// before the first, and one that needs a single answer from the service before the second.
+#[test]
+fn a_start_refused_before_its_prompt_came_says_why_and_hands_the_prompt_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, locks) = setup(dir.path());
+    let home = dir.path().join("opencode");
+    let (settings, state) = (home.join("config/opencode"), home.join("state/opencode"));
+    for folder in [&settings, &state] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let info = serde_json::json!({"pid": std::process::id(), "version": "2.5.0"});
+    let (url, _asked) = Server::answering(move |_| (200, info.to_string()));
+    let mut h = daemon(&config, &locks, vec![]);
+    h.hosts.configure(|launch| {
+        launch.opencode = Cli { program: "/usr/bin/false".into(), env: vec![("CCM_OPENCODE_HOME".into(), path(&home))], ..Cli::default() };
+    });
+    let mut refused = |why: &str| {
+        for _ in 0..12 {
+            let (session, sent) = (h.minted(Provider::OpenCode), Instant::now());
+            h.send(&session, MAIN, "go");
+            let ended = h.chat_until(&session, "the exit", |e| matches!(e, ChatEvent::Exit { .. }));
+            assert!(sent.elapsed() < HOST_END, "the prompt came, so there was nothing more to wait for");
+            let ChatEvent::Exit { exit } = ended.event else { panic!() };
+            assert!(exit.at_start && exit.stderr_tail.concat().contains(why), "{exit:?}");
+            assert_eq!(h.returned_texts(&session), ["go"]);
+        }
+    };
+    std::fs::write(settings.join("service.json"), r#"{"disabled":true}"#).unwrap();
+    refused("switched off");
+    let older = serde_json::json!({"id": "one", "url": url, "password": "x", "pid": std::process::id(), "version": "2.5.0"});
+    std::fs::write(state.join("service.json"), older.to_string()).unwrap();
+    refused("OpenCode 2.6 or later is needed");
+}
+
+/// The shim ended, and only then would have read the prompt: this side alone knows of it.
+#[test]
+fn a_prompt_that_crosses_the_end_of_a_host_comes_back_once() {
+    use ccm_core::transport::framing;
+    use ccm_domain::backend::chat::HostExit;
+    use ccm_domain::backend::shim::{ShimRequest, ShimResponse};
+    use std::os::unix::net::UnixStream;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (config, locks) = setup(dir.path());
+    let launch = sid("bridge");
+    let mut first = daemon(&config, &locks, vec![agy_trace("acp-session")]);
+    first.hosts.mint(launch.clone(), Provider::Agy, path(&first.work()));
+    first.send(&launch, MAIN, "reply ok");
+    first.until("the reply", |e| matches!(e, Event::Chat(env) if ended(&env.event)));
+    let id = first.hosts.current(&launch);
+    first.hosts.detach_for_reload();
+
+    // Stands between the next daemon and the shim, which a prompt sent while `crosses` never reaches.
+    let (socket, live) = (config.dir.join("bridge.sock"), config.dir.join("live"));
+    std::fs::rename(&socket, &live).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let backend = UnixStream::connect(&live).unwrap();
+    let proxy = std::thread::spawn(move || {
+        let (front, _) = listener.accept().unwrap();
+        framing::write(&backend, &framing::read::<ShimRequest>(&front).unwrap()).unwrap();
+        framing::write(&front, &framing::read::<ShimResponse>(&backend).unwrap()).unwrap();
+        let sent: ShimRequest = framing::read(&front).unwrap();
+        assert!(matches!(sent, ShimRequest::Command { command: ChatCommand::Send { .. }, .. }), "{sent:?}");
+        let exit = HostExit { closed: true, ..super::script::exit(false) };
+        framing::write(&front, &ShimResponse::Exited { exit }).unwrap();
+        backend
+    });
+    let mut second = daemon(&config, &locks, vec![]);
+    assert_eq!(second.hosts.attach_shims().unwrap().len(), 1);
+    second.send(&launch, MAIN, "echo hi");
+    second.chat_until(&id, "the exit", |e| matches!(e, ChatEvent::Exit { .. }));
+    assert_eq!(second.returned_texts(&id), ["echo hi"]);
+    assert_eq!(second.refusals(&id), [("send".to_owned(), "the session's last host had just ended; send it again".to_owned())]);
+    drop(proxy.join().unwrap());
 }

@@ -3,9 +3,9 @@
 use super::{Fold, Mode, Part, SummaryFold, TaskFold, Visibility};
 use crate::backend::transcript::{Block, ToolResult, Turn, TurnKind};
 
-/// The tool that asks the user a question, as either CLI names it.
+/// The tool that asks the user a question, as each CLI names it.
 pub fn is_ask_tool(name: &str) -> bool {
-    matches!(name, "AskUserQuestion" | "ask_question")
+    matches!(name, "AskUserQuestion" | "ask_question" | "question")
 }
 
 /// Tools whose input draws as a diff, so `Mode::diffs` governs it instead of `Mode::tool_input`.
@@ -22,21 +22,27 @@ pub fn is_diff_tool(name: &str) -> bool {
             | "write_file"
             | "write_to_file"
             | "multi_replace_file_content"
+            | "edit"
+            | "write"
+            | "patch"
     )
 }
 
-/// A question call whose result records the user's side: answers (`"<question>"="<value>"` from Claude, `A1: …` from
-/// Agy), "Chat about this", or a dismissal. It draws as the user's answer, so it stays when tool calls are hidden.
+/// Whether a question's `result` says that the user closed it unanswered, as Claude and OpenCode word it.
+pub fn is_dismissed_ask(result: &str) -> bool {
+    ["The user doesn't want to proceed with this tool use", "The user dismissed "].iter().any(|says| result.starts_with(says))
+}
+
+/// A question call whose result records the user's side: answers (`"<question>"="<value>"` from Claude and OpenCode,
+/// `A1: …` from Agy), "Chat about this", or a dismissal. It draws as the user's answer, so it stays when tool calls are
+/// hidden.
 pub fn is_answered_ask(name: &str, result: Option<&ToolResult>) -> bool {
     let Some(text) = result.map(|r| r.text.as_str()).filter(|_| is_ask_tool(name)) else { return false };
     let numbered = numbered_answers(text);
     // Agy answers a dismissed card `User Skipped` throughout; an empty answer alone records nothing.
     let agy =
         numbered.iter().any(|a| !a.is_empty() && *a != AGY_SKIPPED) || (!numbered.is_empty() && numbered.iter().all(|a| *a == AGY_SKIPPED));
-    text.contains("\"=")
-        || agy
-        || text.contains("The user wants to clarify these questions")
-        || text.starts_with("The user doesn't want to proceed with this tool use")
+    text.contains("\"=") || agy || text.contains("The user wants to clarify these questions") || is_dismissed_ask(text)
 }
 
 const AGY_SKIPPED: &str = "User Skipped";

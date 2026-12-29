@@ -11,6 +11,7 @@ fn daemon(dir: &std::path::Path) -> HostEngine {
         agy_root: dir.join("agy"),
         agy_home: Err("no agy here".into()),
         codex_root: dir.join("codex"),
+        opencode: None,
     };
     let config = RealConfig::headless(
         roots,

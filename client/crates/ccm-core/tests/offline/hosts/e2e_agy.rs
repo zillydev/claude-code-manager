@@ -1,11 +1,10 @@
-//! Hosts over the real `AgyDriverFactory` against `ccm-replay` playing agy 1.5.22's `acp-session` under a temp HOME,
+//! Hosts over the real `Clis` against `ccm-replay` playing agy 1.5.22's `acp-session` under a temp HOME,
 //! the steps each turn leaves in `conversations/<id>.db` appended by the replay where the trace says agy wrote them.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use ccm_core::agy::AgyDriverFactory;
-use ccm_core::hosts::Cli;
+use ccm_core::hosts::{Cli, Clis, wall_clock};
 use ccm_core::process::wait_group_gone;
 use ccm_domain::Event;
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId};
@@ -25,7 +24,7 @@ const SECOND_END: &str = "\"id\":7";
 
 /// Hosts whose agy replays `trace` (a path) with the flags `flags` gives for the temp folder, logging its stdin.
 fn harness(trace: String, flags: impl FnOnce(&Path) -> Vec<String> + 'static) -> Harness {
-    Harness::with(Arc::new(AgyDriverFactory), move |launch, dir| {
+    Harness::with(Arc::new(Clis { clock: wall_clock() }), move |launch, dir| {
         let log = path(&dir.join("stdin.jsonl"));
         let args = [trace, "--log".into(), log].into_iter().chain(flags(dir)).collect();
         launch.agy = Cli { program: replay().into(), args, env: Vec::new(), env_remove: Vec::new() };

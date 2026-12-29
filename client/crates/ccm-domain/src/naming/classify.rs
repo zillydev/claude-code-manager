@@ -49,8 +49,8 @@ impl UserLine {
                 "" => UserLine::Machinery(Machinery::AgyEnvelope),
                 t => typed_command(t).unwrap_or_else(|| UserLine::Prompt(t.to_owned())),
             },
-            // The rollout's `UserMessage` item is the typed prompt alone, its injected context left out.
-            Provider::Codex => UserLine::Prompt(text.trim().to_owned()),
+            // Codex's `UserMessage` item and OpenCode's `user` row are the typed prompt alone, injected context left out.
+            Provider::Codex | Provider::OpenCode => UserLine::Prompt(text.trim().to_owned()),
         }
     }
 

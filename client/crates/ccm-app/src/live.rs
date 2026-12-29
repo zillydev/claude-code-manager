@@ -27,7 +27,7 @@ pub fn live() -> Result<Arc<RealBackend>, String> {
     let scratch = Scratch::from_env()?;
     let root = std::env::var_os(rune::dirs::ROOT_ENV).map(PathBuf::from).unwrap_or_default();
     scratch.check(rune::dirs::ROOT_ENV, &root)?;
-    let crate::sandbox::Roots { home, claude, agy_home, agy_root, codex_root } = crate::sandbox::roots(&scratch)?;
+    let crate::sandbox::Roots { home, claude, agy_home, agy_root, codex_root, opencode } = crate::sandbox::roots(&scratch)?;
     let dirs = AppDirs::new(LIVE_ID).filter(AppDirs::is_rooted).ok_or("Rune's folders are not under RUNE_DIRS_ROOT")?;
     for dir in [dirs.config(), dirs.cache()] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -38,6 +38,7 @@ pub fn live() -> Result<Arc<RealBackend>, String> {
         claude_config_dir: Some(claude),
         agy_root,
         codex_root,
+        opencode,
         agy_home: Ok(agy_home),
         config_dir: ConfigDir::new(dirs.config()),
         cache_dir: Some(dirs.cache().to_path_buf()),

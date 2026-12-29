@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatEvent, ChatInfo, HostPhase, ImageAttachment, ModelChoice, PromptId, PromptStage, RunState,
+    Activity, Applied, ChatEvent, ChatInfo, HostPhase, ImageAttachment, ModelChoice, PromptId, PromptStage, RunState, TurnFailure,
 };
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::backend::settings::CodexConfig;
@@ -239,7 +239,7 @@ impl Translator {
             }
             (Pending::Open, Ok(result)) => self.opened(out, &result, now_ms),
             (Pending::Initialize | Pending::Open, Err(err)) => {
-                out.events.push(turn::failure("session_start", None, err.message, Vec::new(), Vec::new()));
+                out.events.push(turn::failure(TurnFailure::SESSION_START, None, err.message, Vec::new(), Vec::new()));
                 out.fail_start = true;
             }
             (Pending::TurnStart, outcome) => self.turn_started(out, outcome),
@@ -267,7 +267,7 @@ impl Translator {
 
     fn opened(&mut self, out: &mut Output, result: &Value, now_ms: i64) {
         let Some(id) = result.pointer("/thread/id").and_then(Value::as_str).map(str::to_owned) else {
-            out.events.push(turn::failure("session_start", None, "Codex opened no thread".into(), Vec::new(), Vec::new()));
+            out.events.push(turn::failure(TurnFailure::SESSION_START, None, "Codex opened no thread".into(), Vec::new(), Vec::new()));
             out.fail_start = true;
             return;
         };
@@ -621,11 +621,14 @@ impl Translator {
 }
 
 impl Wire for Translator {
+    type Say = String;
+    type Heard = str;
+
     fn start(&mut self) -> Output {
         Translator::start(self)
     }
 
-    fn on_line(&mut self, line: &str, now_ms: i64) -> Output {
+    fn hear(&mut self, line: &str, now_ms: i64) -> Output {
         Translator::on_line(self, line, now_ms)
     }
 

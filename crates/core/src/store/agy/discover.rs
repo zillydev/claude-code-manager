@@ -15,12 +15,12 @@ use uuid::Uuid;
 
 use super::payload::read_missing;
 use super::{
-    agy_step_uuid, api_error_progress, conversation_name, last_step, lenient, lenient_each, open_db_ro, pick_title, presence,
-    read_meta, split_model_effort, stat,
-    summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat, StepKind, StepLine, SummaryRow,
+    agy_step_uuid, api_error_progress, conversation_name, last_step, lenient, lenient_each, presence, read_meta,
+    split_model_effort, stat, summaries, tool_name, typed_prompt, user_text, DbMeta, LastStep, Progress, SessionFiles, Stat,
+    StepKind, StepLine, SummaryRow,
 };
-use crate::session::summary::{truncate_title, SessionSummary};
-use crate::store::watcher::DbStamp;
+use crate::session::summary::{pick_title, truncate_title, SessionSummary};
+use crate::store::sqlite::{open_db_ro, DbStamp};
 use crate::store::{par, paths, ActivitySample, External, Found, Provider};
 
 const FACT_WORKERS: usize = 4;
@@ -239,7 +239,7 @@ fn summary_of(
         None => (None, None, None),
     };
     SessionSummary {
-        id: files.id,
+        id: files.id.to_string(),
         file_path: files.db.clone(),
         project_label: cwd.as_deref().map_or_else(|| "(unknown)".to_string(), paths::label_from_cwd),
         cwd,
@@ -363,7 +363,7 @@ pub(crate) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<ActivitySample
             (false, _) => External::Free,
         };
         out.push(ActivitySample {
-            id: files.id,
+            id: files.id.to_string(),
             last_event_at: facts.last_event_at,
             awaiting_input: facts.awaiting_input,
             external: Some(external),
@@ -381,11 +381,11 @@ mod tests {
     use std::time::Duration;
 
     fn by_id(found: &Found, id: Uuid) -> &SessionSummary {
-        found.sessions.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} was not discovered"))
+        found.sessions.iter().find(|s| s.id == id.to_string()).unwrap_or_else(|| panic!("{id} was not discovered"))
     }
 
     fn ids(found: &Found) -> Vec<Uuid> {
-        let mut ids: Vec<Uuid> = found.sessions.iter().map(|s| s.id).collect();
+        let mut ids: Vec<Uuid> = found.sessions.iter().map(|s| s.id.parse().unwrap()).collect();
         ids.sort();
         ids
     }
@@ -562,7 +562,7 @@ mod tests {
         assert_eq!(ids(&found), vec![cli]);
         assert_eq!(cli_sessions(&root).unwrap().0.iter().map(|f| f.id).collect::<Vec<_>>(), vec![cli], "the store's sessions too");
         assert!(found.warnings.is_empty(), "{:?}", found.warnings);
-        assert!(scan_activity(&root, 60).iter().all(|a| a.id == cli));
+        assert!(scan_activity(&root, 60).iter().all(|a| a.id == cli.to_string()));
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -595,7 +595,7 @@ mod tests {
         assert_eq!(heading(fork_of_fork), pair("Backend Gaps", "a question two forks down"), "through an untitled fork");
         assert_eq!(heading(renamed), pair("Its Own Name", "a renamed fork's question"), "its own /rename wins");
         assert_eq!(heading(unnamed_fork), pair("nor my parent", "nor my parent"), "no name up the chain: its prompt");
-        let generated = |found: &Found| -> Vec<Uuid> { found.sessions.iter().filter(|s| s.has_generated_title).map(|s| s.id).collect() };
+        let generated = |found: &Found| -> Vec<Uuid> { found.sessions.iter().filter(|s| s.has_generated_title).map(|s| s.id.parse().unwrap()).collect() };
         assert_eq!(generated(&found), [titled], "never a prompt, an inherited name or an annotation-only fork rename");
         // agy writes the same title to `annotations/<id>.pbtxt` for every generated title.
         std::fs::write(root.join("annotations").join(format!("{titled}.pbtxt")), "title:\"Backend Gaps\"\n").unwrap();
@@ -815,22 +815,22 @@ mod tests {
             ],
         );
         let mut got = scan_activity(&root, 60);
-        got.sort_by_key(|a| a.id);
+        got.sort_by(|a, b| a.id.cmp(&b.id));
         let mut want = vec![
             ActivitySample {
-                id: recent,
+                id: recent.to_string(),
                 last_event_at: Some(SystemTime::from(a.created_at(1) + chrono::Duration::seconds(2))),
                 awaiting_input: true,
                 external: Some(External::Free),
             },
             ActivitySample {
-                id: ghost,
+                id: ghost.to_string(),
                 last_event_at: Some(SystemTime::from(c.created_at(0) + chrono::Duration::seconds(2))),
                 awaiting_input: false,
                 external: Some(External::Free),
             },
         ];
-        want.sort_by_key(|a| a.id);
+        want.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(got, want);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -860,7 +860,7 @@ mod tests {
                 SummaryFixture { id: parked, ..Default::default() },
             ],
         );
-        let state = |id: Uuid| scan_activity(&root, 60).into_iter().find(|a| a.id == id).and_then(|a| a.external);
+        let state = |id: Uuid| scan_activity(&root, 60).into_iter().find(|a| a.id == id.to_string()).and_then(|a| a.external);
         assert_eq!(state(working), Some(External::Running));
         assert_eq!(state(parked), Some(External::Parked));
         drop(locks);

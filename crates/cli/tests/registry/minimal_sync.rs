@@ -196,7 +196,14 @@ fn exact_trees_scripts_and_idempotent_sync() {
             };
             let mut workspace = Tree::new();
             collect(&s.cwd, &s.cwd, &mut workspace);
-            let mut expected = vec!["AGENTS.md"];
+            let mut expected = vec![
+                ".opencode",
+                ".opencode/ccm-guard.sh",
+                ".opencode/opencode.json",
+                ".opencode/plugins",
+                ".opencode/plugins/ccm-guard.js",
+                "AGENTS.md",
+            ];
             let mut space = vec!["dev/AGENTS.md", "dev/.ccm-space"];
             if enabled {
                 expected.extend([
@@ -242,11 +249,6 @@ fn exact_trees_scripts_and_idempotent_sync() {
             collect(&s.cwd, &s.cwd, &mut second_workspace);
             assert_eq!(workspace, second_workspace);
             assert_eq!(s.cwd.metadata().unwrap().modified().unwrap(), modified);
-            if !skills {
-                assert!(!s.cwd.with_added_extension("lock").exists());
-                let state = s.delivery_state();
-                assert!(!state.exists() && !state.with_added_extension("lock").exists());
-            }
             assert_eq!(
                 before,
                 outputs(),

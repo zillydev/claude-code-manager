@@ -9,6 +9,7 @@ mod automation;
 mod handshake;
 mod locks;
 mod multi;
+mod opencode;
 mod rekey;
 mod reload;
 mod script;

@@ -72,6 +72,7 @@ fn merge(client: Client, doc: &mut Value) -> Result<()> {
             );
             Ok(())
         }
+        Client::OpenCode => Ok(()),
     }
 }
 

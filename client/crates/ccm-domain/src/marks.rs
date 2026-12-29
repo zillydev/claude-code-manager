@@ -103,10 +103,11 @@ pub fn derived_refs(rows: &[SessionRow], open: &SessionId) -> Vec<ForkRef> {
 pub fn collect_marks(input: MarkInput<'_>) -> Marks {
     let MarkInput { all, visible, derived, bookmarks, lineage } = input;
     let mut index_of: HashMap<&str, usize> = HashMap::new();
-    for (i, turn) in all.iter().enumerate() {
-        for id in std::iter::once(&turn.uuid).chain(&turn.uuids).chain(&turn.fork_uuid) {
-            index_of.entry(id.as_str()).or_insert(i);
-        }
+    let own = all.iter().enumerate().flat_map(|(i, t)| std::iter::once(&t.uuid).chain(&t.uuids).map(move |id| (id, i)));
+    // Fork uuids give way: a stopped OpenCode reply's is the id of the stop, the turn below it.
+    let cuts = all.iter().enumerate().filter_map(|(i, t)| Some((t.fork_uuid.as_ref()?, i)));
+    for (id, i) in own.chain(cuts) {
+        index_of.entry(id.as_str()).or_insert(i);
     }
     let mut found: BTreeMap<usize, TurnRows> = BTreeMap::new();
     for r in derived {
@@ -127,31 +128,28 @@ pub fn collect_marks(input: MarkInput<'_>) -> Marks {
     }
 
     let drawn_at: HashMap<usize, usize> = visible.iter().enumerate().map(|(d, &i)| (i, d)).collect();
+    let drawn_by = |i: usize| (0..=i).rev().find_map(|j| drawn_at.get(&j).copied());
+    // Lines with no id of their own, such as a compaction's summary, were copied with the message above them.
+    let copied_to = |i: usize| (i + 1..all.len()).take_while(|&j| all[j].uuid.is_empty()).last().unwrap_or(i);
     let head = |d: usize| visible.get(d).and_then(|&i| all.get(i)).map_or_else(String::new, |t| t.uuid.clone());
     let mut out = Marks::default();
     for (i, f) in found {
         let forks: Vec<SessionId> = f.refs.iter().filter(|r| r.kind == RefKind::Forked).map(|r| r.session.clone()).collect();
         let target = all[i].uuid.clone();
         let marked = !forks.is_empty() || f.bookmarked || f.origin.is_some();
+        if let (Some(_), Some(host)) = (&f.origin, drawn_by(copied_to(i))) {
+            out.rows.entry(host).or_default().origin.clone_from(&f.origin);
+        }
         if let Some(&d) = drawn_at.get(&i) {
             let row = out.rows.entry(d).or_default();
             row.refs.extend(f.refs.iter().cloned());
             row.bookmarked |= f.bookmarked;
-            if row.origin.is_none() {
-                row.origin.clone_from(&f.origin);
-            }
             if marked {
                 out.marks.push(Mark { at: d, uuid: head(d), target, forks, bookmarked: f.bookmarked, origin: f.origin, hidden: false });
             }
             continue;
         }
-        let Some(host) = (0..i).rev().find_map(|j| drawn_at.get(&j).copied()).filter(|_| marked) else { continue };
-        if f.origin.is_some() {
-            let row = out.rows.entry(host).or_default();
-            if row.origin.is_none() {
-                row.origin.clone_from(&f.origin);
-            }
-        }
+        let Some(host) = drawn_by(i).filter(|_| marked) else { continue };
         out.marks.push(Mark { at: host, uuid: head(host), target, forks, bookmarked: f.bookmarked, origin: f.origin, hidden: true });
     }
     out

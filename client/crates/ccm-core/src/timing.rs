@@ -102,3 +102,57 @@ pub const USAGE: Duration = Duration::from_secs(15);
 
 /// A one-shot call to a CLI that changes its own sessions (Codex's `thread/fork` and `thread/archive`), start to answer.
 pub const ONE_SHOT: Duration = Duration::from_secs(30);
+
+/// How long a connection to a service on this machine may take: a loopback connect answers at once, or its listener is
+/// stuck.
+pub const HTTP_CONNECT: Duration = Duration::from_secs(2);
+
+/// How long one call to a CLI's background service may take, connect to the end of its answer.
+pub const SERVICE_CALL: Duration = Duration::from_secs(30);
+
+/// How long a service's event stream may say nothing before it counts as dropped: OpenCode's sends a comment every 15 s,
+/// and its own client gives up after three missed ones.
+pub const SERVICE_SILENCE: Duration = Duration::from_secs(45);
+
+/// How long a service on this machine may take to say who it is.
+pub const SERVICE_PROBE: Duration = Duration::from_secs(2);
+
+/// How long a CLI's background service may take from its start to its first answer: `opencode service start` gives up on a
+/// port that is taken after 20 s.
+pub const SERVICE_START: Duration = Duration::from_secs(30);
+
+/// How often a service that is being started is asked: it tells nobody that it is ready, and takes about 0.2 s.
+pub const SERVICE_STARTING: Duration = Duration::from_millis(100);
+
+/// How long the login shell may take to print its environment.
+pub const LOGIN_SHELL: Duration = Duration::from_secs(30);
+
+/// How long an interactive shell may take to print its environment before a profile that waits for somebody is given up on.
+pub const TERMINAL_SHELL: Duration = Duration::from_secs(5);
+
+/// How long after a service was found gone its state file is looked at: `opencode service stop` removes the one of a
+/// process that ran out of time to do so itself, and sees every 50 ms whether that is gone.
+pub const SERVICE_SETTLE: Duration = Duration::from_secs(1);
+
+/// How often the state file of a service that was stopped is looked for, as another program's start writes it, and how long
+/// after its event stream ended a service that still runs is asked for the next.
+pub const SERVICE_LOOK: Duration = Duration::from_millis(250);
+
+/// How often a folder OpenCode opened for the first time is asked for its plugins, until it lists some, in about 0.2 s.
+pub const OPENCODE_PLUGINS: Duration = Duration::from_millis(50);
+
+/// How long a folder's plugins are waited for: one of the user's may take a while, and OpenCode runs no prompt before.
+pub const OPENCODE_PLUGINS_MAX: Duration = Duration::from_secs(30);
+
+/// How long `ccm space doctor` waits for them before it says that they still load.
+pub const OPENCODE_GUARD: Duration = Duration::from_secs(2);
+
+/// How long OpenCode has to say by itself what became of a prompt or a Stop before it is asked, and how often it is
+/// asked again: it says it within 25 ms, and starts what it resumes within 45 ms.
+pub const OPENCODE_LOOK: Duration = Duration::from_secs(1);
+
+/// How often a running command's output is read: OpenCode sends none by itself.
+pub const OPENCODE_OUTPUT: Duration = Duration::from_millis(250);
+
+/// How long closing a chat waits for OpenCode to end what is ccm's: less than `EXIT_AFTER_FLUSH` and `HOST_END`.
+pub const OPENCODE_CLOSE: Duration = Duration::from_millis(2500);

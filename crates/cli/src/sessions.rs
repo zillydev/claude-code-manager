@@ -36,8 +36,8 @@ pub struct ScopeArgs {
     /// Workspaces registered in this space.
     #[arg(long)]
     space: Option<String>,
-    /// Only the sessions one CLI recorded: claude (Claude Code), agy (Antigravity CLI) or codex (Codex CLI).
-    #[arg(long, value_name = "claude|agy|codex")]
+    /// Only the sessions one CLI recorded: claude (Claude Code), agy (Antigravity CLI), codex (Codex CLI) or opencode.
+    #[arg(long, value_name = "claude|agy|codex|opencode")]
     provider: Option<String>,
     /// Only what happened after this: an age (7d, 36h) or a local date or date-time (2026-11-23, 2026-11-23T14:30).
     #[arg(long, value_name = "WHEN")]
@@ -460,6 +460,7 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
             println!("claude    {}", root(&roots.claude));
             println!("agy       {}", root(&roots.agy));
             println!("codex     {}", root(&roots.codex));
+            println!("opencode  {}", root(&roots.opencode.as_ref().map(|home| home.db.clone())));
             println!("size      {:.1} MB", info.bytes as f64 / 1e6);
             let by: Vec<String> = info.providers.iter().map(|(p, n)| format!("{} {p}", commas(*n))).collect();
             println!("sessions  {} ({}) · {} failed to load", commas(info.sessions), by.join(" · "), info.errors.len());
@@ -504,6 +505,9 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
+    use claude_code_manager_core::store::Provider;
+
     use super::*;
 
     fn entries(n: usize) -> Vec<Entry> {
@@ -525,6 +529,14 @@ mod tests {
         let rest = paged("head\n", &entries(5), &Page { after: Some("s2".into()), ..Page::default() }, &OutArgs { budget: None, out: Some("f".into()) }, "sessions", &command).unwrap();
         assert_eq!(rest, "head\nentry number 3\nentry number 4\nentry number 5\n");
         assert!(paged("", &entries(2), &Page { after: Some("s9".into()), ..Page::default() }, &out, "sessions", &command).is_err());
+    }
+
+    #[test]
+    fn the_provider_flag_names_every_cli_whose_sessions_are_read() {
+        let ccm = crate::Cli::command();
+        let list = ccm.find_subcommand("sessions").and_then(|sessions| sessions.find_subcommand("list")).unwrap();
+        let flag = list.get_arguments().find(|arg| arg.get_long() == Some("provider")).unwrap();
+        assert_eq!(flag.get_value_names().unwrap()[0].as_str(), Provider::ALL.map(Provider::as_str).join("|"));
     }
 
     #[test]

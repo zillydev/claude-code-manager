@@ -1,5 +1,5 @@
-//! Global find and message previews over rendered turns, for the providers whose files are read whole into a render
-//! (Antigravity's bookmarks, every Codex search): a turn is found by any message uuid it covers.
+//! Global find and message previews over rendered turns, for the providers whose sessions are read whole into a render
+//! (Antigravity's bookmarks, every Codex and OpenCode search): a turn is found by any message uuid it covers.
 
 use std::collections::{HashMap, HashSet};
 
@@ -45,7 +45,7 @@ fn said(turn: &RenderedTurn) -> Option<Said<'_>> {
 /// Apply the message filters to one message. `whole_turn` is the bookmarked path, where a message
 /// with nothing to quote is still a result: the bookmark has to show up.
 pub(crate) fn hit(
-    session_id: Uuid,
+    session_id: &str,
     uuid: Uuid,
     ts: Option<i64>,
     said: &Said<'_>,
@@ -81,13 +81,13 @@ pub(crate) fn hit(
     } else {
         return None;
     };
-    Some(MessageHit { session_id, uuid: Some(uuid), role: said.role.to_string(), ts, snippet, match_count, tool })
+    Some(MessageHit { session_id: session_id.to_string(), uuid: Some(uuid), role: said.role.to_string(), ts, snippet, match_count, tool })
 }
 
 /// Every hit among `turns`, each named by the first uuid it covers; with `only` (a session's bookmarks) just the
 /// turns holding one of those, named by it, the whole turn a result. `false` once the page is full.
 pub(crate) fn search(
-    session_id: Uuid,
+    session_id: &str,
     turns: &[RenderedTurn],
     only: Option<&[Uuid]>,
     f: &MessageFilters,
@@ -127,9 +127,8 @@ fn label(turn: &RenderedTurn) -> Option<(String, Option<ToolPreview>)> {
     Some((tool_line(call), Some(call.clone())))
 }
 
-/// Previews of the turns holding `wanted`, each keyed by the uuid that was asked for, and whether the transcript
-/// shows that turn.
-pub(crate) fn previews(turns: &[RenderedTurn], wanted: &HashSet<Uuid>) -> HashMap<Uuid, (MessagePreview, bool)> {
+/// Previews of the turns holding `wanted`, each keyed by the uuid that was asked for.
+pub(crate) fn previews(turns: &[RenderedTurn], wanted: &HashSet<Uuid>) -> HashMap<Uuid, MessagePreview> {
     let mut out = HashMap::new();
     for turn in turns {
         let asked: Vec<Uuid> = turn.uuids().iter().filter_map(|u| Uuid::parse_str(u).ok()).filter(|u| wanted.contains(u)).collect();
@@ -143,7 +142,6 @@ pub(crate) fn previews(turns: &[RenderedTurn], wanted: &HashSet<Uuid>) -> HashMa
         if snippet.is_empty() {
             continue;
         }
-        let shown = matches!(turn, RenderedTurn::User { .. } | RenderedTurn::Assistant { .. } | RenderedTurn::Command { .. });
         let role = match turn {
             RenderedTurn::User { .. } => Some(PreviewRole::User),
             RenderedTurn::Assistant { .. } => Some(PreviewRole::Assistant),
@@ -151,7 +149,7 @@ pub(crate) fn previews(turns: &[RenderedTurn], wanted: &HashSet<Uuid>) -> HashMa
         };
         for uuid in asked {
             let preview = MessagePreview { snippet: snippet.clone(), ts: turn.timestamp(), tool: tool.clone(), role };
-            out.entry(uuid).or_insert((preview, shown));
+            out.entry(uuid).or_insert(preview);
         }
     }
     out

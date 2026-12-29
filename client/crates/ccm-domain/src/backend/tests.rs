@@ -181,11 +181,7 @@ fn a_provider_info_round_trips_tagged_in_snake_case() {
         id: "gemini-4-neon-high".into(),
         label: "Gemini 4 Neon (High)".into(),
         efforts: Vec::new(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
+        ..ModelChoice::default()
     };
     let event = Event::ProviderInfo { info: ChatInfo { provider: crate::Provider::Agy, models: vec![model], ..ChatInfo::default() } };
     let (back, json) = round_trip(&event);
@@ -199,16 +195,7 @@ fn a_provider_info_round_trips_tagged_in_snake_case() {
 #[test]
 fn probed_models_fill_only_an_empty_cache() {
     use super::chat::{ChatInfo, ModelChoice};
-    let model = |id: &str| ModelChoice {
-        id: id.into(),
-        label: id.into(),
-        efforts: Vec::new(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
-    };
+    let model = |id: &str| ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), ..ModelChoice::default() };
     let probed =
         ChatInfo { models: vec![model("probed")], session: Some(sid("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10")), ..ChatInfo::default() };
     let reported = ChatInfo { models: vec![model("reported")], ..ChatInfo::default() };

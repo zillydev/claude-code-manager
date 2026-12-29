@@ -261,6 +261,7 @@ pub fn asker(card: &RequestCard) -> &'static str {
         RequestSource::ClaudeQuestion | RequestSource::ClaudePermission => crate::Provider::Claude,
         RequestSource::AgyInteraction | RequestSource::AgyPermission | RequestSource::AgyForm => crate::Provider::Agy,
         RequestSource::CodexApproval | RequestSource::CodexQuestion => crate::Provider::Codex,
+        RequestSource::OpenCodePermission | RequestSource::OpenCodeForm => crate::Provider::OpenCode,
     };
     provider.who()
 }

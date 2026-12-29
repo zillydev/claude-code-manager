@@ -1,12 +1,14 @@
 //! What the start screen of a workspace not made yet keeps: each window its own unsent prompt, the stash one for them all,
 //! and a failed send only while its prompt is still there to send.
 
-use ccm_domain::Provider;
 use ccm_domain::backend::composer::{ComposerCommand, Pick};
+use ccm_domain::backend::wire::PROJECTS;
+use ccm_domain::{MachineId, Provider};
 use ccm_ui::State;
 use ccm_ui::state::chat::lazy::{LazyStep, LazyTarget};
 use rune::{Key, Mods, Runtime};
 
+use crate::chat::start_tabs::chosen;
 use crate::projects::{has, in_personal, key, leave, made, new_under, playing, project, says, send_first, went};
 use crate::registry::{UNCLONED, all_stored, hold_repo, registry_seed, start};
 use crate::support::{TestApp, click, cmd, elements, escape, press, settle, type_text};
@@ -219,4 +221,26 @@ fn try_again_checks_the_box_as_return_does() {
     assert!(app.rt.state.chat.model.is_some(), "/model opens the model menu");
     assert!(matches!(app.rt.state.lazy_step(), Some(LazyStep::Failed { .. })), "and sends nothing");
     assert_eq!((all_stored(&app), made(&app).len()), (before, 0));
+}
+
+#[test]
+fn work_not_made_yet_opens_on_no_tab_its_machine_cannot_run() {
+    let mut app = start(playing(registry_seed()).on_fleet().settings(|c| c.ui.default_new_provider = Provider::OpenCode));
+    new_under(&mut app, in_personal());
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::OpenCode));
+    leave(&mut app);
+    app.fleet.as_ref().unwrap().local_offers(&["attach", PROJECTS]);
+    app.pump_until("This Mac's capabilities", |rt| !rt.state.data().runs(&MachineId::Local, Provider::OpenCode));
+    new_under(&mut app, in_personal());
+    assert_eq!((app.rt.state.active_id(), app.rt.state.start_tab()), (None, Some(Provider::Claude)));
+}
+
+/// No session of it exists yet that could name a provider, so the tab itself asks for what that offers.
+#[test]
+fn a_tab_is_turned_to_for_work_that_has_no_session_yet() {
+    let mut app = start(playing(registry_seed()).on_fleet());
+    new_under(&mut app, in_personal());
+    app.rt.update(|s, _| s.model_tab(Provider::OpenCode));
+    assert_eq!((app.rt.state.active_id(), app.rt.state.start_tab()), (None, Some(Provider::OpenCode)));
+    assert_eq!(chosen(&app), [Provider::OpenCode]);
 }

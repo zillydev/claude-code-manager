@@ -2,7 +2,7 @@
 name = "claude-code-manager-query"
 version = "0.1.5"
 edition = "2021"
-description = "Questions across Claude Code sessions: a SQLite store of every session's rows, kept current per file."
+description = "Questions across the sessions of every CLI ccm reads: a SQLite store of their rows, kept current per session."
 license = "MIT"
 repository = "https://github.com/zillydev/claude-code-manager"
 

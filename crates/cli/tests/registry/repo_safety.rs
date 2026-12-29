@@ -363,7 +363,11 @@ fn catalog_refresh_updates_mismatched_origin_url_without_rename() {
     s.commit(&kit, "rules.md", "rules");
     s.ok(&["repo", "land", "kit", "-m", "rules"]);
     let kb = PathBuf::from(s.run(&["repo", "add", "kb"], 0));
-    fs::write(kb.join("kb.toml"), "[[domain]]\nname='notes'\ntitle='Notes'\n").unwrap();
+    fs::write(
+        kb.join("kb.toml"),
+        "[[domain]]\nname='notes'\ntitle='Notes'\n",
+    )
+    .unwrap();
     s.ok(&["kb", "land", "-m", "schema"]);
     s.open("topic");
     let main = s.main("app");

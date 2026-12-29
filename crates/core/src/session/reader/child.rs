@@ -7,6 +7,7 @@ use anyhow::{bail, Result};
 
 use super::family::{links, spawn_at, Child, Family};
 use super::{board, workflow, Doc, DocKind, Origin};
+use crate::store;
 
 impl Family {
     /// `child` read as a document. With the parent's document at hand, its origin names the call that spawned it.
@@ -33,7 +34,7 @@ impl Family {
 
     /// A conversation child's transcript, or why it has none on disk.
     pub fn transcript<'a>(&self, child: &'a Child) -> Result<&'a Path> {
-        if child.path.is_file() {
+        if store::exists(&child.path) {
             return Ok(&child.path);
         }
         let addr = self.addr(child);

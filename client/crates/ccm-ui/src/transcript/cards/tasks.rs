@@ -1,5 +1,5 @@
 //! Skill and the task tools (Claude's `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList`, `TaskOutput`, `TaskStop`;
-//! Agy's `manage_task`, `schedule`, `update_steps`): what each asks as a line of Markdown, the one line its result
+//! Agy's `manage_task`, `schedule`, `update_steps`; OpenCode's `skill`, `todowrite`): what each asks as a line of Markdown, the one line its result
 //! reads as, and the row a task's call takes (named by subject or by what it runs, its status and id).
 
 use serde_json::Value;
@@ -14,7 +14,7 @@ fn task_ids(v: Option<&Value>) -> Option<String> {
 }
 
 pub fn skill(input: &Value) -> Option<String> {
-    let skill = str_of(input, "skill").or_else(|| str_of(input, "command"))?;
+    let skill = ["skill", "command", "id"].iter().find_map(|k| str_of(input, k))?;
     Some(match str_of(input, "args") {
         Some(args) => format!("Runs skill `{skill}`\n\n{args}"),
         None => format!("Runs skill `{skill}`"),
@@ -204,38 +204,51 @@ pub fn schedule(input: &Value) -> Option<String> {
     Some(lines.join("\n\n"))
 }
 
-/// One step of an `update_steps` plan.
+/// One step of a plan.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Step {
     pub title: String,
-    /// `done`, `in_progress`, `pending`, `skipped`, `failed` or another the CLI may add.
+    /// `done` or `completed`, `in_progress`, `pending`, `skipped` or `cancelled`, `failed`, or another the CLI may add.
     pub status: String,
 }
 
-pub fn steps(input: &Value) -> Vec<Step> {
-    let list = input.get("steps").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+impl Step {
+    fn is_done(&self) -> bool {
+        matches!(self.status.as_str(), "done" | "completed")
+    }
+}
+
+/// The steps of a call that writes the plan down (Agy's `update_steps`, OpenCode's `todowrite`); none of any other tool's.
+pub fn steps(name: &str, input: &Value) -> Vec<Step> {
+    let (list, title) = match name {
+        "update_steps" => ("steps", "title"),
+        "todowrite" => ("todos", "content"),
+        _ => return Vec::new(),
+    };
+    let list = input.get(list).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     list.iter()
         .map(|s| Step {
-            title: str_of(s, "title").unwrap_or_default().to_owned(),
+            title: str_of(s, title).unwrap_or_default().to_owned(),
             status: str_of(s, "status").unwrap_or("pending").to_owned(),
         })
         .filter(|s| !s.title.is_empty())
         .collect()
 }
 
-/// The plan as the checklist it reads as: a mark per status, the step under way in bold, a skipped or failed one
-/// saying so.
+/// The plan as the checklist it reads as: a mark per status, the step under way in bold, one skipped, cancelled or
+/// failed saying so.
 pub fn checklist(steps: &[Step]) -> String {
     let line = |s: &Step| {
         let mark = match s.status.as_str() {
-            "done" => "✓",
+            _ if s.is_done() => "✓",
             "in_progress" => "▸",
-            "skipped" => "–",
+            "skipped" | "cancelled" => "–",
             "failed" => "✗",
             _ => "○",
         };
         let title = if s.status == "in_progress" { format!("**{}**", s.title) } else { s.title.clone() };
-        let note = if matches!(s.status.as_str(), "skipped" | "failed") { format!(" *({})*", s.status) } else { String::new() };
+        let note =
+            if matches!(s.status.as_str(), "skipped" | "cancelled" | "failed") { format!(" *({})*", s.status) } else { String::new() };
         format!("- {mark} {title}{note}")
     };
     steps.iter().map(line).collect::<Vec<_>>().join("\n")
@@ -279,12 +292,12 @@ pub fn row(name: &str, input: &Value, result: Option<&str>, names: &mut Lookup<'
             let (header, chips) = background(str_of(input, "TaskId"));
             TaskRow { header, chips, ..TaskRow::default() }
         }
-        "update_steps" => {
-            let steps = steps(input);
+        "update_steps" | "todowrite" => {
+            let steps = steps(name, input);
             if steps.is_empty() {
                 return None;
             }
-            let done = steps.iter().filter(|s| s.status == "done").count();
+            let done = steps.iter().filter(|s| s.is_done()).count();
             let current = steps.iter().find(|s| s.status == "in_progress").map(|s| s.title.clone());
             TaskRow { header: current, chips: vec![format!("{done}/{} done", steps.len())], ..TaskRow::default() }
         }
@@ -292,15 +305,19 @@ pub fn row(name: &str, input: &Value, result: Option<&str>, names: &mut Lookup<'
     })
 }
 
-/// The id a shell command's result names when it went to the background: Claude's three wordings, or Agy's.
+/// The id a shell command's result names when it went to the background: Claude's three wordings, OpenCode's, or Agy's.
 pub fn backgrounded(result: &str) -> Option<&str> {
-    const CLAUDE: [&str; 2] = ["Command running in background with ID: ", "Command was manually backgrounded by user with ID: "];
-    let claude = CLAUDE.iter().find_map(|p| result.strip_prefix(p)).or_else(|| {
+    const OPENINGS: [&str; 3] = [
+        "Command running in background with ID: ",
+        "Command was manually backgrounded by user with ID: ",
+        "Command moved to the background (shell ID: ",
+    ];
+    let opening = OPENINGS.iter().find_map(|p| result.strip_prefix(p)).or_else(|| {
         let rest = result.strip_prefix("Command did not complete within its ")?;
         let digits = rest.find(|c: char| !c.is_ascii_digit()).filter(|n| *n > 0)?;
         rest[digits..].strip_prefix("s timeout and was moved to the background (ID: ")
     });
-    if let Some(rest) = claude {
+    if let Some(rest) = opening {
         let id = word(rest);
         return (!id.is_empty()).then_some(id);
     }

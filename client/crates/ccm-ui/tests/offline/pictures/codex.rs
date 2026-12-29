@@ -1,4 +1,4 @@
-//! Codex's picture cases: the sidebar with all three providers' marks, the list narrowed to Codex, a Codex transcript
+//! Codex's picture cases: the sidebar with its mark beside Claude's and Antigravity's, the list narrowed to Codex, a Codex transcript
 //! with its tool cards under its composer, a new session's first Codex turn streaming its calls, a fork's parent turns
 //! above its marker, a fork whose parent is gone, the delete confirm saying where a Codex session goes beside a
 //! Claude one, Codex's permission cards (a patch to approve, and a command with words typed in the box, which Codex's
@@ -62,7 +62,7 @@ pub const CASES: [Case; 20] = [
         name: "chat-permission-codex",
         seed: || crate::chat::codex::seed(Replay::new("codex-wire/ask-patch-0.175.0")),
         setup: |app, _| asked(app, crate::chat::codex::PATCH_PROMPT),
-        shows: &["chat-card", "card-title", "card-diff", "card-option-2"],
+        shows: &["chat-card", "card-title", "card-path", "card-diff", "card-option-2"],
         sidebar: false,
     },
     Case {
@@ -117,20 +117,18 @@ fn codex_fast_seed() -> Seed {
         label: "GPT-6.3-Astra".into(),
         efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()],
         description: Some("Flagship reasoning model".into()),
-        resolved: None,
         default_effort: Some("medium".into()),
         fast_description: Some("2x speed, increased usage".into()),
-        default_fast: None,
+        ..ModelChoice::default()
     };
     let terra = ModelChoice {
         id: "gpt-6.1-terra".into(),
         label: "GPT-6.1 Terra".into(),
         efforts: vec!["low".into(), "medium".into(), "high".into()],
         description: Some("Fast general model".into()),
-        resolved: None,
         default_effort: Some("low".into()),
         fast_description: Some("1.5x speed".into()),
-        default_fast: None,
+        ..ModelChoice::default()
     };
     let info = ChatInfo {
         provider: ccm_domain::Provider::Codex,
@@ -220,7 +218,7 @@ fn streamed(app: &mut TestApp, _: (f32, f32)) {
 }
 
 /// The Codex sessions beside one Claude session and the Antigravity ones, so each provider's mark shows in the first rows.
-fn three() -> Seed {
+pub(super) fn three() -> Seed {
     Seed::new().copy(|root, ids| {
         lay_out_codex(root, ids);
         let keep = ids["inbox/discovery"].clone();

@@ -13,7 +13,7 @@ use super::tree;
 /// One row of the sessions list.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SessionSummary {
-    pub id: Uuid,
+    pub id: String,
     pub file_path: PathBuf,
     pub project_label: String,
     pub cwd: Option<String>,
@@ -143,7 +143,7 @@ pub fn summarize(
     };
 
     SessionSummary {
-        id,
+        id: id.to_string(),
         file_path,
         project_label,
         cwd,
@@ -347,6 +347,12 @@ fn only_echo_tags(mut s: &str) -> bool {
         let Some(end) = rest.find(&format!("</{tag}>")) else { return false };
         s = &rest[end + tag.len() + 3..];
     }
+}
+
+/// A session's title on one line, untruncated: its name, else its latest prompt.
+pub(crate) fn pick_title(name: Option<&str>, latest_prompt: Option<&str>) -> String {
+    let title = [name, latest_prompt].into_iter().flatten().map(str::trim).find(|t| !t.is_empty());
+    one_line(title.unwrap_or("(untitled)"))
 }
 
 /// Every run of whitespace, line breaks included, as one space.
@@ -1378,5 +1384,14 @@ mod tests {
         ]);
         assert_eq!(s.fork_boundary.as_deref(), Some("00000000-0000-0000-0000-0000000000f2"));
         assert_eq!(s.forked_from_message.as_deref(), Some("00000000-0000-0000-0000-0000000000a2"));
+    }
+
+    #[test]
+    fn a_title_is_the_name_else_the_latest_prompt() {
+        assert_eq!(pick_title(Some("Named"), Some("prompt")), "Named");
+        assert_eq!(pick_title(Some("  "), Some("prompt")), "prompt");
+        assert_eq!(pick_title(None, Some("the\nprompt")), "the prompt");
+        assert_eq!(pick_title(None, None), "(untitled)");
+        assert_eq!(pick_title(None, Some(&"x".repeat(200))).chars().count(), 200, "the header shows it whole");
     }
 }

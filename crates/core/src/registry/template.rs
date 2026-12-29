@@ -166,6 +166,7 @@ impl RegistryStore {
             }
             Ok((w.clone(), space.clone()))
         })?;
+        self.refresh_opencode_config(id, &w, &space)?;
         let rules = space.kind_dir(key).join("rules.md");
         Ok((w, rules.is_file().then_some(rules)))
     }

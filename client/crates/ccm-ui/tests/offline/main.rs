@@ -23,6 +23,7 @@ mod header_zed;
 mod lineage;
 mod motion;
 mod open_tab;
+mod opencode;
 mod pictures;
 mod project_selector;
 mod projects;

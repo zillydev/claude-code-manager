@@ -1,6 +1,6 @@
 //! The delete confirm: a scrim and a card naming the sessions, each with the workers attached under it, and where each goes (Claude Code's to the app's trash under
-//! `~/.claude` on its machine, Codex's to Codex's archive, Antigravity's for good, which an Agy-only delete's button says
-//! too), with Cancel and Delete; a machine that does not answer keeps its sessions, which it says. Escape, Cancel and a press outside dismiss it.
+//! `~/.claude` on its machine, Codex's to Codex's archive, OpenCode's archived in place, Antigravity's for good, which an
+//! Agy-only delete's button says too), with Cancel and Delete; a machine that does not answer keeps its sessions, which it says. Escape, Cancel and a press outside dismiss it.
 
 use std::collections::BTreeSet;
 
@@ -99,6 +99,10 @@ fn consequence(provider: Provider, one: bool, trash: &Trash) -> (&'static str, S
         }
         (Provider::Agy, false) => ("delete-permanent", "Antigravity sessions are deleted permanently and cannot be restored."),
         (Provider::Codex, _) => ("delete-archive", "Codex sessions move to Codex's archive, where you can restore them."),
+        (Provider::OpenCode, _) => (
+            "delete-archive-opencode",
+            "OpenCode sessions are archived, not erased. OpenCode stops listing them; search it for a session's id to open one.",
+        ),
     };
     (key, says.to_owned())
 }

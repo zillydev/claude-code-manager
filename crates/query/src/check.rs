@@ -96,18 +96,21 @@ fn near_stored(conn: &Connection, sid: &str, turn: &str) -> Result<Option<Near>>
 
 /// The session's key and id, and the turn's ordinal.
 fn resolve(conn: &Connection, sid: &str, turn: &str) -> Result<Option<(i64, String, i64)>> {
-    let sid = sid.to_ascii_lowercase();
-    let mut q = conn.prepare_cached("select x.session, x.sid from x_sessions x join s_sessions s on s.key = x.session where s.id like ? || '%'")?;
-    let sessions = q.query_map([sid.replace(['%', '_'], "")], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut q = conn.prepare_cached(
+        "select x.session, x.sid from x_sessions x join s_sessions s on s.key = x.session where substr(s.id, 1, length(?1)) = ?1 collate nocase",
+    )?;
+    let sessions = q.query_map([sid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let [(key, sid)] = sessions.as_slice() else { return Ok(None) };
-    let turn = turn.to_ascii_lowercase();
     let ordinal = turn.len() <= 6 && !turn.is_empty() && turn.bytes().all(|b| b.is_ascii_digit());
     let n: Option<i64> = if ordinal {
         conn.query_row("select n from s_turns where session = ? and n = ?", params![key, turn.parse::<i64>()?], |r| r.get(0)).optional()?
     } else {
         // Stored ids are the shortest unique prefix; the address may give more of the uuid, or the same.
-        let mut q = conn.prepare_cached("select n from s_turns where session = ?1 and id <> '' and (id like ?2 || '%' or ?2 like id || '%')")?;
-        let hits = q.query_map(params![key, turn.replace(['%', '_'], "")], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut q = conn.prepare_cached(
+            "select n from s_turns where session = ?1 and id <> ''
+             and substr(id, 1, min(length(id), length(?2))) = substr(?2, 1, min(length(id), length(?2))) collate nocase",
+        )?;
+        let hits = q.query_map(params![key, turn], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         match hits.as_slice() {
             [n] => Some(*n),
             _ => None,
@@ -211,4 +214,32 @@ pub fn check(sources: &mut Sources, text: &str) -> Result<Checked> {
     report.push('\n');
     report.push_str(&detail);
     Ok(Checked { results, report, fixed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_names_its_session_and_turn_in_any_case_and_no_character_is_a_wildcard() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "create table s_sessions(key int, id text); create table x_sessions(session int, sid text);
+             create table s_turns(session int, n int, id text, text text);
+             insert into s_sessions values (1, 'ses_0d43eb1c2ffeAbCd'), (2, 'sesX0d43eb1c2ffeAbCd');
+             insert into x_sessions values (1, 'ses_0d43eb1c'), (2, 'sesX0d43eb1c');
+             insert into s_turns values (1, 1, 'a1a1a1a1', 'one'), (1, 2, 'b2b2b2b2', 'two'), (2, 1, 'c3c3c3c3', 'three');",
+        )
+        .unwrap();
+        let at = |sid: &str, turn: &str| near_stored(&conn, sid, turn).unwrap().map(|near| (near.name, near.n));
+        let second = Some(("ses_0d43eb1c".to_string(), 2));
+        for sid in ["ses_0d43eb1c", "SES_0D43EB1C2FFEabcd", "ses_0d43eb1c2ffeAbCd"] {
+            assert_eq!(at(sid, "2"), second, "{sid}");
+            assert_eq!(at(sid, "B2B2"), second, "{sid}: a turn's prefix");
+            assert_eq!(at(sid, "b2b2b2b2-0000-0000"), second, "{sid}: more of the turn's id than is stored");
+        }
+        for (sid, turn) in [("ses%", "2"), ("ses_0d43eb1c", "b%"), ("ses_0d43eb1c", "b2_2"), ("ses_0d43eb1c2ffeAbCdE", "2")] {
+            assert_eq!(at(sid, turn), None, "{sid} {turn}");
+        }
+    }
 }

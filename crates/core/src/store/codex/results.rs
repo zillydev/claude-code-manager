@@ -1,40 +1,16 @@
 //! Result fields shared by app-server items and saved rollout items.
 
 use base64::engine::general_purpose::STANDARD;
-use base64::read::DecoderReader;
 use std::collections::HashMap;
 use serde_json::Value;
 
-use super::read::CallInfo;
 use crate::session::reader::{Part, Turn};
 use crate::session::render::tool_tokens::{attribute_step, positive_diff, CallPayload};
+use crate::store::recorded::{CallRecord, Usage};
 
-/// Tokens as Codex counts them: cached input is part of input, reasoning part of output.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Usage {
-    pub input: u64,
-    pub cached: u64,
-    pub output: u64,
-    pub cache_write: u64,
-}
-
-impl Usage {
-    pub(super) fn of(v: &Value) -> Usage {
-        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-        Usage { input: n("input_tokens"), cached: n("cached_input_tokens"), output: n("output_tokens"), cache_write: n("cache_write_input_tokens") }
-    }
-
-    pub(super) fn add(&mut self, u: Usage) {
-        self.input += u.input;
-        self.cached += u.cached;
-        self.output += u.output;
-        self.cache_write += u.cache_write;
-    }
-
-    /// Input, output, cache write and cache read as the store counts them: input without its cached part.
-    pub fn columns(&self) -> [u64; 4] {
-        [self.input.saturating_sub(self.cached), self.output, self.cache_write, self.cached]
-    }
+pub(super) fn usage(v: &Value) -> Usage {
+    let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Usage { input: n("input_tokens"), cached: n("cached_input_tokens"), output: n("output_tokens"), cache_write: n("cache_write_input_tokens") }
 }
 
 /// Tracks completed calls and prose between consecutive Codex `token_usage_record` lines in one turn.
@@ -60,7 +36,7 @@ impl StepUsage {
         self.prose_bytes = self.prose_bytes.saturating_add(bytes);
     }
 
-    pub(super) fn on_usage(&mut self, turn_id: String, input_tokens: u64, turns: &[Turn], info: &mut HashMap<String, CallInfo>) {
+    pub(super) fn on_usage(&mut self, turn_id: String, input_tokens: u64, turns: &[Turn], info: &mut HashMap<String, CallRecord>) {
         if let Some((prev_turn, prev_in)) = &self.last {
             if prev_turn == &turn_id && !self.calls.is_empty() {
                 if let Some(delta) = positive_diff(Some(*prev_in), Some(input_tokens)) {
@@ -92,7 +68,7 @@ impl StepUsage {
 }
 
 use super::secret;
-use crate::image_file::MAX_IMAGE_BYTES;
+use crate::image_file::{image_from_base64, image_from_data_url, MAX_IMAGE_BYTES};
 use crate::session::render::RenderedImage;
 
 pub fn exit_code(item: &Value) -> Option<i64> {
@@ -215,7 +191,7 @@ pub fn images(item: &Value) -> Vec<RenderedImage> {
     content(item)
         .filter_map(|p| {
             match p["type"].as_str()? {
-                "image" => inline_image(
+                "image" => image_from_base64(
                     p["mimeType"].as_str().or_else(|| p["mime_type"].as_str())?,
                     p["data"].as_str()?,
                 ),
@@ -242,7 +218,7 @@ fn generated_image(raw: &str) -> Option<RenderedImage> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(img) = data_url(trimmed) {
+    if let Some(img) = image_from_data_url(trimmed) {
         return Some(img);
     }
     if trimmed.len() as u64 > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
@@ -252,7 +228,7 @@ fn generated_image(raw: &str) -> Option<RenderedImage> {
     let prefix_len = trimmed.len().min(64) & !3;
     let head = base64::Engine::decode(&STANDARD, &trimmed[..prefix_len]).ok()?;
     let media = sniff_image_media(&head)?;
-    inline_image(media, trimmed)
+    image_from_base64(media, trimmed)
 }
 
 fn sniff_image_media(head: &[u8]) -> Option<&'static str> {
@@ -271,22 +247,7 @@ fn sniff_image_media(head: &[u8]) -> Option<&'static str> {
 
 pub(super) fn image_url(part: &Value) -> Option<RenderedImage> {
     let url = part["image_url"].as_str().or_else(|| part["imageUrl"].as_str())?;
-    data_url(url)
-}
-
-pub(super) fn data_url(url: &str) -> Option<RenderedImage> {
-    let (media, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-    inline_image(media, data)
-}
-
-fn inline_image(media: &str, data: &str) -> Option<RenderedImage> {
-    if !media.starts_with("image/") || data.is_empty() || data.len() as u64 > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
-        return None;
-    }
-    // Validate the exact decoded size with fixed scratch space. The renderer consumes the original base64.
-    let mut decoder = DecoderReader::new(data.as_bytes(), &STANDARD);
-    let size = std::io::copy(&mut decoder, &mut std::io::sink()).ok()?;
-    (size <= MAX_IMAGE_BYTES).then(|| RenderedImage { media_type: media.to_owned(), data: data.to_owned() })
+    image_from_data_url(url)
 }
 
 fn search_results(results: Option<&Value>) -> String {

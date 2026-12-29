@@ -1,5 +1,5 @@
-//! Subagent calls (Claude's `Agent`, `Task` in older sessions, Agy's `invoke_subagent`, Codex's `spawn_agent`), the
-//! messages sent between sessions, and workflows: the brief as Markdown, the chips saying how the agent runs, and the
+//! Subagent calls (Claude's `Agent`, `Task` in older sessions, Agy's `invoke_subagent`, Codex's `spawn_agent`, OpenCode's
+//! `subagent`), the messages sent between sessions, and workflows: the brief as Markdown, the chips saying how the agent runs, and the
 //! one line a launch or a receipt reads as.
 
 use serde_json::Value;
@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::json::{find_word, is_true, line_after, pick, pretty, str_of, word, word_dash};
 
 pub fn is_agent(name: &str) -> bool {
-    matches!(name, "Agent" | "Task" | "invoke_subagent" | "spawn_agent")
+    matches!(name, "Agent" | "Task" | "invoke_subagent" | "spawn_agent" | "subagent")
 }
 
 pub fn is_send(name: &str) -> bool {
@@ -38,10 +38,13 @@ pub fn prompt(input: &Value) -> Option<String> {
 }
 
 /// The agent id when the result is the launch notice, whose rest is instructions to the model: Claude's async launch,
-/// or Agy's, which always starts a subagent this way, named by its conversation.
+/// or Agy's or OpenCode's, which always start a subagent this way, named by its conversation or session.
 pub fn launch_id(result: &str) -> Option<&str> {
     if result.starts_with("Async agent launched successfully.") {
         return named(result, "agentId: ");
+    }
+    if result.starts_with("The subagent is working in the background") {
+        return named(result, "sessionID: ");
     }
     let rest = result.strip_prefix("Started subagent").filter(|r| !r.starts_with(super::json::is_word))?;
     named(rest.lines().next().unwrap_or_default(), "Conversation ID: ")
@@ -64,7 +67,7 @@ pub fn description(input: &Value) -> Option<&str> {
 /// How the agent runs: its type, model, effort, isolation, and whether it ran in the background.
 pub fn chips(input: &Value, result: Option<&str>) -> Vec<String> {
     let keys: [&[&str]; 4] = [
-        &["subagent_type", "TypeName", "agent_type"],
+        &["subagent_type", "TypeName", "agent_type", "agent"],
         &["model", "Model"],
         &["effort", "Effort", "reasoning_effort"],
         &["isolation", "Workspace"],

@@ -289,9 +289,10 @@ fn a_measured_height_replaces_the_estimate_and_tops_add_up() {
 #[test]
 fn a_fork_origin_names_a_listed_parent_and_shows_an_unlisted_ones_short_id() {
     let mut tv = opened(vec![user("u1", "copied"), user("u2", "mine")]);
-    let lineage = ccm_domain::LineageRefs { forked_from: Some(sid(7)), fork_boundary: Some("u1".into()), ..Default::default() };
     let clock = |_: Option<i64>| String::new();
-    for (listed, want) in [(true, "Parent title"), (false, "00000007")] {
+    let opencode = SessionId::new("ses_0d43eb1c2ffeAbCdEfGhIjKlMn").unwrap();
+    for (from, listed, want) in [(sid(7), true, "Parent title"), (sid(7), false, "00000007"), (opencode, false, "ses_0d43eb1c")] {
+        let lineage = ccm_domain::LineageRefs { forked_from: Some(from.clone()), fork_boundary: Some("u1".into()), ..Default::default() };
         let chip = |_: &SessionId, _: RefKind| listed.then(|| "Parent title".to_owned());
         let sources = Sources {
             mode: appearance::by_id("default"),
@@ -311,7 +312,7 @@ fn a_fork_origin_names_a_listed_parent_and_shows_an_unlisted_ones_short_id() {
             RowKind::Origin { parent, label, listed, .. } => Some((parent.clone(), label.clone(), *listed)),
             _ => None,
         });
-        assert_eq!(origin, Some((sid(7), want.to_owned(), listed)));
+        assert_eq!(origin, Some((from, want.to_owned(), listed)));
     }
 }
 

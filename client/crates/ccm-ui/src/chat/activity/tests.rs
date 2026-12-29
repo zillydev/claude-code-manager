@@ -97,6 +97,24 @@ fn a_retry_counts_down_then_up() {
     assert_eq!(named("unreachable", C).as_deref(), Some("Couldn't reach Claude's servers"));
     assert_eq!(named("other", C).as_deref(), Some("The last try failed"));
     assert_eq!(named("server", Provider::Agy).as_deref(), Some("Antigravity's servers had a problem"));
+    let opencode = ["server", "rate_limited", "unreachable"].map(|cause| named(cause, Provider::OpenCode).unwrap_or_default());
+    let says = ["The model provider had a problem", "The model provider asked to slow down", "Couldn't reach the model provider"];
+    assert_eq!(opencode, says, "OpenCode has no servers of its own there");
+}
+
+#[test]
+fn a_turn_whose_service_is_away_says_so_with_no_count_of_tries() {
+    let away = |cause: &str| {
+        let a = Activity { retry_cause: Some(cause.into()), ..turn(Some("retrying")) };
+        row_line(Some(&a), HostPhase::Live, RunState::Running, Provider::OpenCode, 17_000).unwrap()
+    };
+    let (crashed, stopped) = (away("service_restarting"), away("service_stopped"));
+    assert_eq!((crashed.icon, crashed.phrase.as_str()), (Icon::Working, "OpenCode's service stopped answering; starting it again"));
+    let says = "OpenCode's service is stopped; your next message resumes this turn";
+    assert_eq!((stopped.icon, stopped.phrase.as_str()), (Icon::Still, says));
+    for line in [crashed, stopped] {
+        assert_eq!((line.cause, line.countdown, line.step_time.as_deref()), (None, None, Some("12s")));
+    }
 }
 
 fn ended(outcome: TurnOutcome, background: u32) -> Activity {

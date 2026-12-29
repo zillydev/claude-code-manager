@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use ccm_core::opencode::Locator;
 use ccm_core::persist::ConfigDir;
 use ccm_core::real::agy_store;
 use ccm_domain::backend::chat::ChatInfo;
@@ -16,7 +17,7 @@ use super::Rig;
 
 impl Rig {
     /// The session's file on disk: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`, Codex's
-    /// `sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`; none before the CLI made its folder.
+    /// `sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`, OpenCode's `<database>/<id>`; none before the CLI made its folder.
     pub fn session_files(&self) -> Vec<PathBuf> {
         let id = self.session();
         match self.provider {
@@ -32,6 +33,10 @@ impl Rig {
                 Some(agy_store(&self.agy_home).join("conversations").join(format!("{id}.db"))).filter(|p| p.is_file()).into_iter().collect()
             }
             Provider::Codex => rollouts(&self.codex_home.join("sessions"), id.as_str()),
+            Provider::OpenCode => {
+                let session = Locator { db: self.opencode().home.db.clone(), id: id.to_string() };
+                Some(session).filter(Locator::exists).map(|session| session.path()).into_iter().collect()
+            }
         }
     }
 

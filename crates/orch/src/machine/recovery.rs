@@ -1,10 +1,10 @@
 //! Reconcile live CLI generations before classifying abandoned journal entries as interrupted.
 
-use super::{ConnId, Effect, Entry, Machine, Millis, Outcome, Recovered, Session};
+use super::{ConnId, Effect, Entry, Machine, Millis, Outcome, Recovered, Session, stoppable};
 use crate::protocol::State;
 use ccm_domain::backend::chat::{HostPhase, RunState, TurnOutcome};
 use ccm_domain::backend::shim::ShimHello;
-use ccm_domain::session::SessionState;
+use ccm_domain::session::{Provider, SessionState};
 use std::collections::BTreeMap;
 
 impl Machine {
@@ -104,22 +104,35 @@ impl Machine {
             return vec![];
         };
         let snap = &hello.snapshot;
+        let ran = (s.model.clone(), s.effort.clone());
         s.models = snap
             .info
             .as_ref()
             .map(|i| i.models.clone())
             .unwrap_or_default();
-        s.model = hello
-            .wants
-            .model
-            .clone()
-            .or_else(|| snap.settings.model.clone());
-        s.effort = hello
-            .wants
-            .effort
-            .clone()
-            .or_else(|| snap.settings.effort.clone());
+        let opencode = s.provider == Provider::OpenCode;
+        // One that starts wants what it may yet be refused.
+        if !opencode || hello.phase != HostPhase::Starting {
+            s.model = hello
+                .wants
+                .model
+                .clone()
+                .or_else(|| snap.settings.model.clone());
+            s.effort = hello
+                .wants
+                .effort
+                .clone()
+                .or_else(|| snap.settings.effort.clone());
+        }
+        let mut out = Vec::new();
+        if opencode && ran != (s.model.clone(), s.effort.clone()) {
+            out.push(Effect::Journal {
+                session: id.to_owned(),
+                entry: Entry::settings(s),
+            });
+        }
         s.background = snap.activity.background;
+        s.tasks = stoppable(&snap.activity.background_tasks);
         s.waiting = hello.waiting;
         // The host lists a card until its answer settles.
         (s.answered, s.cards) = snap
@@ -155,7 +168,6 @@ impl Machine {
         };
         let mut said = Vec::new();
         s.set(state, now, &mut said);
-        let mut out = Vec::new();
         self.said(id, said, &mut out);
         self.settle(now, &mut out);
         out

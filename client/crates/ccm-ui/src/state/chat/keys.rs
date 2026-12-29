@@ -60,9 +60,10 @@ fn composer_key_route(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.box_press(&p)
 }
 
-/// The box's `on_input_paste`: an image (or image files) attach; text pastes as usual.
+/// The box's `on_input_paste`: an open model menu's search line takes text; an image (or image files) attach; other text
+/// pastes as usual.
 pub fn on_composer_paste(s: &mut State, content: &ClipboardContent, _tx: &mut Tx) -> bool {
-    s.attach_pasted(content)
+    s.model_paste(content.text()) || s.attach_pasted(content)
 }
 
 /// The root's `on_paste_content`: ⌘V (or Edit ▸ Paste) with no field focused, from where a typed letter would reach the

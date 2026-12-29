@@ -3,7 +3,10 @@
 use ccm_core::agy::{Output, Translator};
 use ccm_core::driver::{DriverInput, Placement};
 use ccm_domain::Provider;
-use ccm_domain::backend::chat::{Activity, AsyncQuestion, ChatEvent, PromptStage, RunState};
+use ccm_domain::backend::chat::{
+    Activity, AsyncQuestion, BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, ChatEvent,
+    PromptStage, RunState,
+};
 use ccm_domain::backend::request::{
     Question, QuestionOption, RequestBody, RequestCard, RequestSource,
 };
@@ -216,11 +219,12 @@ fn wait_and_the_journal_preserve_the_agy_failure_message() {
 }
 
 #[test]
-fn send_now_interrupts_claude_steers_codex_and_is_agys_plain_steer() {
+fn send_now_interrupts_claude_steers_codex_and_opencode_and_is_agys_plain_steer() {
     for (provider, plain) in [
         (Provider::Claude, SendAction::Queued),
         (Provider::Codex, SendAction::Queued),
         (Provider::Agy, SendAction::Steered),
+        (Provider::OpenCode, SendAction::Queued),
     ] {
         let rig = Rig::start();
         let (s, host) = rig.spawn(
@@ -276,6 +280,8 @@ fn send_now_interrupts_claude_steers_codex_and_is_agys_plain_steer() {
                 ],
                 None,
             ),
+            // Its own queue starts by itself after a failed turn, so plain waits in the client.
+            Provider::OpenCode => (vec![("urgent".to_string(), Placement::Steer)], None),
         };
         assert_eq!(written, want, "{provider:?}: what reached the CLI mid-turn");
         assert_eq!(
@@ -373,6 +379,65 @@ fn background_work_wakes_wait_when_the_turn_ends_and_wait_idle_when_it_finishes(
         (report.code, report.sessions[0].state),
         (code::DONE, State::Idle)
     );
+}
+
+/// Codex and Agy end none of it one by one: their hosts hear a plain Stop.
+#[test]
+fn a_stop_between_turns_ends_each_background_task_and_ls_counts_them_until_they_ended() {
+    let rig = Rig::start();
+    for (provider, native) in [
+        (Provider::Claude, None),
+        (Provider::OpenCode, Some("ses_background")),
+    ] {
+        let (s, host) = rig.spawn(provider, native);
+        let task = |id: &str| BackgroundTask {
+            id: id.into(),
+            kind: BackgroundTaskKind::Shell,
+            title: "build".into(),
+            detail: None,
+            started_at_ms: None,
+            relation: BackgroundTaskRelation::Running,
+            can_stop: true,
+            tool_use_id: None,
+        };
+        let work = |ids: &[&str]| ChatEvent::BackgroundTasks {
+            tasks: ids.iter().map(|id| task(id)).collect(),
+        };
+        host.say(work(&["one", "two"]));
+        host.turn_ended("both run in the background");
+        rig.sync();
+        let stopped = rig.one(Request::Stop { session: s.clone() });
+        assert!(
+            matches!(
+                stopped,
+                Response::Stopped {
+                    interrupted: true,
+                    ..
+                }
+            ),
+            "{stopped:?}"
+        );
+        let mut idle = rig.open(Request::Wait(WaitSpec {
+            sessions: vec![s.clone()],
+            idle: true,
+            ..WaitSpec::default()
+        }));
+        rig.sync();
+        let sent = host.inputs().split_off(1);
+        let stop = |task: &str| DriverInput::StopTask { task: task.into() };
+        assert_eq!(sent, [stop("one"), stop("two")], "{provider:?}");
+        let report = waited(rig.one(wait(&[&s])));
+        assert_eq!(
+            (report.sessions[0].state, report.sessions[0].background),
+            (State::BackgroundWork, 2)
+        );
+        host.say(work(&[]));
+        let report = waited(idle.next().unwrap().unwrap());
+        assert_eq!(
+            (report.code, report.sessions[0].state),
+            (code::DONE, State::Idle)
+        );
+    }
 }
 
 #[test]

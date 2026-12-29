@@ -1,27 +1,21 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use claude_code_manager_core::store::opencode::BUNDLED;
+
+const OPENCODE: &str = "opencode";
+
 /// A CLI to run and the PATH to give it (`None` keeps the inherited one).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Found {
-    pub program: PathBuf,
-    pub path: Option<String>,
+pub(super) struct Found {
+    pub(super) program: PathBuf,
+    pub(super) path: Option<String>,
 }
 
-/// Finds `name`: `explicit` (with `~/` expanded) when set, which must be runnable; else the first runnable `name` on
-/// `path`; else in `FALLBACK_DIRS`, whose folder then leads the PATH so what it shells out to resolves too.
-pub fn find_program(
-    name: &str,
-    explicit: &str,
-    home: Option<&Path>,
-    path: Option<&str>,
-    runnable: impl Fn(&Path) -> bool,
-) -> Result<Found, String> {
-    Search::CLI.find(name, explicit, home, path, runnable)
+/// The program that a start of the CLI `name` runs in a shell with this `path`, or what to do about having none.
+pub fn installed(name: &str, home: Option<&Path>, path: Option<&str>) -> Result<PathBuf, String> {
+    Search::CLI.find(name, "", home, path, is_runnable).map(|found| found.program)
 }
-
-/// Install folders searched after PATH (`~` is the user's home).
-pub const FALLBACK_DIRS: &[&str] = Search::CLI.dirs();
 
 #[derive(Clone, Copy)]
 pub(super) enum Search {
@@ -34,15 +28,23 @@ impl Search {
     pub(super) const APP: Self = if cfg!(target_os = "macos") { Self::MacApp } else { Self::Unix };
     pub(super) const CLI: Self = if cfg!(target_os = "macos") { Self::MacCli } else { Self::Unix };
 
-    const fn dirs(self) -> &'static [&'static str] {
-        match self {
+    /// Install folders searched after PATH (`~` is the user's home). OpenCode's installer has its own, which it adds to the
+    /// PATH in files a login shell alone does not read.
+    fn dirs(self, name: &str) -> impl Iterator<Item = &'static str> + Clone + use<> {
+        let shared: &[&str] = match self {
             Self::MacApp | Self::MacCli => &["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"],
             Self::Unix => &["~/.local/bin", "/usr/local/bin"],
-        }
+        };
+        (name == OPENCODE).then_some("~/.opencode/bin").into_iter().chain(shared.iter().copied())
+    }
+
+    /// The folders a Mac keeps apps in, for the one whose desktop app carries its program.
+    fn apps(self, name: &str) -> &'static [&'static str] {
+        if name == OPENCODE && !matches!(self, Self::Unix) { &["~/Applications", "/Applications"] } else { &[] }
     }
 
     fn configurable(self, name: &str) -> bool {
-        matches!(self, Self::MacApp) && matches!(name, "agy" | "codex")
+        matches!(self, Self::MacApp) && matches!(name, "agy" | "codex" | OPENCODE)
     }
 
     fn missing(self, name: &str, has_path: bool, dirs: &[&str]) -> String {
@@ -51,6 +53,7 @@ impl Search {
             (Self::MacApp, true) => "on your login-shell PATH and ",
             (_, true) => "on PATH and ",
         };
+        let app = if self.apps(name).is_empty() { "" } else { " and OpenCode.app" };
         let advice = match self {
             Self::MacApp if self.configurable(name) => {
                 "Add its folder to PATH in your login profile (~/.zprofile for zsh), or set its path in Settings → Sessions."
@@ -59,15 +62,25 @@ impl Search {
             Self::MacCli => "Add its folder to PATH in your shell profile before starting ccm.",
             Self::Unix => "Add its folder to PATH in your shell profile (for example, ~/.profile) before starting ccm.",
         };
+        let get = match self {
+            _ if name != OPENCODE => "",
+            Self::Unix => {
+                " If you have none, install OpenCode's command line, or its desktop app from the .deb or .rpm package (ccm can't \
+                 reach the one inside an AppImage): https://opencode.ai/download."
+            }
+            _ => " If you have none, install OpenCode's desktop app, which carries one, or its command line: https://opencode.ai/download.",
+        };
         let daemon = match self {
             Self::MacApp => "",
             Self::MacCli | Self::Unix => {
                 " The ccm daemon keeps its startup PATH until it goes a minute without live sessions or spawn attempts."
             }
         };
-        format!("couldn't find the `{name}` executable: looked {path}in {}. {advice}{daemon}", dirs.join(", "))
+        format!("couldn't find the `{name}` executable: looked {path}in {}{app}. {advice}{get}{daemon}", dirs.join(", "))
     }
 
+    /// Finds `name`: `explicit` (with `~/` expanded) when set, which must be runnable; else the first runnable `name` on
+    /// `path`; else in `dirs`, whose folder then leads the PATH so what it shells out to resolves too; else in a desktop app.
     pub(super) fn find(
         self,
         name: &str,
@@ -90,21 +103,36 @@ impl Search {
             return Ok(Found { program, path: path.map(str::to_owned) });
         }
         let path = path.filter(|p| !p.trim_matches(':').is_empty());
-        if let Some(path) = path
-            && let Some(program) = path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(name)).find(|p| runnable(p))
-        {
-            return Ok(Found { program, path: Some(path.to_owned()) });
-        }
-        let dirs = self.dirs().iter().copied().filter(|d| home.is_some() || !d.starts_with("~/"));
-        for dir in dirs.clone().map(|d| expand_home(d, home)) {
+        let dirs = self.dirs(name).filter(|d| home.is_some() || !d.starts_with("~/"));
+        let on_path = path.into_iter().flat_map(|p| p.split(':')).filter(|d| !d.is_empty()).map(|d| (PathBuf::from(d), false));
+        let mut packaged = None;
+        for (dir, leads) in on_path.chain(dirs.clone().map(|d| (expand_home(d, home), true))) {
             let program = dir.join(name);
-            if runnable(&program) {
-                let base = path.unwrap_or("/usr/bin:/bin");
-                return Ok(Found { program, path: Some(format!("{}:{base}", dir.display())) });
+            if !runnable(&program) {
+                continue;
             }
+            if name == OPENCODE
+                && let Some(own) = beside_window(&program).filter(|own| runnable(own))
+            {
+                packaged.get_or_insert(own);
+                continue;
+            }
+            let led = leads.then(|| format!("{}:{}", dir.display(), path.unwrap_or("/usr/bin:/bin")));
+            return Ok(Found { program, path: led.or_else(|| path.map(str::to_owned)) });
+        }
+        let mut apps = self.apps(name).iter().map(|dir| expand_home(dir, home).join("OpenCode.app/Contents/Resources").join(BUNDLED));
+        if let Some(program) = packaged.or_else(|| apps.find(|p| runnable(p))) {
+            return Ok(Found { program, path: path.map(str::to_owned) });
         }
         Err(self.missing(name, path.is_some(), &dirs.collect::<Vec<_>>()))
     }
+}
+
+/// Where the command line is if `program` is what OpenCode's Linux package puts on the PATH as `opencode`: its window.
+fn beside_window(program: &Path) -> Option<PathBuf> {
+    let real = program.canonicalize().ok();
+    let prefix = real.as_deref().unwrap_or(program).parent()?.parent()?;
+    Some(prefix.join("share/opencode").join(BUNDLED))
 }
 
 fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
@@ -124,7 +152,7 @@ mod tests {
     use super::*;
 
     fn found(name: &str, explicit: &str, login: Option<&str>, present: &[&str]) -> Result<Found, String> {
-        find_program(name, explicit, Some(Path::new("/home/u")), login, |p| present.iter().any(|q| Path::new(q) == p))
+        Search::CLI.find(name, explicit, Some(Path::new("/home/u")), login, |p| present.iter().any(|q| Path::new(q) == p))
     }
 
     #[test]
@@ -143,6 +171,64 @@ mod tests {
         let got = found("claude", "", None, &["/usr/local/bin/claude"]);
         assert_eq!(got, Ok(Found { program: "/usr/local/bin/claude".into(), path: Some("/usr/local/bin:/usr/bin:/bin".into()) }));
         assert!(found("claude", "", None, &[]).is_err_and(|e| e.contains("couldn't find the `claude` executable")));
+    }
+
+    #[test]
+    fn an_installed_opencode_wins_over_the_one_in_its_desktop_app() {
+        const OWN: &str = "/home/u/Applications/OpenCode.app/Contents/Resources/opencode-cli";
+        const APP: &str = "/Applications/OpenCode.app/Contents/Resources/opencode-cli";
+        let find = |search: Search, present: &[&str]| {
+            search.find("opencode", "", Some(Path::new("/home/u")), Some("/x:/y"), |p| present.iter().any(|q| Path::new(q) == p))
+        };
+        let is = |program: &str, path: &str| Ok(Found { program: program.into(), path: Some(path.into()) });
+        for search in [Search::MacApp, Search::MacCli] {
+            assert_eq!(find(search, &[OWN, APP, "/y/opencode"]), is("/y/opencode", "/x:/y"));
+            // Its installer's folder, which only the files of an interactive shell put on the PATH.
+            let installed = is("/home/u/.opencode/bin/opencode", "/home/u/.opencode/bin:/x:/y");
+            assert_eq!(find(search, &[APP, "/opt/homebrew/bin/opencode", "/home/u/.opencode/bin/opencode"]), installed);
+            assert_eq!(find(search, &[OWN, APP]), is(OWN, "/x:/y"), "the user's own folder first");
+            assert_eq!(find(search, &[APP]), is(APP, "/x:/y"), "what lies beside it is no command of the user's");
+        }
+        assert!(find(Search::Unix, &[OWN, APP]).is_err());
+        assert!(found("codex", "", Some("/x"), &[APP, "/home/u/.opencode/bin/codex"]).is_err());
+        assert_eq!(found("opencode", APP, Some("/y"), &[APP, "/y/opencode"]), is(APP, "/y"), "unless Settings names it");
+    }
+
+    /// It would open in place of starting a service.
+    #[test]
+    fn the_window_of_a_packaged_desktop_app_is_not_taken_for_its_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let program = |path: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        program("usr/bin/opencode");
+        let own = program("usr/share/opencode/opencode-cli");
+        std::os::unix::fs::symlink("usr/bin", root.join("bin")).unwrap();
+        let path = ["bin", "usr/bin", "local/bin"].map(|dir| root.join(dir).display().to_string()).join(":");
+        let find = || Search::Unix.find("opencode", "", None, Some(&path), is_runnable).map(|found| found.program);
+        assert_eq!(find(), Ok(own));
+        let installed = program("local/bin/opencode");
+        assert_eq!(find(), Ok(installed), "an installed one further on wins");
+    }
+
+    #[test]
+    fn a_missing_opencode_is_told_about_both_ways_to_get_it() {
+        for search in [Search::MacApp, Search::MacCli, Search::Unix] {
+            let missing = |name: &str| search.find(name, "", None, Some("/bin"), |_| false).unwrap_err();
+            let err = missing("opencode");
+            assert!(err.contains("desktop app") && err.contains("command line") && err.contains("opencode.ai/download"), "{err}");
+            let linux = matches!(search, Search::Unix);
+            assert_eq!(err.contains("OpenCode.app"), !linux, "{err}");
+            assert_eq!(err.contains(".deb or .rpm") && err.contains("AppImage"), linux, "{err}");
+            assert!(!missing("codex").contains("OpenCode"));
+        }
+        let err = Search::MacCli.find("opencode", "", Some(Path::new("/home/u")), None, |_| false).unwrap_err();
+        assert!(err.contains("looked in ~/.opencode/bin, ~/.local/bin, /opt/homebrew/bin, /usr/local/bin and OpenCode.app."), "{err}");
     }
 
     #[test]
@@ -174,7 +260,7 @@ mod tests {
 
     #[test]
     fn mac_app_names_settings_only_for_configurable_providers() {
-        for name in ["claude", "agy", "codex"] {
+        for name in ["claude", "agy", "codex", "opencode"] {
             let err = Search::MacApp.find(name, "", None, Some("/bin"), |_| false).unwrap_err();
             assert!(err.contains("login-shell PATH") && err.contains("~/.zprofile") && err.contains("/opt/homebrew/bin"), "{err}");
             assert_eq!(err.contains("Settings"), name != "claude", "{err}");

@@ -13,6 +13,8 @@
 
 mod author;
 mod chat;
+mod clis;
+pub use clis::Clis;
 mod delete;
 pub use delete::DELETING;
 pub(crate) use delete::Reservation;
@@ -170,8 +172,8 @@ impl Hosts {
         self.inner.lock().catalog.get(session).map(|(provider, _)| *provider)
     }
 
-    /// Handles a command that is the host manager's (`NewSession`, `Chat`, the window commands, `OpenUrl`) and hands
-    /// any other back.
+    /// Handles a command that is the host manager's (`NewSession`, `Chat`, `ChooseProvider`, the window commands,
+    /// `OpenUrl`) and hands any other back.
     pub fn handle(&self, command: Command) -> Option<Command> {
         self.handle_for(command, None)
     }
@@ -200,6 +202,7 @@ impl Hosts {
             Command::WindowShows { key, session } => self.step(|s| s.window_shows(&key, session)),
             Command::ClaimHosts { key, sessions } => self.step(|s| s.window_claim_hosts(&key, sessions)),
             Command::OpenUrl { url } => self.step(|s| s.open_url(&url)),
+            Command::ChooseProvider { provider } => self.step(|s| s.choose_provider(provider)),
             other => return Some(other),
         }
         None
@@ -292,7 +295,7 @@ impl Hosts {
         let spec = self.inner.lock().launch.one_shot_spec(provider, &session)?;
         self.inner.factory.native(provider, spec, call).map_err(|err| match err {
             DriverError::Spawn(why) | DriverError::Unsupported(why) | DriverError::Refused(why) => why,
-            DriverError::Gone => err.to_string(),
+            DriverError::Gone | DriverError::NotRunning => err.to_string(),
         })
     }
 

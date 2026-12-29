@@ -1,6 +1,6 @@
 //! `ccm-core` against the real CLIs, opt in: `RealBackend` over a sandbox of the test's own (`live_sandbox`) runs the installed
-//! `claude`, `agy` and `codex` through Commands only and waits on its Events. Every test is `#[ignore]`d, so `cargo test -p
-//! ccm-core` never spends a model turn; `client/scripts/live-tests.sh` (`make test-client-live`) scrubs the environment,
+//! `claude`, `agy`, `codex` and `opencode` through Commands only and waits on its Events. Every test is `#[ignore]`d, so `cargo
+//! test -p ccm-core` never spends a model turn; `client/scripts/live-tests.sh` (`make test-client-live`) scrubs the environment,
 //! hands down the sign-ins and runs them with `--ignored`, in parallel, and every rig refuses to start without them. Each
 //! test is declared with `live!`, whose name starts with its CLI's, so it prints the `ccm-live-test:` line the runner
 //! counts each CLI's run and skipped tests by.
@@ -15,6 +15,7 @@ mod interrupt;
 mod levels;
 #[path = "../shared/live_sandbox.rs"]
 mod live_sandbox;
+mod opencode;
 mod permissions;
 mod probe;
 mod retitle;
@@ -30,11 +31,13 @@ mod unborn;
 mod usage;
 
 use ccm_domain::Provider;
+/// What `live_sandbox` runs OpenCode with.
+use claude_code_manager_core::store::opencode::testkit as opencode_kit;
 
 /// `name`'s CLI: the provider its name starts with.
 fn provider_of(name: &str) -> Provider {
     let named = Provider::ALL.into_iter().find(|p| name.strip_prefix(p.as_str()).is_some_and(|rest| rest.starts_with('_')));
-    named.unwrap_or_else(|| panic!("{name}: start a live test's name with its CLI's (claude_, agy_ or codex_)"))
+    named.unwrap_or_else(|| panic!("{name}: start a live test's name with its CLI's (claude_, agy_, codex_ or opencode_)"))
 }
 
 /// Each `name => body;` an `#[ignore]`d test that runs `body` through `live_sandbox::tally` for `name`'s CLI.
@@ -93,4 +96,35 @@ live! {
     claude_background_sleep_keeps_the_session_running_past_idle => background::keeps_running_past_idle();
     claude_quit_mid_background_sleep_reaps_the_sleep => background::quit_reaps_a_sleeping_grandchild();
     agy_print_session_wakes_its_tail_mid_turn => tail::print_session_wakes_its_tail_mid_turn();
+    opencode_creates_a_session_whose_rows_reconcile_with_the_stream => scenarios::create(Provider::OpenCode);
+    opencode_runs_a_new_session_once_set_provider_names_it => unborn::chosen_at_send(Provider::OpenCode);
+    opencode_stops_a_streaming_turn_and_keeps_its_host => scenarios::interrupt(Provider::OpenCode);
+    opencode_resumes_a_closed_session_in_a_new_host => scenarios::resume(Provider::OpenCode);
+    opencode_lists_its_models_before_a_new_sessions_first_send => probe::cold_models(Provider::OpenCode);
+    opencode_runs_a_shell_call_live_and_keeps_it_once_settled => turns::shell_tool_call(Provider::OpenCode);
+    opencode_answers_permissions_and_a_question_from_their_cards => opencode::cards_and_a_question();
+    opencode_steers_queues_and_sends_now => opencode::steers_queues_and_sends_now();
+    opencode_shows_and_shares_a_terminals_turn => opencode::a_terminals_prompts();
+    opencode_goes_on_after_its_service_is_killed => opencode::goes_on_after_a_crash();
+    opencode_keeps_a_stop_over_its_services_end => opencode::a_stop_outlives_a_crash();
+    opencode_leaves_a_stopped_service_until_a_send => opencode::a_stopped_service_waits_for_a_send();
+    opencode_stays_out_of_another_programs_turn => opencode::stays_out_of_another_programs_turn();
+    opencode_hears_all_of_a_turn_over_dropped_connections => opencode::a_dropped_connection_changes_nothing();
+    opencode_forks_a_finished_reply_and_archives_its_parent => opencode::forks_and_archives();
+    opencode_starts_over_a_dead_services_state_file => opencode::starts_over_a_dead_services_state_file();
+    opencode_runs_the_picked_model_and_refuses_an_unlisted_one => opencode::only_listed_picks_are_sent();
+    opencode_close_mid_turn_leaves_nothing_of_ours => opencode::a_close_leaves_nothing_of_ours();
+    opencode_is_not_started_from_a_sandbox => opencode::refused_in_a_sandbox("opencode_is_not_started_from_a_sandbox");
+    opencode_stores_sessions_in_the_tables_the_testkit_writes => opencode::stores_in_the_tables_the_testkit_writes();
+}
+
+/// The one test that signs OpenCode in, so the only one of its that a run can miss.
+#[test]
+#[ignore = "a real model turn: make test-client-live, with CCM_LIVE_OPENCODE_KEY set"]
+fn opencode_answers_on_a_real_model() {
+    let (provider, name) = (Provider::OpenCode, "opencode_answers_on_a_real_model");
+    match std::env::var("CCM_LIVE_OPENCODE_KEY") {
+        Ok(key) if !key.is_empty() => drop(live_sandbox::tally(provider, name, || opencode::answers_on_a_real_model(&key))),
+        _ => live_sandbox::skipped(provider, name, "CCM_LIVE_OPENCODE_KEY holds no key of OpenCode's own vendor (opencode.ai/auth)"),
+    }
 }

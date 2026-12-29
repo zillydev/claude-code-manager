@@ -152,16 +152,14 @@ impl Landing {
                 "it has other commits. To land them, run {rebase}"
             )));
         }
-        Ok(super::copies::safe(work)
-            .err()
-            .map(|why| {
-                format!(
-                    "{why:#}. Then run ccm repo rm {} and git -C {} branch -D {}",
-                    quoted(&self.dir),
-                    quoted(main.display()),
-                    quoted(&self.branch)
-                )
-            }))
+        Ok(super::copies::safe(work).err().map(|why| {
+            format!(
+                "{why:#}. Then run ccm repo rm {} and git -C {} branch -D {}",
+                quoted(&self.dir),
+                quoted(main.display()),
+                quoted(&self.branch)
+            )
+        }))
     }
 
     /// Answers whether the worktree is gone. Work added to it since the push stays there.

@@ -32,7 +32,8 @@ pub struct Probed {
 /// What is known of sessions no host here runs beyond discovery's rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outside {
-    /// The activity probe's last look: recently written sessions, and every Agy session an outside process holds.
+    /// The activity probe's last look: recently written sessions, every Agy session an outside process holds and every
+    /// OpenCode session with a turn open.
     pub probed: BTreeMap<SessionId, Probed>,
     /// When a host here last stopped running each session, epoch milliseconds.
     pub exited: BTreeMap<SessionId, i64>,

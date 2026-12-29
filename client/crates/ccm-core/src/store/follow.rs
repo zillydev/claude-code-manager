@@ -7,8 +7,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ccm_domain::Provider;
 use ccm_domain::backend::transcript::TranscriptDelta;
-use claude_code_manager_core::store::watcher::{FileWatcher, watch_agy_session, watch_file};
+use claude_code_manager_core::store::watcher::{FileWatcher, watch_agy_session, watch_file, watch_opencode_session};
 
 use super::Generating;
 use super::tail::Tail;
@@ -26,8 +27,8 @@ pub struct Follower {
 
 impl Follower {
     /// Follows `tail`, calling `sink` with each delta, oldest first, until `sink` answers false or the Follower drops;
-    /// `generating` says at each step what an Agy tail does with the reply agy is still writing. A step that fails (the
-    /// file mid-replace) is skipped; the next write tries again.
+    /// `generating` says at each step what the tail does with what its CLI is still writing (`Tail::step`). A step that
+    /// fails (the file mid-replace) is skipped; the next write tries again.
     pub fn start(
         mut tail: Tail,
         generating: impl Fn() -> Generating + Send + 'static,
@@ -37,14 +38,13 @@ impl Follower {
         let wake = tx.clone();
         // A write that landed while the session rendered raised no event: the first read happens at once.
         let _ = tx.send(());
-        let (watch, mut logs) = match &tail {
+        let watched = match tail.provider() {
             // A Codex rollout, like Claude's file, only grows.
-            Tail::Claude(_) | Tail::Codex(_) => (watch_file(tail.path(), tx).map_err(|e| format!("{e:#}"))?, None),
-            Tail::Agy(t) => {
-                let (watch, logs) = watch_agy_session(&t.path, tx).map_err(|e| format!("{e:#}"))?;
-                (watch, Some(logs))
-            }
+            Provider::Claude | Provider::Codex => watch_file(tail.path(), tx).map(|watch| (watch, None)),
+            Provider::Agy => watch_agy_session(tail.path(), tx).map(|(watch, logs)| (watch, Some(logs))),
+            Provider::OpenCode => watch_opencode_session(tail.path(), tx).map(|watch| (watch, None)),
         };
+        let (watch, mut logs) = watched.map_err(|e| format!("{e:#}"))?;
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopped);
         let again = Arc::new(Mutex::new(None));

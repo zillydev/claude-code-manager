@@ -10,7 +10,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::proto::Message;
-use super::{open_db_ro, SessionFiles, Summaries, GENERIC, RUNNING};
+use super::{SessionFiles, Summaries, GENERIC, RUNNING};
+use crate::store::sqlite::open_db_ro;
 
 /// A command, timer or workflow step agy runs.
 #[derive(Debug, Clone, PartialEq, Eq)]

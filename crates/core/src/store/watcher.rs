@@ -1,17 +1,19 @@
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use notify::{Event as NotifyEvent, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::agy::SessionFiles;
+use super::opencode::Locator;
+use super::sqlite::WalStamp;
 
-/// A handle that keeps a notify watcher alive for the lifetime of the handle.
-/// Drop to stop watching.
+/// A handle that keeps what watches a session alive. Drop to stop watching.
 pub struct FileWatcher {
-    _watcher: Arc<Mutex<RecommendedWatcher>>,
+    _watching: Arc<dyn Any + Send + Sync>,
 }
 
 fn is_change(ev: &NotifyEvent) -> bool {
@@ -27,7 +29,7 @@ pub fn watch_file(path: &Path, tx: Sender<()>) -> Result<FileWatcher> {
         }
     })?;
     watcher.watch(path, RecursiveMode::NonRecursive)?;
-    Ok(FileWatcher { _watcher: Arc::new(Mutex::new(watcher)) })
+    Ok(FileWatcher { _watching: Arc::new(Mutex::new(watcher)) })
 }
 
 /// Whether a changed file is one of the session's: its database and WAL, its rename, its export.
@@ -36,8 +38,8 @@ fn is_session_file(path: &Path, id: &str) -> bool {
     name.starts_with(&format!("{id}.db")) || name == format!("{id}.pbtxt") || name == "transcript_full.jsonl"
 }
 
-/// How often [`watch_agy_session`] looks at the WAL: a step shows this soon after agy commits it. A look is a `stat`
-/// and a 96-byte read; a change costs the tail a render of the session (about 12 ms for a 200-turn one in release).
+/// How often a database is looked at: what its CLI commits shows this soon. A look costs a `stat` and a 96-byte read
+/// (Agy) or a query of one row (OpenCode), and a change a render of the session.
 pub const WAL_POLL: Duration = Duration::from_millis(250);
 
 /// Watches an `agy` session's files through directories `agy` already made: ccm never creates one in its tree.
@@ -65,68 +67,38 @@ pub fn watch_agy_session(db_path: &Path, tx: Sender<()>) -> Result<(FileWatcher,
         watcher.watch(annotations, RecursiveMode::NonRecursive)?;
     }
     let watcher = Arc::new(Mutex::new(watcher));
-    poll_wal(wal, polled, Arc::downgrade(&watcher))?;
+    let shm = wal.with_extension("db-shm");
+    // It moves once when a commit's frames land and again when SQLite publishes it, should a look fall between the two.
+    poll("ccm-agy-wal", move || WalStamp::of(&wal, &shm), polled, Arc::downgrade(&watcher))?;
     // Deepest first, then the root, whose `brain/` is the first step down.
     let mut dirs = way;
     dirs.push(files.root.clone());
     let mut logs = AgyLogs { watcher: Arc::downgrade(&watcher), dirs, watched: None };
     logs.watch();
-    Ok((FileWatcher { _watcher: watcher }, logs))
+    Ok((FileWatcher { _watching: watcher }, logs))
 }
 
-/// The bytes of a `-shm` file that hold SQLite's WAL-index header, both copies (`mxFrame`, the change counter, the
-/// salts): a commit is readable once SQLite rewrites them (sqlite.org/walformat.html).
-const WAL_INDEX_HEADER: usize = 96;
-
-/// What [`poll_wal`] compares between looks: the WAL's size and mtime, and the WAL-index header in `-shm`, which SQLite
-/// writes through its memory map after the commit's last WAL write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct WalStamp {
-    wal: Option<(u64, SystemTime)>,
-    index: Option<[u8; WAL_INDEX_HEADER]>,
+/// Watches the OpenCode session at `path`. Every session's writes go to the WAL of one database, which OpenCode holds
+/// open, so this one's own stamp is polled.
+pub fn watch_opencode_session(path: &Path, tx: Sender<()>) -> Result<FileWatcher> {
+    let session = Locator::parse(path).ok_or_else(|| anyhow!("not an OpenCode session: {}", path.display()))?;
+    let watching = Arc::new(());
+    poll("ccm-opencode-seq", move || session.stamp(), tx, Arc::downgrade(&watching))?;
+    Ok(FileWatcher { _watching: watching })
 }
 
-impl WalStamp {
-    fn of(wal: &Path, shm: &Path) -> WalStamp {
-        let index = std::fs::File::open(shm).ok().and_then(|mut f| {
-            let mut header = [0u8; WAL_INDEX_HEADER];
-            std::io::Read::read_exact(&mut f, &mut header).ok().map(|()| header)
-        });
-        let wal = std::fs::metadata(wal).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        WalStamp { wal, index }
-    }
-}
-
-/// A look at one of `agy`'s databases: its own size and mtime (a checkpoint, or a database not in WAL mode) and its
-/// [`WalStamp`]; a commit moves one or the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct DbStamp {
-    db: Option<(u64, SystemTime)>,
-    wal: WalStamp,
-}
-
-impl DbStamp {
-    pub fn of(db: &Path) -> DbStamp {
-        let own = std::fs::metadata(db).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        DbStamp { db: own, wal: WalStamp::of(&super::agy::sidecar(db, "-wal"), &super::agy::sidecar(db, "-shm")) }
-    }
-
-    /// When the database or its WAL was last written.
-    pub fn mtime(&self) -> Option<SystemTime> {
-        [self.db, self.wal.wal].into_iter().flatten().map(|(_, at)| at).max()
-    }
-}
-
-/// Sends on `tx` each time the WAL's [`WalStamp`] moves (or a file comes or goes), until `alive`'s watcher is dropped:
-/// once when a commit's frames land and again when SQLite publishes it, should a look fall between the two.
-fn poll_wal(wal: PathBuf, tx: Sender<()>, alive: Weak<Mutex<RecommendedWatcher>>) -> Result<()> {
-    let shm = wal.with_extension("db-shm");
-    let stamp = move || WalStamp::of(&wal, &shm);
-    let mut last = stamp();
-    std::thread::Builder::new().name("ccm-agy-wal".into()).spawn(move || {
+/// Sends on `tx` each time `look` finds something else than before, until what `alive` points at is dropped.
+fn poll<S: PartialEq + Send + 'static, A: Send + Sync + 'static>(
+    thread: &str,
+    look: impl Fn() -> S + Send + 'static,
+    tx: Sender<()>,
+    alive: Weak<A>,
+) -> Result<()> {
+    let mut last = look();
+    std::thread::Builder::new().name(thread.to_owned()).spawn(move || {
         while alive.strong_count() > 0 {
             std::thread::sleep(WAL_POLL);
-            let now = stamp();
+            let now = look();
             if now != last {
                 last = now;
                 if tx.send(()).is_err() {
@@ -167,28 +139,6 @@ impl AgyLogs {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A commit moves a database's stamp whether or not it runs in WAL mode, and a stamp holds still with no commit.
-    #[test]
-    fn a_commit_moves_a_databases_stamp_in_either_journal_mode() {
-        let dir = std::env::temp_dir().join(format!("cm-db-stamp-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        for wal in [false, true] {
-            let db = dir.join(format!("steps-{wal}.db"));
-            let conn = rusqlite::Connection::open(&db).unwrap();
-            if wal {
-                conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-            }
-            conn.execute("CREATE TABLE steps (idx integer PRIMARY KEY, status integer)", []).unwrap();
-            conn.execute("INSERT INTO steps VALUES (1, 2)", []).unwrap();
-            let before = DbStamp::of(&db);
-            assert_eq!(DbStamp::of(&db), before, "no commit, no move (wal: {wal})");
-            std::thread::sleep(Duration::from_millis(5));
-            conn.execute("UPDATE steps SET status = 3 WHERE idx = 1", []).unwrap();
-            assert_ne!(DbStamp::of(&db), before, "a status flip moves it (wal: {wal})");
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
     use std::fs;
     use std::sync::mpsc::channel;
     use std::time::Duration;

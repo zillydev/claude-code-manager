@@ -188,3 +188,20 @@ fn a_claude_interrupt_cancels_unread_steers_and_runs_ahead_of_the_queue() {
     let texts: Vec<String> = host.prompts().into_iter().map(|(t, _)| t).collect();
     assert_eq!(texts, ["one", "steer", "now"], "the Interrupt's prompt goes before the queued one");
 }
+
+/// OpenCode's paused turn ends only once the user's send has its service started, and one that waits reaches no driver.
+#[test]
+fn a_cli_is_told_of_a_prompt_that_waits_for_its_turn_to_end_and_of_no_other() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    let one = h.send(&s, MAIN, "one");
+    let host = next(&started);
+    host.say(ChatEvent::Prompt { prompt: one, stage: PromptStage::Started });
+    host.say(ChatEvent::Run { run: RunState::Running });
+    h.steer(&s, MAIN, "steer");
+    assert_eq!((host.prompts().len(), host.woken()), (2, 0), "it took both");
+    h.send(&s, MAIN, "after");
+    assert_eq!((host.prompts().len(), host.woken()), (2, 1));
+}

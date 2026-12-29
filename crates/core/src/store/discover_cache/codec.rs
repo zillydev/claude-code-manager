@@ -206,7 +206,7 @@ fn entry(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<Option<Cached
     let mtime = from_ns(row.get(3)?);
     let forked_from: Option<String> = row.get(12)?;
     let summary = SessionSummary {
-        id,
+        id: id.to_string(),
         file_path: path.to_path_buf(),
         project_label: row.get(4)?,
         cwd: row.get(5)?,

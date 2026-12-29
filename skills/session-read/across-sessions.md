@@ -1,6 +1,6 @@
 # Asking across sessions
 
-`ccm sessions` queries an auto-synced store of all Claude Code, Antigravity CLI (`agy`) and Codex CLI sessions, excluding turns copied by forks or resumes so nothing is double-counted. `--root` / `--agy-root` / `--codex-root` (before `sessions`) override roots and omit every other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT` or `CCM_AGY_HOME` / `CODEX_HOME`) is set.
+`ccm sessions` queries an auto-synced store of all Claude Code, Antigravity CLI (`agy`), Codex CLI and OpenCode sessions, excluding turns copied by forks or resumes so nothing is double-counted. `--root` / `--agy-root` / `--codex-root` / `--opencode-root` (before `sessions`) override roots and omit every other CLI unless its env var (`CLAUDE_CONFIG_DIR` / `CCM_AGY_ROOT` or `CCM_AGY_HOME` / `CODEX_HOME` / `OPENCODE_DB` or `CCM_OPENCODE_HOME`) is set.
 
 ## Scope
 
@@ -10,7 +10,7 @@ Discovery, reports, SQL and packing share these scope flags.
 - Check `ccm workspace ls <text>` or `ccm workspace ls --repo <repo>` for existing work. Use `ccm workspace get <ref>` for the folder and running session IDs. A linked repo describes workspace scope. To see actual edits use `ccm session files <id>`.
 - SQL views expose `workspace`, `repos` (comma-separated), `kind` (workspace type) and `space`. Outside workspaces, `workspace` is the folder name. Use `turn_kind` for turns and prompts, `child_kind` for children and `post_kind` for board posts.
 - `--since <when>` / `--until <when>`: age (`7d`, `36h`) or local date/datetime (`2026-11-23`, `2026-11-23T14:30`; bare `--until` is end-of-day).
-- `--provider claude|agy|codex`, `--session <id>` (repeatable), `--copies` (include fork/resume duplicates).
+- `--provider claude|agy|codex|opencode`, `--session <id>` (repeatable), `--copies` (include fork/resume duplicates).
 - Sessions an agent started with `ccm session spawn` (spawned workers) are folded into the session at the top of their chain of spawns: they are rows of its `children` (`child_kind = 'spawned_worker'`), counted in its `workers` and included in its `child_*` rollups, and left out of every other view. `--workers` puts them in the top-level views too, for questions about the workers themselves. A worker named by `--session` or `--session-file` is always included. With `--workers`, never add `child_calls` to `calls`: each worker is already in both.
 - `--session-file <file>` adds full IDs from `list --ids` or `find --ids`, one per line. `--exclude-session <id>` drops a session by prefix. Exclude the current session when a search might pick up your own investigation.
 

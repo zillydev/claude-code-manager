@@ -103,6 +103,11 @@ fn an_answered_question_stays_when_tool_calls_are_hidden() {
     let answered = assistant(&["a"], vec![call("AskUserQuestion", Some("User has answered: \"Which?\"=\"A\". You can now continue"))]);
     let agy = assistant(&["b"], vec![call("ask_question", Some("A1: Small\nA2: User Skipped"))]);
     let dismissed = assistant(&["c"], vec![call("AskUserQuestion", Some("The user doesn't want to proceed with this tool use."))]);
+    let opencode = [r#"User has answered your questions: "Which?"="A". You can now continue"#, "The user dismissed this question"];
+    for said in opencode {
+        assert!(conv.keep_turn(&assistant(&["o"], vec![call("question", Some(said))])), "{said}");
+    }
+    assert!(!conv.keep_turn(&assistant(&["o"], vec![call("question", Some("Tool execution interrupted"))])));
     let pending = assistant(&["d"], vec![call("AskUserQuestion", None)]);
     let errored = assistant(&["e"], vec![call("AskUserQuestion", Some("Error: bad input"))]);
     assert!(conv.keep_turn(&answered) && conv.keep_turn(&agy) && conv.keep_turn(&dismissed));

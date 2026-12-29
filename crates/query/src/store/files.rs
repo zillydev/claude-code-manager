@@ -9,6 +9,7 @@ use anyhow::Result;
 use claude_code_manager_core::session::reader::family::Family;
 use claude_code_manager_core::store::agy;
 use claude_code_manager_core::store::codex;
+use claude_code_manager_core::store::opencode;
 use claude_code_manager_core::store::paths::{self, Roots};
 use claude_code_manager_core::store::Provider;
 
@@ -41,13 +42,16 @@ pub(super) fn ns(t: std::io::Result<SystemTime>) -> i64 {
 #[derive(Debug, Clone)]
 pub(super) struct File {
     pub(super) provider: Provider,
-    /// The transcript, the Antigravity session's database, or the Codex session's rollout.
+    /// The transcript, the Antigravity session's database, the Codex session's rollout, or `<database>/<session id>` for
+    /// an OpenCode session.
     pub(super) path: PathBuf,
     /// A Claude Code session's project directory; empty for any other.
     pub(super) dir: String,
     pub(super) id: String,
     pub(super) sig: i64,
     pub(super) birth_ns: i64,
+    /// Why `path` can't be read, where listing its sessions already failed.
+    pub(super) unread: Option<String>,
 }
 
 /// A file's size and modification time, or that it is absent.
@@ -79,6 +83,7 @@ fn claude_files(root: &Path, out: &mut Vec<File>) {
                 sig: children_sig(Provider::Claude, &path, stat_sig(Fnv::new(), &path)).0 as i64,
                 birth_ns: ns(meta.created().or_else(|_| meta.modified())),
                 path,
+                unread: None,
             });
         }
     }
@@ -104,6 +109,7 @@ fn agy_files(root: &Path, out: &mut Vec<File>) -> Result<()> {
             sig: h.0 as i64,
             birth_ns: meta.map_or(0, |m| ns(m.created().or_else(|_| m.modified()))),
             path: f.db,
+            unread: None,
         });
     }
     Ok(())
@@ -125,7 +131,25 @@ fn codex_files(root: &Path, out: &mut Vec<File>) {
             sig: h.0 as i64,
             birth_ns: meta.map_or(0, |m| ns(m.created().or_else(|_| m.modified()))),
             path: r.path.clone(),
+            unread: None,
         });
+    }
+}
+
+/// OpenCode's sessions share one database, which any of them changes, so each is signed by the numbers of its own stored
+/// changes and its subagents'. A database that can't be read is one entry saying why, and the other CLIs' sessions stay.
+fn opencode_files(home: &opencode::Home, out: &mut Vec<File>) {
+    let file = |path: PathBuf, id: String| File { provider: Provider::OpenCode, path, dir: String::new(), id, sig: 0, birth_ns: 0, unread: None };
+    match opencode::listing(&home.db) {
+        Ok(listed) => out.extend(listed.into_iter().map(|s| {
+            let h = s.stamps.iter().fold(Fnv::new(), |h, (id, seq)| h.eat(id.as_bytes()).eat(&seq.unwrap_or(-1).to_le_bytes()));
+            File { sig: h.0 as i64, birth_ns: s.created.saturating_mul(1_000_000), ..file(s.session.path(), s.session.id) }
+        })),
+        Err(e) => {
+            let why = format!("{e:#}");
+            let id = home.db.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            out.push(File { sig: Fnv::new().eat(why.as_bytes()).0 as i64, unread: Some(why), ..file(home.db.clone(), id) });
+        }
     }
 }
 
@@ -139,6 +163,9 @@ pub(super) fn stat_all(roots: &Roots) -> Result<Vec<File>> {
     }
     if let Some(root) = &roots.codex {
         codex_files(root, &mut out);
+    }
+    if let Some(home) = &roots.opencode {
+        opencode_files(home, &mut out);
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)

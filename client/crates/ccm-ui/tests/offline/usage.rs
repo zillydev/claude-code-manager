@@ -4,8 +4,8 @@
 //! once; a stale board fetches again on hover; Refresh and Retry fetch; the footer's dot takes the worst limit; a weekly
 //! limit marks where its window stands now; the footer fits the narrowest sidebar; picked rows put the bulk bar in its place.
 
-use ccm_domain::Provider;
-use ccm_domain::usage::{STALE_MS, UsageStatus, rfc3339_ms, weekly_pace};
+use ccm_domain::usage::{HOUR_MS, Meter, STALE_MS, UsageBucket, UsageSnapshot, UsageStatus, UsageUpdate, WEEK_MS, rfc3339_ms, weekly_pace};
+use ccm_domain::{Command, Event, MachineId, Provider};
 use ccm_ui::State;
 use ccm_ui::state::usage::LEAVE_GRACE;
 use ccm_ui::tokens::layout::SIDEBAR_MIN;
@@ -13,6 +13,9 @@ use rune::Runtime;
 
 use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, cmd, escape, paints_in, rect, rect_in, type_text};
 use crate::test_app::fixtures::FIXTURES;
+
+/// The providers whose CLI answers here. OpenCode's service does not run, so that shows nothing (`opencodes_limits`).
+const ANSWER: [Provider; 3] = [Provider::Claude, Provider::Agy, Provider::Codex];
 
 /// Every provider's CLI replaying its recorded usage.
 pub fn with_usage(seed: Seed) -> Seed {
@@ -91,9 +94,31 @@ pub fn peek(app: &mut TestApp) {
     assert!(app.rt.state.usage_open(), "hovering the button opens the popover");
     app.pump_until("every provider's answer", |rt| {
         let board = &rt.state.data().usage;
-        board.stale(rt.state.shared().now_ms()).is_empty() && !board.refreshing()
+        let answered = |p| board.get(p).is_some_and(|u| !u.refreshing && (u.missing || u.answered_at_ms.is_some()));
+        Provider::ALL.into_iter().all(answered)
     });
     app.rt.frame(0.0);
+}
+
+/// OpenCode's limits as its service has them for a Go plan with a budget over it.
+pub fn opencodes_limits(app: &mut TestApp) {
+    let bucket = |id: &str, label: &str, used_percent, resets: &str, window_ms| UsageBucket {
+        id: id.into(),
+        label: label.into(),
+        used_percent,
+        resets_at_ms: rfc3339_ms(resets),
+        window_ms,
+    };
+    let buckets = vec![
+        bucket("go/rolling", "Go · 5-hour", 41, "2026-12-07T03:10:00Z", Some(5 * HOUR_MS)),
+        bucket("go/weekly", "Go · Weekly", 18, "2026-12-12T09:00:00Z", Some(WEEK_MS)),
+        bucket("go/monthly", "Go · Monthly", 9, "2027-01-01T00:00:00Z", None),
+    ];
+    let usage = Ok(UsageSnapshot { plan: None, buckets, meter: Meter::default() });
+    let update = UsageUpdate::Fetched { at_ms: app.now_ms(), usage, no_limits: false };
+    let fleet = app.fleet.clone().unwrap_or_else(|| panic!("a `Seed::on_fleet`"));
+    fleet.push_local(Event::Usage { provider: Provider::OpenCode, update });
+    app.pump_until("OpenCode's limits", |rt| shown(rt).contains(&Provider::OpenCode));
 }
 
 fn shown(rt: &Runtime<State>) -> Vec<Provider> {
@@ -117,7 +142,7 @@ fn hovering_the_button_opens_the_popover_on_every_providers_limits() {
     assert!(app.rt.find("usage-popover").is_none() && app.rt.find("usage-button").is_some());
     peek(&mut app);
     let rt = &app.rt;
-    assert_eq!(shown(rt), Provider::ALL);
+    assert_eq!(shown(rt), ANSWER);
     for section in ["usage-claude", "usage-agy", "usage-codex"] {
         assert!(rt.find(section).is_some(), "shows {section}");
     }
@@ -141,6 +166,33 @@ fn a_cli_that_is_not_there_is_left_out_and_a_failing_one_says_why() {
     assert!(app.rt.find("usage-agy").is_none());
     assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Unavailable"]);
     assert!(app.rt.find("usage-codex/usage-retry").is_some());
+}
+
+/// Its service answers them, which starts and stops with the user's own OpenCode.
+#[test]
+fn opencodes_limits_show_while_its_service_runs_and_a_hover_asks_for_them_again() {
+    let mut app = with_usage(Seed::new().on_fleet()).start();
+    let asked = |app: &TestApp| {
+        let ask = Command::RefreshUsage { provider: Some(Provider::OpenCode) };
+        app.fleet.as_ref().unwrap().sent_to("This Mac").iter().filter(|c| **c == ask).count()
+    };
+    peek(&mut app);
+    assert_eq!((shown(&app.rt).as_slice(), asked(&app)), (ANSWER.as_slice(), 1));
+    let again = |app: &mut TestApp| {
+        escape(&mut app.rt);
+        app.rt.pointer_leave();
+        app.rt.frame(0.0);
+        peek(app);
+    };
+    again(&mut app);
+    assert_eq!((shown(&app.rt).as_slice(), asked(&app)), (ANSWER.as_slice(), 2), "it may run by now");
+    opencodes_limits(&mut app);
+    app.rt.frame(0.0);
+    let labels: Vec<String> = labels(&app.rt, Provider::OpenCode).into_iter().map(|(label, _)| label).collect();
+    assert_eq!(labels, ["Go · 5-hour", "Go · Weekly", "Go · Monthly"]);
+    assert!(holds(&app.rt, "usage-opencode", "usage-bar"));
+    again(&mut app);
+    assert_eq!(asked(&app), 2, "fetched a moment ago");
 }
 
 #[test]
@@ -184,12 +236,12 @@ fn refresh_spinning(rt: &Runtime<State>) -> bool {
     rt.presented_pose("usage-refresh-spinning").is_some_and(|p| p.moving())
 }
 
-/// The providers asked at the clock's now. A replay no hold keeps can answer within the frame that asked it, so an answer
-/// at now counts too.
+/// The providers of `ANSWER` asked at the clock's now. A replay no hold keeps can answer within the frame that asked it,
+/// so an answer at now counts too.
 fn asked(app: &TestApp) -> Vec<Provider> {
     let usage = &app.rt.state.data().usage;
     let at_now = |p: &Provider| usage.get(*p).is_some_and(|u| u.refreshing || u.fetched_at_ms == Some(app.now_ms()));
-    Provider::ALL.into_iter().filter(at_now).collect()
+    ANSWER.into_iter().filter(at_now).collect()
 }
 
 #[test]
@@ -212,7 +264,7 @@ fn a_stale_board_fetches_again_on_hover_and_a_fresh_one_does_not() {
     app.advance_clock(STALE_MS + 1);
     hover(&mut app.rt, "usage-button");
     app.hold("again");
-    assert_eq!(asked(&app), Provider::ALL, "stale: every provider asked");
+    assert_eq!(asked(&app), ANSWER, "stale: every provider asked");
     let claude = app.rt.state.data().usage.get(Provider::Claude).cloned().unwrap_or_default();
     assert!(claude.refreshing && matches!(claude.status(), UsageStatus::Ready(_)), "cached bars stay meanwhile");
     assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Pro Lite"], "each plan stays visible while refreshing");
@@ -252,7 +304,7 @@ fn refresh_fetches_every_provider_and_retry_only_its_own() {
     click(&mut app.rt, "usage-refresh");
     app.hold("claude-again");
     app.hold("codex-again");
-    assert_eq!(asked(&app), Provider::ALL, "Refresh fetches every provider");
+    assert_eq!(asked(&app), ANSWER, "Refresh fetches every provider");
     assert_eq!(texts(&app.rt, "usage-state"), ["Claude Ultra", "Google AI Ultra", "Unavailable"]);
     assert!(refresh_spinning(&app.rt), "Refresh spins the header's refresh icon");
     app.release("claude-again");
@@ -444,6 +496,29 @@ fn an_older_local_daemon_is_asked_nothing_and_the_popover_says_an_update_is_pend
     assert!(app.rt.find("usage-claude").is_none());
 }
 
+/// It never answers for OpenCode, whose limits would read as being fetched for good.
+#[test]
+fn a_local_daemon_from_before_opencode_is_asked_for_every_other_providers_limits() {
+    let mut app = with_usage(Seed::new().on_fleet()).start();
+    let fleet = app.fleet.clone().unwrap_or_else(|| panic!("no fleet"));
+    fleet.local_offers(&["attach", "usage"]);
+    app.pump_until("This Mac's capabilities", |rt| !rt.state.data().runs(&MachineId::Local, Provider::OpenCode));
+    let heard = |app: &mut TestApp, at_ms: i64| {
+        app.pump_until("every other provider's limits", |rt| {
+            ANSWER.iter().all(|p| rt.state.data().usage.get(*p).is_some_and(|u| u.fetched_at_ms == Some(at_ms)))
+        });
+        app.rt.state.data().usage.get(Provider::OpenCode).cloned()
+    };
+    hover(&mut app.rt, "usage-button");
+    let now = app.now_ms();
+    assert_eq!(heard(&mut app, now), None, "a hover");
+    app.advance_clock(1);
+    click(&mut app.rt, "usage-refresh");
+    assert_eq!(heard(&mut app, now + 1), None, "Refresh");
+    let asks = |c: &Command| matches!(c, Command::RefreshUsage { provider: Some(Provider::OpenCode) });
+    assert!(!fleet.sent_to("This Mac").iter().any(asks));
+}
+
 #[test]
 fn a_fetch_cut_off_by_a_reconnect_never_strands_refreshing_and_the_next_hover_asks_again() {
     let held = Replay::new("claude-wire/get-usage").hold("cut", "rate_limits_available").then(Replay::new("claude-wire/get-usage"));
@@ -476,7 +551,7 @@ fn the_launchs_first_fetch_asks_every_provider_and_a_headless_capture_asks_none(
     assert!(!app.rt.state.data().usage.refreshing());
     app.rt.state.shared().start_usage(false);
     app.rt.frame(0.0);
-    assert_eq!(asked(&app), Provider::ALL, "a launch asks all");
+    assert_eq!(asked(&app), ANSWER, "a launch asks all");
     app.pump_until("every answer", |rt| !rt.state.data().usage.refreshing() && rt.state.data().usage.shown().count() == 3);
 }
 

@@ -18,14 +18,14 @@ pub struct Discovered {
     pub tools: Vec<(String, usize)>,
 }
 
-/// A session the activity probe found worth a look: recently touched, or open in an outside `agy`.
+/// A session the activity probe found worth a look: recently touched, open in an outside `agy`, or in an OpenCode turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activity {
     pub session: SessionId,
     /// The newest conversation turn, epoch milliseconds.
     pub last_event_ms: Option<i64>,
     pub awaiting_input: bool,
-    /// What an outside process holding the session is doing; `None` where the files cannot say (Claude Code).
+    /// What an outside process holding the session is doing; `None` where the files cannot say (`store::ActivitySample`).
     pub external: Option<External>,
 }
 
@@ -47,7 +47,7 @@ pub(super) fn activity(roots: &Roots, recent_secs: u64) -> Vec<Activity> {
     store::scan_activity(roots, recent_secs)
         .into_iter()
         .filter_map(|s| {
-            let session = SessionId::new(s.id.to_string()).ok()?;
+            let session = SessionId::new(s.id).ok()?;
             Some(Activity { session, last_event_ms: s.last_event_at.map(epoch_ms), awaiting_input: s.awaiting_input, external: s.external })
         })
         .collect()
@@ -55,7 +55,7 @@ pub(super) fn activity(roots: &Roots, recent_secs: u64) -> Vec<Activity> {
 
 /// A summary as a list row, idle until the backend lays what the session is doing over it.
 fn row(s: &SessionSummary) -> Result<SessionRow, String> {
-    let id = SessionId::new(s.id.to_string()).map_err(|e| e.to_string())?;
+    let id = SessionId::new(s.id.as_str()).map_err(|e| e.to_string())?;
     Ok(SessionRow {
         id,
         machine: Default::default(),
@@ -88,11 +88,13 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
     })
 }
 
-pub(super) fn provider(p: store::Provider) -> Provider {
+/// The client's name for a provider of the shared store.
+pub fn provider(p: store::Provider) -> Provider {
     match p {
         store::Provider::Claude => Provider::Claude,
         store::Provider::Agy => Provider::Agy,
         store::Provider::Codex => Provider::Codex,
+        store::Provider::OpenCode => Provider::OpenCode,
     }
 }
 

@@ -270,13 +270,13 @@ impl Shared {
         self.wake_all(None);
     }
 
-    /// Asks for a fresh title for `session` under an ask of its own, which every window shows as out at once.
     /// Fetches `provider`'s limits (every provider's for `None`); every window shows it refreshing at once.
     pub(crate) fn refresh_usage(&self, provider: Option<Provider>) {
-        if !lock(&self.catalog).takes_usage() {
+        let asked = lock(&self.catalog).metered();
+        if asked.is_empty() {
             return;
         }
-        self.asking_usage(provider);
+        self.asking_usage(asked.into_iter().filter(|p| provider.is_none_or(|only| only == *p)));
         self.send(Command::RefreshUsage { provider });
         self.wake_all(None);
     }
@@ -291,12 +291,13 @@ impl Shared {
 
     /// A hover's refresh: every provider never heard from or last fetched over `usage::STALE_MS` ago, each once.
     pub(super) fn refresh_stale_usage(&self) {
-        let stale = {
+        let stale: Vec<Provider> = {
             let catalog = lock(&self.catalog);
-            if catalog.takes_usage() { catalog.usage.stale(self.now_ms()) } else { Vec::new() }
+            let metered = catalog.metered();
+            catalog.usage.stale(self.now_ms()).into_iter().filter(|p| metered.contains(p)).collect()
         };
+        self.asking_usage(stale.iter().copied());
         for provider in &stale {
-            self.asking_usage(Some(*provider));
             self.send(Command::RefreshUsage { provider: Some(*provider) });
         }
         if !stale.is_empty() {
@@ -304,12 +305,14 @@ impl Shared {
         }
     }
 
-    fn asking_usage(&self, provider: Option<Provider>) {
+    fn asking_usage(&self, providers: impl Iterator<Item = Provider>) {
         let mut catalog = lock(&self.catalog);
-        Arc::make_mut(&mut catalog.usage).asking(provider);
+        let usage = Arc::make_mut(&mut catalog.usage);
+        providers.for_each(|p| usage.asking(p));
         catalog.versions.usage += 1;
     }
 
+    /// Asks for a fresh title for `session` under an ask of its own, which every window shows as out at once.
     pub(super) fn regenerate_title(&self, session: SessionId) {
         let ask = self.next_number();
         lock(&self.catalog).asking_title(&session, ask);

@@ -1,7 +1,7 @@
 //! A permission card: `Allow <Tool>?` with the tool in its colour, who asked and why, the file it touches and its input
-//! as the transcript draws it, then its options: Claude's Allow and Deny (Deny saying the box can say what to do
-//! instead, as only Claude's deny carries words), or Codex's and Agy's own, an always-allow carrying Agy's security
-//! warning in the warning tone.
+//! as the transcript draws it (or each file it would change, where the CLI says how), then its options: Allow and Deny
+//! (Deny saying the box can say what to do instead where the CLI takes words with it), or the CLI's own, an always-allow
+//! carrying Agy's security warning in the warning tone.
 
 use ccm_domain::backend::request::{Permission, PermissionKind, PermissionOption, RequestCard};
 use ccm_domain::machines::request::CardState;
@@ -15,7 +15,7 @@ use crate::state::chat::reveal::card_option;
 use crate::tokens::transcript::{LEFT_RULE, scroll_box};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, radii};
-use crate::transcript::cards::{DiffFile, Input, LineKind, Names, card as tool_card};
+use crate::transcript::cards::{Card, DiffFile, Input, LineKind, Names, asked, card as tool_card};
 use crate::views::parts::hard_scrolling;
 use crate::views::transcript::cards::whole_input;
 use ccm_domain::appearance::SCROLL_PX;
@@ -28,12 +28,14 @@ pub(super) fn parts(s: &State, card: &RequestCard, state: &CardState, perm: &Per
     let at = title.find(&tool).unwrap_or_default();
     let spans = vec![Span::new(0, title.len()).weight(MEDIUM), Span::new(at, at + tool.len()).color(p.tool)];
     let heading = rich(title.clone(), spans).key("card-title").shrink().wrap_anywhere().font(t.font.t.bubble).color(p.text);
-    let asked = card.agent.as_ref().map(|_| text(SUBAGENT).key("card-agent").font(t.font.t.meta).color(p.muted));
-    let top = row().key("card-top").w_full().flex_wrap().items_end().gap(t.space.sm).child(heading).children(asked);
+    let by = card.agent.as_ref().map(|_| text(SUBAGENT).key("card-agent").font(t.font.t.meta).color(p.muted));
+    let top = row().key("card-top").w_full().flex_wrap().items_end().gap(t.space.sm).child(heading).children(by);
     let line =
         |key: &str, says: &str| text(says.to_owned()).key(key).w_full().pt(t.space.xxs).wrap_anywhere().font(t.font.t.meta).color(p.muted);
     let input: Value = serde_json::from_str(&perm.input_json).unwrap_or(Value::Null);
-    let path = shown_path(&perm.tool, &input, s.active().and_then(|r| r.cwd.as_deref()));
+    let cwd = s.active().and_then(|r| r.cwd.as_deref());
+    let drawn = tool_card(&perm.tool, &perm.input_json, &perm.summary, None, None, &Names::default());
+    let path = shown_path(&input, &drawn.input, cwd);
     let about = Some(perm.summary.as_str()).filter(|d| !d.is_empty() && *d != perm.tool && !perm.input_json.contains(*d));
     let about = about.filter(|d| path.as_deref().is_none_or(|p| !p.ends_with(d)));
     let head = col()
@@ -43,18 +45,31 @@ pub(super) fn parts(s: &State, card: &RequestCard, state: &CardState, perm: &Per
         .children(perm.reason.as_deref().map(|r| line("card-reason", r)))
         .children(about.map(|d| line("card-about", d)));
     let options = perm.options.iter().enumerate().map(|(i, o)| option(card, state, perm, i, o, t));
-    (head, vec![body(s, perm, path, t), super::options(options, t)])
+    let files = asked(&input);
+    let body = if files.is_empty() { body(s, &drawn, path, t) } else { changes(&files, cwd, t) };
+    (head, vec![body, super::options(options, t)])
 }
 
 /// What the call would do: the path it touches, then its input as the transcript's card draws it.
-fn body(s: &State, perm: &Permission, path: Option<String>, t: &Theme) -> El {
-    let shown = tool_card(&perm.tool, &perm.input_json, &perm.summary, None, None, &Names::default());
-    let drawn = match &shown.input {
+fn body(s: &State, call: &Card, path: Option<String>, t: &Theme) -> El {
+    let drawn = match &call.input {
         Input::Diff(d) => diff(d, t),
-        _ => whole_input(&shown, s, &row_ctx(s, t)),
+        _ => whole_input(call, s, &row_ctx(s, t)),
     };
-    let path = path.map(|p| text(p).key("card-path").w_full().pb(t.space.xs).wrap_anywhere().font(t.font.t.meta).color(t.p.muted));
-    col().key("card-body").w_full().pt(t.space.sm).children(path).child(drawn)
+    col().key("card-body").w_full().pt(t.space.sm).children(path.map(|p| path_line(p, t))).child(drawn)
+}
+
+/// What the call would do to each of `files`, under its path.
+fn changes(files: &[DiffFile], cwd: Option<&str>, t: &Theme) -> El {
+    let file = |(i, f): (usize, &DiffFile)| {
+        let path = f.path.as_deref().map(|p| path_line(relative(p, cwd), t));
+        col().key(format!("card-file-{i}")).w_full().children(path).child(diff(f, t))
+    };
+    col().key("card-body").w_full().pt(t.space.sm).children(files.iter().enumerate().map(file))
+}
+
+fn path_line(path: String, t: &Theme) -> El {
+    text(path).key("card-path").w_full().pb(t.space.xs).wrap_anywhere().font(t.font.t.meta).color(t.p.muted)
 }
 
 /// An edit's lines in its ruled box, added and removed in the diff's hues: the card is not the transcript's, so it
@@ -102,11 +117,16 @@ fn option(card: &RequestCard, state: &CardState, perm: &Permission, i: usize, o:
         .child(words(label, warning))
 }
 
-/// A file tool's path, relative to the session's folder when under it; Codex's patch names its file `path`.
-fn shown_path(tool: &str, input: &Value, cwd: Option<&str>) -> Option<String> {
-    let keys: &[&str] = if tool == "apply_patch" { &["path"] } else { &["file_path", "notebook_path"] };
-    let raw = keys.iter().filter_map(|k| input.get(*k)?.as_str()).find(|p| !p.is_empty())?;
+/// The file a call names. A bare `path` is one only over a diff, which leaves it out: any other tool's is in its input.
+fn shown_path(input: &Value, drawn: &Input, cwd: Option<&str>) -> Option<String> {
+    let bare = matches!(drawn, Input::Diff(_)).then_some("path");
+    let keys = ["file_path", "notebook_path"].into_iter().chain(bare);
+    let raw = keys.filter_map(|k| input.get(k)?.as_str()).find(|p| !p.is_empty())?;
+    Some(relative(raw, cwd))
+}
+
+/// `path` as seen from the session's folder when under it.
+fn relative(path: &str, cwd: Option<&str>) -> String {
     let base = cwd.map(|c| c.trim_end_matches('/'));
-    let inside = base.and_then(|b| raw.strip_prefix(b)?.strip_prefix('/'));
-    Some(inside.unwrap_or(raw).to_owned())
+    base.and_then(|b| path.strip_prefix(b)?.strip_prefix('/')).unwrap_or(path).to_owned()
 }

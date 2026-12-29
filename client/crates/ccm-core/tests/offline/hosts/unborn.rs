@@ -103,7 +103,7 @@ fn showing_an_unborn_session_hears_every_providers_offer() {
     let other = unborn(&mut h);
     snapshot(&mut h, &other);
     h.until("Claude's cached offer, again", |e| *e == Event::ProviderInfo { info: claude_info() });
-    assert_eq!(factory.probes().len(), 2, "only agy and codex, still out, are asked: once");
+    assert_eq!(factory.probes().len(), 3, "only the others, still out, are asked: once");
     assert!(started.try_recv().is_err(), "asking starts no host");
 }
 

@@ -62,7 +62,7 @@ fn write(root: &Path, session: u128, lines: &[String]) {
 /// Each session's `(forked_from, forked_from_message, fork_boundary, fork_label)`, by id.
 fn fork_of(root: &Path, session: u128) -> (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>) {
     let found = discover(&Roots { claude: Some(root.to_path_buf()), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap();
-    let s: &SessionSummary = found.sessions.iter().find(|s| s.id == id(session)).unwrap();
+    let s: &SessionSummary = found.sessions.iter().find(|s| s.id == id(session).to_string()).unwrap();
     let parse = |u: &Option<String>| u.as_deref().map(|u| Uuid::parse_str(u).unwrap());
     (parse(&s.forked_from), parse(&s.forked_from_message), parse(&s.fork_boundary), s.fork_label.clone())
 }
@@ -187,7 +187,7 @@ fn a_fork_whose_named_parent_is_gone_is_a_copy_of_an_earlier_ancestor() {
     write(&r.0, FORK_A, &fork);
     let lineage = |session| {
         let found = discover(&Roots { claude: Some(r.0.clone()), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap();
-        let s = found.sessions.into_iter().find(|s| s.id == id(session)).unwrap();
+        let s = found.sessions.into_iter().find(|s| s.id == id(session).to_string()).unwrap();
         (s.forked_from, s.copied_from)
     };
     assert_eq!(lineage(FORK_A), (Some(id(CONTINUATION).to_string()), None), "a fork, not also a copy");
@@ -232,7 +232,7 @@ fn a_real_fork_family_without_provenance_links_each_fork_to_its_parent() {
     );
     let found = discover(&Roots { claude: Some(r.0.clone()), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap();
     let link = |s: Option<Uuid>| {
-        let s = found.sessions.iter().find(|x| Some(x.id) == s).unwrap();
+        let s = found.sessions.iter().find(|x| Some(&x.id) == s.map(|s| s.to_string()).as_ref()).unwrap();
         let parse = |v: &Option<String>| v.as_deref().map(|v| Uuid::parse_str(v).unwrap());
         (parse(&s.forked_from), parse(&s.forked_from_message), s.fork_label.clone(), s.copied_from.clone())
     };

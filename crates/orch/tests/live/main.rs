@@ -1,7 +1,7 @@
-//! L4 (`make test-live`): the daemon on the installed `claude`, `agy` and `codex`, each test in its own signed-in
+//! L4 (`make test-live`): the daemon on the installed `claude`, `agy`, `codex` and `opencode`, each test in its own signed-in
 //! sandbox (ccm-core's `live_sandbox`, which `scripts/orch-live.sh` hands the sign-ins to): spawn, wait, a follow-up
 //! send, a background command's wake, stop, the app's lock refused while the daemon hosts the session, and close.
-//! Real model turns on each CLI's cheapest settings, so only `--ignored` runs them.
+//! Real model turns on each CLI's cheapest settings, OpenCode's on a scripted model, so only `--ignored` runs them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,6 +22,7 @@ use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptId, SendMode};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
 use claude_code_manager_core::session::reader::{Kind, address};
+use claude_code_manager_core::store::opencode::testkit as opencode_kit;
 use claude_code_manager_orch::clock::SystemClock;
 use claude_code_manager_orch::config::OrchConfig;
 use claude_code_manager_orch::journal::Journal;
@@ -30,12 +31,16 @@ use claude_code_manager_orch::protocol::{
 };
 use claude_code_manager_orch::{client, daemon};
 
-use live_sandbox::{Sandbox, record, tally};
+use live_sandbox::{OpenCode, Sandbox, record, tally};
+use opencode_kit::model::{Say, script};
+use serde_json::json;
 
 /// Bounds one real turn; a passing one takes seconds.
 const TURN: Duration = Duration::from_secs(150);
 
 struct Live {
+    /// The installed OpenCode, in its test, whose service ends with it.
+    _opencode: Option<OpenCode>,
     sandbox: Sandbox,
     /// The socket's folder: short, as a socket's path must be, and the test's own.
     _run: tempfile::TempDir,
@@ -46,6 +51,7 @@ struct Live {
 impl Live {
     fn start(provider: Provider) -> Live {
         let sandbox = Sandbox::new();
+        let opencode = (provider == Provider::OpenCode).then(|| sandbox.opencode(Some(&json!({}))));
         let run = tempfile::tempdir().unwrap();
         let mut cfg = OrchConfig::in_dir(&sandbox.root.join("orch"));
         cfg.shim_exe = Some(
@@ -59,10 +65,12 @@ impl Live {
         cfg.agy_home = Ok(sandbox.agy_home.clone());
         cfg.agy_root = sandbox.agy_store();
         cfg.codex_root = sandbox.codex_root();
-        cfg.home = None;
-        cfg.path = std::env::var("PATH").ok();
+        cfg.opencode = Some(opencode_kit::home(&sandbox.opencode_home()));
+        cfg.home = (provider == Provider::OpenCode).then(|| sandbox.home());
+        cfg.path = Some(sandbox.path());
         daemon::start(cfg.clone(), Arc::new(SystemClock::new()), None).unwrap();
         Live {
+            _opencode: opencode,
             sandbox,
             _run: run,
             cfg,
@@ -117,10 +125,10 @@ impl Live {
         );
     }
 
-    fn send(&self, session: &str, prompt: &str) -> SendAction {
+    fn send(&self, session: &str, prompt: &str, answers: &[&[Say]]) -> SendAction {
         match self.call(Request::Send {
             session: session.into(),
-            prompt: prompt.into(),
+            prompt: asking(self.provider, prompt, answers),
             now: false,
             model: None,
             effort: None,
@@ -148,6 +156,7 @@ impl Live {
             agy_root: self.cfg.agy_root.clone(),
             agy_home: self.cfg.agy_home.clone(),
             codex_root: self.cfg.codex_root.clone(),
+            opencode: self.cfg.opencode.clone(),
         };
         let real = RealConfig::headless(
             roots,
@@ -206,13 +215,21 @@ impl Live {
     }
 }
 
+/// `prompt` for `provider`'s model. To OpenCode's, which is scripted, it says what to answer, request by request.
+fn asking(provider: Provider, prompt: &str, answers: &[&[Say]]) -> String {
+    match provider {
+        Provider::OpenCode => format!("{prompt}{}", script(answers)),
+        Provider::Claude | Provider::Agy | Provider::Codex => prompt.to_owned(),
+    }
+}
+
 /// What a background command asks each CLI for; the turn should end while it runs.
 fn background_prompt(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => {
             "Use the Bash tool with run_in_background set to true to run `sleep 6`, then reply with only the word started. Do not wait for it."
         }
-        Provider::Agy | Provider::Codex => {
+        Provider::Agy | Provider::Codex | Provider::OpenCode => {
             "Start the shell command `sleep 6` in the background (do not wait for it to finish), then reply with only the word started."
         }
     }
@@ -225,7 +242,11 @@ fn lifecycle(provider: Provider) {
         automation: None,
         provider,
         cwd: cwd.clone(),
-        prompt: "Reply with only the word ready.".into(),
+        prompt: asking(
+            provider,
+            "Reply with only the word ready.",
+            &[&[Say::text("ready")]],
+        ),
         model: (provider == Provider::Agy).then(|| "gemini-4-carbon-low".into()),
         effort: None,
         parent: Some("test-owner".into()),
@@ -246,12 +267,21 @@ fn lifecycle(provider: Provider) {
     live.app_is_refused(&session, &cwd);
 
     assert_eq!(
-        live.send(&session, "Reply with only the word again."),
+        live.send(
+            &session,
+            "Reply with only the word again.",
+            &[&[Say::text("again")]]
+        ),
         SendAction::Started
     );
     live.wait_for_reply(&session, "again");
 
-    live.send(&session, background_prompt(provider));
+    let sleep = json!({ "command": "sleep 6", "description": "Sleep", "background": true });
+    live.send(
+        &session,
+        background_prompt(provider),
+        &[&[Say::call("shell", sleep)], &[Say::text("started")]],
+    );
     let turn = live.wait(&session, false);
     assert_eq!(
         turn.code,
@@ -264,10 +294,11 @@ fn lifecycle(provider: Provider) {
         provider.as_str(),
         turn.sessions[0].background
     );
-    // Claude reports its background tasks; agy's and Codex's reporting is not pinned here, so theirs stays logged only.
+    // Claude and OpenCode report their background tasks; agy's and Codex's reporting is not pinned here, so theirs stays
+    // logged only.
     assert!(
-        provider != Provider::Claude || background,
-        "Claude's turn ended with its background command running, so the session must be in BackgroundWork: {turn:?}"
+        matches!(provider, Provider::Agy | Provider::Codex) || background,
+        "the turn ended with its background command running, so the session must be in BackgroundWork: {turn:?}"
     );
     let idle = live.wait(&session, true);
     assert_eq!(
@@ -279,6 +310,10 @@ fn lifecycle(provider: Provider) {
     live.send(
         &session,
         "Count from 1 to 400, one number per line, with no other text.",
+        &[&[Say::Slow {
+            parts: 400,
+            gap_ms: 50,
+        }]],
     );
     assert!(matches!(
         live.call(Request::Stop {
@@ -340,6 +375,16 @@ fn codex_session_lifecycle() {
 }
 
 #[test]
+#[ignore = "the installed opencode: make test-live"]
+fn opencode_session_lifecycle() {
+    tally(
+        Provider::OpenCode,
+        "orch_opencode_session_lifecycle",
+        || lifecycle(Provider::OpenCode),
+    );
+}
+
+#[test]
 #[ignore = "real CLI turns through scripts/orch-live.sh"]
 fn claude_workspace_guidance() {
     tally(Provider::Claude, "claude_workspace_guidance", || {
@@ -358,6 +403,13 @@ fn codex_workspace_guidance() {
 fn agy_workspace_guidance() {
     tally(Provider::Agy, "agy_workspace_guidance", || {
         guidance::verify(Provider::Agy)
+    });
+}
+#[test]
+#[ignore = "the installed opencode through scripts/orch-live.sh"]
+fn opencode_workspace_guidance() {
+    tally(Provider::OpenCode, "opencode_workspace_guidance", || {
+        guidance::verify(Provider::OpenCode)
     });
 }
 
@@ -382,5 +434,13 @@ fn agy_automation_reload() {
 fn codex_automation_reload() {
     tally(Provider::Codex, "codex_automation_reload", || {
         automation::verify(Provider::Codex)
+    });
+}
+
+#[test]
+#[ignore = "the installed opencode through scripts/orch-live.sh"]
+fn opencode_automation_reload() {
+    tally(Provider::OpenCode, "opencode_automation_reload", || {
+        automation::verify(Provider::OpenCode)
     });
 }

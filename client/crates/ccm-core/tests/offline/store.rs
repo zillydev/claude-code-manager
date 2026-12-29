@@ -9,6 +9,7 @@ mod cold_open;
 mod discover;
 mod fidelity;
 mod mutate;
+mod opencode;
 mod replay;
 mod search;
 #[path = "../shared/append.rs"]
@@ -84,7 +85,10 @@ pub fn text_reply(message_id: &str, text: &str) -> Value {
 }
 
 pub fn store(claude: Option<&Path>, agy: Option<&Path>) -> Store {
-    Store::new(Roots { claude: claude.map(Path::to_path_buf), agy: agy.map(Path::to_path_buf), codex: None }, DiscoverCache::in_memory())
+    Store::new(
+        Roots { claude: claude.map(Path::to_path_buf), agy: agy.map(Path::to_path_buf), ..Roots::default() },
+        DiscoverCache::in_memory(),
+    )
 }
 
 pub fn rows(store: &Store) -> Vec<SessionRow> {

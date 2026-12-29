@@ -339,7 +339,10 @@ pub(super) fn holder(main: &Path, reference: &str) -> Result<Option<Holder>> {
     let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
     let git_dir = main.join(".git");
     let mut records = vec![git_dir.clone()];
-    for entry in fs::read_dir(git_dir.join("worktrees")).into_iter().flatten() {
+    for entry in fs::read_dir(git_dir.join("worktrees"))
+        .into_iter()
+        .flatten()
+    {
         records.push(entry?.path());
     }
     for record in records {

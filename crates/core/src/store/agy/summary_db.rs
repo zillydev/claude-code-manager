@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use uuid::Uuid;
 
-use super::{open_db_ro, proto, truthy};
-use crate::store::watcher::DbStamp;
+use super::{proto, truthy};
+use crate::store::sqlite::{open_db_ro, DbStamp};
 
 /// A conversation's row in `conversation_summaries.db`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,7 +106,8 @@ pub fn summaries(root: &Path) -> Result<Arc<Summaries>, String> {
 mod tests {
     use super::*;
     use crate::store::agy::testkit::{temp_root, write_summaries, SummaryFixture};
-    use crate::store::agy::{sidecar, stat};
+    use crate::store::agy::stat;
+    use crate::store::sqlite::sidecar;
 
     #[test]
     fn summaries_see_a_commit_that_reuses_the_wal_with_unchanged_mtime() {

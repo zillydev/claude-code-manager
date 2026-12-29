@@ -300,7 +300,7 @@ impl Shared {
     fn fork(self: &Arc<Self>, session: &SessionId, at_message: &str, ask: u64) {
         let Some(row) = self.row(session) else { return self.forked(session, ask, Err(format!("no session {session} is listed"))) };
         if row.provider.forks_natively() {
-            let call = NativeCall::Fork { session: session.clone(), last_turn: at_message.to_owned() };
+            let call = NativeCall::Fork { session: session.clone(), point: at_message.to_owned() };
             let session = session.clone();
             return self.off_worker("ccm-native-fork", move |shared| {
                 let made = match shared.hosts.native(row.provider, call) {

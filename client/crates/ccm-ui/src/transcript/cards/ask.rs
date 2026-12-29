@@ -1,12 +1,14 @@
-//! A question call (Claude's `AskUserQuestion`, Agy's `ask_question`) as its card reads it: the user's answer when the
+//! A question call (`is_ask_tool`) as its card reads it: the user's answer when the
 //! result records one (the answer bubble on the user's side), else the question card's lines, the picked options marked
 //! by colour only so the drawn text never moves.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
+use ccm_domain::appearance::is_dismissed_ask;
 use serde_json::Value;
 
+use super::json::is_true;
 use crate::transcript::shots::ask_paths;
 
 /// One drawn line of a question card.
@@ -148,8 +150,7 @@ fn questions(input: &Value) -> Option<Vec<Question<'_>>> {
             .map(|q| Question {
                 text: s(q, "question"),
                 header: s(q, "header"),
-                multi: q.get("multiSelect").and_then(Value::as_bool) == Some(true)
-                    || q.get("is_multi_select").and_then(Value::as_bool) == Some(true),
+                multi: ["multiSelect", "is_multi_select", "multiple"].iter().any(|k| is_true(q, k)),
                 options: q
                     .get("options")
                     .and_then(Value::as_array)
@@ -271,7 +272,7 @@ fn picks<'a>(labels: &[&'a str], answer: Option<&String>) -> (Vec<&'a str>, Stri
 
 const SKIPPED: &str = "User Skipped";
 
-/// A card left unanswered on purpose: "Chat about this", or dismissed (Claude's rejected call, Agy's `User Skipped`).
+/// A card left unanswered on purpose: "Chat about this", or dismissed (Agy's `User Skipped`, else `is_dismissed_ask`).
 fn unanswered(result: &str) -> Option<AskLine> {
     let line = |text: &str, chosen| Some(AskLine { kind: AskKind::Outcome, text: format!("  ↳ {text}"), chosen });
     let numbered = numbered(result);
@@ -281,7 +282,7 @@ fn unanswered(result: &str) -> Option<AskLine> {
     if result.contains("The user wants to clarify these questions") {
         return line("Chat about this", true);
     }
-    if result.starts_with("The user doesn't want to proceed with this tool use") {
+    if is_dismissed_ask(result) {
         return line("Dismissed without an answer", false);
     }
     None

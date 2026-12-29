@@ -5,9 +5,12 @@ pub mod codex;
 pub mod discover_cache;
 pub(crate) mod json_file;
 pub mod lineage;
+pub mod opencode;
 pub(crate) mod par;
 pub mod paths;
+pub mod recorded;
 pub mod spawn_parents;
+pub mod sqlite;
 pub(crate) mod turn_find;
 pub mod watcher;
 
@@ -19,13 +22,21 @@ use std::time::SystemTime;
 use anyhow::{anyhow, Result};
 use uuid::Uuid;
 
-use crate::session::render::{render_session, RenderedSession};
 use crate::session::summary::SessionSummary;
-use crate::session::tree;
 use paths::Roots;
 
-pub use claude::{agent_id, open_agent, open_session, search_sessions, trash_session};
+pub use claude::{agent_id, open_agent, open_session, trash_session};
 pub use discover_cache::{CacheStats, DiscoverCache};
+
+/// What a render does with the part of a reply its CLI is still writing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Generating {
+    /// Drawn as far as written: a reader with no stream of its own sees the reply grow.
+    #[default]
+    Draw,
+    /// Left out until finished: a reader that draws the reply from the stream itself would otherwise draw it twice.
+    Leave,
+}
 
 /// Which tool wrote a session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -35,12 +46,16 @@ pub enum Provider {
     Claude,
     Agy,
     Codex,
+    OpenCode,
 }
 
 impl Provider {
-    /// Classify a session file by its path: Agy's are `<agy>/conversations/<uuid>.db` and the exports under
-    /// `<agy>/brain/<uuid>/.system_generated/logs/`, Codex's `rollout-<time>-<uuid>.jsonl`. `None` for an empty path: a
-    /// session with no file yet.
+    /// Every provider, in the order lists show them.
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Agy, Self::Codex, Self::OpenCode];
+
+    /// Classify a session by its path: Agy's are `<agy>/conversations/<uuid>.db` and the exports under
+    /// `<agy>/brain/<uuid>/.system_generated/logs/`, Codex's `rollout-<time>-<uuid>.jsonl`, OpenCode's an
+    /// [`opencode::Locator`]. `None` for an empty path: a session with no file yet.
     pub fn try_from_path(path: &Path) -> Option<Self> {
         if path.as_os_str().is_empty() {
             return None;
@@ -48,7 +63,10 @@ impl Provider {
         if codex::rollout_id(path).is_some() {
             return Some(Self::Codex);
         }
-        let agy = path.extension().and_then(|e| e.to_str()) == Some("db") || paths::agy_db_from_transcript(path).is_some();
+        if opencode::Locator::parse(path).is_some() {
+            return Some(Self::OpenCode);
+        }
+        let agy = agy::SessionFiles::from_db(path).is_some() || paths::agy_db_from_transcript(path).is_some();
         Some(if agy { Self::Agy } else { Self::Claude })
     }
 
@@ -61,8 +79,42 @@ impl Provider {
             Self::Claude => "claude",
             Self::Agy => "agy",
             Self::Codex => "codex",
+            Self::OpenCode => "opencode",
         }
     }
+
+    /// The provider [`Self::as_str`] calls `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.as_str() == name)
+    }
+
+    /// The CLI's own name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Agy => "Antigravity CLI",
+            Self::Codex => "Codex CLI",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+
+    /// What [`Self::parse`] takes, for an error to say: "claude, agy, codex or opencode".
+    pub fn one_of() -> String {
+        either(Self::ALL.map(|p| p.as_str().to_string()))
+    }
+}
+
+/// "a, b or c".
+fn either<const N: usize>(words: [String; N]) -> String {
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
+/// Whether a session is at `path`: a file, or a row of OpenCode's database.
+pub fn exists(path: &Path) -> bool {
+    opencode::Locator::parse(path).map_or_else(|| path.is_file(), |session| session.exists())
 }
 
 /// Every session under the given roots. Errors on individual entries are
@@ -97,7 +149,8 @@ pub fn discover(roots: &Roots, cache: &DiscoverCache) -> Result<Discovery> {
         let claude = roots.claude.as_deref().map(|root| claude_discover::discover(root, &mut inner));
         inner.flush();
         let agy = roots.agy.as_deref().map(agy::discover::discover);
-        [claude, agy, roots.codex.as_deref().map(codex::discover::discover)]
+        let codex = roots.codex.as_deref().map(codex::discover::discover);
+        [claude, agy, codex, roots.opencode.as_ref().map(opencode::discover::discover)]
     };
     let mut sessions = Vec::new();
     let mut warnings = Vec::new();
@@ -119,7 +172,7 @@ pub fn discover(roots: &Roots, cache: &DiscoverCache) -> Result<Discovery> {
     }
     if read == 0 {
         return Err(match failures.is_empty() {
-            true => anyhow!("no session root to read: none of Claude Code's, Antigravity CLI's or Codex CLI's could be located"),
+            true => anyhow!("no session root to read: none of {} could be located", either(Provider::ALL.map(|p| format!("{}'s", p.label())))),
             false => failures.swap_remove(0),
         });
     }
@@ -143,23 +196,23 @@ pub enum External {
 }
 
 /// A session the activity scan found worth a look, as its files leave it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivitySample {
-    pub id: Uuid,
+    pub id: String,
     /// The newest conversation turn's time; `None` for a session with none yet.
     pub last_event_at: Option<SystemTime>,
     pub awaiting_input: bool,
-    /// `None` for a provider whose files can't say (Claude Code).
+    /// `None` where its files can't say: always for Claude Code and Codex, and for an OpenCode session no service runs.
     pub external: Option<External>,
 }
 
-/// Cheap activity probe for the sidebar running/unread poll: the sessions that could be doing something. For
-/// Claude Code and Codex those are the files modified within `recent_secs`; Agy adds the ones a process holds open.
+/// Cheap activity probe for the sidebar running/unread poll: the sessions that could be doing something. Those are the
+/// ones changed within `recent_secs`, the Agy ones a process holds open and the OpenCode ones with a turn open.
 pub fn scan_activity(roots: &Roots, recent_secs: u64) -> Vec<ActivitySample> {
     let mut out = Vec::new();
     if let Some(root) = &roots.claude {
         out.extend(claude::scan_activity(root, recent_secs).into_iter().map(|(id, at, awaiting_input)| ActivitySample {
-            id,
+            id: id.to_string(),
             last_event_at: Some(at),
             awaiting_input,
             external: None,
@@ -170,6 +223,9 @@ pub fn scan_activity(roots: &Roots, recent_secs: u64) -> Vec<ActivitySample> {
     }
     if let Some(root) = &roots.codex {
         out.extend(codex::discover::scan_activity(root, recent_secs));
+    }
+    if let Some(home) = &roots.opencode {
+        out.extend(opencode::discover::scan_activity(home, recent_secs));
     }
     out
 }
@@ -193,6 +249,7 @@ pub fn dir_signature(roots: &Roots) -> u64 {
         roots.claude.as_deref().map(claude::signature),
         roots.agy.as_deref().map(agy::discover::signature),
         roots.codex.as_deref().map(codex::discover::signature),
+        roots.opencode.as_ref().map(opencode::discover::signature),
     );
     let mut h = std::collections::hash_map::DefaultHasher::new();
     parts.hash(&mut h);
@@ -224,44 +281,9 @@ pub fn message_previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, Me
     }
     match Provider::from_path(path) {
         Provider::Claude => claude::message_previews(path, wanted),
-        Provider::Agy => agy::transcript::previews(path, wanted).into_iter().map(|(id, (p, _))| (id, p)).collect(),
-        Provider::Codex => codex::transcript::previews(path, wanted).into_iter().map(|(id, (p, _))| (id, p)).collect(),
-    }
-}
-
-/// A fork or copy point's label, and whether its session's transcript shows the message: one on
-/// a branch the session rewound away from has a label but nothing to scroll to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BranchSnippet {
-    pub snippet: String,
-    pub on_path: bool,
-}
-
-/// Labels for the branch points `wanted` in one parent session, reading it once.
-pub fn branch_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, BranchSnippet> {
-    if wanted.is_empty() {
-        return HashMap::new();
-    }
-    match Provider::from_path(path) {
-        Provider::Claude => claude::branch_snippets(path, wanted),
-        Provider::Agy => agy::transcript::branch_snippets(path, wanted),
-        Provider::Codex => codex::transcript::branch_snippets(path, wanted),
-    }
-}
-
-/// Read and render the session at `path`, whichever provider wrote it. `branch` shows the Claude
-/// branch that message is on instead of the one the file ends with; an Agy or Codex session has only one.
-pub fn open_rendered_session(path: &Path, project_label: String, branch: Option<Uuid>) -> Result<RenderedSession> {
-    match Provider::from_path(path) {
-        Provider::Agy => agy::transcript::open(path, project_label),
-        Provider::Codex => codex::transcript::open(path, project_label, true),
-        Provider::Claude => {
-            let mut session = open_session(path.to_path_buf(), project_label)?;
-            if let Some(leaf) = branch.and_then(|b| tree::branch_leaf(&session.events, b)) {
-                session.leaf = Some(leaf);
-            }
-            Ok(render_session(&session))
-        }
+        Provider::Agy => agy::transcript::previews(path, wanted),
+        Provider::Codex => codex::transcript::previews(path, wanted),
+        Provider::OpenCode => opencode::transcript::previews(path, wanted),
     }
 }
 
@@ -297,7 +319,7 @@ pub struct ToolPreview {
 /// A single matching message from a cross-session search.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MessageHit {
-    pub session_id: Uuid,
+    pub session_id: String,
     pub uuid: Option<Uuid>,
     pub role: String,
     /// Epoch seconds, when the line carried a timestamp.
@@ -316,7 +338,7 @@ pub struct MessageHit {
 #[derive(Debug, Clone)]
 pub struct SearchFile {
     pub path: std::path::PathBuf,
-    pub session_id: Uuid,
+    pub session_id: String,
     pub only_uuids: Option<Vec<Uuid>>,
 }
 
@@ -375,6 +397,7 @@ pub fn visit_messages(
             (Provider::Agy, Some(only)) => agy::transcript::search_turns(sf, only, f, &query_lower, &mut hits),
             (Provider::Agy, None) => agy::transcript::search_lines(sf, f, &query_lower, &mut hits),
             (Provider::Codex, _) => codex::transcript::search(sf, f, &query_lower, &mut hits),
+            (Provider::OpenCode, _) => opencode::transcript::search(sf, f, &query_lower, &mut hits),
         };
         if !more {
             break;
@@ -543,11 +566,31 @@ mod tests {
         let rollout = format!("/r/sessions/2026/12/07/rollout-2026-12-07T03-34-44-{id}.jsonl");
         assert_eq!(Provider::try_from_path(Path::new(&rollout)), Some(Provider::Codex));
         assert_eq!(serde_json::to_string(&Provider::Codex).unwrap(), "\"codex\"");
+        // Only a database under `conversations/` is an Agy session; any other names none by itself.
+        for other in ["/tmp/copied.db".to_string(), format!("/tmp/{id}.db"), "/r/conversations/notes.db".to_string()] {
+            assert_ne!(Provider::try_from_path(Path::new(&other)), Some(Provider::Agy), "{other}");
+        }
+    }
+
+    #[test]
+    fn every_provider_is_listed_under_the_word_it_is_stored_as() {
+        // serde's refusal names every variant of the enum, so one `ALL` lacks shows here.
+        let refused = serde_json::from_str::<Provider>(r#""none""#).unwrap_err().to_string();
+        let variants: Vec<&str> = refused.split('`').skip(3).step_by(2).collect();
+        assert_eq!(variants, Provider::ALL.map(Provider::as_str), "add the variant to `Provider::ALL`, in its place: {refused}");
+        for p in Provider::ALL {
+            assert_eq!(Provider::parse(p.as_str()), Some(p));
+            assert_eq!(serde_json::to_value(p).unwrap(), p.as_str());
+        }
+        assert_eq!((Provider::parse("Codex"), Provider::parse("")), (None, None));
+        assert_eq!(Provider::one_of(), "claude, agy, codex or opencode");
+        let none = discover(&Roots::default(), &DiscoverCache::in_memory()).err().unwrap().to_string();
+        assert_eq!(none, "no session root to read: none of Claude Code's, Antigravity CLI's, Codex CLI's or OpenCode's could be located");
     }
 
     /// A Claude root with one session that calls `Bash` once, and an Agy root with one that calls
     /// `run_command` twice and `Bash` once.
-    fn both(tag: &str) -> (PathBuf, Roots, Uuid, Uuid) {
+    fn both(tag: &str) -> (PathBuf, Roots, String, String) {
         let root = temp_root(tag);
         let claude = root.join("claude");
         let proj = claude.join("projects").join("-work-app");
@@ -571,7 +614,7 @@ mod tests {
             .result("c")
             .planner("the needle is here", &[]);
         s.write();
-        (root, Roots { claude: Some(claude), agy: Some(agy), codex: None }, claude_id, agy_id)
+        (root, Roots { claude: Some(claude), agy: Some(agy), ..Roots::default() }, claude_id.to_string(), agy_id.to_string())
     }
 
     #[test]
@@ -579,10 +622,10 @@ mod tests {
         let (root, roots, claude_id, agy_id) = both("both");
         let disc = discover(&roots, &DiscoverCache::in_memory()).unwrap();
         assert!(disc.warnings.is_empty(), "{:?}", disc.warnings);
-        let found: Vec<(Uuid, Provider, &str)> =
-            disc.sessions.iter().map(|s| (s.id, s.provider, s.project_label.as_str())).collect();
+        let found: Vec<(&str, Provider, &str)> =
+            disc.sessions.iter().map(|s| (s.id.as_str(), s.provider, s.project_label.as_str())).collect();
         // The Agy session was written a moment ago; the Claude one too, a moment earlier.
-        assert_eq!(found, vec![(agy_id, Provider::Agy, "other"), (claude_id, Provider::Claude, "app")]);
+        assert_eq!(found, vec![(agy_id.as_str(), Provider::Agy, "other"), (claude_id.as_str(), Provider::Claude, "app")]);
         assert_eq!(disc.tool_counts, vec![
             ToolCount { name: "Bash".into(), count: 2 },
             ToolCount { name: "run_command".into(), count: 2 },
@@ -594,14 +637,14 @@ mod tests {
     fn a_missing_root_holds_no_sessions_and_no_root_at_all_is_an_error() {
         let (root, roots, claude_id, agy_id) = both("missing-root");
         let nowhere = root.join("nope");
-        let only_claude = discover(&Roots { claude: roots.claude.clone(), agy: Some(nowhere.clone()), codex: None }, &DiscoverCache::in_memory()).unwrap();
-        assert_eq!(only_claude.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![claude_id]);
+        let only_claude = discover(&Roots { claude: roots.claude.clone(), agy: Some(nowhere.clone()), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap();
+        assert_eq!(only_claude.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![claude_id]);
         assert!(only_claude.warnings.is_empty());
-        let only_agy = discover(&Roots { claude: Some(nowhere.clone()), agy: roots.agy.clone(), codex: None }, &DiscoverCache::in_memory()).unwrap();
-        assert_eq!(only_agy.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![agy_id]);
+        let only_agy = discover(&Roots { claude: Some(nowhere.clone()), agy: roots.agy.clone(), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap();
+        assert_eq!(only_agy.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![agy_id]);
         // A provider left out is not looked at.
         assert_eq!(discover(&Roots { agy: roots.agy.clone(), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap().sessions.len(), 1);
-        assert!(discover(&Roots { claude: Some(nowhere.clone()), agy: Some(nowhere), codex: None }, &DiscoverCache::in_memory()).unwrap().sessions.is_empty());
+        assert!(discover(&Roots { claude: Some(nowhere.clone()), agy: Some(nowhere), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap().sessions.is_empty());
         assert!(discover(&Roots::default(), &DiscoverCache::in_memory()).is_err());
         fs::remove_dir_all(&root).ok();
     }
@@ -613,8 +656,8 @@ mod tests {
         let broken = root.join("broken");
         fs::create_dir_all(&broken).unwrap();
         fs::write(broken.join("conversations"), "").unwrap();
-        let disc = discover(&Roots { claude: roots.claude.clone(), agy: Some(broken.clone()), codex: None }, &DiscoverCache::in_memory()).unwrap();
-        assert_eq!(disc.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![claude_id]);
+        let disc = discover(&Roots { claude: roots.claude.clone(), agy: Some(broken.clone()), ..Roots::default() }, &DiscoverCache::in_memory()).unwrap();
+        assert_eq!(disc.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec![claude_id]);
         assert_eq!(disc.warnings.len(), 1, "{:?}", disc.warnings);
         assert!(discover(&Roots { agy: Some(broken), ..Roots::default() }, &DiscoverCache::in_memory()).is_err());
         fs::remove_dir_all(&root).ok();
@@ -624,11 +667,11 @@ mod tests {
     fn one_search_covers_both_providers_and_pages_across_them() {
         let (root, roots, claude_id, agy_id) = both("search-both");
         let disc = discover(&roots, &DiscoverCache::in_memory()).unwrap();
-        let files: Vec<SearchFile> = [claude_id, agy_id]
+        let files: Vec<SearchFile> = [&claude_id, &agy_id]
             .iter()
             .map(|id| {
-                let s = disc.sessions.iter().find(|s| s.id == *id).unwrap();
-                SearchFile { path: s.file_path.clone(), session_id: s.id, only_uuids: None }
+                let s = disc.sessions.iter().find(|s| s.id == **id).unwrap();
+                SearchFile { path: s.file_path.clone(), session_id: s.id.clone(), only_uuids: None }
             })
             .collect();
         let needle = |limit, skip| {
@@ -636,18 +679,18 @@ mod tests {
         };
         let (all, truncated) = needle(10, 0);
         assert!(!truncated);
-        assert_eq!(all.iter().map(|h| (h.session_id, h.role.as_str())).collect::<Vec<_>>(), vec![
-            (claude_id, "user"),
-            (claude_id, "assistant"),
-            (agy_id, "user"),
-            (agy_id, "assistant"),
+        assert_eq!(all.iter().map(|h| (h.session_id.as_str(), h.role.as_str())).collect::<Vec<_>>(), vec![
+            (claude_id.as_str(), "user"),
+            (claude_id.as_str(), "assistant"),
+            (agy_id.as_str(), "user"),
+            (agy_id.as_str(), "assistant"),
         ]);
         // A page that ends inside the first file leaves the second for the next page.
         let (page, truncated) = needle(3, 0);
         assert!(truncated);
         assert_eq!(page.len(), 3);
         let (rest, _) = needle(3, 3);
-        assert_eq!(rest.iter().map(|h| (h.session_id, h.role.as_str())).collect::<Vec<_>>(), vec![(agy_id, "assistant")]);
+        assert_eq!(rest.iter().map(|h| (h.session_id.as_str(), h.role.as_str())).collect::<Vec<_>>(), vec![(agy_id.as_str(), "assistant")]);
         fs::remove_dir_all(&root).ok();
     }
 
@@ -661,22 +704,9 @@ mod tests {
         assert_ne!(dir_signature(&roots), base, "a new Agy session");
 
         let scanned = scan_activity(&roots, 60);
-        let of = |id: Uuid| scanned.iter().find(|a| a.id == id).unwrap_or_else(|| panic!("{id} was not scanned"));
-        assert_eq!((of(claude_id).awaiting_input, of(claude_id).external), (true, None));
-        assert_eq!((of(agy_id).awaiting_input, of(agy_id).external), (true, Some(External::Free)));
-        fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn a_session_opens_rendered_whichever_provider_wrote_it() {
-        let (root, roots, claude_id, agy_id) = both("open-both");
-        let disc = discover(&roots, &DiscoverCache::in_memory()).unwrap();
-        // Each is a prompt and one reply; the Agy reply merges its two planner steps and their results.
-        for (id, provider, turns) in [(claude_id, Provider::Claude, 2), (agy_id, Provider::Agy, 2)] {
-            let s = disc.sessions.iter().find(|s| s.id == id).unwrap();
-            let r = open_rendered_session(&s.file_path, s.project_label.clone(), None).unwrap();
-            assert_eq!((r.provider, r.turns.len(), r.id.as_str()), (provider, turns, id.to_string().as_str()));
-        }
+        let of = |id: &str| scanned.iter().find(|a| a.id == id).unwrap_or_else(|| panic!("{id} was not scanned"));
+        assert_eq!((of(&claude_id).awaiting_input, of(&claude_id).external), (true, None));
+        assert_eq!((of(&agy_id).awaiting_input, of(&agy_id).external), (true, Some(External::Free)));
         fs::remove_dir_all(&root).ok();
     }
 }

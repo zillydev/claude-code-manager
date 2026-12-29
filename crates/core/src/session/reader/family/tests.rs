@@ -98,10 +98,17 @@ fn kinds(f: &Family) -> Vec<(&str, &str)> {
 }
 
 #[test]
+fn an_opencode_session_s_handle_keeps_8_characters_after_the_prefix_every_id_has() {
+    let family = |id| Family::at(Path::new("/none"), Provider::Claude, id).short().to_owned();
+    assert_eq!((family("ses_0d43eb1c2ffeAbCd").as_str(), family(SID).as_str()), ("ses_0d43eb1c", "da50b299"));
+}
+
+#[test]
 fn a_claude_session_lists_each_kind_of_child_with_its_metadata() {
     let tmp = Tmp::new("claude");
     let f = Family::at(&claude_session(&tmp), Provider::Claude, SID);
-    assert_eq!(f.short, "da50b299");
+    assert_eq!(f.short.get(), None, "a handle can take every session's id to work out, so nobody pays for one unasked");
+    assert_eq!(f.short(), "da50b299");
     assert_eq!(
         kinds(&f),
         [

@@ -11,7 +11,7 @@ use super::{FAILED, READY, ShimLaunch};
 use crate::timing;
 use crate::transport::{framing, local};
 use crate::util::{lock, thread, wait};
-use ccm_domain::backend::chat::{ChatCommand, HostExit};
+use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostExit, PromptId, ReturnedPrompt};
 use ccm_domain::backend::shim::{SHIM_PROTOCOL, ShimHello, ShimRequest, ShimResponse};
 
 pub(crate) struct Connection {
@@ -116,6 +116,8 @@ struct Progress {
 struct Barrier {
     link: Option<Arc<UnixStream>>,
     commands: u64,
+    /// The prompts that the shim has not said it took, each with the number of its command.
+    untaken: Vec<(u64, PromptId, ReturnedPrompt)>,
     sent: u64,
     completed: u64,
     issued: u64,
@@ -123,6 +125,23 @@ struct Barrier {
     synced: u64,
     detaching: bool,
     ended: bool,
+}
+
+impl Barrier {
+    fn complete(&mut self, commands: u64) {
+        self.completed = commands;
+        self.untaken.retain(|(command, ..)| *command > commands);
+    }
+
+    /// The shim's queue has the prompts that `event` names, and says what becomes of them.
+    fn heard(&mut self, event: &ChatEvent) {
+        let named = match event {
+            ChatEvent::Prompt { prompt, .. } => std::slice::from_ref(prompt),
+            ChatEvent::Returned { prompts, .. } => prompts,
+            _ => return,
+        };
+        self.untaken.retain(|(_, prompt, _)| !named.contains(prompt));
+    }
 }
 
 impl Progress {
@@ -166,7 +185,9 @@ impl Progress {
             match framing::read(&*stream) {
                 Ok(frame @ ShimResponse::CommandDone { .. }) => {
                     receive(frame);
-                    lock(&self.state).completed += 1;
+                    let mut state = lock(&self.state);
+                    let done = state.completed + 1;
+                    state.complete(done);
                     self.changed.notify_all();
                 }
                 Ok(ShimResponse::Detached) => return,
@@ -178,7 +199,12 @@ impl Progress {
                     receive(frame);
                     return;
                 }
-                Ok(frame) => receive(frame),
+                Ok(frame) => {
+                    if let ShimResponse::Event { event } = &frame {
+                        lock(&self.state).heard(event);
+                    }
+                    receive(frame);
+                }
                 Err(err) => {
                     lock(&self.state).link = None;
                     stream.shutdown(Shutdown::Both).ok();
@@ -236,7 +262,8 @@ impl Progress {
                     if state.detaching || state.ended {
                         return Ok(None);
                     }
-                    state.completed = state.sent;
+                    let sent = state.sent;
+                    state.complete(sent);
                     state.link = Some(link.clone());
                     self.changed.notify_all();
                     return Ok(Some(link));
@@ -269,7 +296,17 @@ impl Client {
     pub fn command(&self, command: ChatCommand, owner: Option<u64>) {
         let mut state = lock(&self.progress.state);
         state.commands += 1;
+        if let ChatCommand::Send { prompt, text, images, .. } = &command {
+            let back = ReturnedPrompt { text: text.clone(), images: images.clone() };
+            let number = state.commands;
+            state.untaken.push((number, prompt.clone(), back));
+        }
         self.tx.send(ShimRequest::Command { command, owner }).ok();
+    }
+
+    /// The prompts sent that the shim never said it took, oldest first: one that ended meanwhile takes them no more.
+    pub fn untaken(&self) -> Vec<(PromptId, ReturnedPrompt)> {
+        lock(&self.progress.state).untaken.iter().map(|(_, prompt, back)| (prompt.clone(), back.clone())).collect()
     }
 
     pub fn sync(&self) {
@@ -332,5 +369,28 @@ mod tests {
         framing::write(&peer, &late)?;
         assert_eq!(framing::read::<ShimResponse>(&*link)?, late, "a deadline cannot invalidate the live shim connection");
         Ok(())
+    }
+
+    #[test]
+    fn a_prompt_is_the_shims_once_it_names_it_or_is_done_with_its_command() {
+        let (tx, _rx) = mpsc::channel();
+        let client = Client { tx, progress: Arc::default(), pgid: None };
+        let id = |name: &str| PromptId(name.into());
+        let send = |name: &str| {
+            let mode = ccm_domain::backend::chat::SendMode::Queue;
+            client.command(ChatCommand::Send { prompt: id(name), text: format!("{name} text"), images: Vec::new(), mode }, None);
+        };
+        let untaken = || client.untaken().into_iter().map(|(prompt, back)| (prompt.0, back.text)).collect::<Vec<_>>();
+        send("done");
+        client.command(ChatCommand::Stop, None);
+        ["queued", "returned", "unread"].into_iter().for_each(send);
+        assert_eq!(untaken().len(), 4);
+        let state = || lock(&client.progress.state);
+        state().complete(1);
+        state().heard(&ChatEvent::Prompt { prompt: id("queued"), stage: ccm_domain::backend::chat::PromptStage::Queued });
+        state().heard(&ChatEvent::Returned { owner: None, returned: Vec::new(), prompts: vec![id("returned")] });
+        state().heard(&ChatEvent::Detached { active: true });
+        state().complete(2);
+        assert_eq!(untaken(), [("unread".to_owned(), "unread text".to_owned())]);
     }
 }

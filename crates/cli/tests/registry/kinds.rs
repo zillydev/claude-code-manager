@@ -81,7 +81,12 @@ fn a_workspace_made_in_a_repo_stays_linked_to_it_and_requires_the_repo_type() {
     let kit = s.registry()["spaces"]["dev"]["harness"].clone();
     let row = create(&["--name", "Topic", "--alias", "work"]);
     assert_eq!(
-        (&row["kind"], &row["name"], &row["aliases"], &row["linked_repo"]),
+        (
+            &row["kind"],
+            &row["name"],
+            &row["aliases"],
+            &row["linked_repo"]
+        ),
         (&json!("zed"), &json!("Topic"), &json!(["work"]), &kit)
     );
     assert_eq!(row["repos"][0]["repo"], kit);
@@ -89,7 +94,10 @@ fn a_workspace_made_in_a_repo_stays_linked_to_it_and_requires_the_repo_type() {
     assert!(path.join("worktrees/kit/space.toml").is_file());
 
     let explicit = create(&["--kind", "zed"]);
-    assert_eq!((&explicit["kind"], &explicit["linked_repo"]), (&json!("zed"), &kit));
+    assert_eq!(
+        (&explicit["kind"], &explicit["linked_repo"]),
+        (&json!("zed"), &kit)
+    );
     assert_eq!(s.ok(&["workspace", "create"])["linked_repo"], Value::Null);
 
     // Non-repo types and duplicate labels are refused before any workspace or checkout is made.
@@ -125,9 +133,16 @@ fn link_and_unlink_take_a_reference_or_the_workspace_they_run_in() {
 
     let linked = s.ok(&["workspace", "link", "kit", "topic"]);
     assert_eq!((&linked["id"], &linked["linked_repo"]), (&row["id"], &kit));
-    assert!(get(&s).contains("\nLinked  kit\nRepos   -\n"), "{}", get(&s));
+    assert!(
+        get(&s).contains("\nLinked  kit\nRepos   -\n"),
+        "{}",
+        get(&s)
+    );
     let shown = s.ok(&["workspace", "get", id]);
-    assert_eq!((&shown["linked_repo"], &shown["linked_repo_name"]), (&kit, &json!("kit")));
+    assert_eq!(
+        (&shown["linked_repo"], &shown["linked_repo_name"]),
+        (&kit, &json!("kit"))
+    );
     for find in [&["--repo", "kit"][..], &["ki"]] {
         let found = s.ok(&[&["workspace", "ls"], find].concat());
         assert_eq!(found, json!([shown]), "{find:?}");
@@ -148,6 +163,27 @@ fn harness(s: &Sandbox) -> PathBuf {
     s.root
         .join("dev/repos")
         .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap())
+}
+
+#[test]
+fn opencode_is_told_to_read_the_rules_of_the_space_and_of_the_current_type_only() {
+    let mut s = typed();
+    s.cwd = s.run(&["workspace", "create"], 0).into();
+    let told = || {
+        let config = fs::read(s.cwd.join(".opencode/opencode.json")).unwrap();
+        let config: Value = serde_json::from_slice(&config).unwrap();
+        let files: Vec<PathBuf> = serde_json::from_value(config["instructions"].clone()).unwrap();
+        assert_eq!(files[0], s.root.join("dev/AGENTS.md"));
+        let texts = files.iter().map(|f| fs::read_to_string(f).unwrap());
+        texts.skip(1).collect::<Vec<_>>()
+    };
+    assert_eq!(told(), ["alpha guidance"]);
+    s.ok(&["workspace", "set-kind", "zed"]);
+    assert_eq!(told(), ["zed guidance"]);
+    s.ok(&["space", "doctor"]);
+    fs::remove_file(harness(&s).join("kinds/zed/rules.md")).unwrap();
+    s.ok(&["space", "sync"]);
+    assert_eq!(told(), [] as [&str; 0]);
 }
 
 #[test]
@@ -228,12 +264,19 @@ fn switch_in_place_merges_only_missing_sections_and_reads_kind_rules_at_startup(
     let switch = ["workspace", "set-kind", "zed", "work"];
     let rules = harness(&s).join("kinds/zed/rules.md");
     s.pending_skill();
-    let guidance = s.guidance();
+    let keep = |mut tree: std::collections::BTreeMap<PathBuf, _>| {
+        tree.retain(|p, _| {
+            !p.ends_with(".opencode/opencode.json")
+                && !p.to_string_lossy().starts_with("config/delivery/")
+        });
+        tree
+    };
+    let guidance = keep(s.guidance());
     assert_eq!(s.run(&switch, 0), rules.to_str().unwrap());
     assert_eq!(
-        s.guidance(),
+        keep(s.guidance()),
         guidance,
-        "set-kind must leave generated guidance alone"
+        "set-kind must leave non-OpenCode generated guidance alone"
     );
     assert_eq!(fs::read_to_string(s.cwd.join("z")).unwrap(), "mine");
     let expected = format!("{original}\n\n## Plan\nPlan topic\n");

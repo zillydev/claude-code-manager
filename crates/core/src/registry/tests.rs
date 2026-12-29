@@ -263,5 +263,7 @@ fn registry_load_ignores_retired_archive_needs_field_and_drops_it_on_save() {
     assert_eq!(reg.spaces["dev"].kinds.len(), 2);
     store.create("dev", "demo", &[]).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert!(saved["spaces"]["dev"]["kinds"][1].get("archive_needs").is_none());
+    assert!(saved["spaces"]["dev"]["kinds"][1]
+        .get("archive_needs")
+        .is_none());
 }

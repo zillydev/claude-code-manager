@@ -14,15 +14,10 @@ use std::time::Instant;
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, HostExit, RunState};
 
-use super::probe::probe;
-use super::retitle::regenerate_title;
 use super::translator::Translator;
-use super::usage::usage;
 use super::{ENV, title, wire};
-use crate::driver::{
-    ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, ProbeDone, Sink, TitleDone, UsageDone, UsageFailure, answer_on_thread,
-};
-use crate::hosts::{Clock, wall_clock};
+use crate::driver::{ChatDriver, DriverError, DriverInput, DriverSpec, Sink};
+use crate::hosts::Clock;
 use crate::process::{ChildGroup, STDERR_TAIL, Spawned, each_line, keep_tail};
 use crate::timing;
 use crate::util::{lock, thread};
@@ -49,12 +44,8 @@ struct Shared {
 }
 
 impl ClaudeDriver {
-    /// Spawns `spec`'s CLI and writes the init burst; every later event, `Exit` last, goes to `sink`.
-    pub fn start(spec: DriverSpec, sink: Sink) -> Result<ClaudeDriver, DriverError> {
-        ClaudeDriver::start_on(spec, sink, wall_clock())
-    }
-
-    /// `start`, its events stamped by `clock` (the backend's, so a retry's deadline and the UI's clock agree).
+    /// Spawns `spec`'s CLI and writes the init burst; every later event, `Exit` last, goes to `sink`, stamped by
+    /// `clock` (the backend's, so a retry's deadline and the UI's clock agree).
     pub fn start_on(spec: DriverSpec, sink: Sink, clock: Clock) -> Result<ClaudeDriver, DriverError> {
         let session = spec.session.as_str();
         if session.starts_with('-') {
@@ -153,42 +144,6 @@ impl Drop for ClaudeDriver {
     /// The owner let go of the host: its `Exit` reads as closed, and the group's own drop kills it.
     fn drop(&mut self) {
         self.closed.store(true, Ordering::SeqCst);
-    }
-}
-
-/// Starts Claude hosts; any other provider is refused.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ClaudeDriverFactory;
-
-impl DriverFactory for ClaudeDriverFactory {
-    fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
-        match provider {
-            Provider::Claude => Ok(Box::new(ClaudeDriver::start(spec, sink)?)),
-            other => Err(DriverError::Unsupported(format!("a {} session (this factory starts Claude)", other.as_str()))),
-        }
-    }
-
-    fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
-        match provider {
-            Provider::Claude => {
-                answer_on_thread("ccm-claude-probe", move || probe(&spec, timing::INFO_PROBE), done, |why| Err(DriverError::Spawn(why)));
-            }
-            other => done(Err(DriverError::Unsupported(format!("asking {} (this factory asks Claude)", other.as_str())))),
-        }
-    }
-
-    fn regenerate_title(&self, spec: DriverSpec, description: String, done: TitleDone) {
-        let ask = move || regenerate_title(&spec, &description, timing::TITLE_REGENERATE);
-        answer_on_thread("ccm-claude-title", ask, done, |why| Err(ccm_domain::backend::TitleFailure::Failed(why)));
-    }
-
-    fn usage(&self, provider: Provider, spec: DriverSpec, done: UsageDone) {
-        match provider {
-            Provider::Claude => {
-                answer_on_thread("ccm-claude-usage", move || usage(&spec, timing::USAGE), done, |why| Err(UsageFailure::Failed(why)))
-            }
-            other => done(Err(UsageFailure::Failed(format!("asking {} (this factory asks Claude)", other.as_str())))),
-        }
     }
 }
 

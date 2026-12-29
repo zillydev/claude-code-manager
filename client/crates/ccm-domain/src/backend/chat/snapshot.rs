@@ -34,6 +34,8 @@ pub struct TurnFailure {
 impl TurnFailure {
     /// The kind for an exhausted model quota: agy's `refusal` stop reason, or `QUOTA_EXHAUSTED` in its error step.
     pub const QUOTA_EXHAUSTED: &'static str = "quota_exhausted";
+    /// The kind for a CLI that ran and refused the session, so no turn began.
+    pub const SESSION_START: &'static str = "session_start";
 }
 
 /// The host died or never started.

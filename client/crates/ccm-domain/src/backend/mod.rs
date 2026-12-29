@@ -133,7 +133,7 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
         ask: u64,
         automatic: bool,
     },
-    /// Delete sessions (Claude's to its trash, Agy's permanently, Codex's to its archive). A session whose host is busy
+    /// Delete sessions (Claude's to its trash, Agy's permanently, Codex's and OpenCode's to their archives). A session whose host is busy
     /// is refused, not closed; an idle host is closed first. Answered by `Event::Deleted`.
     Delete {
         sessions: Vec<SessionId>,
@@ -214,6 +214,12 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     /// `Event::Usage`, and a provider already being fetched is not asked twice.
     RefreshUsage {
         provider: Option<Provider>,
+    },
+    /// The user chose `provider` for a session still to be made. A CLI that lists its models only from a background
+    /// service (OpenCode's) may start that for them, unless a list is known; answered by `Event::ProviderInfo`. Only a
+    /// daemon that offers `wire::OPENCODE` takes it.
+    ChooseProvider {
+        provider: Provider,
     },
 });
 
@@ -326,7 +332,7 @@ backend_message!(Event, "Event", EventCodec, "event", {
         nodes: Vec<crate::lineage::LineageNode>,
     },
     Settings(Config),
-    /// The program a new session of `provider` (Antigravity or Codex, whose binary Settings names) would run under the
+    /// The program a new session of `provider` (Antigravity, Codex or OpenCode, whose binary Settings names) would run under the
     /// stored settings (its path), or why none would; sent for each with every `Settings` a load or save answers.
     Program {
         provider: Provider,

@@ -10,7 +10,7 @@ pub const SESSION_ENV: &str = "CCM_SESSION_ID";
 /// The session that spawned this worker, when it has a parent.
 pub const PARENT_ENV: &str = "CCM_PARENT_SESSION_ID";
 
-/// The longest id accepted: Claude Code and Antigravity ids are 36-character UUIDs, so this is generous.
+/// The longest id accepted: most ids are 36-character UUIDs and OpenCode's `ses_…` 30 characters, so this is generous.
 pub const MAX_ID_LEN: usize = 128;
 
 /// A session's id: 1 to `MAX_ID_LEN` ASCII letters, digits, `-` or `_`. The id reaches window keys,
@@ -53,6 +53,13 @@ impl SessionId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// What names a session whose title is unknown: its id's first 8 characters, after the `ses_` every OpenCode id
+    /// opens with.
+    pub fn short(&self) -> &str {
+        let shared = if self.0.starts_with("ses_") { 4 } else { 0 };
+        self.0.get(..shared + 8).unwrap_or(&self.0)
+    }
 }
 
 impl fmt::Display for SessionId {
@@ -61,8 +68,8 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// Which CLI owns a session: Claude Code (`claude -p` over stream-json), Antigravity CLI (`agy acp`) or Codex CLI
-/// (`codex app-server`).
+/// Which CLI owns a session: Claude Code (`claude -p` over stream-json), Antigravity CLI (`agy acp`), Codex CLI
+/// (`codex app-server`) or OpenCode (its own background service's HTTP API).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -70,38 +77,52 @@ pub enum Provider {
     Claude,
     Agy,
     Codex,
+    OpenCode,
 }
 
 impl Provider {
     /// Every provider, in the order lists show them.
-    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Agy, Provider::Codex];
+    pub const ALL: [Provider; 4] = [Provider::Claude, Provider::Agy, Provider::Codex, Provider::OpenCode];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
             Provider::Agy => "agy",
             Provider::Codex => "codex",
+            Provider::OpenCode => "opencode",
         }
     }
 
-    /// Whether the CLI forks and deletes its own sessions (Codex's `thread/fork` and `thread/archive`) rather than this
-    /// client copying or removing their files; such a fork cuts only where a turn names its fork point.
+    /// The provider whose word `name` is.
+    pub fn parse(name: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.as_str() == name)
+    }
+
+    /// Whether the CLI forks and deletes its own sessions (Codex's `thread/fork` and `thread/archive`, OpenCode's service)
+    /// rather than this client copying or removing their files; such a fork cuts only where a turn names its fork point.
     pub fn forks_natively(self) -> bool {
-        self == Provider::Codex
+        matches!(self, Provider::Codex | Provider::OpenCode)
     }
 
     /// Whether a fork keeps the turns before its fork point in its parent's file, read from there, rather than copying
-    /// them into its own: Codex's `history_base`.
+    /// them into its own (OpenCode's): Codex's `history_base`.
     pub fn forks_read_parent(self) -> bool {
         self == Provider::Codex
     }
 
-    /// Who the chat's copy names: "Claude", "Antigravity" or "Codex".
+    /// Whether the session itself says what it runs on, also after another client switched it (OpenCode's service), so a
+    /// start names only what the user picked since.
+    pub fn keeps_settings(self) -> bool {
+        self == Provider::OpenCode
+    }
+
+    /// Who the chat's copy names: "Claude", "Antigravity", "Codex" or "OpenCode".
     pub fn who(self) -> &'static str {
         match self {
             Provider::Claude => "Claude",
             Provider::Agy => "Antigravity",
             Provider::Codex => "Codex",
+            Provider::OpenCode => "OpenCode",
         }
     }
 }
@@ -157,7 +178,7 @@ pub struct SessionRow {
     pub cwd: Option<String>,
     /// The branch the session last worked on (Claude's newest `gitBranch`, Agy's workspace); never a detached `HEAD`.
     pub git_branch: Option<String>,
-    /// The session's file: a Claude `.jsonl` or an Agy `conversations/<id>.db`.
+    /// The session's file (a Claude or Codex `.jsonl`, an Agy `conversations/<id>.db`), or OpenCode's `<database>/<id>`.
     pub file_path: String,
     /// The file's modification time, epoch milliseconds.
     pub mtime_ms: i64,
@@ -168,7 +189,8 @@ pub struct SessionRow {
     pub awaiting_input: bool,
     /// The current context size in tokens.
     pub total_tokens: u64,
-    /// The model the last reply ran on, as its CLI names it, and that reply's reasoning effort.
+    /// The model the last reply ran on, as its CLI names it, and that reply's reasoning effort; or what a session that
+    /// keeps its settings itself (`Provider::keeps_settings`) was switched to since.
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -206,11 +228,35 @@ mod tests {
     fn ids_take_uuids_and_refuse_path_characters() {
         assert!(SessionId::new("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10").is_ok());
         assert!(SessionId::new("agy_1").is_ok());
+        assert!(SessionId::new("ses_d43e4c2d8ffe7y0FRdesX63X7G").is_ok());
         for bad in ["", "a/b", "a?b", "a#b", "a:b", "é", " a"] {
             assert_eq!(SessionId::new(bad), Err(InvalidSessionId(bad.to_owned())), "{bad:?}");
         }
         assert!(SessionId::new("a".repeat(MAX_ID_LEN)).is_ok());
         assert!(SessionId::new("a".repeat(MAX_ID_LEN + 1)).is_err());
+    }
+
+    #[test]
+    fn a_short_id_keeps_8_characters_after_the_prefix_every_opencode_id_has() {
+        for (id, want) in [
+            ("0b7c3c2e-6f1a-4d4e-9c39-1f0e5b2a7d10", "0b7c3c2e"),
+            ("ses_0d43eb1c2ffeAbCd", "ses_0d43eb1c"),
+            ("ses_0d4", "ses_0d4"),
+            ("a", "a"),
+        ] {
+            assert_eq!(SessionId::new(id).unwrap().short(), want);
+        }
+    }
+
+    #[test]
+    fn a_provider_travels_under_its_own_word() {
+        for provider in Provider::ALL {
+            assert_eq!(serde_json::to_value(provider).unwrap(), provider.as_str());
+            assert_eq!(Provider::parse(provider.as_str()), Some(provider));
+        }
+        assert_eq!(Provider::ALL.map(Provider::as_str), ["claude", "agy", "codex", "opencode"]);
+        assert_eq!(Provider::parse("gemini"), None);
+        assert!(Provider::OpenCode.forks_natively() && !Provider::OpenCode.forks_read_parent(), "a fork copies its rows");
     }
 
     #[test]

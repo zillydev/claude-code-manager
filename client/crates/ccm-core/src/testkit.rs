@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use claude_code_manager_core::store::agy::testkit::Fixture;
+/// OpenCode's homes, its service as a recording plays it, and a scripted model for the real one.
+pub use claude_code_manager_core::store::opencode::testkit as opencode;
 use rusqlite::Connection;
 
 /// `automation.toml`'s `text` as `ccm automation apply` stores it.

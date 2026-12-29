@@ -222,7 +222,10 @@ pub fn duration_ms(s: &str) -> Result<u64> {
     n.checked_mul(scale).ok_or_else(bad)
 }
 
-const OWN_SESSION_VARS: [&str; 4] = [
+/// OpenCode's first: its service sets it on every command, while the session keeps the `CCM_SESSION_ID` of whichever
+/// client gave it an environment last.
+const OWN_SESSION_VARS: [&str; 5] = [
+    "OPENCODE_SESSION_ID",
     "CCM_SESSION_ID",
     "CLAUDE_CODE_SESSION_ID",
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -343,29 +346,26 @@ mod tests {
 
     #[test]
     fn the_callers_own_session_takes_the_first_set_in_order() {
-        let all = env(&[
+        let all = [
+            ("OPENCODE_SESSION_ID", "opencode"),
             ("CCM_SESSION_ID", "worker"),
             ("CLAUDE_CODE_SESSION_ID", "claude"),
             ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
             ("CODEX_THREAD_ID", "codex"),
-        ]);
-        assert_eq!(spawn_parent(None, all).as_deref(), Some("worker"));
-        let no_worker = env(&[
-            ("CLAUDE_CODE_SESSION_ID", "claude"),
-            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
-            ("CODEX_THREAD_ID", "codex"),
-        ]);
-        assert_eq!(spawn_parent(None, no_worker).as_deref(), Some("claude"));
-        let agy_and_codex = env(&[
-            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
-            ("CODEX_THREAD_ID", "codex"),
-        ]);
-        assert_eq!(spawn_parent(None, agy_and_codex).as_deref(), Some("agy"));
+        ];
+        for (at, (_, first)) in all.iter().enumerate() {
+            let set = |key: &str| {
+                let var = all[at..].iter().find(|(name, _)| *name == key);
+                var.map(|(_, id)| (*id).to_owned())
+            };
+            assert_eq!(spawn_parent(None, set).as_deref(), Some(*first));
+        }
     }
 
     #[test]
     fn a_blank_variable_is_skipped_for_the_next() {
         let blanks = env(&[
+            ("OPENCODE_SESSION_ID", " "),
             ("CCM_SESSION_ID", ""),
             ("CLAUDE_CODE_SESSION_ID", "  "),
             ("ANTIGRAVITY_CONVERSATION_ID", "\t\n"),

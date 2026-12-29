@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::super::{
-    agy_step_uuid, conversation_name_on_disk, pick_title, split_model_effort, strip_step_timestamps, summaries, tool_name,
+    agy_step_uuid, conversation_name_on_disk, split_model_effort, strip_step_timestamps, summaries, tool_name,
     typed_prompt, user_text, will_retry, Media, Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
 };
 use super::system::{notices, spawned_conversation, system_body, task_failed, task_step};
@@ -15,10 +15,11 @@ use crate::image_file::{image_from_bytes, MAX_IMAGE_BYTES};
 use crate::session::display::tool_input_summary;
 use crate::session::render::tool_tokens::{attribute_blocks, positive_diff};
 use crate::session::render::{
-    EffortUsage, ModelUsage, RenderedBlock, RenderedImage, RenderedSession, RenderedTurn, SessionStats, StepMeta, TokenBreakdown,
+    ModelUsage, RenderedBlock, RenderedImage, RenderedSession, RenderedTurn, SessionStats, StepMeta, TokenBreakdown,
     ToolCallResult,
 };
-use crate::store::Provider;
+use crate::session::summary::pick_title;
+use crate::store::{Generating, Provider};
 
 /// A step's saved output, without the timestamp header `agy` writes above it there too.
 fn saved_output(files: &SessionFiles, step_index: u64) -> Option<String> {
@@ -245,7 +246,7 @@ impl Builder {
 fn stats(loaded: &Loaded, cwd: Option<String>, git_branch: Option<String>) -> SessionStats {
     let mut tokens = TokenBreakdown { input: 0, output: 0, cache_creation: 0, cache_read: 0 };
     let mut context_tokens = 0u64;
-    let mut models: Vec<ModelUsage> = Vec::new();
+    let mut replies: Vec<(&str, Option<&str>)> = Vec::new();
     let mut span: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
     for line in &loaded.lines {
         if let Some(ts) = line.created_at {
@@ -268,26 +269,11 @@ fn stats(loaded: &Loaded, cwd: Option<String>, git_branch: Option<String>) -> Se
             context_tokens = request;
         }
         let (model, effort) = split_model_effort(&line.model);
-        if model.is_empty() {
-            continue;
-        }
-        let at = models.iter().position(|m| m.model == model).unwrap_or_else(|| {
-            models.push(ModelUsage { model: model.to_string(), turn_count: 0, efforts: Vec::new() });
-            models.len() - 1
-        });
-        models[at].turn_count += 1;
-        if let Some(effort) = effort {
-            match models[at].efforts.iter_mut().find(|e| e.effort == effort) {
-                Some(e) => e.turn_count += 1,
-                None => models[at].efforts.push(EffortUsage { effort: effort.to_string(), turn_count: 1 }),
-            }
+        if !model.is_empty() {
+            replies.push((model, effort));
         }
     }
-    for m in &mut models {
-        m.efforts.sort_by(|a, b| b.turn_count.cmp(&a.turn_count).then_with(|| a.effort.cmp(&b.effort)));
-    }
-    models.sort_by_key(|m| std::cmp::Reverse(m.turn_count));
-    SessionStats::from_totals(cwd, git_branch, span, models, tokens, context_tokens)
+    SessionStats::from_totals(cwd, git_branch, span, ModelUsage::tally(replies), tokens, context_tokens)
 }
 
 /// The latest prompt the user typed; a session of slash commands alone is named by its last one.
@@ -301,16 +287,6 @@ fn latest_prompt(lines: &[StepLine]) -> Option<&str> {
 /// Render a loaded session. `load_images` is off for callers that only read text.
 pub fn render(loaded: &Loaded, project_label: String, load_images: bool) -> RenderedSession {
     render_steps(loaded, project_label, load_images, Generating::Draw).0
-}
-
-/// What a render does with the planner rows agy is still writing, which grow as their reply streams.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum Generating {
-    /// Drawn as far as written: a reader with no stream of its own sees the reply grow.
-    #[default]
-    Draw,
-    /// Left out until finished: a reader that draws the reply from the stream itself would otherwise draw it twice.
-    Leave,
 }
 
 /// A session as `ccm sessions` stores it: the rendered session, what it was read from, and each rendered turn's
@@ -548,13 +524,8 @@ fn render_steps(
     (session, b.turn_steps)
 }
 
-/// Read and render the session at `db_path`.
-pub fn open(db_path: &Path, project_label: String) -> Result<RenderedSession> {
-    open_with(db_path, project_label, Generating::Draw)
-}
-
-/// `open`, with the planner rows agy is still writing drawn or left out as `generating` says.
-pub fn open_with(db_path: &Path, project_label: String, generating: Generating) -> Result<RenderedSession> {
+/// Read and render the session at `db_path`, the planner rows agy is still writing drawn or left out as `generating` says.
+pub fn open(db_path: &Path, project_label: String, generating: Generating) -> Result<RenderedSession> {
     Ok(render_steps(&load(db_path)?, project_label, true, generating).0)
 }
 
@@ -563,6 +534,7 @@ mod tests {
     use crate::store::agy::testkit::*;
     use crate::store::agy::DONE;
     use super::*;
+    use crate::session::render::EffortUsage;
     use serde_json::json;
 
     fn rendered(s: &mut Fixture) -> RenderedSession {
@@ -598,11 +570,10 @@ mod tests {
         s.user("first").planner("A finished reply.", &[]).user("second").planner("Half a rep", &[]);
         s.generating();
         let db = s.write().db;
-        let drawn = open_with(&db, "app".into(), Generating::Draw).unwrap();
+        let drawn = open(&db, "app".into(), Generating::Draw).unwrap();
         assert_eq!(shape(&drawn), ["user", "assistant", "user", "assistant"], "as far as written");
-        let left = open_with(&db, "app".into(), Generating::Leave).unwrap();
+        let left = open(&db, "app".into(), Generating::Leave).unwrap();
         assert_eq!(shape(&left), ["user", "assistant", "user"], "the stream draws it until it finishes");
-        assert_eq!(shape(&open(&db, "app".into()).unwrap()), shape(&drawn), "`open` draws it");
         std::fs::remove_dir_all(&root).ok();
     }
 

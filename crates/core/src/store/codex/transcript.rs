@@ -19,9 +19,9 @@ use crate::image_file::read_image_file;
 use crate::session::reader::tool::call_summary;
 use crate::session::reader::{Kind, Part};
 use crate::session::render::{
-    EffortUsage, ModelUsage, RenderedBlock, RenderedSession, RenderedTurn, SessionStats, StepMeta, TokenBreakdown, ToolCallResult,
+    ModelUsage, RenderedBlock, RenderedSession, RenderedTurn, SessionStats, StepMeta, TokenBreakdown, ToolCallResult,
 };
-use crate::store::{turn_find, BranchSnippet, Hits, MessageFilters, MessagePreview, Provider, SearchFile};
+use crate::store::{turn_find, Hits, MessageFilters, MessagePreview, Provider, SearchFile};
 
 /// A fork's parent's own parent, and so on, is read at most this far up.
 const MAX_ANCESTORS: usize = 8;
@@ -118,8 +118,8 @@ fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
                 }
                 out.push(RenderedTurn::Assistant {
                     timestamp: t.ts,
-                    model: info.model.clone(),
-                    effort: info.effort.clone(),
+                    model: info.record.model.clone(),
+                    effort: info.record.effort.clone(),
                     fast: info.fast,
                     blocks,
                     edit_uuid: uuid.clone(),
@@ -152,7 +152,7 @@ fn turns_of(r: &Reading, mut previews: Option<Previews>) -> Vec<RenderedTurn> {
                 editable: false,
             }),
         }
-        if info.interrupted {
+        if info.record.interrupted {
             let marker = format!("{}#stopped", info.codex_turn);
             out.push(RenderedTurn::Interrupted { timestamp: t.ts, uuids: vec![marker], text: "[stopped]".to_string() });
         }
@@ -209,42 +209,27 @@ fn latest_prompt(r: &Reading) -> Option<String> {
 /// The rollout's own figures: a fork's history counts in its parent.
 fn stats(r: &Reading) -> SessionStats {
     let mut tokens = TokenBreakdown { input: 0, output: 0, cache_creation: 0, cache_read: 0 };
-    let mut models: Vec<ModelUsage> = Vec::new();
+    let mut replies: Vec<(&str, Option<&str>)> = Vec::new();
     let mut span: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
-    for (t, info) in r.doc.turns.iter().zip(&r.turns) {
+    for (t, record) in r.doc.turns.iter().zip(r.turns.iter().map(|info| &info.record)) {
         if let Some(ts) = t.ts {
             span = Some(span.map_or((ts, ts), |(first, last)| (first.min(ts), last.max(ts))));
         }
-        if let Some(u) = info.usage {
+        if let Some(u) = record.usage {
             let [input, output, cache_write, cache_read] = u.columns();
             tokens.input += input;
             tokens.output += output;
             tokens.cache_creation += cache_write;
             tokens.cache_read += cache_read;
         }
-        let (Kind::Assistant, Some(model)) = (t.kind, &info.model) else {
-            continue;
-        };
-        let at = models.iter().position(|m| &m.model == model).unwrap_or_else(|| {
-            models.push(ModelUsage { model: model.clone(), turn_count: 0, efforts: Vec::new() });
-            models.len() - 1
-        });
-        models[at].turn_count += 1;
-        if let Some(effort) = &info.effort {
-            match models[at].efforts.iter_mut().find(|e| &e.effort == effort) {
-                Some(e) => e.turn_count += 1,
-                None => models[at].efforts.push(EffortUsage { effort: effort.clone(), turn_count: 1 }),
-            }
+        if let (Kind::Assistant, Some(model)) = (t.kind, &record.model) {
+            replies.push((model, record.effort.as_deref()));
         }
     }
     if let (Some((first, _)), Some(last)) = (span, r.last_at) {
         span = Some((first, last.max(first)));
     }
-    for m in &mut models {
-        m.efforts.sort_by(|a, b| b.turn_count.cmp(&a.turn_count).then_with(|| a.effort.cmp(&b.effort)));
-    }
-    models.sort_by_key(|m| std::cmp::Reverse(m.turn_count));
-    SessionStats::from_totals(r.meta.cwd.clone(), r.meta.branch.clone(), span, models, tokens, r.context)
+    SessionStats::from_totals(r.meta.cwd.clone(), r.meta.branch.clone(), span, ModelUsage::tally(replies), tokens, r.context)
         .with_cli_version(r.meta.version.clone())
 }
 
@@ -258,7 +243,7 @@ pub(crate) fn search(sf: &SearchFile, f: &MessageFilters, query_lower: &str, hit
     let Ok(rendered) = open(&sf.path, String::new(), false) else {
         return true;
     };
-    turn_find::search(sf.session_id, &rendered.turns, sf.only_uuids.as_deref(), f, query_lower, hits)
+    turn_find::search(&sf.session_id, &rendered.turns, sf.only_uuids.as_deref(), f, query_lower, hits)
 }
 
 /// Whether the file at `path` holds `query_lower`, any case.
@@ -289,14 +274,9 @@ fn history_base(path: &Path) -> Option<HistoryBase> {
 }
 
 /// Previews of the turns holding `wanted`, a fork's history included.
-pub(crate) fn previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, (MessagePreview, bool)> {
+pub(crate) fn previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, MessagePreview> {
     match open(path, String::new(), false) {
         Ok(r) => turn_find::previews(&r.turns, wanted),
         Err(_) => HashMap::new(),
     }
-}
-
-pub(crate) fn branch_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, BranchSnippet> {
-    let found = previews(path, wanted).into_iter();
-    found.map(|(uuid, (p, on_path))| (uuid, BranchSnippet { snippet: p.snippet, on_path })).collect()
 }

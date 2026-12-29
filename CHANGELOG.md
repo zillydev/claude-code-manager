@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **OpenCode as a fourth provider.** Browse, search, guard, chat with, fork, archive and orchestrate OpenCode sessions beside Claude Code, Antigravity CLI and Codex CLI, in the desktop app and through `ccm session` / `ccm sessions`. `ccm` connects to OpenCode's shared background service (`opencode serve --service`, finding `opencode` on `PATH`, via Settings → Sessions → OpenCode, or inside OpenCode Desktop) so terminal and `ccm` windows share sessions live without colliding on the database; the service outlives `ccm`, and Delete archives idle sessions instead of erasing them. OpenCode's model panel groups models by vendor with search-as-you-type and a `default` effort option.
+
 - **Pick the repo or workspace on the new session page.** The title holds the sidebar's own work selector: pick a repo, a workspace, a space or a folder and the session starts there. Your prompt, its images and the model you chose come along, and the sidebar's filter stays as it was. The page still opens on whatever the filter names.
 
 - **See the images a question names.** When Claude asks you something and names an image file in the question or in an option's description, a small thumbnail shows above the options. Click it to see the picture whole. The answered question keeps its thumbnails in the chat, even after the files are deleted.
@@ -104,6 +106,8 @@ What changed in each release, written for people using the app. Build-time detai
 - **A branch that unarchive could not reopen comes back with one command.** The warning names a `ccm repo add <repo> --as <dir> --branch <branch>` command to run once the way is clear, and the worktree is then listed in the workspace. Use `--branch` to open any existing branch.
 
 - **Mockups on a question card keep their columns.** An option's preview is drawn in the mono font exactly as Claude wrote it, so boxes and indents line up. A preview with a fenced code block is still drawn as Markdown. A tall preview scrolls with the card's options, under one scroll bar.
+
+- **Messages a Stop gives back keep the order you sent them.** Messages sent into a turn you then stop, before the CLI has read them, return to the box first to last on Claude Code, Antigravity and Codex. The last one no longer lands on top.
 
 - **Run Detail keeps sessions that receive their final ID after the run ends.** A linked session stays with its automation even when it runs in a different workspace.
 

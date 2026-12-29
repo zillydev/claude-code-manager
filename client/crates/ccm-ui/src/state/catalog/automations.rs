@@ -4,10 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ccm_domain::MachineId;
 use ccm_domain::backend::automations::{AutomationOutcome, AutomationsDoc, RunView, RunsPage, RunsWanted};
 use ccm_domain::backend::projects::ProjectsDoc;
-use ccm_domain::backend::wire::AUTOMATIONS;
 
 use super::Data;
 
@@ -61,13 +59,6 @@ impl Runs {
 }
 
 impl Data {
-    /// Whether automations can be worked here: This Mac's daemon said so on connecting. An in-process backend never says,
-    /// and does.
-    pub fn works_automations(&self) -> bool {
-        let said = self.machine(&MachineId::Local).and_then(|m| m.capabilities.as_ref());
-        said.is_none_or(|capabilities| capabilities.iter().any(|c| c == AUTOMATIONS))
-    }
-
     pub(super) fn automations_read(&mut self, doc: AutomationsDoc) {
         self.automations = Arc::new(doc);
         self.versions.automations += 1;

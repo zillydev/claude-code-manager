@@ -1,5 +1,6 @@
 //! The model chip, the panel's rows, effort steps and keys, with what a live change writes and sends and what ⌘↵ saves,
-//! for Claude's recorded model list, Agy's collapsed one and Codex's `model/list`.
+//! for Claude's recorded model list, Agy's collapsed one, Codex's `model/list` and OpenCode's, whose rows go by vendor
+//! under a search line.
 
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Applied, CLAUDE_EFFORTS, ChatCommand, ChatInfo, ModelChoice};
@@ -13,18 +14,10 @@ use crate::chat::keys::Press;
 const C: Provider = Provider::Claude;
 const A: Provider = Provider::Agy;
 const X: Provider = Provider::Codex;
+const O: Provider = Provider::OpenCode;
 
 fn model(id: &str, label: &str, efforts: &[&str]) -> ModelChoice {
-    ModelChoice {
-        id: id.into(),
-        label: label.into(),
-        efforts: strs(efforts),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
-    }
+    ModelChoice { id: id.into(), label: label.into(), efforts: strs(efforts), ..ModelChoice::default() }
 }
 
 fn claude(id: &str, resolved: &str, label: &str, about: &str, efforts: &[&str]) -> ModelChoice {
@@ -61,6 +54,38 @@ fn agy_models() -> Vec<ModelChoice> {
         model("gemini-4-carbon", "Gemini 4 Carbon", &["low", "medium", "high"]),
         model("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", &[]),
     ]
+}
+
+/// Two models OpenCode 2.6.7 lists side by side.
+const DATED: &str = "anthropic/claude-haiku-4-5-20251001";
+const UNDATED: &str = "anthropic/claude-haiku-4-5";
+
+/// OpenCode 2.6.7's models, each of a vendor's; its own `default` goes before a model's levels.
+fn opencode_models() -> Vec<ModelChoice> {
+    let of = |vendor: &str, default: Option<&str>, m: ModelChoice| ModelChoice {
+        vendor: Some(vendor.into()),
+        default_effort: default.map(str::to_owned),
+        ..m
+    };
+    vec![
+        of("Anthropic", Some("default"), model("anthropic/claude-opus-5-5", "Claude Opus 5.5", &["default", "high", "max"])),
+        of("Anthropic", Some("default"), model(DATED, "Claude Haiku 4.5", &["default", "high", "max"])),
+        of("Anthropic", Some("default"), model(UNDATED, "Claude Haiku 4.5 (latest)", &["default", "high", "max"])),
+        of("OpenCode Zen", None, model("opencode/big-pickle", "Big Pickle", &[])),
+    ]
+}
+
+/// What OpenCode 2.6.7 lists for its own two vendors.
+pub(super) fn own_vendors() -> Vec<ModelChoice> {
+    let lines = include_str!("../../../tests/support/opencode-models.txt").lines();
+    let of = |line: &str| match line.split('\t').collect::<Vec<_>>()[..] {
+        [vendor, id, label, levels] => {
+            let levels: Vec<&str> = levels.split_whitespace().collect();
+            ModelChoice { vendor: Some(vendor.into()), ..model(id, label, &levels) }
+        }
+        _ => panic!("four parts: {line}"),
+    };
+    lines.map(of).collect()
 }
 
 fn strs(l: &[&str]) -> Vec<String> {
@@ -112,6 +137,50 @@ fn an_unpicked_codex_session_shows_its_models_default_level() {
     assert_eq!(default_text(X, None, Some(&info)), "GPT-6.2-Sol · low", "the footer names the default level too");
     let claude = Shown { default_model: Some("claude-opus-5-5".into()), ..shown(C, None, None) }.with_model_defaults(C, &models());
     assert_eq!(claude.level(), None, "Claude says no default level");
+}
+
+#[test]
+fn an_opencode_model_shows_a_level_only_when_one_is_picked_and_its_vendor_never() {
+    let m = opencode_models();
+    let chip = |p: Option<Pick>| {
+        let s = Shown { default_model: Some("anthropic/claude-opus-5-5".into()), ..shown(O, None, p.as_ref()) };
+        let s = s.normalized(O, &m).with_model_defaults(O, &m);
+        (s.level().map(str::to_owned), chip_text(&m, &s, false))
+    };
+    let at = |level: &str, says: &str| (Some(level.to_owned()), says.to_owned());
+    assert_eq!(chip(None), at("default", "Claude Opus 5.5"), "the strip stands on `default`, which goes unsaid");
+    assert_eq!(chip(Some(pick(Some("anthropic/claude-opus-5-5"), Some("default")))), at("default", "Claude Opus 5.5"));
+    assert_eq!(chip(Some(pick(Some("anthropic/claude-opus-5-5"), Some("max")))), at("max", "Claude Opus 5.5 · max"));
+    assert_eq!(chip(Some(pick(Some("opencode/big-pickle"), None))), (None, "Big Pickle".into()), "no levels at all");
+    assert_eq!(chip(Some(pick(Some("xai/grok-5"), None))).1, "Grok 5", "one no list names: the model alone");
+    assert_eq!(chip(Some(pick(Some("openrouter/z-ai/glm-5.2"), None))).1, "glm-5.2", "whatever its vendor resells");
+    let (ultracode, fast) = (shown(O, None, None).ultracode, shown(O, None, None).fast);
+    assert_eq!((ultracode, fast), (None, None), "neither is OpenCode's");
+}
+
+#[test]
+fn a_dated_opencode_model_is_never_taken_for_the_undated_one() {
+    let m = opencode_models();
+    let said = |id: &str| Applied { model: Some(id.into()), ..Applied::default() };
+    for (id, other, name) in [(DATED, UNDATED, "Claude Haiku 4.5 · max"), (UNDATED, DATED, "Claude Haiku 4.5 (latest) · max")] {
+        let rows = menu_rows(&m, Some(id));
+        assert_eq!(rows.len(), m.len(), "{id} is listed");
+        let picked = pick(Some(id), Some("max"));
+        let s = shown(O, None, Some(&picked)).with_model_defaults(O, &m);
+        assert_eq!(chip_text(&m, &s, false), name);
+        let ticked = current_row(&rows, Some(id), None);
+        assert_eq!(ticked.map(|at| rows[at].value.as_str()), Some(id), "the row ticked");
+        let to_other = rows.iter().position(|r| r.value == other).unwrap();
+        let max = ChatCommand::SetEffort { effort: Some("max".into()) };
+        assert_eq!(
+            sent(live(&Change::Model(to_other), &rows, ticked, &s, 5)),
+            [ChatCommand::SetModel { model: Some(other.into()) }, max],
+            "from {id}"
+        );
+        assert_eq!(saved(&rows, ticked, &s, 5).model.as_deref(), Some(id));
+        assert_eq!(ran_on(id, None, &m).model.as_deref(), Some(id));
+        assert!(answers(&picked, &said(id), &m) && !answers(&picked, &said(other), &m), "{other} answered the pick before");
+    }
 }
 
 #[test]
@@ -246,24 +315,32 @@ fn digit(n: &str) -> KeyEvent {
 }
 
 fn act(menu: &Menu, rows: &[ModelRow], e: &KeyEvent, repeat: bool) -> Option<MenuAction> {
-    menu_key(&Press { repeat, ..Press::bare(e) }, menu, rows, &Shown::default())
+    menu_key(&Press { repeat, ..Press::bare(e) }, menu, rows, None, &Shown::default())
+}
+
+/// The panel with row `at` lit by the arrows.
+fn moved_to(rows: &[ModelRow], at: usize) -> Menu {
+    Menu { moved: Some(Lit::Model(rows[at].value.clone())), ..Menu::default() }
+}
+
+fn searching(query: &str) -> Menu {
+    Menu { query: query.into(), ..Menu::default() }
 }
 
 #[test]
 fn panel_keys_pick_highlight_step_save_and_close() {
     let rows = menu_rows(&models(), None);
-    let menu = Menu::open(&rows, Some(1));
-    assert_eq!((menu.active, menu.more), (Some(1), false));
+    let menu = moved_to(&rows, 1);
     assert_eq!(act(&menu, &rows, &digit("4"), false), Some(MenuAction::Pick(3)));
     for n in ["0", "6"] {
         assert_eq!(act(&menu, &rows, &digit(n), false), Some(MenuAction::Swallow), "{n}");
     }
     assert_eq!(act(&Menu { more: true, ..menu.clone() }, &rows, &digit("6"), false), Some(MenuAction::Pick(5)));
     assert_eq!(act(&menu, &rows, &digit("4"), true), Some(MenuAction::Swallow), "a held number picks nothing");
-    let none = Menu { active: None, ..menu.clone() };
+    let none = Menu::default();
     assert_eq!(act(&none, &rows, &key(Key::Down, Mods::default()), false), Some(MenuAction::Highlight(0)));
     assert_eq!(act(&none, &rows, &key(Key::Up, Mods::default()), false), Some(MenuAction::Highlight(5)), "More is a position");
-    let on_more = Menu { active: Some(5), ..menu.clone() };
+    let on_more = Menu { moved: Some(Lit::More), ..Menu::default() };
     assert_eq!(act(&on_more, &rows, &key(Key::Down, Mods::default()), true), Some(MenuAction::Highlight(0)), "wraps, repeats act");
     assert_eq!(act(&menu, &rows, &key(Key::Left, Mods::default()), false), Some(MenuAction::Step(false)));
     assert_eq!(
@@ -289,27 +366,160 @@ fn panel_keys_pick_highlight_step_save_and_close() {
     assert_eq!(act(&menu, &rows, &key(Key::Text(" ".into()), Mods::default()), false), Some(MenuAction::Close { handled: false }));
     let alt = Mods { alt: true, ..Mods::default() };
     let p = key(Key::Text("π".into()), alt);
-    let opt_p = |repeat| menu_key(&Press { code: Some(PhysicalKeyCode::KeyP), repeat, ..Press::bare(&p) }, &menu, &rows, &Shown::default());
+    let by_p = |press: Press| menu_key(&Press { code: Some(PhysicalKeyCode::KeyP), ..press }, &menu, &rows, None, &Shown::default());
+    let opt_p = |repeat| by_p(Press { repeat, ..Press::bare(&p) });
     assert_eq!(opt_p(false), Some(MenuAction::Close { handled: true }));
     assert_eq!(opt_p(true), Some(MenuAction::Swallow));
     let cmd_opt_p = key(Key::Text("π".into()), Mods { cmd: true, logo: true, ..alt });
-    let closed = menu_key(&Press { code: Some(PhysicalKeyCode::KeyP), ..Press::bare(&cmd_opt_p) }, &menu, &rows, &Shown::default());
-    assert_eq!(closed.map(|a| a.handled()), Some(false), "the key goes on to the box");
+    assert_eq!(by_p(Press::bare(&cmd_opt_p)).map(|a| a.handled()), Some(false), "the key goes on to the box");
     let bare_alt = key(Key::Modifier { modifier: rune::Modifier::AltLeft, pressed: true }, alt);
     assert_eq!(act(&menu, &rows, &bare_alt, false), None, "a bare ⌥ keeps it open");
     assert_eq!(act(&menu, &[], &digit("1"), false), Some(MenuAction::Close { handled: false }));
-    assert!(Menu::open(&menu_rows(&models(), None), Some(6)).more, "opened on a row past the first five");
-    assert_eq!(reduce(&menu, &MenuAction::Highlight(3)).active, Some(3));
-    assert!(reduce(&menu, &MenuAction::More).more);
-    assert_eq!(reduce(&menu, &MenuAction::Step(true)), menu, "a change is the session's, not the panel's");
+    assert_eq!(reduce(&menu, &MenuAction::Step(true), &rows, None), menu, "a change is the session's, not the panel's");
+}
+
+#[test]
+fn what_is_lit_is_a_model_and_not_its_place_in_the_list() {
+    let rows = menu_rows(&models(), None);
+    let after = |menu: &Menu, action: MenuAction, ticked| reduce(menu, &action, &rows, ticked);
+    let open = Menu::default();
+    assert_eq!((open.lit(&rows, Some(1)), open.lit(&rows, None)), (Some(1), None), "the ticked row until a key moves it");
+    assert_eq!((open.visible(&rows, Some(1)), open.visible(&rows, Some(6))), (5, rows.len()), "a ticked one is never behind More");
+
+    let on_third = after(&open, MenuAction::Highlight(3), Some(1));
+    assert_eq!(on_third.lit(&rows, Some(1)), Some(3));
+    let fewer = [rows[2].clone(), rows[3].clone(), rows[1].clone()];
+    assert_eq!(on_third.lit(&fewer, Some(2)), Some(1), "wherever the CLI's next list puts it");
+    assert_eq!(on_third.lit(&rows[..3], Some(1)), Some(1), "back on the ticked one once it is gone");
+
+    let on_more = after(&open, MenuAction::Highlight(5), Some(1));
+    assert_eq!((on_more.moved.as_ref(), on_more.lit(&rows, Some(1))), (Some(&Lit::More), Some(5)));
+    assert_eq!(on_more.lit(&rows[..5], Some(1)), Some(1), "no More to light in a list this short");
+    let whole = after(&on_more, MenuAction::More, Some(1));
+    assert_eq!((whole.visible(&rows, Some(1)), whole.lit(&rows, Some(1))), (rows.len(), Some(5)), "the first row it brings");
+    assert_eq!(after(&on_third, MenuAction::More, Some(1)).lit(&rows, Some(1)), Some(3), "pressed, it moves nothing");
+}
+
+#[test]
+fn a_list_by_vendor_shows_all_its_rows_each_vendors_together_under_the_model_no_list_names() {
+    let m = opencode_models();
+    let mixed = [m[3].clone(), m[0].clone(), ModelChoice { id: "opencode/other".into(), ..m[3].clone() }, m[1].clone()];
+    let rows = menu_rows(&mixed, None);
+    let vendors: Vec<_> = rows.iter().filter_map(|r| r.vendor.as_deref()).collect();
+    assert_eq!(vendors, ["OpenCode Zen", "OpenCode Zen", "Anthropic", "Anthropic"], "a vendor has one header");
+    let rows = menu_rows(&own_vendors(), Some("openrouter/z-ai/glm-5.2"));
+    assert_eq!((rows[0].label.as_str(), rows[0].custom, rows.len()), ("glm-5.2", true, 42), "over the vendors, not among them");
+    assert_eq!(current_row(&rows, Some("openrouter/z-ai/glm-5.2"), None), Some(0));
+    assert_eq!(visible_count(&rows, false), 42, "none behind More");
+    assert!(searched(&rows) && !searched(&menu_rows(&models(), Some("opusplan"))) && !searched(&menu_rows(&codex_models(), None)));
+}
+
+#[test]
+fn a_text_fields_keys_go_to_the_search_line_of_a_list_by_vendor() {
+    let rows = menu_rows(&own_vendors(), None);
+    let menu = Menu::default();
+    let bare = Mods::default();
+    let text = |t: &str| key(Key::Text(t.into()), bare);
+    let query = |q: &str| Some(MenuAction::Query(q.into()));
+    assert_eq!(act(&menu, &rows, &text("k"), false), query("k"));
+    assert_eq!(act(&menu, &rows, &text("4"), false), query("4"), "a number picks nothing");
+    assert_eq!(act(&menu, &rows, &text(" "), false), Some(MenuAction::Swallow), "nor does a space close the panel");
+    let shifted = key(Key::Text("K".into()), Mods { shift: true, ..bare });
+    assert_eq!(act(&menu, &rows, &shifted, false), query("K"));
+    let command = Mods { cmd: true, logo: true, ..bare };
+    let v = key(Key::Command('v'), command);
+    assert_eq!(act(&menu, &rows, &v, false), None, "a paste comes as text");
+    let russian = key(Key::Command('м'), command);
+    let on_russian = Press { code: Some(PhysicalKeyCode::KeyV), base: Some('м'), ..Press::bare(&russian) };
+    assert_eq!(menu_key(&on_russian, &menu, &rows, None, &Shown::default()), None, "the V key by position");
+    let numbered = menu_rows(&codex_models(), None);
+    for chord in ['v', 'a', 'z'] {
+        let on_numbered = act(&menu, &numbered, &key(Key::Command(chord), command), false);
+        assert_eq!(on_numbered, Some(MenuAction::Close { handled: false }), "a numbered list has nowhere for ⌘{chord}");
+    }
+
+    let kimi = searching("kimi k3");
+    assert_eq!(act(&kimi, &rows, &text("."), true), query("kimi k3."), "a held key types on");
+    let erase = |mods| act(&kimi, &rows, &key(Key::Backspace, mods), true);
+    assert_eq!(erase(bare), query("kimi k"));
+    assert_eq!(erase(Mods { alt: true, ..bare }), query("kimi "));
+    assert_eq!(erase(command), query(""));
+    let (shift, option, control) = (Mods { shift: true, ..bare }, Mods { alt: true, ..bare }, Mods { ctrl: true, ..bare });
+    let redo = Mods { shift: true, ..command };
+    let edits = [(Key::Backspace, bare), (Key::Delete, bare), (Key::Text("k".into()), control), (Key::Enter, shift), (Key::Enter, option)];
+    let chords = [('z', command), ('z', redo), ('x', command), ('c', command)].map(|(c, mods)| (Key::Command(c), mods));
+    let carets = [Key::Left, Key::Right, Key::Up, Key::Down].map(|k| (k, option));
+    for (k, mods) in edits.into_iter().chain(chords).chain(carets).chain([(Key::Home, bare), (Key::End, bare)]) {
+        assert_eq!(act(&menu, &rows, &key(k.clone(), mods), false), Some(MenuAction::Swallow), "{k:?} with {mods:?} is never the draft's");
+    }
+    let quit = act(&menu, &rows, &key(Key::Command('q'), command), false);
+    assert_eq!(quit, Some(MenuAction::Close { handled: false }), "no field's key");
+}
+
+#[test]
+fn all_that_is_typed_can_be_marked_for_the_next_key_to_replace() {
+    let rows = menu_rows(&own_vendors(), None);
+    let (bare, command) = (Mods::default(), Mods { cmd: true, logo: true, ..Mods::default() });
+    let press = |menu: &Menu, k: Key, mods: Mods| act(menu, &rows, &key(k, mods), false);
+    assert_eq!(press(&Menu::default(), Key::Command('a'), command), Some(MenuAction::Swallow), "nothing to mark");
+    let kimi = searching("kimi");
+    let mark = press(&kimi, Key::Command('a'), command).unwrap();
+    let marked = reduce(&kimi, &mark, &rows, None);
+    assert_eq!((marked.marked, marked.query.as_str(), marked.lit(&rows, None)), (true, "kimi", kimi.lit(&rows, None)));
+    let query = |q: &str| Some(MenuAction::Query(q.into()));
+    assert_eq!(press(&marked, Key::Text("q".into()), bare), query("q"));
+    for (k, mods) in [(Key::Backspace, bare), (Key::Backspace, Mods { alt: true, ..bare }), (Key::Delete, bare)] {
+        assert_eq!(press(&marked, k.clone(), mods), query(""), "{k:?}");
+    }
+    let again = press(&reduce(&searching("k"), &mark, &rows, None), Key::Text("k".into()), bare).unwrap();
+    assert_eq!(again, MenuAction::Query("k".into()), "the same letter over itself");
+    assert!(!reduce(&marked, &again, &rows, None).marked);
+    for k in [Key::Left, Key::Right, Key::Home, Key::End] {
+        assert_eq!(press(&marked, k, bare), Some(MenuAction::Mark(false)));
+    }
+    assert_eq!(reduce(&marked, &MenuAction::Mark(false), &rows, None), kimi, "an arrow lets go of it");
+}
+
+#[test]
+fn a_search_walks_and_picks_what_it_found_and_holds_the_rest_still() {
+    let rows = menu_rows(&own_vendors(), None);
+    let at = |id: &str| rows.iter().position(|r| r.value == id).unwrap();
+    let (k3, pro, last) = (at("opencode-go/kimi-k3"), at("opencode-go/kimi-k3.1-pro"), at("opencode-go/kimi-k3.2-flash"));
+    let menu = searching("kimi");
+    assert_eq!(menu.lit(&rows, Some(pro)), Some(k3), "the first match, not the ticked one");
+    let bare = Mods::default();
+    let press = |menu: &Menu, k: Key, mods: Mods| {
+        let e = key(k, mods);
+        menu_key(&Press::bare(&e), menu, &rows, Some(pro), &Shown::default())
+    };
+    assert_eq!(press(&menu, Key::Down, bare), Some(MenuAction::Highlight(pro)));
+    assert_eq!(press(&menu, Key::Up, bare), Some(MenuAction::Highlight(last)), "round to the last match");
+    let on_last = reduce(&menu, &MenuAction::Highlight(last), &rows, Some(pro));
+    assert_eq!(press(&on_last, Key::Down, bare), Some(MenuAction::Highlight(k3)));
+    assert_eq!(press(&menu, Key::Enter, bare), Some(MenuAction::Pick(k3)));
+    let hidden = Menu { query: "kimi".into(), ..moved_to(&rows, 0) };
+    assert_eq!(press(&hidden, Key::Enter, bare), Some(MenuAction::Pick(k3)), "never a row that does not show");
+    let command = Mods { cmd: true, logo: true, ..bare };
+    for (k, mods) in [(Key::Left, bare), (Key::Right, bare), (Key::Enter, command), (Key::Home, bare), (Key::Delete, bare)] {
+        assert_eq!(press(&menu, k.clone(), mods), Some(MenuAction::Swallow), "{k:?} acts on what the search hides");
+    }
+    let open = reduce(&on_last, &MenuAction::Query(String::new()), &rows, Some(pro));
+    assert_eq!(open.lit(&rows, Some(pro)), Some(pro), "cleared, it is back on the ticked row");
+    assert_eq!(press(&open, Key::Right, bare), Some(MenuAction::Step(true)));
+    assert_eq!(press(&open, Key::Enter, command), Some(MenuAction::SaveDefault));
+
+    let none = searching("mistral");
+    assert_eq!(none.lit(&rows, Some(pro)), None);
+    for k in [Key::Down, Key::Up, Key::Enter] {
+        assert_eq!(press(&none, k.clone(), bare), Some(MenuAction::Swallow), "{k:?} with nothing found");
+    }
 }
 
 #[test]
 fn u_toggles_ultracode_only_where_offered_in_either_case_and_by_position() {
     let rows = menu_rows(&models(), None);
-    let menu = Menu::open(&rows, Some(1));
     let offered = Shown { ultracode: Some(false), ..Shown::default() };
-    let press = |p: Press, shown: &Shown| menu_key(&p, &menu, &rows, shown);
+    let press = |p: Press, shown: &Shown| menu_key(&p, &Menu::default(), &rows, Some(1), shown);
     let u = key(Key::Text("u".into()), Mods::default());
     assert_eq!(press(Press::bare(&u), &offered), Some(MenuAction::Ultracode));
     assert_eq!(press(Press { repeat: true, ..Press::bare(&u) }, &offered), Some(MenuAction::Swallow), "a held U flips it once");
@@ -439,7 +649,15 @@ fn slash_model_and_effort_open_the_panel_and_its_words() {
     }
     assert_eq!(effort_glyph("medium"), Some("◐"));
     assert_eq!(more_label(1), "More models (1)");
-    assert_eq!(no_effort_line("Haiku 4.5"), "Haiku 4.5 has no effort setting");
+    let none = |unlisted| [false, true].map(|short| no_levels_line(O, "glm-5.2", unlisted, short));
+    assert_eq!(none(false), ["glm-5.2 has no effort setting", "No effort setting"]);
+    assert_eq!(none(true), ["OpenCode doesn't list glm-5.2, so its levels aren't known", "Levels not known"]);
+    let saves = |ultracode, fast| save_about(&Shown { ultracode, fast, ..Shown::default() });
+    assert_eq!(saves(None, None), "Start new sessions on this provider, model and effort");
+    assert_eq!(saves(Some(false), None), "Start new sessions on this provider, model, effort and ultracode");
+    assert_eq!(saves(None, Some(true)), "Start new sessions on this provider, model, effort and Fast");
+    assert_eq!((found_label(2, 41), no_match_line("mistral ")), ("2 of 41".into(), "No model matches “mistral”.".into()));
+    assert_eq!(clears_line(41), "Esc clears it and shows all 41.");
     assert_eq!(no_models_line(A), "Antigravity hasn't reported its models yet. Send a message, then try again.");
     assert_eq!(no_models_line(X), "Codex hasn't reported its models yet. Send a message, then try again.");
 }
@@ -499,6 +717,12 @@ fn a_ran_effort_fits_its_model_and_an_unlisted_model_keeps_its_own() {
     let retired = [reply(Some("gpt-6.3-astra"), Some("high"))];
     assert_eq!(ran_parts(&retired, &codex_models()), parts("gpt-6.3-astra", Some("high")), "unlisted: kept as the CLI ran it");
     assert_eq!(ran_parts(&retired, &[]), parts("gpt-6.3-astra", Some("high")), "before any list");
+    let row = |id: &str, level: Option<&str>| {
+        let p = ran_on(id, level, &opencode_models());
+        (p.model, p.effort)
+    };
+    assert_eq!(Some(row("anthropic/claude-opus-5-5", Some("max"))), parts("anthropic/claude-opus-5-5", Some("max")), "as its row says");
+    assert_eq!(Some(row("xai/grok-5", Some("low"))), parts("xai/grok-5", Some("low")), "of a vendor signed out since");
     let rows = menu_rows(&codex_models(), Some("gpt-6.3-astra"));
     assert!(rows.iter().any(|r| r.custom && r.value == "gpt-6.3-astra"), "the panel adds it as a custom row");
 }
@@ -511,7 +735,7 @@ fn an_unhosted_session_shows_what_it_ran_on_over_its_providers_default_and_its_o
     let mut doc = ComposerDoc::default();
     doc.picks.insert(default_key(X), default);
     let chip = |doc: &ComposerDoc, ran: Option<&Pick>| {
-        let s = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, doc.pick_for("s", X, ran)) };
+        let s = Shown { default_model: Some("gpt-6.2-sol".into()), ..shown(X, None, doc.pick_for("s", X, ran, false)) };
         chip_text(&m, &s.with_model_defaults(X, &m), false)
     };
     assert_eq!(chip(&doc, ran.as_ref()), "GPT-5.6-Luna · high", "not the provider's default at medium");
@@ -519,7 +743,7 @@ fn an_unhosted_session_shows_what_it_ran_on_over_its_providers_default_and_its_o
     doc.picks.insert("s".into(), pick(Some("gpt-6.2-sol"), Some("low")));
     assert_eq!(chip(&doc, ran.as_ref()), "GPT-6.2-Sol · low", "the user's pick for the session wins");
     let applied = Applied { model: Some("gpt-5.6-luna".into()), effort: Some("max".into()), ..Applied::default() };
-    let hosted = shown(X, Some(&applied), doc.pick_for("s", X, ran.as_ref())).with_model_defaults(X, &m);
+    let hosted = shown(X, Some(&applied), doc.pick_for("s", X, ran.as_ref(), false)).with_model_defaults(X, &m);
     assert_eq!(chip_text(&m, &hosted, false), "GPT-5.6-Luna · max", "a running host's settings win over all");
 }
 
@@ -536,9 +760,9 @@ fn codex_fast_mode_chips_toggles_with_f_saves_in_default_and_reads_from_rollout(
     assert_eq!(off.fast, Some(false), "offered by model, off by default");
     assert_eq!(chip_text(&m, &off, false), "GPT-6.3-Astra · medium");
 
-    let menu = Menu::open(&rows, Some(0));
     let f = key(Key::Text("f".into()), Mods::default());
-    assert_eq!(menu_key(&Press::bare(&f), &menu, &rows, &off), Some(MenuAction::Fast));
+    let press_f = |shown: &Shown| menu_key(&Press::bare(&f), &Menu::default(), &rows, Some(0), shown);
+    assert_eq!(press_f(&off), Some(MenuAction::Fast));
     let on_live = live(&Change::Fast, &rows, Some(0), &off, 10).expect("flip fast on");
     assert_eq!(on_live.commands, [ChatCommand::SetFast { on: true }]);
     assert_eq!(on_live.pick.fast, Some(true));
@@ -553,7 +777,7 @@ fn codex_fast_mode_chips_toggles_with_f_saves_in_default_and_reads_from_rollout(
     assert_eq!(switched.pick.fast, None);
     let plain_shown = chosen(&switched.pick).with_model_defaults(X, &m);
     assert_eq!(plain_shown.fast, None);
-    assert_eq!(menu_key(&Press::bare(&f), &menu, &rows, &plain_shown), Some(MenuAction::Close { handled: false }));
+    assert_eq!(press_f(&plain_shown), Some(MenuAction::Close { handled: false }));
 
     // Reopening a closed rollout whose last turn ran on priority restores fast.
     let mut fast_reply = reply(Some("gpt-6.3-astra"), Some("high"));

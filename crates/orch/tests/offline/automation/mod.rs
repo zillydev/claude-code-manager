@@ -39,7 +39,7 @@ struct Site {
     clock: Arc<dyn Clock>,
     _dir: tempfile::TempDir,
 }
-fn exe() -> PathBuf {
+pub fn exe() -> PathBuf {
     let path = std::env::var_os("CCM_SHIM_TEST_EXE")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -88,7 +88,9 @@ impl Site {
     fn env(&self) -> Vec<(String, String)> {
         let cfg = &self.cfg;
         let mut env = vec![("PATH".into(), cfg.path.clone().unwrap())];
+        let opencode = self._dir.path().join("opencode");
         for (key, path) in [
+            ("CCM_OPENCODE_HOME", &opencode),
             ("HOME", cfg.home.as_ref().unwrap()),
             ("CCM_ORCH_RUNTIME_DIR", &cfg.runtime_dir),
             ("CCM_ORCH_STATE_DIR", &cfg.state_dir),

@@ -3,7 +3,7 @@
 //! with core in two folders under its header, its list scrolling in its cap, and with a folder picked and pinned over a rule), the tag menu
 //! with a pick pinned over a rule and archived tags under their header, "+ New"'s folder list (recent folders and every project, its
 //! highlight on Settings' default project, and starting in a typed folder), a menu whose filter matches nothing, a row's name as its inline rename field, a fork's origin badge under the pointer, rows with unsent
-//! composer drafts, and rows of all three providers naming the model and effort each last ran on.
+//! composer drafts, and Claude's and Codex's rows naming the model and effort each last ran on.
 
 use ccm_domain::SessionState;
 use ccm_ui::state::menus::item_key;
@@ -50,11 +50,11 @@ pub const CASES: [Case; 19] = [
 
 /// The captured sessions and Codex's beside them, every provider's models cached.
 fn models() -> Seed {
-    crate::chat::start_tabs::three_cached().with_codex()
+    crate::chat::start_tabs::every_cached().with_codex()
 }
 
 fn models_listed(app: &mut TestApp, _: (f32, f32)) {
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == ccm_domain::Provider::ALL.len());
 }
 
 fn empty() -> Seed {

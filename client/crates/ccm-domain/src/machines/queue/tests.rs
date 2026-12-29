@@ -74,18 +74,19 @@ fn shown(q: &Queue, raw: &str) -> Option<PromptStage> {
 #[test]
 fn idle_every_mode_starts_a_turn() {
     for mode in [SendMode::Queue, SendMode::Steer, SendMode::Interrupt] {
-        for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.0")), Capabilities::agy(None), Capabilities::codex()] {
+        let agy = [Capabilities::agy(Some("1.5.0")), Capabilities::agy(None)];
+        for caps in agy.into_iter().chain([Capabilities::claude(), Capabilities::codex(), Capabilities::opencode()]) {
             let mut q = Queue::new(caps);
             assert_eq!(send(&mut q, "a", mode), vec![write("a", Placement::Turn)], "{mode:?} on {caps:?}");
         }
     }
 }
 
-/// Queue waits for the whole turn on every CLI: held by the client (Claude, Agy, a Codex with no queue), or on Codex's
-/// own queue; each runs as a turn of its own, oldest first.
+/// Queue waits for the whole turn on every CLI: held by the client (Claude, Agy, OpenCode, a Codex with no queue), or on
+/// Codex's own queue; each runs as a turn of its own, oldest first.
 #[test]
 fn a_queued_prompt_waits_for_the_whole_turn_then_runs_as_its_own() {
-    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::agy(None)] {
+    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::agy(None), Capabilities::opencode()] {
         let mut q = running(caps);
         assert_eq!(submit(&mut q, "b"), vec![announced("b", PromptStage::Queued)], "held, shown queued: {caps:?}");
         assert_eq!(submit(&mut q, "c"), vec![announced("c", PromptStage::Queued)]);
@@ -113,7 +114,7 @@ fn a_queued_prompt_waits_for_the_whole_turn_then_runs_as_its_own() {
 /// (Agy before 1.5) it waits as a queued prompt.
 #[test]
 fn a_steer_joins_the_running_turn_and_is_never_withdrawable() {
-    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::codex()] {
+    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::codex(), Capabilities::opencode()] {
         let mut q = running(caps);
         submit(&mut q, "queued");
         assert_eq!(send(&mut q, "b", SendMode::Steer), vec![write("b", Placement::Steer)], "passes what is queued: {caps:?}");
@@ -150,7 +151,7 @@ fn a_steer_codex_queued_instead_is_a_queued_row() {
 /// Interrupt & send stops the turn and runs next, ahead of the queue, which keeps its prompts to run after it.
 #[test]
 fn an_interrupt_stops_the_turn_and_runs_ahead_of_the_queue() {
-    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::agy(None)] {
+    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::agy(None), Capabilities::opencode()] {
         let mut q = running(caps);
         submit(&mut q, "b");
         assert_eq!(send(&mut q, "now", SendMode::Interrupt), vec![interrupt(&["a"], false, true)], "{caps:?}");
@@ -340,13 +341,17 @@ fn close_and_quit_return_waiting_prompts_synchronously() {
     }
 }
 
-/// Agy names each prompt of an ended turn in its own event, after `TurnEnded`: two steers it never took go back as one
-/// hand-back, oldest first, ahead of the draft, never the later one first, also when an Interrupt's prompt is written
-/// as their fates arrive.
+/// Agy, Codex and OpenCode name each prompt of an ended turn in its own event, after `TurnEnded`: two steers it never took go back
+/// as one hand-back, oldest first, ahead of the draft, also when an Interrupt's prompt is written as their fates arrive.
 #[test]
-fn agy_steers_let_go_as_a_turn_ends_go_back_together_in_send_order() {
-    for interrupt in [false, true] {
-        let mut q = running(Capabilities::agy(Some("1.5.27")));
+fn steers_let_go_as_a_turn_ends_go_back_together_in_send_order() {
+    let clis = [
+        (Capabilities::agy(Some("1.5.27")), PromptStage::Cancelled),
+        (Capabilities::codex(), PromptStage::Completed),
+        (Capabilities::opencode(), PromptStage::Completed),
+    ];
+    for ((caps, ran), interrupt) in clis.into_iter().flat_map(|cli| [(cli, false), (cli, true)]) {
+        let mut q = running(caps);
         for raw in ["first", "second"] {
             send(&mut q, raw, SendMode::Steer);
             stage(&mut q, raw, PromptStage::Steering);
@@ -357,20 +362,83 @@ fn agy_steers_let_go_as_a_turn_ends_go_back_together_in_send_order() {
             q.apply(QueueInput::EditDraft { text: "typing".into() }, 3);
         }
         let want = if interrupt { vec![write("now", Placement::Turn)] } else { Vec::new() };
-        assert_eq!(event(&mut q, stopped()), want, "steers agy dropped with the turn never hold the Interrupt's prompt");
-        for raw in ["a", "first", "second"] {
-            assert!(stage(&mut q, raw, PromptStage::Cancelled).is_empty(), "{raw}");
+        assert_eq!(event(&mut q, stopped()), want, "steers dropped with the turn never hold the Interrupt's prompt: {caps:?}");
+        for (raw, fate) in [("a", ran), ("first", PromptStage::Cancelled)] {
+            assert!(stage(&mut q, raw, fate).is_empty(), "{raw} on {caps:?}");
         }
-        assert_eq!(event(&mut q, ChatEvent::Run { run: RunState::Idle }), vec![returned(&["first", "second"])]);
+        assert_eq!(stage(&mut q, "second", PromptStage::Cancelled), vec![returned(&["first", "second"])]);
         assert_eq!(q.draft(), "text first\n\ntext second\n\ntyping");
     }
+}
+
+/// Each CLI names what a Stop drops one prompt at a time, oldest first (Claude's `queue-stop`, lines 52 and 53).
+#[test]
+fn prompts_a_stop_drops_go_back_together_in_send_order() {
+    let drop =
+        |q: &mut Queue, raws: &[&str]| -> Vec<QueueEffect> { raws.iter().flat_map(|raw| stage(q, raw, PromptStage::Cancelled)).collect() };
+    let steer = |q: &mut Queue, said: PromptStage| {
+        for raw in ["first", "second"] {
+            send(q, raw, SendMode::Steer);
+            stage(q, raw, PromptStage::Steering);
+            stage(q, raw, said);
+        }
+    };
+    for caps in [Capabilities::claude(), Capabilities::agy(Some("1.5.27")), Capabilities::codex(), Capabilities::opencode()] {
+        let mut q = Queue::new(caps);
+        ["a", "first", "second"].into_iter().for_each(|raw| {
+            send(&mut q, raw, SendMode::Steer);
+        });
+        q.apply(QueueInput::Stop, 3);
+        assert_eq!(drop(&mut q, &["a", "first", "second"]), vec![returned(&["a", "first", "second"])], "before it opened: {caps:?}");
+    }
+
+    let mut q = running(Capabilities::claude());
+    steer(&mut q, PromptStage::Steering);
+    q.apply(QueueInput::Stop, 3);
+    assert_eq!(drop(&mut q, &["first", "second"]), vec![returned(&["first", "second"])], "held unread by Claude");
+
+    let mut q = running(Capabilities::claude());
+    steer(&mut q, PromptStage::Started);
+    q.apply(QueueInput::Stop, 3);
+    let mut back = Vec::new();
+    for raw in ["first", "second"] {
+        back.extend(stage(&mut q, raw, PromptStage::Steering));
+        back.extend(stage(&mut q, raw, PromptStage::Cancelled));
+    }
+    assert_eq!(back, vec![returned(&["first", "second"])], "taken by Claude and put back");
+}
+
+/// Only what is let go together waits for each other: a prompt sent since the Stop, or one the CLI goes on to run, holds
+/// nothing back.
+#[test]
+fn a_dropped_prompt_waits_for_no_prompt_its_stop_did_not_reach() {
+    let mut q = Queue::new(Capabilities::codex());
+    submit(&mut q, "a");
+    q.apply(QueueInput::Stop, 3);
+    submit(&mut q, "since");
+    assert_eq!(stage(&mut q, "a", PromptStage::Cancelled), vec![returned(&["a"])]);
+
+    let mut q = running(Capabilities::codex());
+    for raw in ["row", "steer"] {
+        send(&mut q, raw, if raw == "row" { SendMode::Queue } else { SendMode::Steer });
+    }
+    q.apply(QueueInput::Stop, 3);
+    stage(&mut q, "row", PromptStage::Queued);
+    assert_eq!(stage(&mut q, "steer", PromptStage::Cancelled), vec![returned(&["steer"])], "the row runs after the Stop");
+
+    let mut q = running(Capabilities::claude());
+    for raw in ["refused", "unread"] {
+        send(&mut q, raw, SendMode::Steer);
+        stage(&mut q, raw, PromptStage::Steering);
+    }
+    assert_eq!(stage(&mut q, "refused", PromptStage::Cancelled), vec![returned(&["refused"])], "no Stop: unread is still to run");
 }
 
 /// The driver says `Steering` as it sends a steer into a running turn, so one unheard at `TurnEnded` came after its end.
 #[test]
 fn a_steer_that_crosses_the_turns_end_starts_the_next_turn_ahead_of_what_is_queued() {
     let codex = Capabilities { queues: false, ..Capabilities::codex() };
-    for caps in [Capabilities::agy(Some("1.5.31")), codex] {
+    for caps in [Capabilities::agy(Some("1.5.31")), codex, Capabilities::opencode()] {
         let mut q = running(caps);
         submit(&mut q, "queued");
         assert_eq!(send(&mut q, "crossed", SendMode::Steer), [write("crossed", Placement::Steer)]);
@@ -534,6 +602,56 @@ fn an_agy_stop_with_no_prompt_rpc_open_never_holds_the_next_prompt() {
     assert_eq!(submit(&mut q, "b"), vec![write("b", Placement::Turn)]);
 }
 
+/// A refused send says `Cancelled` and `Idle` and ends no turn, so a Stop sent before the client heard has none to wait for.
+#[test]
+fn a_stop_that_crosses_a_refused_send_settles() {
+    let agy = [Capabilities::agy(Some("1.5.27")), Capabilities::agy(None)];
+    for caps in agy.into_iter().chain([Capabilities::claude(), Capabilities::codex(), Capabilities::opencode()]) {
+        for urgent in [false, true] {
+            let mut q = Queue::new(caps);
+            submit(&mut q, "a");
+            if urgent {
+                send(&mut q, "now", SendMode::Interrupt);
+            } else {
+                assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&[], false, false)], "{caps:?}");
+            }
+            let mut after = stage(&mut q, "a", PromptStage::Cancelled);
+            after.extend(event(&mut q, ChatEvent::Run { run: RunState::Idle }));
+            let next = if urgent { vec![write("now", Placement::Turn)] } else { Vec::new() };
+            assert_eq!(after, [vec![returned(&["a"])], next].concat(), "{caps:?}");
+            assert!(!q.cancelling(), "nothing is left to end: {caps:?}");
+        }
+    }
+}
+
+/// A turn's `Idle` can be heard once the next turn's prompt is written and stopped: only that turn's end settles its Stop.
+#[test]
+fn a_late_idle_never_settles_the_next_turns_stop() {
+    let mut q = running(Capabilities::agy(Some("1.5.27")));
+    submit(&mut q, "b");
+    assert_eq!(event(&mut q, turn_ended()), vec![write("b", Placement::Turn)]);
+    assert_eq!(q.apply(QueueInput::Stop, 3), vec![interrupt(&[], false, false)]);
+    event(&mut q, ChatEvent::Run { run: RunState::Idle });
+    assert_eq!(send(&mut q, "c", SendMode::Steer), Vec::new(), "b's stop still settles");
+    stage(&mut q, "b", PromptStage::Started);
+    assert_eq!(event(&mut q, stopped()), vec![write("c", Placement::Turn)]);
+}
+
+/// OpenCode gives back what a Stop reached before any turn took it with no `TurnEnded`, so nothing marks it again after
+/// the last turn's `Idle`.
+#[test]
+fn a_late_idle_never_splits_what_the_next_turns_stop_drops() {
+    let mut q = running(Capabilities::opencode());
+    submit(&mut q, "b");
+    assert_eq!(event(&mut q, turn_ended()), vec![write("b", Placement::Turn)]);
+    assert_eq!(send(&mut q, "c", SendMode::Steer), vec![write("c", Placement::Steer)]);
+    q.apply(QueueInput::Stop, 3);
+    event(&mut q, ChatEvent::Run { run: RunState::Idle });
+    assert_eq!(stage(&mut q, "b", PromptStage::Cancelled), Vec::new(), "c was let go with it");
+    assert_eq!(stage(&mut q, "c", PromptStage::Cancelled), vec![returned(&["b", "c"])]);
+    assert!(!q.cancelling(), "nothing is left to end");
+}
+
 #[test]
 fn a_stop_reaches_agys_detached_work_and_waits_for_no_reply() {
     let mut q = Queue::new(Capabilities::agy(Some("1.6.0")));
@@ -620,6 +738,8 @@ fn versions_compare_by_major_and_minor() {
     assert!(!steers("1.4.99") && !steers("0.9") && !steers("") && !steers("dev"));
     assert!(!Capabilities::agy(None).steers && Capabilities::claude().steers && Capabilities::codex().steers);
     assert!(Capabilities::codex().queues && !Capabilities::claude().queues && !Capabilities::agy(Some("1.6")).queues);
+    let opencode = Capabilities::for_provider(Provider::OpenCode, None);
+    assert!(opencode.steers && !opencode.queues, "its own queue starts by itself after a failed turn");
 }
 
 #[test]

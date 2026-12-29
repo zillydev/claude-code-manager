@@ -4,20 +4,21 @@
 use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::chat::{Applied, ModelChoice, split_unlisted};
-use ccm_domain::backend::settings::{AgyConfig, CodexConfig};
+use ccm_domain::backend::settings::{AgyConfig, CodexConfig, OpenCodeConfig};
 use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::codex as codex_store;
 
 use crate::agy::steps;
 use crate::claude::{SKIP_PERMISSIONS_ENV, title_hint};
 use crate::driver::{DriverInput, DriverSpec, Permissions, TitleAsker, TitleHint};
+use crate::opencode;
 use crate::real::scratch::Scratch;
 use crate::session_lock::LockDir;
 
 /// One CLI's command line and environment, before the driver's own arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cli {
-    /// `claude`, `agy`, `codex`, or a scripted stand-in.
+    /// `claude`, `agy`, `codex`, `opencode`, or a scripted stand-in.
     pub program: PathBuf,
     /// Arguments before every other (a stand-in's script path).
     pub args: Vec<String>,
@@ -32,6 +33,7 @@ pub struct Launch {
     pub claude: Cli,
     pub agy: Cli,
     pub codex: Cli,
+    pub opencode: Cli,
     /// The folder holding Claude's `projects/`: a session resumes iff `projects/*/<id>.jsonl` exists.
     pub claude_root: PathBuf,
     /// `CLAUDE_CONFIG_DIR` for the CLI, when it is not Claude's default (a sandbox).
@@ -49,6 +51,12 @@ pub struct Launch {
     pub codex_home: PathBuf,
     /// Settings → Sessions → Codex.
     pub codex_config: CodexConfig,
+    /// The user's home, where a one-shot call of OpenCode's runs.
+    pub home: Option<PathBuf>,
+    /// OpenCode's folders: a session resumes iff its database holds it. `None` where that is kept in memory.
+    pub opencode_home: Option<opencode::Home>,
+    /// Settings → Sessions → OpenCode.
+    pub opencode_config: OpenCodeConfig,
     /// `session-meta.json`, whose alias (a Rename) stands over a title Claude would give a Codex session.
     pub meta: Option<PathBuf>,
     /// A live test run's scratch places: a host starts only in a working folder they accept.
@@ -72,9 +80,9 @@ pub(super) struct Wants {
 
 impl Wants {
     /// These wants with the setting `input` names chosen, `models` being what the provider lists. A model keeps the
-    /// effort (agy fits it), except a listed one with no levels (Orchestrator, Haiku), which takes none, and an Agy
-    /// leveled id stored before levels collapsed (`gemini-4-carbon-high`), which is its base at that level; a listed id
-    /// is never split.
+    /// effort (agy fits it), except a listed one with no levels (Orchestrator, Haiku), which takes none, one of
+    /// OpenCode's without that level, on which a start is refused, and an Agy leveled id stored before levels collapsed
+    /// (`gemini-4-carbon-high`), which is its base at that level; a listed id is never split.
     pub(super) fn with(&self, provider: Provider, models: &[ModelChoice], input: &DriverInput) -> Wants {
         let mut next = self.clone();
         match input {
@@ -89,8 +97,15 @@ impl Wants {
                 next.model = model.map(str::to_owned);
                 match level {
                     Some(level) => next.effort = Some(level.to_owned()),
-                    None if models.iter().any(|m| Some(m.id.as_str()) == model && m.efforts.is_empty()) => next.effort = None,
-                    None => {}
+                    None => {
+                        let takes = |m: &ModelChoice| match &next.effort {
+                            Some(effort) if provider == Provider::OpenCode => m.efforts.contains(effort),
+                            _ => !m.efforts.is_empty(),
+                        };
+                        if models.iter().any(|m| Some(m.id.as_str()) == model && !takes(m)) {
+                            next.effort = None;
+                        }
+                    }
                 }
             }
             DriverInput::SetEffort { effort } => {
@@ -135,13 +150,17 @@ impl Launch {
         steps::conversation_db(&self.agy_root(), session.as_str())
     }
 
-    /// Whether `session` has a file to resume: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`, a
-    /// rollout listed under Codex's `sessions/` (an archived one is no longer the user's to carry on).
+    /// Whether `session` is there to resume: Claude's `projects/*/<id>.jsonl`, Agy's `conversations/<id>.db`, a rollout
+    /// listed under Codex's `sessions/` (an archived one is no longer the user's to carry on), a row of OpenCode's database.
     pub fn resumes(&self, provider: Provider, session: &SessionId) -> bool {
         match provider {
             Provider::Claude => claude_file(&self.claude_root, session).is_some(),
             Provider::Agy => self.agy_db(session).is_file(),
             Provider::Codex => codex_store::index(&self.codex_home).get(session.as_str()).is_some(),
+            Provider::OpenCode => self
+                .opencode_home
+                .as_ref()
+                .is_some_and(|home| opencode::Locator { db: home.db.clone(), id: session.as_str().to_owned() }.exists()),
         }
     }
 
@@ -161,7 +180,8 @@ impl Launch {
                 Some(file) => (true, title_hint(&file)),
                 None => (false, Some(TitleHint::default())),
             },
-            Provider::Agy => (self.resumes(provider, session), None),
+            // Each titles its own sessions.
+            Provider::Agy | Provider::OpenCode => (self.resumes(provider, session), None),
             Provider::Codex => {
                 let resume = self.resumes(provider, session);
                 (resume, self.codex_title(session, resume))
@@ -184,6 +204,7 @@ impl Launch {
             Provider::Claude => Permissions { auto_approve: self.claude_skip_permissions, sandbox: false },
             Provider::Agy => Permissions { auto_approve: self.agy_config.auto_approve, sandbox: self.agy_config.sandbox },
             Provider::Codex => Permissions { auto_approve: self.codex_config.auto_approve, sandbox: self.codex_config.sandbox },
+            Provider::OpenCode => Permissions { auto_approve: self.opencode_config.auto_approve, sandbox: false },
         };
         if provider == Provider::Claude && spec.permissions.auto_approve {
             spec.env.push((SKIP_PERMISSIONS_ENV.to_owned(), "1".to_owned()));
@@ -216,18 +237,23 @@ impl Launch {
     }
 
     /// The spec a probe or a one-shot call of `provider`'s CLI runs with: its program and environment as a host's, none
-    /// of a host's flags, in the provider's own folder (never a session's, which may be any project).
+    /// of a host's flags, in the provider's own folder or the user's home (never a session's, which may be any project).
     pub(super) fn one_shot_spec(&self, provider: Provider, session: &SessionId) -> Result<DriverSpec, String> {
         let folder = match provider {
             Provider::Claude => &self.claude_root,
             Provider::Agy => &self.agy_home,
             Provider::Codex => &self.codex_home,
+            // Its own folders are missing until it first runs.
+            Provider::OpenCode => {
+                self.opencode_home.as_ref().ok_or(opencode::NO_HOME)?;
+                self.home.as_ref().ok_or("no home folder (HOME is unset) to run opencode in")?
+            }
         };
         self.base(provider, session, folder)
     }
 
     /// `provider`'s program and environment in `cwd`: Claude on `claude_config_dir`, agy under `agy_home`, Codex on
-    /// `codex_home`.
+    /// `codex_home`. OpenCode's folders are set once its login variables are known (`RealFactory`).
     fn base(&self, provider: Provider, session: &SessionId, cwd: &Path) -> Result<DriverSpec, String> {
         let (cli, env) = match provider {
             Provider::Claude => {
@@ -242,6 +268,7 @@ impl Launch {
                 let home = (crate::codex::HOME_ENV.to_owned(), self.codex_home.display().to_string());
                 (&self.codex, self.codex.env.iter().cloned().chain([home]).collect())
             }
+            Provider::OpenCode => (&self.opencode, self.opencode.env.clone()),
         };
         Ok(DriverSpec {
             session: session.clone(),
@@ -259,6 +286,7 @@ impl Launch {
             fast: None,
             title: None,
             permissions: Permissions::default(),
+            start_service: false,
             returned: Vec::new(),
         })
     }
@@ -270,6 +298,7 @@ fn gone(provider: Provider) -> Option<&'static str> {
         Provider::Claude => None,
         Provider::Agy => Some(crate::agy::GONE),
         Provider::Codex => Some(crate::codex::GONE),
+        Provider::OpenCode => Some(opencode::GONE),
     }
 }
 
@@ -286,7 +315,8 @@ mod tests {
     use crate::real::{RealConfig, host_kit};
     use ccm_domain::backend::settings::Config;
 
-    const MARKERS: &[&str] = &["ANTIGRAVITY_TRAJECTORY_ID", "CODEX_THREAD_ID", "CCM_WRITE_SNAPS", "CCM_PARENT_SESSION_ID"];
+    const MARKERS: &[&str] =
+        &["ANTIGRAVITY_TRAJECTORY_ID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "CCM_WRITE_SNAPS", "CCM_PARENT_SESSION_ID"];
 
     #[test]
     fn hosted_clis_scrub_inherited_markers_and_keep_resolved_sandbox_settings() -> Result<(), Box<dyn std::error::Error>> {
@@ -315,6 +345,7 @@ mod tests {
                     .env("CLAUDE_CODE_OAUTH_TOKEN", "test-token")
                     .env("HOME", dir.path().canonicalize()?.join("home"))
                     .env("CODEX_HOME", "codex")
+                    .env("CCM_OPENCODE_HOME", "opencode")
                     .env("CLAUDE_CONFIG_DIR", "");
                 if let Some(home) = agy_home {
                     test.env("CCM_AGY_HOME", home);
@@ -338,7 +369,8 @@ mod tests {
         let explicit = std::env::var("CLAUDE_CONFIG_DIR").is_ok_and(|dir| !dir.is_empty());
         let home = caller.join(agy_home.unwrap_or("home"));
         assert_eq!(launch.agy_home, home);
-        for provider in [Provider::Agy, Provider::Claude, Provider::Codex] {
+        assert_eq!(launch.one_shot_spec(Provider::OpenCode, &session)?.cwd, caller.join("home"));
+        for provider in [Provider::Agy, Provider::Claude, Provider::Codex, Provider::OpenCode] {
             let mut spec = launch.spec(provider, &session, &caller.join("project"), &Wants::default(), true)?;
             std::fs::create_dir_all(&spec.cwd)?;
             spec.program = "/usr/bin/env".into();
@@ -360,6 +392,7 @@ mod tests {
             let path = |key: &str| spec.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| PathBuf::from(v));
             assert_eq!(path("CCM_AGY_HOME"), agy_home.map(|dir| caller.join(dir)), "{provider:?}");
             assert_eq!(path("CODEX_HOME"), Some(caller.join("codex")), "{provider:?}");
+            assert_eq!(path("CCM_OPENCODE_HOME"), Some(caller.join("opencode")), "{provider:?}");
             assert_eq!(path("CCM_AGY_ROOT"), (explicit && agy_home.is_some()).then(|| caller.join("store")), "{provider:?}");
             assert_eq!(path("CLAUDE_CONFIG_DIR"), explicit.then(|| caller.join("claude")), "{provider:?}");
             if provider == Provider::Agy {

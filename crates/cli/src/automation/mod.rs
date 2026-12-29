@@ -14,20 +14,10 @@ use serde_json::{json, Value};
 use std::{fs, num::NonZeroUsize, path::Path};
 use uuid::Uuid;
 
-/// Usage failures need the JSON envelope even when clap cannot produce an operation.
-pub fn wants_json() -> bool {
-    let mut args = std::env::args_os().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--root" | "--agy-root" | "--codex-root" | "--cache-dir") => {
-                args.next();
-            }
-            Some("automation") => return args.any(|arg| arg == "--json"),
-            Some(option) if option.starts_with('-') => continue,
-            _ => return false,
-        }
-    }
-    false
+/// Whether a command line, from its command on, asks an automation verb for JSON: a usage failure needs the envelope
+/// even when clap cannot produce an operation.
+pub fn wants_json(words: &[String]) -> bool {
+    matches!(words, [command, rest @ ..] if command == "automation" && rest.iter().any(|word| word == "--json"))
 }
 
 #[derive(Debug, Args)]

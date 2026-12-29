@@ -16,9 +16,10 @@ use claude_code_manager_core::session::reader::stats::{self, Stats, Totals};
 use claude_code_manager_core::session::reader::{workflow, Doc, DocKind};
 use claude_code_manager_core::store::agy::swarm::read_board;
 use claude_code_manager_core::store::agy::transcript;
+use claude_code_manager_core::store::recorded::read_recorded;
 use claude_code_manager_core::store::Provider;
 
-use crate::rows::{add_tokens, iso};
+use crate::rows::{add_tokens, content_key, iso, turn_text};
 use crate::{derive, facts};
 
 /// A family's conversations read by each thread, and the most threads one family takes.
@@ -94,6 +95,8 @@ pub struct BoardRow {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChildRows {
     pub children: Vec<ChildRow>,
+    /// The content keys of the children's turns, where a fork of a child copies them.
+    pub keys: Vec<i64>,
     pub workflows: Vec<WorkflowRow>,
     pub swarms: Vec<SwarmRow>,
     pub board: Vec<BoardRow>,
@@ -128,7 +131,8 @@ pub fn of(doc: &Doc, family: &Family) -> ChildRows {
     };
     let short = |id: &str| family.get(id).map_or_else(|| id.to_string(), |c| c.short.clone());
     let agents: Vec<&Child> = family.children.iter().filter(|c| !c.inherited && is_conversation(c.kind)).collect();
-    let stats = read_all(&agents, doc.provider);
+    let (stats, keys): (Vec<_>, Vec<_>) = read_all(&agents, doc.provider).into_iter().unzip();
+    rows.keys = keys.concat();
     let mut runs: HashMap<&str, Vec<&Stats>> = HashMap::new();
     for (c, st) in agents.iter().zip(&stats) {
         if let (Some(run), Some(st)) = (c.workflow.as_deref(), st) {
@@ -161,12 +165,13 @@ fn spawn_calls(spawner: &Doc, family: &Family, agent: Option<&str>) -> HashMap<S
     links(spawner, family).into_iter().filter(|(id, _)| started(id)).map(|(id, (turn, k))| (id, spawn_at(spawner.turns[turn].n, k))).collect()
 }
 
-/// Each conversation's stats, in order; `None` for one whose transcript is missing or unreadable.
-fn read_all(agents: &[&Child], provider: Provider) -> Vec<Option<Stats>> {
+/// Each conversation's stats and its turns' content keys, in order; no stats for one whose transcript is missing or
+/// unreadable.
+fn read_all(agents: &[&Child], provider: Provider) -> Vec<(Option<Stats>, Vec<i64>)> {
     let read = |c: &&Child| match provider {
-        Provider::Claude => stats::claude(&c.path).ok(),
-        Provider::Agy => agy(&c.path).ok(),
-        Provider::Codex => stats::of(&c.path).ok(),
+        Provider::Claude => (stats::claude(&c.path).ok(), Vec::new()),
+        Provider::Agy => (agy(&c.path).ok(), Vec::new()),
+        Provider::Codex | Provider::OpenCode => recorded(&c.path).map_or_else(|_| Default::default(), |(stats, keys)| (Some(stats), keys)),
     };
     let threads = (agents.len() / PER_THREAD).clamp(1, THREADS);
     if threads == 1 {
@@ -201,6 +206,14 @@ fn agy(db: &std::path::Path) -> Result<Stats> {
         add_tokens(&mut s.tokens, t);
     }
     Ok(s)
+}
+
+/// The counts of a child whose CLI records them by turn, and its turns' content keys.
+fn recorded(path: &std::path::Path) -> Result<(Stats, Vec<i64>)> {
+    let (doc, r) = read_recorded(path)?;
+    let facts = facts::recorded(&doc, &r);
+    let keys = doc.turns.iter().zip(&facts.turns).filter_map(|(turn, of)| content_key(turn, &turn_text(turn), of)).collect();
+    Ok((stats::recorded(&doc, &r), keys))
 }
 
 fn s(m: &Map<String, Value>, k: &str) -> Option<String> {
@@ -325,6 +338,10 @@ pub fn write(conn: &Connection, session: i64, r: &ChildRows) -> Result<()> {
             tok(3),
             c.duration_ms,
         ])?;
+    }
+    let mut keys = conn.prepare_cached("insert into s_child_keys values (?,?)")?;
+    for key in &r.keys {
+        keys.execute(params![session, key])?;
     }
     let mut workflows = conn.prepare_cached("insert into s_workflows values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
     for w in &r.workflows {

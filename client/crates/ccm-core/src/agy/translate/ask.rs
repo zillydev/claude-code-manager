@@ -111,6 +111,13 @@ fn cancelled() -> Value {
 pub(super) fn cancel(ask: &OpenAsk) -> Value {
     match ask.card.source {
         RequestSource::AgyForm => json!({"action": "cancel"}),
-        _ => cancelled(),
+        RequestSource::AgyInteraction | RequestSource::AgyPermission => cancelled(),
+        // No card of another CLI's reaches this driver.
+        RequestSource::ClaudeQuestion
+        | RequestSource::ClaudePermission
+        | RequestSource::CodexApproval
+        | RequestSource::CodexQuestion
+        | RequestSource::OpenCodePermission
+        | RequestSource::OpenCodeForm => cancelled(),
     }
 }

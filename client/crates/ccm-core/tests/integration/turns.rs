@@ -1,5 +1,5 @@
 //! What a reply carries besides its text, on the installed CLIs: Claude's thinking summary and the effort its reply
-//! header names, and a real shell tool call (Claude's `Bash`, Agy's `run_command`) streamed live and kept once the file
+//! header names, and a real shell tool call (Claude's `Bash`, Agy's `run_command`, OpenCode's `shell`) streamed live and kept once the file
 //! settles, each drawn exactly once by a window's live fold over the transcript, its live pieces the settled blocks one
 //! to one.
 
@@ -108,7 +108,8 @@ pub fn shell_tool_call(provider: Provider) {
     let (tool, token) = match provider {
         Provider::Claude => ("Bash", "ccm-live-claude-tool"),
         Provider::Agy => ("run_command", "ccm-live-agy-tool"),
-        Provider::Codex => unreachable!("this scenario runs Claude and Agy; Codex's live tests are in codex.rs"),
+        Provider::OpenCode => ("shell", "ccm-live-opencode-tool"),
+        Provider::Codex => unreachable!("Codex's live tests are in codex.rs"),
     };
     let prompt = format!("Use your {tool} tool to run exactly this command: echo {token}. Then reply with exactly: done");
     let mut rig = Rig::new("tool call", provider);

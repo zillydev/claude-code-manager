@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,10 +13,11 @@ use super::{ChildGroup, STDERR_TAIL, Spawned, each_line, keep_tail};
 use crate::timing;
 use crate::util::{lock, thread};
 
-/// What the CLI said so far: a stdout line, or the end of stdout with the last lines of its stderr.
+/// What the CLI said so far: a stdout line, or the end of stdout with the last lines of its stderr, and how it exited
+/// when it did so at once.
 pub enum Heard<'a> {
     Line(&'a str),
-    End { stderr: &'a [String] },
+    End { stderr: &'a [String], status: Option<ExitStatus> },
 }
 
 /// Why a run gave no answer.
@@ -96,7 +97,8 @@ pub fn converse<T>(
             Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                 err_ended.recv_timeout(timing::PIPE_DRAIN).ok();
                 let stderr: Vec<String> = lock(&tail).iter().cloned().collect();
-                let decided = answer(Heard::End { stderr: &stderr }, &mut said).unwrap_or_else(|| Err(unanswered(&stderr)));
+                let status = group.wait_timeout(timing::PIPE_DRAIN);
+                let decided = answer(Heard::End { stderr: &stderr, status }, &mut said).unwrap_or_else(|| Err(unanswered(&stderr)));
                 break (decided.map_err(AskError::Unanswered), true);
             }
             Err(RecvTimeoutError::Timeout) => break (Err(AskError::TimedOut(within)), false),

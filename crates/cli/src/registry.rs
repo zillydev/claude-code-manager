@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use claude_code_manager_core::{
     registry::{ArchiveOptions, ArchiveResult, Edit, RegistryStore, Space, Workspace},
-    store::paths,
+    store::{opencode, paths},
 };
 use serde_json::Value;
 use std::{
@@ -241,6 +241,26 @@ fn rows(items: impl Iterator<Item = Result<String>>, json: bool) -> Result<Strin
     })
 }
 
+/// The workspaces of `space`, or of all, in which a running OpenCode has no guard: it skips a plugin that fails to load
+/// without a word, which no file shows.
+fn unguarded(store: &RegistryStore, space: Option<&str>) -> Vec<String> {
+    let var = |key: &str| std::env::var_os(key);
+    let home = var("HOME").map(PathBuf::from);
+    let Ok(Some(home)) = opencode::Home::from_vars(var, home.as_deref()) else {
+        return Vec::new();
+    };
+    let reg = store.load().unwrap_or_default();
+    let open = reg
+        .workspaces
+        .values()
+        .filter(|w| w.archived_at.is_none() && space.is_none_or(|space| space == w.space));
+    let open: Vec<PathBuf> = open.map(|w| w.path.clone()).collect();
+    let found = claude_code_manager_orch::unguarded(&home, &open).into_iter();
+    found
+        .map(|(workspace, why)| format!("{}: {why}", workspace.display()))
+        .collect()
+}
+
 impl Spaces {
     fn execute(&self, store: &RegistryStore) -> Result<String> {
         if !matches!(self.op, SpaceOp::Ls) && std::env::var_os("HOME").is_none_or(|s| s.is_empty())
@@ -263,7 +283,14 @@ impl Spaces {
                 harness,
             } => row(space, &store.add_space(space, root, harness)?),
             SpaceOp::Doctor { space } => {
-                let report = store.doctor(space.as_deref())?;
+                let report = store.doctor(space.as_deref());
+                let unguarded = unguarded(store, space.as_deref());
+                if !unguarded.is_empty() {
+                    let known = report.err().map(|e| format!("{e:#}"));
+                    let issues: Vec<String> = known.into_iter().chain(unguarded).collect();
+                    bail!("{}", issues.join("\n"));
+                }
+                let report = report?;
                 if self.json {
                     Ok(serde_json::to_string(&report)?)
                 } else {

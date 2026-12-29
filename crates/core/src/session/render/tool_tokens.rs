@@ -21,6 +21,30 @@ pub struct EffortUsage {
     pub turn_count: u32,
 }
 
+impl ModelUsage {
+    /// Each model among `replies` (its model, and its effort when one was recorded), most used first.
+    pub(crate) fn tally<'a>(replies: impl IntoIterator<Item = (&'a str, Option<&'a str>)>) -> Vec<ModelUsage> {
+        let mut models: Vec<ModelUsage> = Vec::new();
+        for (model, effort) in replies {
+            let at = models.iter().position(|m| m.model == model).unwrap_or_else(|| {
+                models.push(ModelUsage { model: model.to_owned(), turn_count: 0, efforts: Vec::new() });
+                models.len() - 1
+            });
+            models[at].turn_count += 1;
+            let Some(effort) = effort else { continue };
+            match models[at].efforts.iter_mut().find(|e| e.effort == effort) {
+                Some(e) => e.turn_count += 1,
+                None => models[at].efforts.push(EffortUsage { effort: effort.to_owned(), turn_count: 1 }),
+            }
+        }
+        for m in &mut models {
+            m.efforts.sort_by(|a, b| b.turn_count.cmp(&a.turn_count).then_with(|| a.effort.cmp(&b.effort)));
+        }
+        models.sort_by_key(|m| std::cmp::Reverse(m.turn_count));
+        models
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TokenBreakdown {
     pub input: u64,
@@ -232,6 +256,15 @@ pub(crate) fn attribute_blocks(blocks: &mut [RenderedBlock], delta: Option<u64>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_and_their_efforts_are_counted_most_used_first() {
+        let ran = [("a", Some("low")), ("b", Some("low")), ("b", Some("high")), ("b", Some("high")), ("b", None)];
+        let effort = |effort: &str, turn_count| EffortUsage { effort: effort.into(), turn_count };
+        let b = ModelUsage { model: "b".into(), turn_count: 4, efforts: vec![effort("high", 2), effort("low", 1)] };
+        let a = ModelUsage { model: "a".into(), turn_count: 1, efforts: vec![effort("low", 1)] };
+        assert_eq!(ModelUsage::tally(ran), [b, a]);
+    }
 
     fn call(in_b: usize, out_b: usize, images: usize) -> CallPayload {
         CallPayload {

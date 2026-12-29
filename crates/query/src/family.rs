@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use claude_code_manager_core::session::reader::{about::Kin, family::Child, Doc, DocKind, Kind};
-use claude_code_manager_core::store::{agy::transcript, codex, Provider};
+use claude_code_manager_core::store::{agy::transcript, recorded::read_recorded, Provider};
 use rusqlite::{params, Connection};
 
 use crate::{children, facts, find, rows, scope};
@@ -33,10 +33,10 @@ fn child_calls(child: &Child, provider: Provider) -> Result<(Doc, facts::Facts)>
             let facts = facts::agy(&loaded, &doc, &steps);
             Ok((doc, facts))
         }
-        Provider::Codex => {
-            let reading = codex::read(&child.path)?;
-            let facts = facts::codex(&reading);
-            Ok((reading.doc, facts))
+        Provider::Codex | Provider::OpenCode => {
+            let (doc, recorded) = read_recorded(&child.path)?;
+            let facts = facts::recorded(&doc, &recorded);
+            Ok((doc, facts))
         }
         Provider::Claude => Ok((Doc::open(&child.path)?, facts::Facts::default())),
     }

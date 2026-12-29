@@ -1,0 +1,41 @@
+OpenCode Go	opencode-go/claude-haiku-5-5	Claude Haiku 5.5	low medium high xhigh max
+OpenCode Go	opencode-go/deepseek-v4-pro	DeepSeek V4 Pro	high max
+OpenCode Go	opencode-go/deepseek-v4.1-flash	DeepSeek V4.1 Flash	low high max
+OpenCode Go	opencode-go/deepseek-v4.1-flash-fast	DeepSeek V4.1 Flash Fast	low high max
+OpenCode Go	opencode-go/gemini-4-argon	Gemini 4 Argon	low medium high
+OpenCode Go	opencode-go/glm-5.3	GLM-5.3	low high max
+OpenCode Go	opencode-go/glm-5.3-fast	GLM-5.3 Fast	low high max
+OpenCode Go	opencode-go/glm-5.3-flash	GLM-5.3-Flash	low high max
+OpenCode Go	opencode-go/glm-5.4	GLM-5.4	low high max
+OpenCode Go	opencode-go/gpt-5.6-luna	GPT 5.6 Luna	none low medium high xhigh max
+OpenCode Go	opencode-go/gpt-6-luna	GPT 6 Luna	none low medium high xhigh max
+OpenCode Go	opencode-go/grok-4.7	Grok 4.7	low medium high xhigh
+OpenCode Go	opencode-go/hy4	Hy4	none high
+OpenCode Go	opencode-go/hy4-flash	Hy4 flash	none high
+OpenCode Go	opencode-go/kimi-k3	Kimi K3	low high max
+OpenCode Go	opencode-go/kimi-k3.1-pro	Kimi K3.1 Pro	low high max
+OpenCode Go	opencode-go/kimi-k3.1-pro-fast	Kimi K3.1 Pro Fast	low high max
+OpenCode Go	opencode-go/kimi-k3.2-flash	Kimi K3.2 Flash	low high max
+OpenCode Go	opencode-go/longcat-2.5	LongCat 2.5	
+OpenCode Go	opencode-go/mimo-v2.6-flash	MiMo-V2.6-Flash	
+OpenCode Go	opencode-go/mimo-v2.6-pro	MiMo-V2.6-Pro	
+OpenCode Go	opencode-go/minimax-m3	MiniMax M3	
+OpenCode Go	opencode-go/minimax-m3.1-flash	MiniMax M3.1 Flash	low medium high xhigh max
+OpenCode Go	opencode-go/minimax-m4	MiniMax M4	low medium high xhigh max
+OpenCode Go	opencode-go/muse-ember-1.1	Muse Ember 1.1	minimal low medium high xhigh max
+OpenCode Go	opencode-go/qwen3.7-plus	Qwen3.7 Plus	
+OpenCode Go	opencode-go/qwen3.8-flash	Qwen3.8 Flash	low medium xhigh
+OpenCode Go	opencode-go/qwen3.8-max	Qwen3.8 Max	low medium xhigh
+OpenCode Go	opencode-go/qwen4-max	Qwen4 Max	low medium xhigh
+OpenCode Go	opencode-go/step-5	Step 5	
+OpenCode Go	opencode-go/subq-savant-1.4	SubQ Savant 1.4	
+OpenCode Go	opencode-go/subq-savant-1.5	SubQ Savant 1.5	
+OpenCode Zen	opencode/big-pickle	Big Pickle	
+OpenCode Zen	opencode/deepseek-v4.1-flash-free	DeepSeek V4.1 Flash Free	low high max
+OpenCode Zen	opencode/flint-v1.1-free	Flint V1.1 Free	
+OpenCode Zen	opencode/hy4-flash-free	Hy4 flash Free	none high
+OpenCode Zen	opencode/iceman-free	Iceman Free	
+OpenCode Zen	opencode/mimo-v2.6-flash-free	MiMo-V2.6-Flash Free	
+OpenCode Zen	opencode/muse-ember-1.1-free	Muse Ember 1.1 Free	minimal low medium high xhigh max
+OpenCode Zen	opencode/nemotron-3.5-lightning-free	Nemotron 3.5 Lightning Free	
+OpenCode Zen	opencode/nemotron-3.5-super-vl-free	Nemotron 3.5 Super VL Free	none minimal low medium high xhigh

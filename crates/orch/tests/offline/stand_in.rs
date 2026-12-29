@@ -216,6 +216,10 @@ const MARKERS: &[&str] = &[
     "CCM_PARENT_SESSION_ID",
     "CCM_BRIDGE_READY",
     "CCM_LIVE_RUN",
+    "OPENCODE",
+    "OPENCODE_CLIENT",
+    "OPENCODE_SESSION_ID",
+    "OPENCODE_TERMINAL",
 ];
 
 const CONFIG: [(&str, &str); 7] = [

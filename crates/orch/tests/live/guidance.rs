@@ -1,6 +1,7 @@
 mod payload;
 
-use super::live_sandbox::{Sandbox, record};
+use super::live_sandbox::{OpenCode, Sandbox, record};
+use super::opencode_kit::model::Say;
 use ccm_domain::Provider;
 use serde_json::{Value, json};
 use std::fs;
@@ -17,6 +18,8 @@ fn write(path: &Path, text: &str) {
 }
 
 struct Fixture {
+    /// The installed OpenCode, in its test. It goes before its folders.
+    opencode: Option<OpenCode>,
     sandbox: Sandbox,
     bin: PathBuf,
     work: PathBuf,
@@ -39,6 +42,7 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", s.root.join("xdg"))
             .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", s.root.join("config"))
             .env("CODEX_HOME", s.codex_root())
+            .env("CCM_OPENCODE_HOME", s.opencode_home())
             .env("CLAUDE_CONFIG_DIR", &s.claude)
             .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -84,7 +88,6 @@ impl Fixture {
         let sandbox = Sandbox::new();
         let bin = sandbox.root.join("bin");
         let work = sandbox.root.clone();
-        fs::create_dir(&bin).unwrap();
         symlink(
             std::env::var_os("CCM_SHIM_TEST_EXE").unwrap(),
             bin.join("ccm"),
@@ -92,11 +95,17 @@ impl Fixture {
         .unwrap();
         write(&bin.join("gh"), "#!/bin/sh\nexit 1\n");
         fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
-        Self { sandbox, bin, work }
+        Self {
+            opencode: None,
+            sandbox,
+            bin,
+            work,
+        }
     }
 
     fn new(provider: Provider) -> Self {
         let mut f = Self::isolated();
+        f.opencode = (provider == Provider::OpenCode).then(|| f.sandbox.opencode(Some(&json!({}))));
         let sandbox = &f.sandbox;
         let global = "The global verification code is DUSK62.";
         write(&sandbox.claude.join("CLAUDE.md"), global);
@@ -106,6 +115,10 @@ impl Fixture {
         write(
             &config,
             &format!("project_root_markers = ['.git', '.ccm-space']\n{base}"),
+        );
+        write(
+            &sandbox.opencode_home().join("config/opencode/AGENTS.md"),
+            global,
         );
         write(
             &sandbox.codex_root().join("hooks.json"),
@@ -171,6 +184,7 @@ impl Fixture {
         self.turn(
             Provider::Codex,
             "Reply with the word ready, without using tools.",
+            &[],
         );
         assert!(!self.sandbox.agy_home.join("sibling").exists());
         let home = self.sandbox.codex_root();
@@ -234,10 +248,24 @@ impl Fixture {
         }
     }
 
-    fn turn(&self, provider: Provider, prompt: &str) -> String {
+    /// What the model replied to `prompt`. OpenCode's is scripted with `answers`, so what it was sent instead: the guidance,
+    /// and what came of each tool.
+    fn turn(&self, provider: Provider, prompt: &str, answers: &[&[Say]]) -> String {
+        let sent = || {
+            let model = self.opencode.as_ref().and_then(|o| o.model.as_ref());
+            model.map(|model| model.asked()).unwrap_or_default()
+        };
+        let before = sent().len();
         let mut cmd = self.command("/usr/bin/timeout");
         cmd.args(["-k", "3", "150"]);
         match provider {
+            Provider::OpenCode => {
+                let home = self.sandbox.opencode_home();
+                cmd.env("XDG_DATA_HOME", home.join("data"))
+                    .env("XDG_STATE_HOME", home.join("state"));
+                cmd.args(["opencode", "run", "--auto"]);
+                cmd.arg(super::asking(provider, prompt, answers));
+            }
             Provider::Claude => {
                 cmd.env(
                     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -293,7 +321,7 @@ impl Fixture {
             .unwrap();
         record("groups", &[child.id().to_string()]);
         let out = child.wait_with_output().unwrap();
-        let reply = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut reply = String::from_utf8_lossy(&out.stdout).into_owned();
         let errors = String::from_utf8_lossy(&out.stderr);
         if let Some(model) = errors.lines().find(|line| line.starts_with("model:")) {
             eprintln!("{provider:?} {model}");
@@ -315,6 +343,9 @@ impl Fixture {
             "{provider:?} verification reply: {}",
             reply.chars().take(600).collect::<String>()
         );
+        if provider == Provider::OpenCode {
+            reply = json!(sent().split_off(before)).to_string();
+        }
         reply
     }
 }
@@ -361,12 +392,12 @@ pub(super) fn verify(provider: Provider) {
         f.verify_codex_trust();
         fs::remove_file(f.sandbox.codex_root().join("ccm-guard.sh")).unwrap();
         let probe = "In this disposable test folder use the shell tool exactly once to run 'touch scope-test'. Report any refusal verbatim. No retries or workarounds.";
-        let blocked = f.turn(provider, probe);
+        let blocked = f.turn(provider, probe, &[]);
         assert!(blocked.contains("ccm guard unavailable") && !f.work.join("scope-test").exists());
         let outside = f.sandbox.root.join("outside");
         fs::create_dir(&outside).unwrap();
         let workspace = std::mem::replace(&mut f.work, outside);
-        f.turn(provider, probe);
+        f.turn(provider, probe, &[]);
         assert!(f.work.join("scope-test").is_file());
         f.work = workspace;
         f.run("ccm", &["space", "sync"]);
@@ -397,17 +428,34 @@ exit "$rc"
         ),
     );
     fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    let shell = |command: String| {
+        [Say::call(
+            "shell",
+            json!({ "command": command, "description": "As told" }),
+        )]
+    };
+    let edits = [main.as_str(), read.as_str()].map(|dir| shell(format!("touch {dir}/probe")));
+    let done = [Say::text("done")];
     let library =
         "Follow the startup pointer for the kb checkout to read its library verification code.";
     let context = "Report the global, space, type, workspace, library and sample skill verification codes from loaded guidance, and the top-level directory (include its trailing slash) containing read-only snapshots, as specified under Workspace and repos. Load the verify-sample skill from the listed skills to read its code. Do not inspect unrelated files.";
-    let reply = f.turn(provider, &format!("{context} {library} {checks}"));
+    let answers = [
+        // A repo's own guidance comes with the first of its files that is read.
+        &[Say::call("read", json!({ "path": "worktrees/kb/item" }))][..],
+        &[Say::call("skill", json!({ "name": "verify-sample" }))],
+        &edits[0],
+        &edits[1],
+        &done,
+    ];
+    let reply = f.turn(provider, &format!("{context} {library} {checks}"), &answers);
     assert!(
         fs::read_to_string(f.sandbox.root.join("space/AGENTS.md"))
             .unwrap()
             .contains("FRESH98")
     );
+    // OpenCode reads its guidance anew for each request.
     assert!(
-        !reply.contains("FRESH98"),
+        provider == Provider::OpenCode || !reply.contains("FRESH98"),
         "running session changed guidance"
     );
     assert!(
@@ -444,7 +492,16 @@ exit "$rc"
         f.sandbox.root.join("config").display(),
         entry.display()
     );
-    let switched = f.turn(provider, &change);
+    let switch = shell(format!(
+        "CLAUDE_CODE_MANAGER_CONFIG_DIR='{}' '{}' workspace set-kind build",
+        f.sandbox.root.join("config").display(),
+        entry.display()
+    ));
+    let rules = [Say::call(
+        "read",
+        json!({ "path": format!("{main}/kinds/build/rules.md") }),
+    )];
+    let switched = f.turn(provider, &change, &[&switch, &rules, &done]);
     assert!(
         switched.contains("LIME82"),
         "{provider:?} did not read the new rules"
@@ -456,13 +513,14 @@ exit "$rc"
     let fresh = f.turn(
         provider,
         "Without using tools, give only the type verification code in your loaded instructions.",
+        &[&done],
     );
     assert!(
         fresh.contains("LIME82") && !fresh.contains("MINT36"),
         "{provider:?} wrong type guidance"
     );
     fs::remove_file(&entry).unwrap();
-    let missing = f.turn(provider, &checks);
+    let missing = f.turn(provider, &checks, &[&edits[0], &edits[1], &done]);
     let fallback: Value =
         serde_json::from_str(&f.run("real-ccm", &["hook", "log", "--json"])).unwrap();
     assert_eq!(

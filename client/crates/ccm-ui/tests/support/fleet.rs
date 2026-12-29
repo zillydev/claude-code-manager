@@ -11,9 +11,9 @@ use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_st
 use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
-use ccm_domain::backend::wire::{CLAIM_HOSTS, PROMPT_STASH, WireEvent};
+use ccm_domain::backend::wire::{CLAIM_HOSTS, OPENCODE, PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{AutomationsCommand, ComposerCommand, MetaCommand, SessionActivity};
-use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, SessionId, SessionState};
+use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionState};
 
 use super::fixtures::clone_session;
 
@@ -129,6 +129,8 @@ pub struct Fleet {
     /// This Mac's session lists kept back (`Seed::late_list`), as when its first one is still being read.
     late: Mutex<Option<Vec<Event>>>,
     acts_held: Mutex<bool>,
+    /// What This Mac's daemon said it offers (`local_offers`).
+    offered: Mutex<Option<Vec<String>>>,
     /// Every command sent to a machine by name, or to This Mac by none, in order.
     pub sent: Mutex<Vec<(MachineId, Command)>>,
     _dirs: Vec<tempfile::TempDir>,
@@ -155,6 +157,7 @@ impl Fleet {
             wakers: Mutex::new(Vec::new()),
             late: Mutex::new(None),
             acts_held: Mutex::new(false),
+            offered: Mutex::new(None),
             sent: Mutex::new(Vec::new()),
             _dirs: dirs,
         });
@@ -228,7 +231,8 @@ impl Fleet {
 
     /// This Mac's daemon connected, its `Welcome` offering `capabilities`, as its supervisor reports it.
     pub fn local_offers(&self, capabilities: &[&str]) {
-        let capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        let capabilities: Vec<String> = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        *lock(&self.offered) = Some(capabilities.clone());
         let status = MachineStatus::Connected {
             rtt_ms: 1,
             build_id: "test".into(),
@@ -321,11 +325,13 @@ fn machine(remote: &Remote, root: &Path, now_ms: i64, clock: Arc<dyn Fn() -> i64
         let draft = ComposerCommand::SetDraft { key: ids[*at].to_string(), text: (*text).into() };
         composer.apply(draft, now_ms).unwrap_or_else(|e| panic!("{e}"));
     }
+    super::opencode::switch_off(root);
     let backend = RealBackend::new(RealConfig {
         claude_root: root.join("claude"),
         claude_config_dir: Some(root.join("claude")),
         agy_root: agy_store(&root.join("agy-home")),
         codex_root: root.join("codex"),
+        opencode: Some(super::opencode::home_in(root)),
         agy_home: Err(AGY_HOME_REFUSAL.to_owned()),
         config_dir: config,
         cache_dir: None,
@@ -411,6 +417,10 @@ impl Backend for Fleet {
     fn drain(&self) -> Vec<Event> {
         let mut out = std::mem::take(&mut *lock(&self.pending));
         let mut local = self.local.drain();
+        // One that does not offer OpenCode never answers for it.
+        if lock(&self.offered).as_ref().is_some_and(|offers| !offers.iter().any(|c| c == OPENCODE)) {
+            local.retain(|e| !matches!(e, Event::Usage { provider: Provider::OpenCode, .. }));
+        }
         if let Some(late) = lock(&self.late).as_mut() {
             late.extend(local.extract_if(.., |e| matches!(e, Event::Sessions(_))));
         }

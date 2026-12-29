@@ -4,10 +4,16 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::opencode;
+
 /// The rule `Scratch::check` holds a folder to.
 pub const RULE: &str = "an existing folder strictly inside the temp dir or this checkout's client/target, under none of \
-                        ~/Library, ~/.claude, ~/.gemini, ~/.codex and <config>/claude-code-manager, with no symlink in it leading \
-                        out";
+                        ~/Library, ~/.claude, ~/.gemini, ~/.codex, OpenCode's folders and <config>/claude-code-manager, with no \
+                        symlink in it leading out";
+
+/// Each folder OpenCode keeps, by its XDG variable and that one's default under the home.
+const OPENCODE: [(&str, &str); 4] =
+    [("XDG_DATA_HOME", ".local/share"), ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache"), ("XDG_CONFIG_HOME", ".config")];
 
 /// Folders strictly inside one of `allowed` and under none of `users`, all canonical.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -17,11 +23,12 @@ pub struct Scratch {
 }
 
 impl Scratch {
-    /// Scratch folders inside `allowed`, never under `home`'s Library, .claude, .gemini and .codex or `config_home`'s
-    /// claude-code-manager (each as spelled and, when it exists, as it resolves).
+    /// Scratch folders inside `allowed`, never under `home`'s Library, .claude, .gemini, .codex and OpenCode's or
+    /// `config_home`'s claude-code-manager (each as spelled and, when it exists, as it resolves).
     pub fn new(allowed: impl IntoIterator<Item = PathBuf>, home: &Path, config_home: &Path) -> Scratch {
         let users = ["Library", ".claude", ".gemini", ".codex"].map(|own| home.join(own));
-        let users = users.into_iter().chain([config_home.join("claude-code-manager")]);
+        let opencode = OPENCODE.map(|(_, base)| home.join(base).join("opencode"));
+        let users = users.into_iter().chain(opencode).chain([config_home.join("claude-code-manager")]);
         let users = users.flat_map(|dir| [dir.canonicalize().ok(), Some(dir)]).flatten().collect();
         Scratch { allowed: allowed.into_iter().filter_map(|dir| dir.canonicalize().ok()).collect(), users }
     }
@@ -31,7 +38,12 @@ impl Scratch {
         let home = std::env::home_dir().filter(|h| h.is_absolute()).ok_or("a live run needs an absolute HOME")?;
         let config_home = config_home(&home);
         let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        Ok(Scratch::new([std::env::temp_dir(), target], &home, &config_home))
+        let mut scratch = Scratch::new([std::env::temp_dir(), target], &home, &config_home);
+        // Where the user moved OpenCode's to, whatever a sandbox's own variable says besides.
+        let named = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|dir| dir.is_absolute());
+        let moved = OPENCODE.iter().filter_map(|(key, _)| Some(named(key)?.join("opencode"))).chain(named(opencode::CONFIG_VAR));
+        scratch.users.extend(moved.flat_map(|dir| [dir.canonicalize().ok(), Some(dir)]).flatten());
+        Ok(scratch)
     }
 
     /// Whether `dir` (canonical) is one of the user's own folders or under one.
@@ -110,7 +122,8 @@ mod tests {
         let refused = |dir: &Path| scratch.check("X", dir).unwrap_err();
 
         let library = mkdir(&home.join("Library/x"));
-        let stores = [".claude/x", ".gemini/x", ".codex/x"].map(|own| mkdir(&home.join(own)));
+        let opencode = [".local/share/opencode/x", ".local/state/opencode/x", ".cache/opencode/x", ".config/opencode/x"];
+        let stores = [".claude/x", ".gemini/x", ".codex/x"].into_iter().chain(opencode).map(|own| mkdir(&home.join(own)));
         for dir in [library.clone(), mkdir(&cfg.join("claude-code-manager/a"))].into_iter().chain(stores) {
             assert!(refused(&dir).contains("the user's own"), "{}", dir.display());
         }

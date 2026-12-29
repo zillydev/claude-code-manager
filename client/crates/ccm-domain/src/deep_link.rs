@@ -49,12 +49,14 @@ impl DeepLink {
             .map(|(_, rest)| rest)
             .ok_or(DeepLinkError::Foreign)?;
         let (route, arg) = rest.split_once('/').unwrap_or((rest, ""));
-        // A link pasted through some apps gains trailing slashes, and ids are stored as lowercase UUIDs, so an
-        // uppercase link must still find its session.
+        // Some apps add trailing slashes. An uppercase link to a UUID must still find its session, stored in lowercase;
+        // an OpenCode id is told apart by its capitals.
         let arg = arg.trim_end_matches('/');
+        let uuid = arg.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+        let id = if uuid { arg.to_ascii_lowercase() } else { arg.to_owned() };
         match route {
             "session" if arg.is_empty() => Err(DeepLinkError::MissingId),
-            "session" => SessionId::new(arg.to_ascii_lowercase()).map(DeepLink::Session).map_err(DeepLinkError::InvalidId),
+            "session" => SessionId::new(id).map(DeepLink::Session).map_err(DeepLinkError::InvalidId),
             other => Err(DeepLinkError::UnknownRoute(other.to_owned())),
         }
     }
@@ -86,7 +88,13 @@ mod tests {
         assert_eq!(DeepLink::parse(&format!("Claude-Code-Manager://session/{UUID}")), want, "schemes are case-insensitive");
         assert_eq!(DeepLink::parse(&format!("ccm://session/{UUID}")), want);
         assert_eq!(DeepLink::parse(&format!("claude-code-manager://session/{UUID}//")), want, "trailing slashes are dropped");
-        assert_eq!(DeepLink::parse(&format!("ccm://session/{}", UUID.to_ascii_uppercase())), want, "ids are lowercased");
+        assert_eq!(DeepLink::parse(&format!("ccm://session/{}", UUID.to_ascii_uppercase())), want, "a uuid has one spelling");
+    }
+
+    #[test]
+    fn an_opencode_id_keeps_its_case() {
+        let raw = "ses_0d43eb1c2ffeAbCdEfGhIjKlMn";
+        assert_eq!(DeepLink::parse(&format!("ccm://session/{raw}/")), Ok(DeepLink::Session(id(raw))));
     }
 
     #[test]
@@ -109,7 +117,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_written_link_parses_back_to_its_session(raw in "[a-z0-9_-]{1,128}") {
+        fn a_written_link_parses_back_to_its_session(raw in "[a-z0-9_-]{1,128}|ses_[0-9a-f]{12}[A-Za-z0-9]{14}") {
             let link = DeepLink::Session(id(&raw));
             prop_assert_eq!(DeepLink::parse(&link.to_url()), Ok(link.clone()));
             prop_assert_eq!(DeepLink::parse(&format!("{ALIAS}://session/{raw}")), Ok(link));
@@ -125,7 +133,7 @@ mod tests {
         #[test]
         fn parsing_never_accepts_an_invalid_id(rest in "\\PC*") {
             if let Ok(DeepLink::Session(id)) = DeepLink::parse(&format!("{SCHEME}://session/{rest}")) {
-                prop_assert_eq!(id.as_str(), rest.trim_end_matches('/').to_ascii_lowercase());
+                prop_assert!(id.as_str().eq_ignore_ascii_case(rest.trim_end_matches('/')));
                 prop_assert!(SessionId::new(id.as_str()).is_ok());
             }
         }

@@ -1,6 +1,6 @@
 //! What a `<s>` argument names: a top-level session, or a child of one, by scoped address (`<parent>/<child>`), by
-//! file path, or by an id or prefix unique across sessions, Claude Code's subagent and workflow files and Codex's
-//! agents' rollouts. A child opens under its scoped address however it was named.
+//! file path, or by an id or prefix unique across sessions, Claude Code's subagent and workflow files and Codex's and
+//! OpenCode's agents. A child opens under its scoped address however it was named.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -11,7 +11,8 @@ use super::{board, workflow, Doc, DocKind};
 use crate::store::agy::swarm::{self, Swarm};
 use crate::store::agy::SessionFiles;
 use crate::store::codex;
-use crate::store::paths::{self, Roots};
+use crate::store::opencode::{self, Locator};
+use crate::store::paths::{self, id_starts_with, names_a_session, Roots};
 use crate::store::{self, Provider};
 
 /// An opened document and what continuation hints call it.
@@ -27,8 +28,12 @@ pub struct Opened {
 pub fn open(roots: &Roots, s: &str) -> Result<Opened> {
     let s = s.trim();
     let path = Path::new(s);
-    if path.is_file() {
+    if store::exists(path) {
         return open_path(path, s);
+    }
+    // Its database is a file, which would otherwise read as the session this id is a child of.
+    if let Some(missing) = Locator::parse(path).filter(|l| l.db.is_file()) {
+        bail!("no session {} in {}", missing.id, missing.db.display());
     }
     if let Some((parent, rest)) = split_scoped(s) {
         return scoped(roots, parent, rest);
@@ -36,10 +41,10 @@ pub fn open(roots: &Roots, s: &str) -> Result<Opened> {
     by_id(roots, s)
 }
 
-/// `<parent>/<child>[/<child>…]`, where `<parent>` is an id, a prefix of one, or a file's path.
+/// `<parent>/<child>[/<child>…]`, where `<parent>` is an id, a prefix of one, or a session's path.
 fn split_scoped(s: &str) -> Option<(&str, &str)> {
     let cuts: Vec<usize> = s.match_indices('/').map(|(i, _)| i).collect();
-    if let Some(&i) = cuts.iter().rev().find(|&&i| Path::new(&s[..i]).is_file()) {
+    if let Some(&i) = cuts.iter().rev().find(|&&i| store::exists(Path::new(&s[..i]))) {
         return Some((&s[..i], &s[i + 1..]));
     }
     let first = *cuts.first()?;
@@ -109,8 +114,7 @@ fn open_path(path: &Path, given: &str) -> Result<Opened> {
         }
         return Ok(session(board::open(path)?, given));
     }
-    let db = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
-    match agy_child(&db)?.or(codex_child(path)?) {
+    match spawned(path)? {
         Some(child) => Ok(child),
         None => Ok(session(read(path)?, given)),
     }
@@ -139,6 +143,31 @@ fn claude_family(path: &Path, under: &str) -> Option<Family> {
     Some(Family::at(&sid_dir.with_file_name(format!("{sid}.jsonl")), Provider::Claude, sid))
 }
 
+/// The session at `path` as the child of the one its CLI spawned it from; `None` for one the user started.
+fn spawned(path: &Path) -> Result<Option<Opened>> {
+    let (top, id) = match Provider::from_path(path) {
+        Provider::Claude => return Ok(None),
+        Provider::Agy => return agy_child(&paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf())),
+        Provider::Codex => {
+            let (Some(root), Some(id)) = (codex::root_of(path), codex::rollout_id(path)) else { return Ok(None) };
+            let (index, id) = (codex::index(&root), id.to_string());
+            let Some(top) = index.get(&id).filter(|r| r.parent.is_some()).and_then(|_| index.session_of(&id)) else { return Ok(None) };
+            (top.path.clone(), id)
+        }
+        Provider::OpenCode => {
+            let Some(session) = Locator::parse(path) else { return Ok(None) };
+            let top = opencode::top_of(&session);
+            if top == session {
+                return Ok(None);
+            }
+            (top.path(), session.id)
+        }
+    };
+    let family = family_of(&top);
+    let Some(child) = family.children.iter().find(|c| c.id == id).cloned() else { return Ok(None) };
+    child_doc(family, child).map(Some)
+}
+
 /// `db` as the child of the Antigravity session that spawned it; `None` when no session did.
 fn agy_child(db: &Path) -> Result<Option<Opened>> {
     let Some(files) = SessionFiles::from_db(db) else { return Ok(None) };
@@ -149,29 +178,22 @@ fn agy_child(db: &Path) -> Result<Option<Opened>> {
     child_doc(family, child).map(Some)
 }
 
-/// The rollout at `path` as the child of the Codex session at the top of its spawn chain; `None` for a session's.
-fn codex_child(path: &Path) -> Result<Option<Opened>> {
-    let (Some(root), Some(id)) = (codex::root_of(path), codex::rollout_id(path)) else { return Ok(None) };
-    let index = codex::index(&root);
-    let id = id.to_string();
-    let Some(top) = index.get(&id).filter(|r| r.parent.is_some()).and_then(|_| index.session_of(&id)) else { return Ok(None) };
-    let family = Family::at(&top.path, Provider::Codex, &top.id);
-    let Some(child) = family.children.iter().find(|c| c.id == id).cloned() else { return Ok(None) };
-    child_doc(family, child).map(Some)
-}
-
-/// The Codex agent whose id starts with `prefix`, as its session's child; `None` when no agent's does.
-fn codex_agent(roots: &Roots, prefix: &str) -> Result<Option<Opened>> {
-    let Some(root) = &roots.codex else { return Ok(None) };
-    let wanted = prefix.to_ascii_lowercase();
-    let index = codex::index(root);
-    let agents: Vec<&codex::Rollout> = index.rollouts.iter().filter(|r| r.parent.is_some() && r.id.starts_with(&wanted)).collect();
+/// The Codex or OpenCode agent whose id starts with `prefix`, as its session's child; `None` when no agent's does.
+fn agent_by_id(roots: &Roots, prefix: &str) -> Result<Option<Opened>> {
+    let mut agents: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(root) = &roots.codex {
+        agents.extend(codex::index(root).rollouts.into_iter().filter(|r| r.parent.is_some()).map(|r| (r.id, r.path)));
+    }
+    if let Some(home) = &roots.opencode {
+        agents.extend(opencode::subagents(&home.db).into_iter().map(|s| (s.id.clone(), s.path())));
+    }
+    agents.retain(|(id, _)| id_starts_with(id, prefix));
     match agents.as_slice() {
         [] => Ok(None),
-        [one] => codex_child(&one.path),
+        [(_, path)] => spawned(path),
         many => {
-            let ids: Vec<&str> = many.iter().map(|r| r.id.as_str()).collect();
-            bail!("'{prefix}' matches {} Codex agents: {}", many.len(), ids.join(", "))
+            let ids: Vec<&str> = many.iter().map(|(id, _)| id.as_str()).collect();
+            bail!("'{prefix}' matches {} agents: {}", many.len(), ids.join(", "))
         }
     }
 }
@@ -201,14 +223,13 @@ impl Found {
 /// A top-level session's id or prefix resolves as a session alone; Claude Code's agent and workflow files are
 /// searched only when no session's id starts with `s`.
 fn by_id(roots: &Roots, s: &str) -> Result<Opened> {
-    let wanted = s.to_ascii_lowercase();
-    let child_like = wanted.len() >= 4 && (wanted.starts_with("wf_") || wanted.starts_with('a'));
+    let child_like = names_a_session(s) && (id_starts_with(s, "wf_") || id_starts_with(s, "a"));
     if !child_like || !paths::session_matches(roots, s).is_empty() {
         return top_level(roots, s);
     }
-    let mut found = claude_children(roots, &wanted);
-    if found.iter().any(|f| f.id.eq_ignore_ascii_case(&wanted)) {
-        found.retain(|f| f.id.eq_ignore_ascii_case(&wanted));
+    let mut found = claude_children(roots, s);
+    if found.iter().any(|f| f.id.eq_ignore_ascii_case(s)) {
+        found.retain(|f| f.id.eq_ignore_ascii_case(s));
     }
     match found.as_slice() {
         [] => top_level(roots, s),
@@ -229,16 +250,16 @@ fn top_level(roots: &Roots, s: &str) -> Result<Opened> {
         Ok(found) => found,
         Err(e) => {
             // A prefix several sessions share is ambiguous, not missing: it names no child either.
-            if s.len() < 4 || !paths::session_matches(roots, s).is_empty() {
+            if !names_a_session(s) || !paths::session_matches(roots, s).is_empty() {
                 return Err(e);
             }
-            if let Some(agent) = codex_agent(roots, s)? {
+            if let Some(agent) = agent_by_id(roots, s)? {
                 return Ok(agent);
             }
             let Some(path) = orphan(roots, s) else { return Err(e) };
             let family = family_of(&path);
             let counts = super::about::count_line(&family.counts());
-            bail!("{}: transcript missing; its dir holds {counts} → ccm session tree {}", family.parent, family.short)
+            bail!("{}: transcript missing; its dir holds {counts} → ccm session tree {}", family.parent, family.short())
         }
     };
     match agy_child(&path)? {
@@ -279,15 +300,14 @@ pub fn open_tree(roots: &Roots, s: &str) -> Result<Opened> {
 /// The transcript path of the one Claude Code session whose id starts with `prefix` and whose `<sid>/` dir holds
 /// children but no `<sid>.jsonl` beside it.
 fn orphan(roots: &Roots, prefix: &str) -> Option<PathBuf> {
-    let wanted = prefix.to_ascii_lowercase();
-    if wanted.len() < 4 || wanted.contains('/') {
+    if !names_a_session(prefix) || prefix.contains('/') {
         return None;
     }
     let root = roots.claude.as_ref()?;
     let found: Vec<PathBuf> = dirs(&paths::projects_dir(root))
         .iter()
         .flat_map(|p| dirs(p))
-        .filter(|d| d.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with(&wanted)))
+        .filter(|d| d.file_name().and_then(|n| n.to_str()).is_some_and(|n| id_starts_with(n, prefix)))
         .filter(|d| !d.with_extension("jsonl").is_file() && (d.join("subagents").is_dir() || d.join("workflows").is_dir()))
         .collect();
     match found.as_slice() {
@@ -304,14 +324,14 @@ fn read(path: &Path) -> Result<Doc> {
 /// `prefix`, across the root's sessions.
 fn claude_children(roots: &Roots, prefix: &str) -> Vec<Found> {
     let Some(root) = &roots.claude else { return Vec::new() };
-    let run = prefix.starts_with("wf_");
+    let run = id_starts_with(prefix, "wf_");
     let mut out: Vec<Found> = Vec::new();
     for sid_dir in dirs(&paths::projects_dir(root)).iter().flat_map(|p| dirs(p)) {
         if run {
             let records = files_named(&sid_dir.join("workflows"), "", ".json", prefix);
             let dirs = dirs(&sid_dir.join("subagents").join("workflows")).into_iter().filter_map(|d| {
                 let id = d.file_name()?.to_str()?.to_string();
-                let unrecorded = id.to_ascii_lowercase().starts_with(prefix) && !records.iter().any(|r| r.id == id);
+                let unrecorded = id_starts_with(&id, prefix) && !records.iter().any(|r| r.id == id);
                 unrecorded.then_some(Found { path: d, id })
             });
             let dirs: Vec<Found> = dirs.collect();
@@ -342,7 +362,7 @@ fn files_named(dir: &Path, head: &str, tail: &str, prefix: &str) -> Vec<Found> {
         .filter_map(|e| {
             let name = e.file_name();
             let id = name.to_str()?.strip_prefix(head)?.strip_suffix(tail)?;
-            id.to_ascii_lowercase().starts_with(prefix).then(|| Found { path: e.path(), id: id.to_string() })
+            id_starts_with(id, prefix).then(|| Found { path: e.path(), id: id.to_string() })
         })
         .collect()
 }

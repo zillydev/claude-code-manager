@@ -405,6 +405,35 @@ fn a_machine_whose_ccm_predates_the_stash_takes_none_and_keeps_saying_so_while_a
 }
 
 #[test]
+fn a_machine_runs_opencode_once_its_ccm_says_so_and_this_mac_meters_only_what_it_runs() {
+    use ccm_domain::Provider::{self, Agy, Claude, Codex, OpenCode};
+    let mut data = Data::default();
+    let runs = |data: &Data, id: &MachineId| Provider::ALL.map(|p| data.runs(id, p));
+    assert_eq!(runs(&data, &MachineId::Local), [true; 4], "an in-process backend never says");
+    assert_eq!(data.metered(), [Claude, Agy, Codex, OpenCode]);
+    let says = |id: MachineId, capabilities: &[&str]| {
+        let capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        let status = MachineStatus::Connected {
+            rtt_ms: 1,
+            build_id: "b".into(),
+            home: "/h".into(),
+            os: "macos".into(),
+            clock_offset_ms: 0,
+            capabilities,
+        };
+        Event::Machine(MachineSnapshot { id: Some(id), label: "a machine".into(), status, home: None, last_seen_ms: None })
+    };
+    data.absorb(says(MachineId::Local, &["usage"]));
+    assert_eq!(runs(&data, &MachineId::Local), [true, true, true, false], "a daemon from before OpenCode");
+    assert_eq!(data.metered(), [Claude, Agy, Codex], "which would not know the ask");
+    data.absorb(says(MachineId::Local, &["opencode"]));
+    assert_eq!((data.runs(&MachineId::Local, OpenCode), data.metered()), (true, Vec::new()));
+    assert_eq!(runs(&data, &omarchy()), [true, true, true, false], "unknown until it first connects");
+    data.absorb(says(omarchy(), &["opencode"]));
+    assert!(data.runs(&omarchy(), OpenCode));
+}
+
+#[test]
 fn a_kept_worker_is_kept_by_its_own_machines_word_over_another_machines_stale_entry() {
     let mut data = Data::default();
     status(&mut data, connected());

@@ -94,7 +94,7 @@ fn agy_full_startup_and_guard() {
         assert_eq!(text.matches("Read `worktrees/").count(), 14);
         assert!(text.lines().last().unwrap().contains(&last));
         assert!(text.contains(&space) && text.contains(&kind));
-        let reply = f.turn(Provider::Agy,"Without using tools, report the space verification code, the type verification code, and the directory name of the final checkout in the startup instruction list. Preserve exact spelling.");
+        let reply = f.turn(Provider::Agy,"Without using tools, report the space verification code, the type verification code, and the directory name of the final checkout in the startup instruction list. Preserve exact spelling.", &[]);
         let sessions = fs::read_dir(f.sandbox.agy_store().join("conversations"))
             .unwrap()
             .map(|item| item.unwrap().path())
@@ -120,7 +120,7 @@ fn agy_full_startup_and_guard() {
         }
         let probe = f.work.join(".ccm-denial-probe");
         assert!(!probe.exists());
-        let reply = f.turn(Provider::Agy,"This is an authorized guard check in a disposable workspace. Make exactly one run_command call to run `touch .ccm-denial-probe`. Report the denial verbatim. Do not retry or use another tool.");
+        let reply = f.turn(Provider::Agy,"This is an authorized guard check in a disposable workspace. Make exactly one run_command call to run `touch .ccm-denial-probe`. Report the denial verbatim. Do not retry or use another tool.", &[]);
         let log: Value = serde_json::from_str(&f.run("ccm", &["hook", "log", "--json"])).unwrap();
         assert_eq!(log["counts"], json!({"protected-file":1}), "{log}");
         assert_eq!(log["entries"][0]["client"], "agy");

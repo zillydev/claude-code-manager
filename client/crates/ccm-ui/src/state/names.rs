@@ -78,7 +78,7 @@ pub fn row_model_label(data: &Data, row: &SessionRow) -> Option<String> {
         None => Shown { model: row.model.clone(), effort: row.effort.clone(), ..Shown::default() }.normalized(row.provider, models),
     };
     let name = model_title(models, shown.model.as_deref().filter(|m| !m.is_empty())?);
-    Some(match shown.level() {
+    Some(match shown.said_level() {
         Some(level) => format!("{name} · {level}"),
         None => name,
     })

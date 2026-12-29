@@ -1,5 +1,5 @@
 //! The unified chat contract for every CLI: what the composer and cards send a session's host, and the events a host
-//! reports. Claude, Agy and Codex differ only in which events they can produce.
+//! reports. They differ only in which events they can produce.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,10 +7,12 @@ use super::request::{RequestAnswer, RequestCard};
 use crate::session::{Provider, SessionId};
 
 mod levels;
+mod listed;
 mod snapshot;
 mod tasks;
 
 pub use levels::{CLAUDE_EFFORTS, EFFORTS, collapse_levels, split_level, split_unlisted};
+pub use listed::unlisted;
 pub use snapshot::{Activity, ChatSnapshot, HeldPrompt, HostExit, TurnEnd, TurnFailure, TurnOutcome};
 pub use tasks::{BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, STOP_TASK};
 
@@ -240,11 +242,14 @@ impl ChatInfo {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelChoice {
     pub id: String,
     pub label: String,
     pub efforts: Vec<String>,
+    /// Who makes or serves it, where the CLI runs models of several (OpenCode's provider names).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
     /// What the CLI says the model is for (Claude's `description`), beside its name in the menu.
     #[serde(default)]
     pub description: Option<String>,

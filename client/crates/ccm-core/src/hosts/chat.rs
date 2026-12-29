@@ -10,7 +10,7 @@ use ccm_domain::backend::chat::{
 use ccm_domain::backend::request::RequestAnswer;
 use ccm_domain::machines::focus::RouterInput;
 use ccm_domain::machines::host::Claim;
-use ccm_domain::machines::queue::QueueInput;
+use ccm_domain::machines::queue::{QueueInput, Stage};
 use ccm_domain::machines::request::{LockEffect, LockInput};
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::window::WindowKey;
@@ -150,7 +150,7 @@ impl Step<'_> {
 
     /// A Send the host will not take: the windows drop its row, and it goes back to the box that sent it (or, with no
     /// window to take it, to disk for the session's next showing).
-    fn refuse_send(&mut self, session: &SessionId, prompt: PromptId, back: ReturnedPrompt, why: impl Into<String>, open: bool) {
+    pub(super) fn refuse_send(&mut self, session: &SessionId, prompt: PromptId, back: ReturnedPrompt, why: impl Into<String>, open: bool) {
         self.hand_back(session, vec![back], vec![prompt], open);
         self.refuse(session, "send", why);
     }
@@ -228,7 +228,12 @@ impl Step<'_> {
         if let Some(client) = self.st.sessions.get(session).and_then(Session::client) {
             client.command(ChatCommand::Send { prompt, text, images, mode }, None);
         } else {
-            self.queue(session, QueueInput::Submit { prompt, text, images, mode });
+            self.queue(session, QueueInput::Submit { prompt: prompt.clone(), text, images, mode });
+            let Some(s) = self.st.sessions.get(session) else { return };
+            let held = s.queue.prompts().iter().any(|p| p.id == prompt && p.stage == Stage::Held);
+            if let Some(driver) = s.driver.as_ref().filter(|_| held) {
+                driver.wake();
+            }
         }
     }
 

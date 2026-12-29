@@ -18,7 +18,7 @@ fn a_count_line_names_each_kind_with_a_runs_agents() {
 #[test]
 fn token_counts_and_durations_read_at_a_glance() {
     assert_eq!([45_000, 269_483, 900_000, 7_500_000].map(duration), ["45s", "4m", "15m", "2h 5m"]);
-    assert_eq!((short("wf_c9ba42b7-7fd"), short(SUB)), ("wf_c9ba42b7".to_string(), "a70cd75c".to_string()));
+    assert_eq!(["wf_c9ba42b7-7fd", SUB, "ses_0d43eb1c2ffeAbCd"].map(short), ["wf_c9ba42b7", "a70cd75c", "ses_0d43eb1c"]);
 }
 
 #[test]

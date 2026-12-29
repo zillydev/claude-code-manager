@@ -1,5 +1,5 @@
-//! One-line previews of a Claude session's messages for views that do not open it: bookmarks, branch points and the
-//! turn a global find hit lands on, each as its transcript shows it (a command as `/name args`).
+//! One-line previews of a Claude session's messages for views that do not open it: bookmarks and the turn a
+//! global find hit lands on, each as its transcript shows it (a command as `/name args`).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -13,37 +13,6 @@ use crate::session::local_command;
 use crate::session::parse::parse_file;
 use crate::store::{one_line_truncated, pick_tool, tool_line, MessagePreview, PreviewRole, ToolPreview};
 
-/// One-line previews for specific message uuids in one session file, parsed once: those that resolve to a
-/// non-empty text turn. Labels fork/copy branch points in the lineage tree.
-pub(in crate::store) fn message_snippets(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, String> {
-    let mut out = HashMap::new();
-    if wanted.is_empty() {
-        return out;
-    }
-    let outcome = match parse_file(path) {
-        Ok(o) => o,
-        Err(_) => return out,
-    };
-    for ev in &outcome.events {
-        let id = match ev.uuid() {
-            Some(id) => id,
-            None => continue,
-        };
-        if !wanted.contains(&id) || out.contains_key(&id) {
-            continue;
-        }
-        if let Some(text) = preview_text(ev) {
-            let line = one_line_truncated(&text, 60);
-            if !line.is_empty() {
-                out.insert(id, line);
-            }
-        }
-    }
-    out
-}
-
-/// [`message_snippets`] plus each message's timestamp — for views that show a
-/// preview with its time without opening the session (the bookmark browser).
 pub(in crate::store) fn message_previews(path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, MessagePreview> {
     let mut out = HashMap::new();
     if wanted.is_empty() {

@@ -16,6 +16,9 @@ use std::io;
 use std::os::unix::fs::{DirEntryExt, FileTypeExt, MetadataExt};
 use std::sync::Arc;
 
+/// Why a prompt comes back that was on its way to a host as that ended.
+const CROSSED: &str = "the session's last host had just ended; send it again";
+
 pub(super) struct Remote {
     pub client: Arc<Client>,
     pub pid: u32,
@@ -245,6 +248,12 @@ impl Step<'_> {
     }
 
     fn relay(&mut self, id: &SessionId, host: u64, event: ChatEvent) {
+        if matches!(event, ChatEvent::Exit { .. }) {
+            let crossed = self.st.sessions.get(id).and_then(Session::client).map(|client| client.untaken());
+            for (prompt, back) in crossed.unwrap_or_default() {
+                self.refuse_send(id, prompt, back, CROSSED, true);
+            }
+        }
         let Some(s) = self.st.sessions.get_mut(id) else { return };
         s.fold(&event);
         match &event {

@@ -1,6 +1,5 @@
-//! The SQLite file that holds every session's rows, Claude Code's, the Antigravity CLI's and the Codex CLI's, and the
-//! sync that keeps it current: a session is re-read when the signature of the files it was read from is not the one
-//! stored.
+//! The SQLite file that holds every session's rows, whichever CLI recorded it, and the sync that keeps it current: a
+//! session is re-read when the signature of what it was read from is not the one stored.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,8 +11,8 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::json;
 
 use claude_code_manager_core::store::agy::transcript;
-use claude_code_manager_core::store::codex;
 use claude_code_manager_core::store::paths::Roots;
+use claude_code_manager_core::store::recorded::read_recorded;
 use claude_code_manager_core::store::{open_session, Provider};
 
 use crate::children;
@@ -25,8 +24,8 @@ use files::{canonical, stat_all, File, Fnv};
 
 /// The layout of the stored rows. A store written by another version is deleted and rebuilt.
 /// `ROWS_HASH` in the tests pins what one fixture stores: when it moves, move this.
-pub const VERSION: i32 = 9;
-pub const ROWS_HASH: &str = "ec15625e97a8de71";
+pub const VERSION: i32 = 10;
+pub const ROWS_HASH: &str = "9f479338e993f3f6";
 
 const BUSY: Duration = Duration::from_secs(10);
 const PRAGMAS: &str = "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; pragma cache_size = -65536;";
@@ -69,6 +68,8 @@ create table s_children(
   call_at text not null, name text, role text, model text, state text, turns int, calls int, failed int, in_tok int,
   out_tok int, cache_write int, cache_read int, duration_ms int);
 create index s_children_at on s_children(session, child);
+create table s_child_keys(session int not null, key int not null);
+create index s_child_keys_at on s_child_keys(session);
 create table s_workflows(
   session int not null, wf text not null, call_at text not null, name text, status text, summary text, model text,
   phases int not null, agents int, calls int, tokens int, duration_ms int, error text, result_head text);
@@ -82,25 +83,28 @@ create index s_board_at on s_board(session, seq);
 ";
 
 const CHILD_TABLES: &[&str] =
-    &["s_turns", "s_calls", "s_replies", "s_questions", "s_events", "s_children", "s_workflows", "s_swarms", "s_board"];
+    &["s_turns", "s_calls", "s_replies", "s_questions", "s_events", "s_children", "s_child_keys", "s_workflows", "s_swarms", "s_board"];
 
 /// The store for the sessions under `roots`: one file per set of roots, named by a hash of their paths.
 pub fn db_path(roots: &Roots, cache_dir: &Path) -> PathBuf {
-    let h = two_roots(roots).eat(root_key(&roots.codex).as_bytes());
+    named_by(&root_keys(roots), cache_dir)
+}
+
+/// Where a `ccm` that knew only the first two or three CLIs kept the same sessions.
+fn former_paths(roots: &Roots, cache_dir: &Path) -> [PathBuf; 2] {
+    let keys = root_keys(roots);
+    [2, 3].map(|known| named_by(&keys[..known], cache_dir))
+}
+
+/// The roots in the order their CLIs were added; empty for one that is not read.
+fn root_keys(roots: &Roots) -> [String; 4] {
+    let opencode = roots.opencode.as_ref().map(|home| &home.db);
+    [roots.claude.as_ref(), roots.agy.as_ref(), roots.codex.as_ref(), opencode].map(|root| root.map(|r| canonical(r)).unwrap_or_default())
+}
+
+fn named_by(keys: &[String], cache_dir: &Path) -> PathBuf {
+    let h = keys.iter().fold(Fnv::new(), |h, key| h.eat(key.as_bytes()));
     cache_dir.join(format!("sessions-{:016x}.db", h.0))
-}
-
-fn root_key(r: &Option<PathBuf>) -> String {
-    r.as_deref().map(canonical).unwrap_or_default()
-}
-
-fn two_roots(roots: &Roots) -> Fnv {
-    Fnv::new().eat(root_key(&roots.claude).as_bytes()).eat(root_key(&roots.agy).as_bytes())
-}
-
-/// Where the store kept the sessions of a Claude Code and an Antigravity root before Codex had one.
-pub fn two_root_path(roots: &Roots, cache_dir: &Path) -> PathBuf {
-    cache_dir.join(format!("sessions-{:016x}.db", two_roots(roots).0))
 }
 
 /// Where the first version of the store kept a Claude root's sessions: named by that root alone.
@@ -157,10 +161,13 @@ pub struct Store {
 
 /// Read and render one session. A render that panics is an error for that session, not for the sync.
 fn load(file: &File, build: &Build) -> Result<SessionRows, String> {
+    if let Some(why) = &file.unread {
+        return Err(why.clone());
+    }
     let work = || match file.provider {
         Provider::Claude => open_session(file.path.clone(), String::new()).map(|s| build(Source::Claude { session: &s, dir: &file.dir })),
         Provider::Agy => transcript::read(&file.path).map(|r| build(Source::Agy(Box::new(r)))),
-        Provider::Codex => codex::read(&file.path).map(|r| build(Source::Codex(Box::new(r)))),
+        Provider::Codex | Provider::OpenCode => read_recorded(&file.path).map(|r| build(Source::Recorded(Box::new(r)))),
     };
     match std::panic::catch_unwind(work) {
         Ok(Ok(rows)) => Ok(rows),
@@ -195,9 +202,8 @@ impl Store {
         if let Some(claude) = &roots.claude {
             Self::drop_v1(&v1_path(claude, cache_dir), &path)?;
         }
-        let replaced = two_root_path(roots, cache_dir);
-        if replaced != path && replaced.exists() {
-            Self::delete(&replaced)?;
+        for former in former_paths(roots, cache_dir).iter().filter(|former| former.exists()) {
+            Self::delete(former)?;
         }
         let lock = Lock::open(&path)?;
         // A delete can land between setting the store up and taking the lock shared again, so look once more.
@@ -379,7 +385,7 @@ impl Store {
             bytes += std::fs::metadata(PathBuf::from(name)).map_or(0, |m| m.len());
         }
         let sessions: i64 = self.conn.query_row("select count(*) from s_sessions", [], |r| r.get(0))?;
-        let mut q = self.conn.prepare(&format!("select provider, count(*) from s_sessions group by provider order by {}", crate::scope::PROVIDER_ORDER))?;
+        let mut q = self.conn.prepare(&format!("select provider, count(*) from s_sessions group by provider order by {}", crate::scope::provider_order()))?;
         let providers = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut q = self.conn.prepare("select path, error from s_sessions where error is not null order by path")?;
         let errors = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;

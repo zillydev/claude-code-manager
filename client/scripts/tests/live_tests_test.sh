@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # client/scripts/tests/live_tests_test.sh: live-tests.sh on a scratch copy of client/scripts under a scratch HOME
-# holding the three sign-ins, with a stub cargo that prints a canned integration log, a stub app-tests.sh that prints a
+# holding the three sign-ins, with a stub cargo that prints a canned integration log per tree, a stub app-tests.sh that prints a
 # canned multi-target log, and stub claude, agy and codex on PATH. A missing Claude or agy sign-in exits 2 before
 # anything runs, a missing Codex one only skips the Codex tests; the token, agy's auth folder and a copy of Codex's
-# auth.json with its refresh token emptied (the user's own untouched) reach both trees while the inherited
-# CLAUDE*/ANTHROPIC_*/CCM_AGY_*/CODEX_*/OPENAI_* variables do not, and the token is never printed; an inherited TMPDIR is never used, and a user temp dir inside the user's own folders exits 2;
-# each tree must pass a test (a filter may match one) and the slowest stay under the budget, while a failed run keeps
+# auth.json with its refresh token emptied (the user's own untouched) reach the trees while the inherited
+# CLAUDE*/ANTHROPIC_*/CCM_AGY_*/CODEX_*/OPENAI_*/OPENCODE* variables do not but for CCM_LIVE_OPENCODE_KEY, nor what the
+# user's shell files export; neither the token nor that key is ever printed; an inherited TMPDIR is never used, and a user temp dir inside the user's own folders exits 2;
+# each tree that signs in must pass a test (a filter may match one) and the slowest stay under the budget, while a failed run keeps
 # its own exit code; each provider's run and skipped tests are counted apart, and a provider the run targets that ran
-# none fails it, as does an integration test that printed no ccm-live-test line; a process group a test recorded that
-# outlives the run fails it, a failed one included; trees still running at the deadline (2× the budget) are ended,
-# with KILL when they ignore TERM; and a TERM to the runner ends both trees before it exits. Nothing real runs: no
+# none fails it, as does an integration test that printed no ccm-live-test line; OpenCode's tests may all skip where none is
+# installed, and the version they ran is named; a process group a test recorded that outlives the run fails it, a failed one
+# included, as does any process with a file of the run open, of which the runner ends OpenCode's service and the daemon's
+# shim and names the rest; trees still running at the deadline (2× the budget) are ended,
+# with KILL when they ignore TERM; and a TERM to the runner ends the trees before it exits. Nothing real runs: no
 # CLI, no model turn.
 set -Eeuo pipefail
 
@@ -21,6 +24,7 @@ bg_names=()
 hang_deadline="$((300 + $$ % 100))"
 hang_term="$((400 + $$ % 100))"
 hang_early="$((500 + $$ % 100))"
+hang_service="$((600 + $$ % 100))"
 cleanup() {
   local rc=$? pid f tries alive
   # Signal any still-running live-tests.sh runners with TERM first so their finish() tears down setpgrp workers.
@@ -57,6 +61,7 @@ cleanup() {
   pkill -KILL -f "sleep ${hang_deadline}\.4" 2>/dev/null || true
   pkill -KILL -f "sleep ${hang_term}\.[12]" 2>/dev/null || true
   pkill -KILL -f "sleep ${hang_early}\.3" 2>/dev/null || true
+  pkill -KILL -f "^/opt/bin/(opencode|ccm _shim|other) ${hang_service}" 2>/dev/null || true
   rm -rf "$TMP"
   exit "$rc"
 }
@@ -70,6 +75,8 @@ HOME_DIR="$TMP/home"
 AUTH="$HOME_DIR/.config/claude-code-manager/agents/agy-home/.gemini"
 mkdir -p "$TMP/client/scripts" "$TMP/bin" "$AUTH/antigravity-cli"
 cp "$CLIENT/scripts/live-tests.sh" "$CLIENT/scripts/live-signins.sh" "$TMP/client/scripts/"
+# What the shells of the user's own terminals export.
+for file in .zshenv .zprofile .zshrc .bash_profile; do echo 'export OPENCODE_CONFIG=/elsewhere/own.json' >"$HOME_DIR/$file"; done
 mkdir -p "$TMP/scripts"
 printf '#!/bin/sh\n' >"$TMP/scripts/own-target.sh"
 chmod +x "$TMP/scripts/own-target.sh"
@@ -90,25 +97,43 @@ cat >"$TMP/bin/getconf" <<'STUB'
 if [ -n "${STUB_TEMP:-}" ] && [ "$1" = DARWIN_USER_TEMP_DIR ]; then echo "$STUB_TEMP"; else exec /usr/bin/getconf "$@"; fi
 STUB
 
-# Records what reached a tree: its args, the sign-ins and any inherited variable that should have been dropped.
+# Records what reached a tree: its args, the sign-ins, any inherited variable that should have been dropped, and what an
+# interactive shell makes of that, with which ccm starts OpenCode's service.
 seen='out_dir="${STUB_OUT:-'"$TMP"'}"
   printf "%s\n" "$*" >"$out_dir/args-$1"
   echo "$TMPDIR" >"$out_dir/tmpdir-$1"
   { echo "token=${CLAUDE_CODE_OAUTH_TOKEN:-}"; echo "auth=${CCM_LIVE_AGY_AUTH:-}";
     echo "file_store=${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}"; echo "codex_auth=${CCM_LIVE_CODEX_AUTH:+set}";
-    compgen -e | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_|CODEX_|OPENAI_)" || true; } >"$out_dir/env-$1"
+    echo "opencode_key=${CCM_LIVE_OPENCODE_KEY:-}";
+    "$SHELL" -ilc "/usr/bin/env" 2>/dev/null | grep -E "^(CLAUDECODE|ANTHROPIC_|CLAUDE_CONFIG_DIR|CCM_AGY_|CODEX_|OPENAI_|OPENCODE|CCM_OPENCODE_)" || true; } >"$out_dir/env-$1"
   if [ -n "${CCM_LIVE_CODEX_AUTH:-}" ]; then
     { cat "$CCM_LIVE_CODEX_AUTH"; echo; stat -f %Lp "$CCM_LIVE_CODEX_AUTH"; } >"$out_dir/codex-$1"
   fi'
-# cargo: builds succeed; the integration run records, prints STUB_CORE_LOG, notes STUB_GROUP as a group a test ran, and
-# exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length), and with
+# cargo: builds succeed; the run of OpenCode's tests records, prints STUB_OPENCODE_LOG and exits STUB_OPENCODE_RC; that of the
+# others records, prints STUB_CORE_LOG, notes STUB_GROUP as a group a test ran, and exits STUB_CORE_RC; with STUB_HANG it first sleeps that long (each tree a sleep of its own length), and with
 # STUB_RESIST as well, ignoring TERM (the sleep inherits that).
 cat >"$TMP/bin/cargo" <<STUB
 #!/usr/bin/env bash
 for a in "\$@"; do [[ "\$a" == --no-run ]] && exit 0; done
+if [[ "\$*" == *"--skip claude_"* ]]; then
+  set -- opencode "\$@"
+  $seen
+  cat "\${STUB_OPENCODE_LOG:-/dev/null}"
+  exit "\${STUB_OPENCODE_RC:-0}"
+fi
 set -- core "\$@"
 $seen
 if [[ -n "\${STUB_GROUP:-}" ]]; then echo "\$STUB_GROUP" >"\$CCM_LIVE_RUN/groups/stub"; fi
+if [[ -n "\${STUB_BRIEF:-}" ]]; then sleep "\$STUB_BRIEF" >"\$CCM_LIVE_RUN/brief" & fi
+if [[ -n "\${STUB_SERVICE:-}" ]]; then
+  # What tests leave: each in a group of its own, with a file under the run's folder open.
+  for left in opencode "ccm _shim" other; do
+    /usr/bin/perl -e 'setpgrp(0, 0); \$0 = "/opt/bin/\$ARGV[0] \$ARGV[1]"; open(STDIN, ">", \$ARGV[2]); sleep' \
+      "\$left" "\$STUB_SERVICE" "\$CCM_LIVE_RUN/\$left" >/dev/null 2>&1 &
+    echo \$! >"$TMP/pid-\${left%% *}"
+    until [[ -e "\$CCM_LIVE_RUN/\$left" ]]; do sleep 0.05; done
+  done
+fi
 if [[ -n "\${STUB_RESIST:-}" ]]; then trap '' TERM; sleep "\$STUB_RESIST.4"; fi
 if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.1"; fi
 cat "\$STUB_CORE_LOG"
@@ -159,7 +184,8 @@ tally() {
     esac
   done
 }
-# canned CORE_PASSED APP_PASSED SECS [APP_FAILED]: the integration target's log, and ccm-app's as app-tests.sh prints
+# canned CORE_PASSED APP_PASSED SECS [APP_FAILED]: the integration target's log, that of OpenCode's two tests (OPENCODE: ran,
+# skipped where none is installed, gone but for the one that skips without a key, or unnamed by a filter), and ccm-app's as app-tests.sh prints
 # it (the tooling test, the bin's and the offline target's empty runs, then the live target, whose one test walks
 # each provider).
 canned() {
@@ -168,6 +194,15 @@ canned() {
     tally "$1"
     result "$1" 0 "$3"
   } >"$TMP/core.log"
+  {
+    echo "     Running tests/integration/main.rs (target/debug/deps/integration-51f344a0d812ffb7)"
+    if [[ $OPENCODE != unnamed ]]; then echo "ccm-live-test: skipped opencode opencode_real: CCM_LIVE_OPENCODE_KEY holds no key"; fi
+    case $OPENCODE in
+      ran) printf 'ccm-live-test: ran opencode opencode_t\ntest opencode_t ... ccm-live-opencode: 9.9 /opt/bin/opencode\n' ;;
+      skipped) echo "ccm-live-test: skipped opencode opencode_t: not installed: none found" ;;
+    esac
+    case $OPENCODE in unnamed) result 0 0 "${3:+0.50}" ;; gone) result 1 0 "${3:+0.50}" ;; *) result 2 0 "${3:+0.50}" ;; esac
+  } >"$TMP/opencode.log"
   {
     echo "     Running unittests src/main.rs (target/debug/deps/ccm_app-909aded68de9e39e)"
     result 1 0 "${3:+0.00}"
@@ -179,11 +214,16 @@ canned() {
     if [[ "$2" -gt 0 ]]; then
       printf 'ccm-live-test: ran %s live-%s\n' claude claude agy agy
       echo "ccm-live-test: $CODEX codex live-codex${CODEX_WHY:-}"
+      case $OPENCODE in
+        ran) echo "ccm-live-test: ran opencode live-opencode" ;;
+        skipped) echo "ccm-live-test: skipped opencode live-opencode: not installed: none found" ;;
+      esac
     fi
     result "$2" "${4:-0}" "$3"
   } >"$TMP/app.log"
 }
-CODEX=ran
+CODEX=ran OPENCODE=ran
+OPENCODE_KEY="stub-opencode-key-never-printed"
 
 export CCM_LIVE_LEAK_WAIT_TRIES=2 CCM_LIVE_TERM_TRIES=3 CCM_LIVE_POLL_S=0.05 CCM_LIVE_STOP_POLL_S=0.05
 
@@ -192,7 +232,10 @@ live() {
   local rc=0
   rm -f "$TMP"/args-* "$TMP"/env-* "$TMP"/codex-*
   env -u XDG_CONFIG_HOME TMPDIR="$HOME_DIR/Library/tmp" "$@" HOME="$HOME_DIR" STUB_CORE_LOG="$TMP/core.log" STUB_APP_LOG="$TMP/app.log" CLAUDECODE=1 \
+    STUB_OPENCODE_LOG="$TMP/opencode.log" \
     ANTHROPIC_API_KEY=k CLAUDE_CONFIG_DIR=/elsewhere CCM_AGY_ROOT=/elsewhere CODEX_HOME=/elsewhere OPENAI_API_KEY=k \
+    OPENCODE_DB=/elsewhere/own.db CCM_OPENCODE_HOME=/elsewhere CCM_LIVE_OPENCODE_KEY="$OPENCODE_KEY" \
+    SHELL=/bin/bash ZDOTDIR="$HOME_DIR" \
     CCM_LIVE_CODEX_AUTH=/elsewhere/auth.json PATH="$TMP/bin:$PATH" \
     bash "$TMP/client/scripts/live-tests.sh" --budget "${BUDGET:-45}" ${FILTER:-} >"$TMP/out" 2>&1 </dev/null || rc=$?
   out="$(cat "$TMP/out")"
@@ -204,11 +247,12 @@ expect_exit() {
   live "$@" || rc=$?
   [[ "$rc" == "$want" ]] || fail "$* exited $rc, not $want: $out"
   ! grep -qF -- "$TOKEN" <<<"$out" || fail "the token was printed: $out"
+  ! grep -qF -- "$OPENCODE_KEY" <<<"$out" || fail "OpenCode's key was printed: $out"
 }
 says() { grep -qF -- "$1" <<<"$out" || fail "no \"$1\" in: $out"; }
 says_not() { ! grep -qF -- "$1" <<<"$out" || fail "\"$1\" in: $out"; }
-ran_tests() { [[ -f "$TMP/args-core" && -f "$TMP/args-app" ]] || fail "a tree never ran: $out"; }
-ran_no_tests() { [[ ! -f "$TMP/args-core" && ! -f "$TMP/args-app" ]] || fail "a tree ran: $out"; }
+ran_tests() { [[ -f "$TMP/args-core" && -f "$TMP/args-opencode" && -f "$TMP/args-app" ]] || fail "a tree never ran: $out"; }
+ran_no_tests() { [[ ! -f "$TMP/args-core" && ! -f "$TMP/args-opencode" && ! -f "$TMP/args-app" ]] || fail "a tree ran: $out"; }
 
 signed_in
 mkdir -p "$HOME_DIR/Library/tmp"
@@ -257,7 +301,7 @@ mkdir -p "$TMP/bg-deadline" "$TMP/bg-term" "$TMP/bg-early/usertemp"
 bg_pids+=("$!")
 bg_names+=("bg-deadline")
 
-# A TERM to the runner ends both trees' process groups and waits for them before it exits.
+# A TERM to the runner ends the trees' process groups and waits for them before it exits.
 (
   trap - EXIT INT TERM
   hang="$hang_term"
@@ -310,10 +354,10 @@ bg_names+=("bg-term")
   runner=$!
   echo "$runner" >"$TMP/bg-early.pid"
   for _ in $(seq 500); do
-    if [[ "$(ls "$TMP/bg-early" | grep -c '^early-[0-9]')" == 2 ]]; then break; fi
+    if [[ "$(ls "$TMP/bg-early" | grep -c '^early-[0-9]')" == 3 ]]; then break; fi
     sleep 0.02
   done
-  if [[ "$(ls "$TMP/bg-early" | grep -c '^early-[0-9]')" != 2 ]]; then
+  if [[ "$(ls "$TMP/bg-early" | grep -c '^early-[0-9]')" != 3 ]]; then
     kill -TERM "$runner" 2>/dev/null || true
     wait "$runner" 2>/dev/null || true
     fail "the workers never started: $(cat "$TMP/bg-early/out")"
@@ -353,16 +397,18 @@ user_temp="$(cd "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"
   || fail "the trees saw TMPDIR $(cat "$TMP/tmpdir-core"), not $user_temp"
 [[ -z "$(ls -A "$HOME_DIR/Library/tmp")" ]] || fail "the run wrote into the inherited TMPDIR: $(ls -A "$HOME_DIR/Library/tmp")"
 says "the slowest tree finished in 44.99s (budget 45s)"
-says "passed: 18 integration, 1 live"
-says "claude 17 ran, 0 skipped; agy 2 ran, 0 skipped; codex 2 ran, 0 skipped"
+says "passed: 18 integration, 2 of OpenCode's, 1 live"
+says "claude 17 ran, 0 skipped; agy 2 ran, 0 skipped; codex 2 ran, 0 skipped; opencode 2 ran, 1 skipped"
+says "opencode 9.9 /opt/bin/opencode"
 says "claude claude 9.9"
 says "agy agy 9.9"
 says "codex codex-cli 9.9"
 ran_tests
 [[ "$(cat "$TMP/args-app")" == "app live:: -- --ignored --nocapture" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
-[[ "$(cat "$TMP/args-core")" == *"--test integration -- --ignored --nocapture" ]] || fail "cargo got $(cat "$TMP/args-core")"
-for tree in core app; do
-  want="$(printf 'token=%s\nauth=%s\nfile_store=1\ncodex_auth=set' "$TOKEN" "$AUTH")"
+[[ "$(cat "$TMP/args-core")" == *"--test integration -- --ignored --nocapture --skip opencode_" ]] || fail "cargo got $(cat "$TMP/args-core")"
+[[ "$(cat "$TMP/args-opencode")" == *"--test-threads 4 --skip claude_ --skip agy_ --skip codex_" ]] || fail "cargo got $(cat "$TMP/args-opencode")"
+for tree in core opencode app; do
+  want="$(printf 'token=%s\nauth=%s\nfile_store=1\ncodex_auth=set\nopencode_key=%s' "$TOKEN" "$AUTH" "$OPENCODE_KEY")"
   [[ "$(cat "$TMP/env-$tree")" == "$want" ]] || fail "the $tree tree saw $(cat "$TMP/env-$tree"), not only the sign-ins"
   copy="$(cat "$TMP/codex-$tree")"
   [[ "$copy" == *'"access_token": "codex-access"'* && "$copy" == *'"refresh_token": ""'* ]] \
@@ -392,10 +438,25 @@ canned 18 1 12.00
 FILTER=codex_ expect_exit 0
 says "codex 2 ran, 0 skipped"
 
+# With no opencode to run its tests all skip, which only a filter that names them fails on; with one, tests that are gone
+# fail the run, though the one on a real model still says that it skips.
+OPENCODE=skipped canned 18 1 12.00
+expect_exit 0
+says "opencode 0 ran, 3 skipped"
+FILTER=opencode expect_exit 1
+says "opencode ran no test (3 skipped) though the run targets it: opencode"
+OPENCODE=gone canned 18 1 12.00
+expect_exit 1
+says "opencode ran no test (1 skipped) though the run targets it: (no filter)"
+canned 18 1 12.00
+
+# An OpenCode test that fails fails the run.
+expect_exit 101 STUB_OPENCODE_RC=101
+
 # An integration test declared outside live! prints no ccm-live-test line, so its provider is unknown.
 UNTALLIED=1 canned 18 1 12.00
 expect_exit 1
-says "18 integration tests passed but 17 printed a ccm-live-test line: declare each with live!"
+says "20 integration tests passed but 19 printed a ccm-live-test line: declare each with live!"
 
 canned 18 1 45.00
 expect_exit 1
@@ -414,10 +475,10 @@ expect_exit 1
 says "a tree passed no test"
 
 # A filter goes to both trees, and may match only one of them.
-canned 1 0 3.10
+OPENCODE=unnamed canned 1 0 3.10
 FILTER=background expect_exit 0
 [[ "$(cat "$TMP/args-app")" == "app background -- --ignored --nocapture" ]] || fail "app-tests.sh got $(cat "$TMP/args-app")"
-[[ "$(cat "$TMP/args-core")" == *"--ignored --nocapture background" ]] || fail "cargo got $(cat "$TMP/args-core")"
+[[ "$(cat "$TMP/args-core")" == *"--ignored --nocapture --skip opencode_ background" ]] || fail "cargo got $(cat "$TMP/args-core")"
 
 # A walk that panics keeps cargo's exit code and is not described as a filter that matched nothing or a slow run.
 canned 18 0 50.00 1
@@ -435,6 +496,21 @@ says "processes outlived the tests"
 # A walk that failed after its CLI went live noted the group as it ran: still checked, the walk's exit code kept.
 expect_exit 101 STUB_APP_GROUP="$own_group" STUB_APP_RC=101
 says "processes outlived the tests"
+
+# What ends a moment after the tests is none.
+expect_exit 0 STUB_BRIEF=0.7 CCM_LIVE_LEAK_WAIT_TRIES=400
+
+# What holds a file of the run is seen though it leads a group no test recorded: the service and the shim of a test that was
+# killed are ended, and what is neither is named as still there.
+expect_exit 1 STUB_SERVICE="$hang_service"
+says "processes outlived the tests"
+for left in opencode "ccm _shim" other; do says "/opt/bin/$left $hang_service"; done
+for left in opencode ccm; do ! kill -0 "$(cat "$TMP/pid-$left")" 2>/dev/null || fail "the runner left $left running"; done
+kill -0 "$(cat "$TMP/pid-other")" || fail "the runner ended a process it does not know"
+out="${out#*these still run, end them by hand:}"
+says "/opt/bin/other $hang_service"
+says_not "/opt/bin/opencode"
+says_not "/opt/bin/ccm"
 
 # A user temp dir inside the user's own folders stops the run before anything is written or run.
 expect_exit 2 STUB_TEMP="$HOME_DIR/Library/tmp"

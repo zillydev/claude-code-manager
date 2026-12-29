@@ -15,8 +15,8 @@ mod translate;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
-use ccm_core::agy::AgyDriverFactory;
 use ccm_core::driver::{ChatDriver, DriverFactory, DriverInput, DriverSpec, Placement};
+use ccm_core::hosts::{Clis, wall_clock};
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{BlockKind, ChatEvent, PromptId};
 use ccm_domain::session::SessionId;
@@ -52,6 +52,7 @@ fn spec(home: &Path, resume: bool) -> DriverSpec {
         fast: None,
         title: None,
         permissions: Default::default(),
+        start_service: false,
         returned: Vec::new(),
     }
 }
@@ -89,7 +90,7 @@ impl Run {
         });
         let mut spec = spec(home.path(), false);
         edit(&mut spec);
-        let driver = AgyDriverFactory.start(Provider::Agy, spec, sink).unwrap_or_else(|e| panic!("start: {e}"));
+        let driver = Clis { clock: wall_clock() }.start(Provider::Agy, spec, sink).unwrap_or_else(|e| panic!("start: {e}"));
         Run { driver, events, seen: Vec::new(), home }
     }
 

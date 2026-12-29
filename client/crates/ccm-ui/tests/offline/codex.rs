@@ -67,7 +67,7 @@ fn codex_rows_carry_codex_s_mark_and_the_provider_menu_narrows_to_them() {
     assert!(!app.rt.state.rows().iter().any(|r| r.id.as_str() == "01a24d63-694b-70e1-bf18-58f3b284b54e"), "no spawned agent");
     let rt = &mut app.rt;
     click(rt, "filter-provider");
-    assert_eq!(labels(rt), ["All providers", "Claude Code", "Antigravity (agy)", "Codex"]);
+    assert_eq!(labels(rt), ["All providers", "Claude Code", "Antigravity (agy)", "Codex", "OpenCode"]);
     escape(rt);
     pick_provider(rt, "Codex");
     let shown: Vec<Provider> = rt.state.visible().map(|r| r.provider).collect();

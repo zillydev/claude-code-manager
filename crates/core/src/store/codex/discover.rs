@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use anyhow::Result;
-use uuid::Uuid;
 
 use super::read::read;
 use super::transcript::{find_rollout, fork_base, ForkBase};
@@ -30,7 +29,7 @@ fn sig(path: &Path) -> Sig {
 /// What a row needs of one rollout.
 #[derive(Debug, Default)]
 struct Facts {
-    id: Option<Uuid>,
+    id: String,
     cwd: Option<String>,
     branch: Option<String>,
     /// Its name in `session_index.jsonl` when it was read, else its first prompt's first line.
@@ -58,10 +57,10 @@ fn load_facts(path: &Path) -> Facts {
     for call in r.doc.turns.iter().flat_map(|t| t.calls()) {
         *tools.entry(call.name.clone()).or_insert(0) += 1;
     }
-    let ran = r.turns.iter().rev().find_map(|t| Some((t.model.clone()?, t.effort.clone())));
+    let ran = r.turns.iter().rev().find_map(|t| Some((t.record.model.clone()?, t.record.effort.clone())));
     let (model, effort) = ran.map_or((None, None), |(m, e)| (Some(m), e));
     Facts {
-        id: Uuid::parse_str(&r.meta.id).ok(),
+        id: r.meta.id.clone(),
         cwd: r.meta.cwd.clone(),
         branch: r.meta.branch.clone(),
         title: r.doc.title.clone(),
@@ -121,15 +120,15 @@ fn inherited(path: &Path, base: &HistoryBase) -> Option<ForkBase> {
     found
 }
 
-fn summary_of(rollout: &Rollout, facts: &Facts, name: Option<&String>, mtime: SystemTime) -> Option<SessionSummary> {
+fn summary_of(rollout: &Rollout, facts: &Facts, name: Option<&String>, mtime: SystemTime) -> SessionSummary {
     let title = name.cloned().unwrap_or_else(|| facts.title.clone());
     let base = facts.history_base.as_ref().and_then(|base| inherited(&rollout.path, base)).unwrap_or_default();
     let fork_boundary = base.boundary;
     // A fork with no reply of its own yet runs on what its parent's last reply below the fork ran on.
     let ran = facts.model.clone().map(|m| (m, facts.effort.clone())).or(base.ran);
     let (model, effort) = ran.map_or((None, None), |(m, e)| (Some(m), e));
-    Some(SessionSummary {
-        id: facts.id.or_else(|| Uuid::parse_str(&rollout.id).ok())?,
+    SessionSummary {
+        id: facts.id.clone(),
         file_path: rollout.path.clone(),
         project_label: facts.cwd.as_deref().map_or_else(|| "(unknown)".to_string(), paths::label_from_cwd),
         cwd: facts.cwd.clone(),
@@ -152,7 +151,7 @@ fn summary_of(rollout: &Rollout, facts: &Facts, name: Option<&String>, mtime: Sy
         fork_boundary,
         fork_label: facts.forked_from.as_ref().map(|_| truncate_title(title)),
         provider: Provider::Codex,
-    })
+    }
 }
 
 pub(crate) fn discover(root: &Path) -> Result<Found> {
@@ -170,7 +169,7 @@ pub(crate) fn discover(root: &Path) -> Result<Found> {
             *found.tools.entry(name.clone()).or_insert(0) += n;
         }
         let mtime = sig.map_or(SystemTime::UNIX_EPOCH, |(m, _)| m);
-        found.sessions.extend(summary_of(rollout, &facts, names.get(&rollout.id), mtime));
+        found.sessions.push(summary_of(rollout, &facts, names.get(&rollout.id), mtime));
     }
     Ok(found)
 }
@@ -196,10 +195,10 @@ pub(crate) fn scan_activity(root: &Path, recent_secs: u64) -> Vec<ActivitySample
             continue;
         }
         let facts = facts(&rollout.path);
-        let Some(id) = facts.id.filter(|_| facts.warning.is_none()) else {
+        if facts.warning.is_some() {
             continue;
-        };
-        out.push(ActivitySample { id, last_event_at: facts.last_event_at, awaiting_input: facts.awaiting_input, external: None });
+        }
+        out.push(ActivitySample { id: facts.id.clone(), last_event_at: facts.last_event_at, awaiting_input: facts.awaiting_input, external: None });
     }
     out
 }

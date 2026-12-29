@@ -6,7 +6,7 @@
 //! - `steps`: the read-only reader of the `conversations/<id>.db` rows agy adds.
 //! - `reconcile`: `Reconciled`, which wraps the wire driver and reads those rows as agy writes them to name prompts and
 //!   settle blocks, and at a turn's end to tell a failed turn apart (agy reports upstream API errors as `end_turn`).
-//! - `driver`: the process shell over `process::ChildGroup` and its `DriverFactory`, which starts it reconciled.
+//! - `driver`: `AgyDriver`, the translator in the shared process shell, which a host runs reconciled.
 //! - `probe`: `agy models`, which lists the models before any session of agy runs.
 
 mod driver;
@@ -18,7 +18,7 @@ mod tasks;
 pub mod translate;
 mod usage;
 
-pub use driver::{AgyDriver, AgyDriverFactory};
+pub use driver::AgyDriver;
 pub use probe::{parse_models, probe};
 pub use reconcile::Reconciled;
 pub use translate::{Output, Translator};

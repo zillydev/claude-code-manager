@@ -17,16 +17,7 @@ fn ran(provider: Provider, model: Option<&str>, effort: Option<&str>) -> Session
 
 fn listed(id: &str, label: &str, default_effort: Option<&str>) -> ModelChoice {
     let efforts = ["low", "medium", "high"].map(str::to_owned).to_vec();
-    ModelChoice {
-        id: id.into(),
-        label: label.into(),
-        efforts,
-        description: None,
-        resolved: None,
-        default_effort: default_effort.map(str::to_owned),
-        fast_description: None,
-        default_fast: None,
-    }
+    ModelChoice { id: id.into(), label: label.into(), efforts, default_effort: default_effort.map(str::to_owned), ..ModelChoice::default() }
 }
 
 fn data(r: &SessionRow, infos: Vec<ChatInfo>, host: Option<(HostPhase, Applied)>) -> Data {
@@ -67,6 +58,10 @@ fn a_row_names_its_model_as_the_chip_does_then_its_effort() {
     let agy = || vec![info(a, vec![listed("gemini-4-neon", "Gemini 4 Neon", None)])];
     assert_eq!(label(&ran(a, Some("gemini-4-neon"), Some("high")), agy()).as_deref(), Some("Gemini 4 Neon · high"));
     assert_eq!(label(&ran(a, Some("gemini-4-neon-high"), None), agy()).as_deref(), Some("Gemini 4 Neon · high"), "a leveled id split");
+    let o = Provider::OpenCode;
+    let opencode = || vec![info(o, vec![listed("moonshotai/kimi-k3", "Kimi K3", Some("default"))])];
+    assert_eq!(label(&ran(o, Some("moonshotai/kimi-k3"), Some("default")), opencode()).as_deref(), Some("Kimi K3"), "no level picked");
+    assert_eq!(label(&ran(o, Some("moonshotai/kimi-k3"), Some("thinking")), opencode()).as_deref(), Some("Kimi K3 · thinking"));
     let other = vec![info(c, vec![listed("gemini-4-neon", "Not Agy's", None)])];
     assert_eq!(label(&ran(a, Some("gemini-4-neon"), None), other).as_deref(), Some("gemini-4-neon"), "only its own provider's list");
 }

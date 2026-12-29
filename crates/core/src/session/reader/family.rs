@@ -1,14 +1,14 @@
-//! The documents read beside a top-level session, from one walk of its child files: Claude Code's subagents,
-//! teammates, workflow runs and their agents; Antigravity's subagents, swarm workers and swarm board; Codex's spawned
-//! agents. It answers
-//! which children there are, how each is addressed (`<parent>/<child>`), and which call spawned each.
+//! The documents read beside a top-level session, from one walk of what its CLI stored of them: which children there are,
+//! how each is addressed (`<parent>/<child>`), and which call spawned each.
 
 mod agy;
 mod claude;
 mod codex;
 mod links;
+mod opencode;
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{bail, Result};
 use serde_json::{Map, Value};
@@ -17,6 +17,7 @@ pub(super) use claude::agent_ids;
 pub use links::{links, spawn_at};
 pub(super) use links::FORKED_SKILL;
 
+use super::about::short;
 use super::{Doc, DocKind};
 use crate::store::Provider;
 
@@ -132,17 +133,15 @@ impl Counts {
 pub struct Family {
     /// The parent session's id.
     pub parent: String,
-    /// The parent's handle in scoped addresses: its first 8 characters, or a Codex session's shortest unique prefix.
-    pub short: String,
     /// The parent's transcript.
     pub path: PathBuf,
+    provider: Provider,
+    /// [`Family::short`], once asked for.
+    short: OnceLock<String>,
     pub children: Vec<Child>,
     /// The session that runs the swarm this one's `brain/` holds a copy of.
     pub inherited_from: Option<String>,
 }
-
-/// Characters of an id a short handle starts at.
-const SHORT: usize = 8;
 
 impl Family {
     pub fn of(doc: &Doc) -> Family {
@@ -151,23 +150,30 @@ impl Family {
 
     /// The children of the session `id` whose file is `path`.
     pub fn at(path: &Path, provider: Provider, id: &str) -> Family {
-        let short = match provider {
-            // Codex ids made within a minute share 8 characters: the handle runs to where the root's sessions differ.
-            Provider::Codex => codex::session_short(path, id),
-            _ => id.chars().take(SHORT).collect(),
-        };
-        let mut family = Family { parent: id.to_string(), short, path: path.to_path_buf(), ..Family::default() };
+        let mut family = Family { parent: id.to_string(), path: path.to_path_buf(), provider, ..Family::default() };
         match provider {
             Provider::Claude => claude::walk(path, &mut family.children),
             Provider::Agy => family.inherited_from = agy::walk(path, id, &mut family.children),
             Provider::Codex => codex::walk(path, id, &mut family.children),
+            Provider::OpenCode => opencode::walk(path, &mut family.children),
         }
         assign_shorts(&mut family.children);
         family
     }
 
+    /// The parent's handle in scoped addresses: its [`short`] id, or a Codex or OpenCode session's shortest unique prefix.
+    /// Finding that one reads every session's id, which a sync of them all must not do for each.
+    pub fn short(&self) -> &str {
+        self.short.get_or_init(|| match self.provider {
+            // Codex ids made within a minute share 8 characters: the handle runs to where the root's sessions differ.
+            Provider::Codex => codex::session_short(&self.path, &self.parent),
+            Provider::OpenCode => opencode::session_short(&self.path, &self.parent),
+            _ => short(&self.parent),
+        })
+    }
+
     /// Every file the family of the session at `path` is read from, sorted: a signature over their sizes and times
-    /// changes when a child is added or written to.
+    /// changes when a child is added or written to. None for OpenCode, whose sessions share one database.
     pub fn sources(path: &Path, provider: Provider) -> Vec<PathBuf> {
         let mut out = Vec::new();
         match provider {
@@ -177,6 +183,7 @@ impl Family {
                 let id = crate::store::paths::session_id(path).unwrap_or_default();
                 codex::sources(path, &id, &mut out)
             }
+            Provider::OpenCode => {}
         }
         out.sort();
         out
@@ -192,7 +199,7 @@ impl Family {
 
     /// The child's scoped address: `<parent>/<child>`.
     pub fn addr(&self, child: &Child) -> String {
-        format!("{}/{}", self.short, child.short)
+        format!("{}/{}", self.short(), child.short)
     }
 
     /// The child `id` names. An agentId a workflow agent shares with a subagent names the subagent: that is the one
@@ -239,7 +246,7 @@ impl Family {
             },
             many => {
                 let addrs: Vec<String> = many.iter().map(|c| format!("{} ({})", self.addr(c), c.kind.as_str())).collect();
-                bail!("'{sel}' matches {} children of {}: {}", many.len(), self.short, addrs.join(", "))
+                bail!("'{sel}' matches {} children of {}: {}", many.len(), self.short(), addrs.join(", "))
             }
         }
     }
@@ -247,7 +254,7 @@ impl Family {
     fn missing(&self, sel: &str) -> String {
         const LIST: usize = 12;
         if self.children.is_empty() {
-            return format!("no child '{sel}': {} has no subagents, teammates, workflows or swarm", self.short);
+            return format!("no child '{sel}': {} has no subagents, teammates, workflows or swarm", self.short());
         }
         // Workflow agents last: there can be hundreds, and their workflow lists them. A fork's copied workers are
         // its owner's.
@@ -256,15 +263,15 @@ impl Family {
         let shown: Vec<&str> = handles.iter().take(LIST).map(|c| c.short.as_str()).collect();
         let more = handles.len().saturating_sub(LIST);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        format!("no child '{sel}' in {}; its children: {}{more}", self.short, shown.join(", "))
+        format!("no child '{sel}' in {}; its children: {}{more}", self.short(), shown.join(", "))
     }
 }
 
 /// Gives every child a handle no other child has. A name shared by two children takes `~` and the shortest prefix of
 /// the id that tells them apart (`x~ateam-x-1`). A prefix-handled child whose agentId is not hex takes its name when
-/// no other child has it; else it takes the shortest prefix of its id, from 8 characters (`wf_` and 8 for a workflow),
-/// that no other child's id or handle starts with and that does not end in `-`; a workflow agent whose agentId
-/// another child also has is addressed through its run (`wf_c9ba42b7/a857d7d8`).
+/// no other child has it; else it takes the shortest prefix of its id, from [`short`], that no other child's id or
+/// handle starts with and that does not end in `-`; a workflow agent whose agentId another child also has is addressed
+/// through its run (`wf_c9ba42b7/a857d7d8`).
 fn assign_shorts(children: &mut [Child]) {
     let lower: Vec<String> = children.iter().map(|c| c.id.to_ascii_lowercase()).collect();
     for c in children.iter_mut().filter(|c| !c.short_is_prefix() && c.short.is_empty()) {
@@ -298,7 +305,7 @@ fn assign_shorts(children: &mut [Child]) {
             children[i].short = children[i].name.clone().unwrap_or_else(|| name.clone());
             continue;
         }
-        let base = if id.starts_with("wf_") { SHORT + 3 } else { SHORT };
+        let base = short(id).len();
         let taken = |p: &str| (0..children.len()).any(|j| j != i && lower[j] != lower[i] && (lower[j].starts_with(p) || names[j] == p));
         let clean = |n: usize| lower[i].is_char_boundary(n) && !lower[i][..n].ends_with('-') && !taken(&lower[i][..n]);
         let len = (base..id.len()).find(|&n| clean(n)).unwrap_or(id.len());

@@ -51,24 +51,46 @@ fn a_partial_update_replaces_its_buckets_in_place_and_keeps_the_rest() {
 fn the_board_follows_a_providers_fetches() {
     let mut board = UsageBoard::default();
     assert_eq!(board.stale(NOW), Provider::ALL, "nothing heard: every provider is fetched");
-    board.asking(None);
+    Provider::ALL.into_iter().for_each(|p| board.asking(p));
     assert!(board.stale(NOW).is_empty(), "asked: a second hover asks nothing");
     assert_eq!(board.get(Provider::Claude).map(ProviderUsage::status), Some(UsageStatus::Loading));
     board.apply(Provider::Agy, UsageUpdate::Missing);
+    board.apply(Provider::OpenCode, UsageUpdate::Fetched { no_limits: true, at_ms: NOW, usage: Err("No limits".into()) });
     let ok = snapshot(Some("Max"), vec![bucket("weekly_all", 12, None)]);
     board.apply(Provider::Claude, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(ok.clone()) });
     board.apply(Provider::Codex, UsageUpdate::Fetched { no_limits: false, at_ms: NOW - 60_000, usage: Err("Not signed in".into()) });
     let shown: Vec<Provider> = board.shown().map(|(p, _)| p).collect();
-    assert_eq!(shown, [Provider::Claude, Provider::Codex], "a missing CLI is left out");
+    assert_eq!(shown, [Provider::Claude, Provider::Codex, Provider::OpenCode], "a missing CLI is left out");
     assert_eq!(board.get(Provider::Codex).map(ProviderUsage::status), Some(UsageStatus::Error("Not signed in")));
     assert_eq!(board.updated_at(), Some(NOW - 60_000), "the oldest answer shown");
     assert!(board.stale(NOW + 60_000).is_empty());
-    assert_eq!(board.stale(NOW + STALE_MS + 1), [Provider::Claude, Provider::Codex], "stale, and never the missing one");
+    let installed = [Provider::Claude, Provider::Codex, Provider::OpenCode];
+    assert_eq!(board.stale(NOW + STALE_MS + 1), installed, "stale, and never the missing one");
 
     board.apply(Provider::Claude, UsageUpdate::Refreshing);
     let claude = board.get(Provider::Claude).cloned().unwrap_or_default();
     assert_eq!(claude.status(), UsageStatus::Ready(&ok), "cached bars stay while it refreshes");
     assert!(claude.refreshing && board.refreshing());
+}
+
+/// OpenCode answers its limits only while its service runs, which starts and stops by itself.
+#[test]
+fn opencode_is_asked_again_while_its_service_does_not_run_and_shows_nothing_of_it() {
+    let mut board = UsageBoard::default();
+    Provider::ALL.into_iter().for_each(|p| board.apply(p, UsageUpdate::Missing));
+    assert_eq!(board.stale(NOW), [Provider::OpenCode]);
+    let shows = |board: &UsageBoard| board.shown().map(|(p, _)| p).collect::<Vec<_>>();
+    board.asking(Provider::OpenCode);
+    assert!(board.stale(NOW).is_empty(), "one ask while it is out");
+    board.apply(Provider::OpenCode, UsageUpdate::Refreshing);
+    assert_eq!((shows(&board), board.refreshing()), (vec![], false));
+    board.apply(Provider::Agy, UsageUpdate::Refreshing);
+    assert_eq!(shows(&board), [Provider::Agy], "a CLI may have been installed meanwhile");
+    let limits = snapshot(None, vec![bucket("go/weekly", 30, None)]);
+    board.apply(Provider::OpenCode, UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(limits) });
+    assert_eq!(shows(&board), [Provider::Agy, Provider::OpenCode]);
+    board.apply(Provider::OpenCode, UsageUpdate::Missing);
+    assert_eq!(shows(&board), [Provider::Agy], "stopped: what it said no longer shows");
 }
 
 #[test]
@@ -150,7 +172,7 @@ fn a_failed_fetch_keeps_the_last_known_limits_until_the_provider_answers() {
     assert_eq!(board.updated_at(), Some(NOW), "the bars are as old as the fetch that gave them");
     assert!(!board.stale(later).contains(&Provider::Claude), "just asked: a hover waits, though a reset has passed");
     assert!(board.stale(later + STALE_MS + 1).contains(&Provider::Claude));
-    board.asking(None);
+    board.asking(Provider::Claude);
     assert_eq!(board.get(Provider::Claude).map(ProviderUsage::status), outdated, "while Retry runs");
 
     let heard = snapshot(None, vec![bucket("weekly_all", 81, None)]);
@@ -234,10 +256,10 @@ fn a_reconnect_clears_every_refreshing_flag_and_keeps_what_was_fetched() {
         Provider::Claude,
         UsageUpdate::Fetched { no_limits: false, at_ms: NOW, usage: Ok(snapshot(None, vec![bucket("a", 5, None)])) },
     );
-    board.asking(None);
+    Provider::ALL.into_iter().for_each(|p| board.asking(p));
     board.reconnected();
     assert!(!board.refreshing());
-    assert_eq!(board.stale(NOW), [Provider::Agy, Provider::Codex], "the fresh one stays fresh; the unheard are asked");
+    assert_eq!(board.stale(NOW), [Provider::Agy, Provider::Codex, Provider::OpenCode], "the fresh one stays fresh; the unheard are asked");
     assert!(matches!(board.get(Provider::Claude).map(ProviderUsage::status), Some(UsageStatus::Ready(_))));
 }
 
@@ -255,7 +277,7 @@ fn a_rolling_patch_never_passes_for_a_fetch() {
     let codex = board.get(Provider::Codex).cloned().unwrap_or_default();
     assert_eq!(codex.fetched_at_ms, Some(NOW), "the patch shows but stands for no fetch");
     assert!(matches!(codex.status(), UsageStatus::Ready(s) if s.buckets[0].used_percent == 40));
-    assert_eq!(board.stale(later), [Provider::Claude, Provider::Agy, Provider::Codex], "the full fetch is stale all the same");
+    assert_eq!(board.stale(later), Provider::ALL, "the full fetch is stale all the same");
 }
 
 #[test]

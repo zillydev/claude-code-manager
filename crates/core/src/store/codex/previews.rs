@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{read, results, secret};
-use crate::image_file::read_image_file;
+use crate::image_file::{image_from_data_url, read_image_file};
 use crate::session::render::RenderedImage;
 
 #[derive(Default)]
@@ -124,7 +124,7 @@ fn prompt_images(event: &Value, prior: Option<(&[u8], u64)>) -> Vec<RenderedImag
             return read_image_file(part["path"].as_str()?).ok();
         }
         // Ambiguous or invalid recordings cannot be replaced by the file currently at that path.
-        paired.then(|| recorded[i].as_ref()).and_then(results::data_url)
+        paired.then(|| recorded[i].as_ref()).and_then(image_from_data_url)
     }).collect()
 }
 

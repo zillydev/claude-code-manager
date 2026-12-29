@@ -6,6 +6,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::chat::{Activity, HostPhase, RunState, TurnOutcome};
 use ccm_domain::machines::queue::WAITING_TASKS;
 
+use super::notice::servers;
 use super::tasks::waiting_phrase;
 use crate::transcript::cards::pretty_name;
 
@@ -124,12 +125,22 @@ fn grouped(n: u64) -> String {
 
 /// Why a retry waits, named for who answers.
 fn cause(cause: Option<&str>, provider: Provider) -> String {
-    let w = provider.who();
+    let (theirs, them) = servers(provider);
     match cause {
-        Some("server") => format!("{w}'s servers had a problem"),
-        Some("rate_limited") => format!("{w} asked to slow down"),
-        Some("unreachable") => format!("Couldn't reach {w}'s servers"),
+        Some("server") => format!("{theirs} had a problem"),
+        Some("rate_limited") if provider == Provider::OpenCode => format!("{theirs} asked to slow down"),
+        Some("rate_limited") => format!("{} asked to slow down", provider.who()),
+        Some("unreachable") => format!("Couldn't reach {them}"),
         _ => "The last try failed".into(),
+    }
+}
+
+/// What a turn waits for that no try of its own ends: OpenCode's service, which runs it, is away.
+fn paused(cause: Option<&str>) -> Option<(Icon, &'static str)> {
+    match cause? {
+        "service_restarting" => Some((Icon::Working, "OpenCode's service stopped answering; starting it again")),
+        "service_stopped" => Some((Icon::Still, "OpenCode's service is stopped; your next message resumes this turn")),
+        _ => None,
     }
 }
 
@@ -150,9 +161,10 @@ pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, pr
     }
     let a = activity.filter(|_| phase == HostPhase::Live)?;
     let label = a.label.as_deref();
+    let paused = paused(a.retry_cause.as_deref());
     let step = match (run, label) {
         (RunState::RequiresAction, _) => Some(Step::Waiting),
-        (_, Some("retrying")) => Some(Step::Retrying),
+        (_, Some("retrying")) => Some(paused.map_or(Step::Retrying, |(_, says)| Step::Phrase(says.into()))),
         (_, Some("compacting")) => Some(Step::Phrase("Compacting the conversation".into())),
         // Named tasks draw as the chip, beside the turn's end line.
         (_, Some("background")) if a.background_tasks.is_empty() => {
@@ -167,7 +179,8 @@ pub fn row_line(activity: Option<&Activity>, phase: HostPhase, run: RunState, pr
         _ => None,
     };
     let Some(step) = step else { return ended(a, run) };
-    let mut line = RowLine::new(if step == Step::Waiting { Icon::Still } else { Icon::Working }, String::new());
+    let icon = if step == Step::Waiting { Icon::Still } else { paused.map_or(Icon::Working, |(icon, _)| icon) };
+    let mut line = RowLine::new(icon, String::new());
     let step_since = a.since_ms.or(a.turn_since_ms);
     if let Some(turn) = a.turn_since_ms {
         line.turn_time = Some(format_duration(now_ms - turn));

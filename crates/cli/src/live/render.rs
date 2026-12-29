@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+use claude_code_manager_core::store::paths::short_len;
 use claude_code_manager_orch::protocol::{
     Listing, Response, Row, SendAction, SessionReport, State, WaitReport, Wake, WatchLine,
 };
@@ -205,7 +206,7 @@ fn table(listing: &Listing) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{:<16} {:<7} {:<18} {:>8} {:<14} {:>3} {:>8}  {:<40} SESSION",
+        "{:<16} {:<8} {:<18} {:>8} {:<14} {:>3} {:>8}  {:<40} SESSION",
         "STATE", "CLI", "MODEL", "FOR", "STEP", "BG", "RSS", "CWD"
     );
     let roots = listing
@@ -250,7 +251,8 @@ fn rows(
     } else {
         format!("{}└ ", "  ".repeat(depth - 1))
     };
-    let model = [row.model.as_deref(), row.effort.as_deref()]
+    let name = row.model.as_deref().and_then(|m| m.rsplit('/').next());
+    let model = [name, row.effort.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -264,7 +266,7 @@ fn rows(
     let rss = row.rss_bytes.map(bytes).unwrap_or_else(|| "-".into());
     let _ = writeln!(
         out,
-        "{:<16} {:<7} {:<18} {:>8} {:<14} {:>3} {:>8}  {:<40} {indent}{}",
+        "{:<16} {:<8} {:<18} {:>8} {:<14} {:>3} {:>8}  {:<40} {indent}{}",
         state_text(row.state),
         row.provider.as_str(),
         cut(&model, 18),
@@ -285,7 +287,7 @@ fn rows(
 
 fn watch_line(line: &WatchLine) -> String {
     let secs = line.at_ms / 1000;
-    let short: String = line.session.chars().take(8).collect();
+    let short: String = line.session.chars().take(short_len(&line.session)).collect();
     let kind = format!("{:?}", line.kind).to_lowercase();
     let text = line.text.lines().next().unwrap_or_default();
     format!(
@@ -374,6 +376,16 @@ mod tests {
             "answer: ccm session answer s 0-c <option> (one pick per question, in order)"
         ));
         assert!(!parked("permission").contains("one pick per question"));
+    }
+
+    #[test]
+    fn a_watched_session_goes_by_the_part_of_its_id_that_tells_it_apart() {
+        let line = |session: &str| {
+            let kind = claude_code_manager_orch::protocol::WatchKind::Card;
+            human(&Response::Watch(WatchLine { at_ms: 0, session: session.into(), kind, text: "go".into() }))
+        };
+        assert!(line("ses_0d43eb1c2ffeAbCd").starts_with("00:00:00Z ses_0d43eb1c card"), "{}", line("ses_0d43eb1c2ffeAbCd"));
+        assert!(line("da50b299-0885").starts_with("00:00:00Z da50b299 card"), "{}", line("da50b299-0885"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! start that failed, and every deadline (a handshake that never came, a stop the CLI ignored, an idle host's TTL, the
 //! daemon's own idle exit), plus the sessions a restarted daemon finds in its journal.
 
-use ccm_domain::backend::chat::{ModelChoice, split_unlisted};
+use ccm_domain::backend::chat::{ModelChoice, unlisted};
 
 use super::record::{Entry, Recovered};
 use super::session::{Outcome, Session};
@@ -20,7 +20,8 @@ impl Machine {
         let Some(s) = self.sessions.get_mut(id) else {
             return;
         };
-        if let Some(why) = unlisted(s.model.as_deref(), s.effort.as_deref(), models) {
+        let (model, effort) = (s.model.as_deref(), s.effort.as_deref());
+        if let Some(why) = unlisted(s.provider, model, effort, models) {
             out.push(Effect::Journal {
                 session: id.to_owned(),
                 entry: Entry::Refused { why: why.clone() },
@@ -175,57 +176,4 @@ impl Machine {
                 .or_insert_with(|| r.into_session());
         }
     }
-}
-
-/// Why `model` or `effort` is not one `models` lists, when the CLI listed any.
-pub(super) fn unlisted(
-    model: Option<&str>,
-    effort: Option<&str>,
-    models: &[ModelChoice],
-) -> Option<String> {
-    if models.is_empty() {
-        return None;
-    }
-    let ids = || {
-        models
-            .iter()
-            .map(|m| m.id.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let (choice, level) = match model {
-        Some(model) => {
-            let (base, level) = split_unlisted(models, model);
-            let found = models
-                .iter()
-                .find(|m| m.id == base || m.resolved.as_deref() == Some(base));
-            let Some(found) = found else {
-                return Some(format!(
-                    "model {model} is not one this CLI lists: {}",
-                    ids()
-                ));
-            };
-            (Some(found), level)
-        }
-        None => (None, None),
-    };
-    let effort = effort.or(level)?;
-    let efforts: Vec<&str> = match choice {
-        Some(m) => m.efforts.iter().map(String::as_str).collect(),
-        None => models
-            .iter()
-            .flat_map(|m| m.efforts.iter().map(String::as_str))
-            .collect(),
-    };
-    (!efforts.contains(&effort)).then(|| {
-        let of = choice.map_or_else(|| "any model".to_owned(), |m| m.id.clone());
-        format!(
-            "effort {effort} is not one {of} takes: {}",
-            if efforts.is_empty() {
-                "none".to_owned()
-            } else {
-                efforts.join(", ")
-            }
-        )
-    })
 }

@@ -11,6 +11,7 @@ use ccm_domain::backend::find::{FindHit, FindPage};
 use ccm_domain::backend::projects::ProjectsDoc;
 use ccm_domain::find::query::in_window;
 use ccm_domain::{Provider, SessionId, SessionRow};
+use claude_code_manager_core::store::paths::id_starts_with;
 use claude_code_manager_core::store::{MessageFilters, MessageHit, SearchFile, search_messages};
 use uuid::Uuid;
 
@@ -70,7 +71,7 @@ impl Selection {
     pub fn keeps(&self, row: &SessionRow) -> bool {
         let has = |haystack: &str, needle: &str| haystack.to_lowercase().contains(&needle.to_lowercase());
         let named = |s: &str| self.names.get(&row.id).is_some_and(|n| has(n, s));
-        let session = |s: &String| row.id.as_str().to_lowercase().starts_with(&s.to_lowercase()) || has(&row.title, s) || named(s);
+        let session = |s: &String| id_starts_with(row.id.as_str(), s) || has(&row.title, s) || named(s);
         self.project.as_ref().is_none_or(|p| self.registry.named(row, p))
             && self.provider.is_none_or(|p| p == row.provider)
             && self.session.as_ref().is_none_or(session)
@@ -103,7 +104,7 @@ fn newest(files: &[SearchFile], filters: &MessageFilters) -> (Vec<MessageHit>, b
     let mut index = 0usize;
     claude_code_manager_core::store::visit_messages(files, filters, |hit| {
         index += 1;
-        let key = (std::cmp::Reverse(hit.ts), hit.session_id, hit.uuid, index);
+        let key = (std::cmp::Reverse(hit.ts), hit.session_id.clone(), hit.uuid, index);
         best.insert(key, hit);
         if best.len() > end {
             best.pop_last();
@@ -130,14 +131,13 @@ fn candidate(row: &SessionRow, request: &SearchRequest) -> Option<SearchFile> {
             Some(uuids)
         }
     };
-    let session_id = Uuid::parse_str(row.id.as_str()).ok()?;
-    Some(SearchFile { path: PathBuf::from(&row.file_path), session_id, only_uuids })
+    Some(SearchFile { path: PathBuf::from(&row.file_path), session_id: row.id.to_string(), only_uuids })
 }
 
 fn hit(h: MessageHit, text: &str) -> Option<FindHit> {
     Some(FindHit {
         machine: Default::default(),
-        session: SessionId::new(h.session_id.to_string()).ok()?,
+        session: SessionId::new(h.session_id).ok()?,
         message_uuid: h.uuid.map(|u| u.to_string()).unwrap_or_default(),
         role: h.role,
         at_ms: h.ts.map(|s| s.saturating_mul(1000)),

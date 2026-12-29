@@ -169,7 +169,7 @@ impl Translator {
             }
             (Pending::Open, Ok(result)) => self.opened(out, &result, now_ms),
             (Pending::Initialize | Pending::Open, Err(err)) => {
-                out.events.push(failure("session_start", err.to_string(), Vec::new(), None));
+                out.events.push(failure(TurnFailure::SESSION_START, err.to_string(), Vec::new(), None));
                 out.fail_start = true;
             }
             (Pending::Prompt, outcome) => self.prompt_replied(out, id, outcome),
@@ -463,11 +463,14 @@ fn refused(what: &str, err: &rpc::RpcError) -> ChatEvent {
 }
 
 impl Wire for Translator {
+    type Say = String;
+    type Heard = str;
+
     fn start(&mut self) -> Output {
         Translator::start(self)
     }
 
-    fn on_line(&mut self, line: &str, now_ms: i64) -> Output {
+    fn hear(&mut self, line: &str, now_ms: i64) -> Output {
         Translator::on_line(self, line, now_ms)
     }
 

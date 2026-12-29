@@ -42,11 +42,17 @@ pub(super) struct Open {
 }
 
 impl Open {
-    pub(super) fn new(spec: DriverSpec) -> Open {
-        let method = if spec.resume { "thread/resume" } else { "thread/start" };
+    /// Its thread is still to open.
+    pub(super) fn starting(spec: DriverSpec) -> Open {
         let mut open = Open { t: Translator::new(spec), written: Vec::new(), events: Vec::new(), titles: Vec::new() };
         let first = open.t.start();
         open.keep(first);
+        open
+    }
+
+    pub(super) fn new(spec: DriverSpec) -> Open {
+        let method = if spec.resume { "thread/resume" } else { "thread/start" };
+        let mut open = Open::starting(spec);
         open.reply("initialize", json!({"userAgent": "ccm/0.175.0 (Mac OS 27; arm64)"}));
         open.reply("model/list", models());
         open.reply(method, json!({"thread": {"id": THREAD, "path": ROLLOUT}, "model": "gpt-6.2-sol", "reasoningEffort": "low"}));

@@ -11,8 +11,12 @@ use crate::{
     util::{lock, thread, wait},
 };
 use ccm_domain::{
-    CloseDecision, SessionId,
-    backend::{ProjectsCommand, SessionActivity, chat::PromptId, wire::*},
+    CloseDecision, Provider, SessionId,
+    backend::{
+        ProjectsCommand, SessionActivity,
+        chat::{ChatCommand, PromptId},
+        wire::*,
+    },
     close_decision,
 };
 use ccm_domain::{MachineConfig, MachineErrorKind, MachineId, MachineSnapshot, MachineStatus};
@@ -92,6 +96,18 @@ impl State {
     fn restore(&mut self, pending: Pending, reason: &str) {
         self.events.extend(pending.returned(reason).map(|e| (None, e)));
     }
+}
+
+/// Whether `command` says OpenCode's name, which ends the connection to a daemon that can't decode it.
+fn names_opencode(command: &Command) -> bool {
+    let named = match command {
+        Command::Chat { command: ChatCommand::SetProvider { provider }, .. } => Some(*provider),
+        Command::RefreshUsage { provider } => *provider,
+        // The command itself came with OpenCode.
+        Command::ChooseProvider { .. } => return true,
+        _ => None,
+    };
+    named == Some(Provider::OpenCode)
 }
 
 fn notify(wakers: Vec<Waker>) {
@@ -373,6 +389,9 @@ impl DaemonBackend {
         let op_id = self.shared.id();
         // An older daemon cannot decode it and would drop the connection.
         if matches!(command, Command::RefreshUsage { .. }) && !self.offers(USAGE) {
+            return op_id;
+        }
+        if names_opencode(&command) && !self.offers(OPENCODE) {
             return op_id;
         }
         // Kept for the replay: the daemon may be a newer one after a reconnect.

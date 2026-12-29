@@ -177,7 +177,7 @@ fn a_pick_stored_with_a_mode_replays_its_model_and_effort_but_never_the_mode() {
 /// and Enter still pick the row ↑/↓ chose; a press on a row picks that row.
 #[test]
 fn hovering_a_row_leaves_the_enter_target_and_a_press_picks_the_pressed_row() {
-    let active = |app: &TestApp| app.rt.state.chat.model.as_ref().and_then(|m| m.active);
+    let active = |app: &TestApp| app.rt.state.model_lit();
     let label = |app: &TestApp, i: usize| elements(&app.rt).text_in(&model_row(i), "label").map(str::to_owned).unwrap_or_default();
     let mut app = hosted(Seed::new());
     option_p(&mut app);
@@ -235,7 +235,7 @@ fn a_press_outside_the_panel_or_on_its_chip_closes_it() {
     click(&mut app.rt, MODEL_CHIP);
     assert!(open(&app), "the chip opens it");
     key(&mut app, Key::Down);
-    assert!(app.rt.state.chat.model.as_ref().is_some_and(|m| m.active.is_some()), "↓ reaches it through the box");
+    assert!(app.rt.state.chat.model.as_ref().is_some_and(|m| m.moved.is_some()), "↓ reaches it through the box");
     click(&mut app.rt, MODEL_CHIP);
     assert!(!open(&app), "a second press on the chip closes it, not close-then-reopen");
     assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER));
@@ -294,11 +294,7 @@ fn agy_reply_header_details_and_minimal_effort_use_cli_display_names() {
         id: id.into(),
         label: label.into(),
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
+        ..ModelChoice::default()
     };
     let agy_info = ChatInfo {
         provider: Provider::Agy,

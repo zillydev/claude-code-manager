@@ -28,9 +28,13 @@ pub const READ_AT_BOTTOM: &str = "read_at_bottom";
 /// `ProjectActionOutcome::AutomationEnabled`. Both ends need it, on one machine.
 pub const AUTOMATIONS: &str = "automations";
 
+/// A daemon that takes commands naming OpenCode, or a desktop that decodes events naming it or its cards. The name alone
+/// ends an older one's connection, so neither end uses it before the other declared this.
+pub const OPENCODE: &str = "opencode";
+
 /// What this desktop decodes or sends beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
-    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), READ_AT_BOTTOM.into(), AUTOMATIONS.into()]
+    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), READ_AT_BOTTOM.into(), AUTOMATIONS.into(), OPENCODE.into()]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::settings::Config;
 use rune::tok::Family;
 
-use super::glyphs::{AGY, CLAUDE, Status, provider};
+use super::glyphs::{AGY, CLAUDE, CODEX, OPENCODE, Status, provider};
 use super::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn, sidebar_room};
 use super::palette::{AA_MARK, AA_TEXT, contrast, drawn_over};
 use super::typography::{mono_family, ui_family};
@@ -90,9 +90,12 @@ fn a_tag_takes_its_stored_colour_else_one_picked_by_its_name() {
 
 #[test]
 fn each_provider_has_its_own_mark_and_name() {
-    let (claude, agy) = (provider(Provider::Claude), provider(Provider::Agy));
-    assert!(std::ptr::eq(claude.0, &CLAUDE) && std::ptr::eq(agy.0, &AGY));
-    assert_eq!((claude.1, agy.1), ("claude", "agy"));
+    let marks = [(Provider::Claude, &CLAUDE), (Provider::Agy, &AGY), (Provider::Codex, &CODEX), (Provider::OpenCode, &OPENCODE)];
+    for (cli, mark) in marks {
+        let (drawn, name) = provider(cli);
+        assert!(std::ptr::eq(drawn, mark), "{cli:?}");
+        assert_eq!(name, cli.as_str());
+    }
 }
 
 #[test]

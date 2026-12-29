@@ -1,6 +1,6 @@
-//! Settings → Sessions: how the app starts Claude Code (the protected permission prompts), and for Antigravity and
-//! Codex the flags and binary every CLI it starts gets, with the program that binary setting resolves to (or why none
-//! would run).
+//! Settings → Sessions: how the app starts Claude Code (the protected permission prompts), and for Antigravity, Codex
+//! and OpenCode the permissions and binary every CLI it starts gets, with the program that binary setting resolves to
+//! (or why none would run).
 
 use ccm_domain::Provider;
 use ccm_domain::backend::settings::{CodexConfig, Config};
@@ -40,16 +40,29 @@ fn codex_hint(codex: &CodexConfig) -> String {
     format!("Codex {asks} and {access}. Applies to sessions started after the change.")
 }
 
-/// A CLI whose permissions, terminal sandbox and binary Settings choose: Antigravity's and Codex's controls.
+/// What the checkbox makes OpenCode do. A session's rules are its terminal's too.
+fn opencode_hint(auto_approve: bool) -> String {
+    let asks = if auto_approve {
+        "OpenCode asks only where your own OpenCode settings say so, and the app approves that for you in the turns you start here. \
+         What those settings deny stays denied."
+    } else {
+        "OpenCode asks before it runs a command, edits a file or leaves the session's folder, unless your own OpenCode settings \
+         allow or deny it; MCP tools don't ask. While a session is open here, a terminal on it asks too."
+    };
+    format!("{asks} Applies to sessions started after the change.")
+}
+
+/// A checkbox of a CLI's: whether it is on, and what a press does.
+type Toggle = (bool, fn(&mut Config));
+
+/// A CLI whose permissions and binary Settings choose, and its terminal sandbox where it has one.
 struct Flags {
     provider: Provider,
     /// The program's name, which keys its controls (`setting-<name>-sandbox`) and names its binary.
     name: &'static str,
-    auto_approve: bool,
-    sandbox: bool,
+    auto_approve: Toggle,
+    sandbox: Option<Toggle>,
     binary_set: bool,
-    flip_auto_approve: fn(&mut Config),
-    flip_sandbox: fn(&mut Config),
     reset_binary: fn(&mut Config),
     binary: TextSetting,
     says: String,
@@ -61,11 +74,9 @@ impl Flags {
         Flags {
             provider: Provider::Agy,
             name: "agy",
-            auto_approve: agy.auto_approve,
-            sandbox: agy.sandbox,
+            auto_approve: (agy.auto_approve, |c| c.sessions.agy.auto_approve ^= true),
+            sandbox: Some((agy.sandbox, |c| c.sessions.agy.sandbox ^= true)),
             binary_set: !agy.binary_path.is_empty(),
-            flip_auto_approve: |c| c.sessions.agy.auto_approve ^= true,
-            flip_sandbox: |c| c.sessions.agy.sandbox ^= true,
             reset_binary: |c| c.sessions.agy.binary_path.clear(),
             binary: TextSetting::AgyBinary,
             says: AGY_HINT.to_owned(),
@@ -77,29 +88,38 @@ impl Flags {
         Flags {
             provider: Provider::Codex,
             name: "codex",
-            auto_approve: codex.auto_approve,
-            sandbox: codex.sandbox,
+            auto_approve: (codex.auto_approve, |c| c.sessions.codex.auto_approve ^= true),
+            sandbox: Some((codex.sandbox, |c| c.sessions.codex.sandbox ^= true)),
             binary_set: !codex.binary_path.is_empty(),
-            flip_auto_approve: |c| c.sessions.codex.auto_approve ^= true,
-            flip_sandbox: |c| c.sessions.codex.sandbox ^= true,
             reset_binary: |c| c.sessions.codex.binary_path.clear(),
             binary: TextSetting::CodexBinary,
             says: codex_hint(codex),
         }
     }
 
-    /// Auto-approve, the terminal sandbox, what they send, the binary, and what it resolves to.
-    fn controls(&self, s: &State, t: &Theme) -> [El; 5] {
+    fn opencode(c: &Config) -> Flags {
+        let opencode = &c.sessions.opencode;
+        Flags {
+            provider: Provider::OpenCode,
+            name: "opencode",
+            auto_approve: (opencode.auto_approve, |c| c.sessions.opencode.auto_approve ^= true),
+            sandbox: None,
+            binary_set: !opencode.binary_path.is_empty(),
+            reset_binary: |c| c.sessions.opencode.binary_path.clear(),
+            binary: TextSetting::OpenCodeBinary,
+            says: opencode_hint(opencode.auto_approve),
+        }
+    }
+
+    /// Auto-approve, the terminal sandbox, what they do, the binary, and what it resolves to.
+    fn controls(&self, s: &State, t: &Theme) -> Vec<El> {
         let name = self.name;
-        let auto = format!("setting-{name}-auto-approve");
+        let toggle = |key: &str, says: &str, (on, flip): Toggle| checkbox(&format!("setting-{name}-{key}"), says, on, flip, t);
         let binary = field(s, self.binary, &format!("{name} binary"), &format!("{name} on the login PATH"), t.em(ems::BINARY_FIELD), t);
-        [
-            checkbox(&auto, "Auto-approve tool permissions", self.auto_approve, self.flip_auto_approve, t),
-            checkbox(&format!("setting-{name}-sandbox"), "Terminal sandbox", self.sandbox, self.flip_sandbox, t),
-            hint(&format!("{name}-hint"), &self.says, Tone::Muted, t),
-            labelled("Binary", binary, t),
-            self.resolved(s, t),
-        ]
+        let approve = toggle("auto-approve", "Auto-approve tool permissions", self.auto_approve);
+        let sandbox = self.sandbox.map(|on| toggle("sandbox", "Terminal sandbox", on));
+        let hint = hint(&format!("{name}-hint"), &self.says, Tone::Muted, t);
+        [Some(approve), sandbox, Some(hint), Some(labelled("Binary", binary, t)), Some(self.resolved(s, t))].into_iter().flatten().collect()
     }
 
     /// Which program the binary setting runs, or why none would, with Reset at the right while a path is set.
@@ -156,4 +176,6 @@ pub(super) fn section(s: &State, t: &Theme) -> El {
         .children(Flags::agy(config).controls(s, t))
         .child(subheading("Codex", t))
         .children(Flags::codex(config).controls(s, t))
+        .child(subheading("OpenCode", t))
+        .children(Flags::opencode(config).controls(s, t))
 }

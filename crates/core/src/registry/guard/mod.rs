@@ -1,9 +1,10 @@
 //! Launch policy follows the session even when a tool works in another directory.
+mod agents;
 mod lexer;
 mod log;
 mod shell;
 use super::{catalog::main_of, Registry, RegistryStore};
-use crate::store::paths;
+use crate::store::{opencode::BUNDLED_AT, paths};
 use anyhow::{ensure, Context, Result};
 pub use log::{Entry, Log};
 use serde_json::Value;
@@ -14,6 +15,7 @@ pub enum Client {
     Claude,
     Codex,
     Agy,
+    OpenCode,
 }
 
 impl Client {
@@ -22,6 +24,7 @@ impl Client {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Agy => "agy",
+            Self::OpenCode => "opencode",
         }
     }
 }
@@ -64,21 +67,40 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 fn patch_paths(patch: &str) -> impl Iterator<Item = &str> {
-    patch.lines().filter_map(|line| {
+    let mut update = false;
+    patch.lines().filter_map(move |line| {
+        // Codex and OpenCode take an indented header, except in an update, where it is a line of the file.
+        let header = if update { line } else { line.trim_start() };
         [
-            "*** Add File: ",
-            "*** Update File: ",
-            "*** Delete File: ",
-            "*** Move to: ",
+            ("*** Add File: ", false),
+            ("*** Update File: ", true),
+            ("*** Delete File: ", false),
+            ("*** Move to: ", true),
         ]
         .iter()
-        .find_map(|p| line.strip_prefix(p))
+        .find_map(|(p, updates)| {
+            let path = header.strip_prefix(p)?;
+            update = *updates;
+            Some(path.trim())
+        })
     })
 }
 
 fn field<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|k| args[*k].as_str().filter(|s| !s.is_empty()))
+}
+
+/// Where a path given to a tool points. No shell reads it, so only a leading home is special.
+fn located(dir: &Path, path: &str, home: &Path) -> PathBuf {
+    shell::from_home(path, home).unwrap_or_else(|| dir.join(path))
+}
+
+/// How a call puts an agent in a folder.
+#[derive(Clone, Copy, PartialEq)]
+enum Placing {
+    Start,
+    Move,
 }
 
 struct Call<'a> {
@@ -88,10 +110,16 @@ struct Call<'a> {
     paths: Vec<&'a str>,
     texts: Vec<&'a str>,
     edit: bool,
+    placing: Option<(Placing, Option<PathBuf>)>,
 }
 
 impl<'a> Call<'a> {
-    fn parse(client: Client, event: &'a Value, launch_dir: Option<&Path>) -> Result<Self> {
+    fn parse(
+        client: Client,
+        event: &'a Value,
+        launch_dir: Option<&Path>,
+        home: &Path,
+    ) -> Result<Self> {
         let (tool, args) = match client {
             Client::Agy => (&event["toolCall"]["name"], &event["toolCall"]["args"]),
             _ => (&event["tool_name"], &event["tool_input"]),
@@ -111,17 +139,14 @@ impl<'a> Call<'a> {
         let session = match client {
             Client::Claude => launch_dir.unwrap_or(cwd),
             Client::Codex => launch_dir.context("missing Codex hook directory")?,
-            Client::Agy => cwd,
+            Client::Agy | Client::OpenCode => cwd,
         };
         ensure!(session.is_absolute(), "invalid session launch directory");
         let session = canonical(session);
-        let cwd = canonical(
-            &cwd.join(
-                field(args, &["Cwd", "workdir", "cwd"])
-                    .or_else(|| field(event, &["exec_cwd"]))
-                    .unwrap_or(""),
-            ),
-        );
+        let workdir = field(args, &["Cwd", "workdir", "cwd"])
+            .or_else(|| field(event, &["exec_cwd"]))
+            .unwrap_or("");
+        let cwd = canonical(&located(cwd, workdir, home));
         let mut paths = Vec::new();
         let mut texts = Vec::new();
         let mut command = None;
@@ -137,15 +162,31 @@ impl<'a> Call<'a> {
                 | "replace_file_content"
                 | "multi_replace_file_content"
                 | "apply_patch"
-        );
+                | "write"
+                | "edit"
+                | "patch"
+        ) || matches!(tool, "generate_image" | "generate_video")
+            && field(args, &["path"]).is_some();
+        let placing = match tool {
+            "opencode_session_create" => Some(Placing::Start),
+            "opencode_session_move" => Some(Placing::Move),
+            _ => None,
+        }
+        .map(|placing| {
+            let dir = field(args, &["directory"]).map_or("", str::trim);
+            // A relative folder starts at the moved session's, which is unknown when it is another one.
+            let known = args["sessionID"].is_null() || Path::new(dir).is_absolute();
+            let dir = shell::from_home(dir, home).or_else(|| known.then(|| cwd.join(dir)));
+            (placing, dir)
+        });
         if matches!(
             tool,
             "Bash" | "run_command" | "exec_command" | "shell" | "shell_command"
         ) {
             command =
                 Some(field(args, &["command", "CommandLine", "cmd"]).context("missing command")?);
-        } else if tool == "apply_patch" {
-            let patch = field(args, &["command", "patch", "input"])
+        } else if matches!(tool, "apply_patch" | "patch") {
+            let patch = field(args, &["command", "patch", "input", "patchText"])
                 .or_else(|| args.as_str())
                 .context("missing patch")?;
             paths.extend(patch_paths(patch));
@@ -168,10 +209,15 @@ impl<'a> Call<'a> {
                     paths.push(value);
                 }
             }
-            for key in ["Query", "Script"] {
-                if let Some(value) = args[key].as_str().filter(|s| !s.is_empty()) {
-                    texts.push(value);
-                }
+            for key in ["Query", "Script", "code", "glob", "include"] {
+                texts.extend(args[key].as_str());
+            }
+            let filters = args["Includes"].as_array().into_iter().flatten();
+            texts.extend(filters.filter_map(Value::as_str));
+            // An automation runs its command later, outside every tool and so without the guard.
+            if matches!(tool, "automation_create" | "automation_update") {
+                command = args["action"]["command"].as_str();
+                texts.extend(args["action"]["code"].as_str());
             }
             ensure!(!edit || !paths.is_empty(), "missing edit path");
         }
@@ -182,6 +228,7 @@ impl<'a> Call<'a> {
             paths,
             texts,
             edit,
+            placing,
         })
     }
 }
@@ -208,7 +255,7 @@ impl RegistryStore {
         launch_dir: Option<&Path>,
         home: &Path,
     ) -> Result<Option<Refusal>> {
-        let call = Call::parse(client, event, launch_dir).map_err(|err| {
+        let call = Call::parse(client, event, launch_dir, home).map_err(|err| {
             anyhow::anyhow!("invalid hook event ({err}). Check the client hook input")
         })?;
         let reg = self
@@ -217,9 +264,7 @@ impl RegistryStore {
             .context("missing registry.json. Restore the registry from backup")?;
         let mut files = Vec::new();
         for raw in &call.paths {
-            let path =
-                shell::resolve(Some(&call.cwd), raw, home).unwrap_or_else(|| call.cwd.join(raw));
-            files.push(canonical(&path));
+            files.push(canonical(&located(&call.cwd, raw, home)));
         }
         for (name, space) in &reg.spaces {
             let config = space.config().map_err(|_| {
@@ -252,12 +297,20 @@ impl RegistryStore {
                 }
             }
         }
+        if let Some((placing, dir)) = &call.placing {
+            let block = launch(&reg, *placing, dir.as_deref(), &call.session);
+            if block.is_some() {
+                return Ok(block);
+            }
+        }
         if let Some(text) = call.command {
             let mut protected = None;
             for action in shell::actions(text, &call.cwd, home) {
                 let block = match action {
                     shell::Action::Launch(_) if reg.space_at(&call.session).is_none() => None,
-                    shell::Action::Launch(dir) => launch(&reg, dir.as_deref(), &call.session),
+                    shell::Action::Launch(dir) => {
+                        launch(&reg, Placing::Start, dir.as_deref(), &call.session)
+                    }
                     shell::Action::Write(file) => self.edit_block(&reg, &call, &canonical(&file)),
                     shell::Action::Remove(removal) => {
                         let all = protected.get_or_insert_with(|| self.protected(&reg));
@@ -343,7 +396,10 @@ impl RegistryStore {
     /// Where the main copies and `ccm` stores are, which no command may remove along with a folder above them.
     fn protected(&self, reg: &Registry) -> Vec<Protected> {
         let mut all = Vec::new();
-        for file in [paths::registry_json(&self.dir), paths::todos_json(&self.dir)] {
+        for file in [
+            paths::registry_json(&self.dir),
+            paths::todos_json(&self.dir),
+        ] {
             let Some(name) = file.file_name().filter(|_| file.exists()) else {
                 continue;
             };
@@ -404,9 +460,8 @@ fn placed(path: &Path) -> PathBuf {
 fn parent_block(all: &[Protected], removal: &shell::Removal) -> Option<Refusal> {
     let (path, glob) = (removal.path.as_path(), removal.glob.as_deref());
     // Removing a link leaves its target, except when a trailing slash names the target.
-    let link = glob.is_none()
-        && path.is_symlink()
-        && !path.as_os_str().as_encoded_bytes().ends_with(b"/");
+    let link =
+        glob.is_none() && path.is_symlink() && !path.as_os_str().as_encoded_bytes().ends_with(b"/");
     let path = if link { placed(path) } else { canonical(path) };
     let held = all.iter().find(|p| {
         p.path.strip_prefix(&path).is_ok_and(|rel| {
@@ -429,16 +484,25 @@ fn parent_block(all: &[Protected], removal: &shell::Removal) -> Option<Refusal> 
     ))
 }
 
-fn launch(reg: &Registry, dir: Option<&Path>, session: &Path) -> Option<Refusal> {
+fn launch(reg: &Registry, placing: Placing, dir: Option<&Path>, session: &Path) -> Option<Refusal> {
+    if reg.spaces.is_empty() {
+        return None;
+    }
+    let act = match placing {
+        Placing::Start => "Start the agent from",
+        Placing::Move => "Move the session inside",
+    };
     let home = reg
         .containing(session)
         .filter(|(_, w)| w.archived_at.is_none())
-        .map(|(_, w)| format!("Start the agent from {}.", w.path.display()))
-        .unwrap_or_else(|| "Start the agent from an active workspace root.".into());
+        .map(|(_, w)| format!("{act} {}.", w.path.display()))
+        .unwrap_or_else(|| format!("{act} an active workspace root."));
     let reason=match dir.map(canonical){
         None=>format!("Write the directory out explicitly. {home} Use ccm workspace ls to find workspace roots."),
         Some(dir)=>match reg.containing(&dir){
-            Some((id,w)) if w.archived_at.is_some()=>format!("Run ccm workspace unarchive {id} and start the agent from {}.",w.path.display()),
+            Some((id,w)) if w.archived_at.is_some()=>format!("Run ccm workspace unarchive {id}. {act} {}.",w.path.display()),
+            // The guard's plugin loads in every folder of a workspace.
+            Some(_) if placing==Placing::Move=>return None,
             Some((_,w)) if w.path==dir && w.path.is_dir()=>return None,
             Some((_,w))=>format!("Start the agent from the workspace root {}.",w.path.display()),
             None=>format!("{home} Use ccm workspace ls or ccm workspace create."),
@@ -447,24 +511,63 @@ fn launch(reg: &Registry, dir: Option<&Path>, session: &Path) -> Option<Refusal>
     Some(deny("agent-cwd", reason))
 }
 
+/// The refusal when a client cannot run its guard script at all.
+const UNAVAILABLE: &str = "ccm guard unavailable. From a terminal run ccm space sync.";
+
+/// Where a workspace holds the plugin OpenCode loads, and the id the plugin gives itself.
+pub const OPENCODE_PLUGIN: (&str, &str) = (".opencode/plugins/ccm-guard.js", "ccm.guard");
+
+/// The plugin OpenCode loads in its server, which asks `script` before each tool.
+pub(super) fn opencode_plugin(script: &Path) -> String {
+    let script = Value::from(script.to_string_lossy());
+    let unavailable = Value::from(UNAVAILABLE);
+    let body = include_str!("opencode.js");
+    format!("// Written by ccm space sync, which leaves an edited copy alone.\nconst SCRIPT = {script}\nconst UNAVAILABLE = {unavailable}\n{body}")
+}
+
 impl Client {
     pub fn response(self, denial: Option<&str>) -> String {
         match (self, denial) {
             (Self::Claude | Self::Codex, Some(msg)) => serde_json::json!({"hookSpecificOutput":{
                 "hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":msg
             }}).to_string(),
-            (Self::Agy, Some(msg)) => serde_json::json!({"decision":"deny","reason":msg}).to_string(),
-            (Self::Agy, None) => serde_json::json!({"decision":"allow"}).to_string(),
+            (Self::Agy | Self::OpenCode, Some(msg)) => serde_json::json!({"decision":"deny","reason":msg}).to_string(),
+            (Self::Agy | Self::OpenCode, None) => serde_json::json!({"decision":"allow"}).to_string(),
             (_,None)=>String::new(),
         }
     }
 
     pub(super) fn command(self, run: &str) -> Value {
-        let deny = self.response(Some(
-            "ccm guard unavailable. From a terminal run ccm space sync.",
-        ));
+        let deny = self.response(Some(UNAVAILABLE));
         let command = format!("{run} 2>/dev/null || echo '{deny}'");
         serde_json::json!({"type":"command","command":command})
+    }
+    pub(super) fn script(self, failure_scope: &str) -> String {
+        let name = self.name();
+        let restart = match self {
+            // The guard runs in OpenCode's service, which keeps the PATH it started with.
+            Self::OpenCode => format!("run opencode service restart (with only the desktop app: {BUNDLED_AT} service restart)"),
+            _ => "restart the session".to_owned(),
+        };
+        let fallback = self.response(Some(&format!(
+            "ccm guard unavailable (missing, crashed or timed out). From a terminal, restore ccm on PATH, run ccm space doctor and ccm space sync, then {restart}."
+        )));
+        // The recovery path cannot depend on a working ccm, and never interpolates the tool request.
+        format!(
+            r#"#!/bin/sh
+rc=0
+out=$(/usr/bin/timeout -k 1 3 ccm hook pre-tool-use {name} --json 2>/dev/null) || rc=$?
+if [ "$rc" = 0 ]; then
+    if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+else
+    {failure_scope}
+    d=${{CLAUDE_CODE_MANAGER_CONFIG_DIR:-${{XDG_CONFIG_HOME:-$HOME/.config}}/claude-code-manager}}
+    if [ -d "$d" ] && [ ! -L "$d/hooks.jsonl" ]; then
+        (umask 077; printf '{{"at":"%s","client":"{name}","rule":"guard-error","reason":"ccm unavailable (status %s)"}}\n' "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >> "$d/hooks.jsonl") 2>/dev/null || :
+    fi
+    printf '%s\n' '{fallback}'
+fi"#
+        )
     }
 }
 

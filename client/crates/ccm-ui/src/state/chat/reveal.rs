@@ -5,7 +5,6 @@ use ccm_domain::backend::request::RequestBody;
 use rune::Tx;
 
 use super::keys::CARD;
-use crate::chat::model::visible_count;
 use crate::state::State;
 
 /// The `/` menu's surface key.
@@ -67,9 +66,10 @@ impl State {
         {
             out.push((SLASH_MENU, slash_row(&name)));
         }
-        if let Some(active) = self.chat.model.as_ref().and_then(|m| m.active.map(|a| (a, m.more))) {
-            let visible = visible_count(&self.model_rows().0, active.1);
-            out.push((MODEL_MENU, if active.0 >= visible { MODEL_MORE.to_owned() } else { model_row(active.0) }));
+        if let Some(menu) = &self.chat.model {
+            let (rows, ticked, _) = self.model_panel();
+            let key = |lit| if lit >= menu.visible(&rows, ticked) { MODEL_MORE.to_owned() } else { model_row(lit) };
+            out.extend(menu.lit(&rows, ticked).map(|lit| (MODEL_MENU, key(lit))));
         }
         if let Some(id) = self.chat.tasks.as_ref().and_then(|t| t.panel.active()) {
             out.push((TASKS_PANEL, task_row(id)));

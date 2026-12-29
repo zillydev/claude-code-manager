@@ -162,6 +162,9 @@ pub struct SessionSettings {
     pub even_more_dangerously_skip_permissions: bool,
     pub agy: AgyConfig,
     pub codex: CodexConfig,
+    /// Left out at its default, which is all a desktop without `wire::OPENCODE` is ever sent.
+    #[serde(skip_serializing_if = "OpenCodeConfig::is_default")]
+    pub opencode: OpenCodeConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,5 +211,27 @@ impl CodexConfig {
 impl Default for CodexConfig {
     fn default() -> CodexConfig {
         CodexConfig { auto_approve: true, sandbox: false, binary_path: String::new() }
+    }
+}
+
+/// Settings → Sessions → OpenCode, which has no terminal sandbox.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OpenCodeConfig {
+    /// ccm answers the permission requests of its own turns; off, the session's rules make its tools ask.
+    pub auto_approve: bool,
+    /// An explicit `opencode` binary; empty looks one up, in OpenCode's desktop app last.
+    pub binary_path: String,
+}
+
+impl OpenCodeConfig {
+    fn is_default(&self) -> bool {
+        *self == OpenCodeConfig::default()
+    }
+}
+
+impl Default for OpenCodeConfig {
+    fn default() -> OpenCodeConfig {
+        OpenCodeConfig { auto_approve: true, binary_path: String::new() }
     }
 }

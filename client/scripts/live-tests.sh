@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # client/scripts/live-tests.sh --budget S [TEST NAME FILTER...] (`make test-client-live`): every live test against the
-# installed claude, agy and codex, both trees at once: ccm-core's integration tests (RealBackend) and ccm-app's live walks (the
-# binary, through app-tests.sh; default filter live::). Every test makes its own sandbox
-# (crates/ccm-core/tests/shared/live_sandbox.rs); this script only hands down the sign-ins: ~/.claude-code-oauth-token as
+# installed claude, agy, codex and opencode, three trees at once: ccm-core's integration tests (RealBackend) on the first three and
+# on opencode, and ccm-app's live walks (the binary, through app-tests.sh; default filter live::). Every test makes its own
+# sandbox (crates/ccm-core/tests/shared/live_sandbox.rs); this script only hands down the sign-ins: ~/.claude-code-oauth-token as
 # CLAUDE_CODE_OAUTH_TOKEN, the signed-in agy home's .gemini (scripts/real-agy.sh) as CCM_LIVE_AGY_AUTH, whose auth
 # files each sandbox copies, and a copy of ~/.codex/auth.json in the run's folder with an empty refresh token
 # (kb agents/codex-sandbox-home-auth.md) as CCM_LIVE_CODEX_AUTH; with no codex or no Codex sign-in the Codex tests say
-# why and skip. No sign-in is used up by a copy (Google keeps agy's refresh token, Codex's copy holds none), so the
-# tests run in parallel and no run waits on another checkout's. The temp dir is this user's own (getconf DARWIN_USER_TEMP_DIR),
-# never an inherited TMPDIR, and exits 2 if it lies in ~/Library, ~/.claude, ~/.gemini, ~/.codex or <config>/claude-code-manager.
+# why and skip. OpenCode's run on a scripted model and need no sign-in: they skip when ccm finds no opencode, and the one on a
+# real model without a key in CCM_LIVE_OPENCODE_KEY. No sign-in is used up by a copy (Google keeps agy's refresh token,
+# Codex's copy holds none), so the tests run in parallel and no run waits on another checkout's. The temp dir is this
+# user's own (getconf DARWIN_USER_TEMP_DIR), never an inherited TMPDIR, and exits 2 if it lies in ~/Library, ~/.claude,
+# ~/.gemini, ~/.codex or <config>/claude-code-manager.
 # It exits 2 naming the one-time sign-in when either is missing. Every live test prints `ccm-live-test: ran|skipped
 # <provider> <name>` (ccm-core/tests/shared/live_sandbox.rs `tally`), and the run reports each provider's run and skipped
-# counts; it fails when a tree passed no test, an integration test passed without that line, a provider ran no test
-# that the run targets (Claude and agy always, Codex when signed in, with a filter only those it names), the largest
+# counts and the OpenCode it ran; it fails when either of the trees that sign in passed no test, an integration test
+# passed without that line, a provider ran no test that the run targets (Claude and agy always, Codex when signed in,
+# OpenCode unless its tests say that there is none, with a filter only those it names), the largest
 # cargo `finished in` is at least S seconds, the trees still run 2×S seconds after they started (they are then ended),
-# or a process group a test ran or a process naming a test's session outlives the run. Each tree runs in a process
-# group of its own, which a deadline, an INT or a TERM ends (KILL after about 2 s of TERM) and waits for before the
-# run's folder goes. Real model turns, so it runs on demand only.
+# or a process group a test ran, a process naming a test's session or one with a file of the run open outlives the run.
+# Each tree runs in a process group of its own, which a deadline, an INT or a TERM ends (KILL after about 2 s of TERM) and
+# waits for before the run's folder goes. Real model turns, so it runs on demand only.
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -46,11 +49,8 @@ STOP_POLL_S="${CCM_LIVE_STOP_POLL_S:-0.1}"
 
 live_signins
 
-RUN="$(mktemp -d "$TMPDIR/ccm-live.XXXXXX")"
-mkdir "$RUN/groups" "$RUN/sessions"
+live_run ccm-live
 WORKERS=()
-
-leaks() { live_leaks "$RUN"; }
 
 # Whether a worker still runs: one that exited stays a zombie until `wait`, which a signal still reaches.
 workers_running() {
@@ -94,20 +94,10 @@ stop_workers() {
 }
 
 finish() {
-  local rc=$? left tries=0
+  local rc=$?
   stop_workers
   # A stopped tree's CLIs end with their watchdogs, a moment after it: give them about 5 s.
-  left="$(leaks)"
-  while [[ -n "$left" && $tries -lt $LEAK_WAIT_TRIES ]]; do
-    sleep "$POLL_S"
-    tries=$((tries + 1))
-    left="$(leaks)"
-  done
-  if [[ -n "$left" ]]; then
-    say "processes outlived the tests:"
-    printf '%s\n' "$left" >&2
-    [[ $rc -ne 0 ]] || rc=1
-  fi
+  live_settle "$LEAK_WAIT_TRIES" "$POLL_S" || [[ $rc -ne 0 ]] || rc=1
   rm -rf "$RUN"
   if [[ $rc == 0 ]]; then say "PASS"; else say "FAIL (exit $rc)"; fi
   exit "$rc"
@@ -115,9 +105,9 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM
 
-live_versions "$RUN"
+live_versions
 
-# Before both trees start: app-tests.sh would otherwise clean while the other one runs.
+# Before the trees start: app-tests.sh would otherwise clean while the others run.
 "$CLIENT/../scripts/own-target.sh" "$CLIENT"
 "$CLIENT/../scripts/own-target.sh" "$CLIENT/.."
 cd "$CLIENT"
@@ -125,17 +115,22 @@ cd "$CLIENT"
 cargo test -q -p ccm-core --locked --test integration --no-run
 cargo test -q -p ccm-app --locked --no-run
 
-export CCM_LIVE_RUN="$RUN"
 app_filters=("$@")
 if [[ "$#" -eq 0 ]]; then app_filters=(live::); fi
 # Run in the background, `exec`s a command in a new process group it leads, so `$!` is both its pid and the group's id.
 own_group() { exec perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "$ARGV[0]: $!"' "$@"; }
 
-say "running both trees (deadline ${DEADLINE}s); their logs follow once both end"
+say "running the trees (deadline ${DEADLINE}s); their logs follow once all end"
 set +e
-own_group cargo test -p ccm-core --locked --test integration -- --ignored --nocapture ${1+"$@"} >"$RUN/core.log" 2>&1 &
+# OpenCode's tests come last by name and wait for no model, so beside the others they add nothing to the run's time. Four at
+# once, since each has a service of up to 350 MB.
+own_group cargo test -p ccm-core --locked --test integration -- --ignored --nocapture --skip opencode_ ${1+"$@"} >"$RUN/core.log" 2>&1 &
 core=$!
 WORKERS+=("$core")
+own_group cargo test -p ccm-core --locked --test integration -- --ignored --nocapture --test-threads 4 \
+  --skip claude_ --skip agy_ --skip codex_ ${1+"$@"} >"$RUN/opencode.log" 2>&1 &
+opencode=$!
+WORKERS+=("$opencode")
 # --nocapture as the integration run's: a walk the deadline ends still shows the marks it passed.
 own_group "$CLIENT/scripts/app-tests.sh" "${app_filters[@]}" -- --ignored --nocapture >"$RUN/app.log" 2>&1 &
 app=$!
@@ -153,17 +148,22 @@ while workers_running; do
 done
 wait "$core"
 core_status=$?
+wait "$opencode"
+opencode_status=$?
 wait "$app"
 app_status=$?
 WORKERS=()
 set -e
 sed 's/^/[core] /' "$RUN/core.log"
+sed 's/^/[opencode] /' "$RUN/opencode.log"
 sed 's/^/[app] /' "$RUN/app.log"
 if [[ $late == 1 ]]; then
   say "the trees still ran ${DEADLINE}s after they started (2× the ${BUDGET}s budget); ended them"
   exit 1
 fi
+LOGS=("$RUN/core.log" "$RUN/opencode.log" "$RUN/app.log")
 status=$core_status
+if [[ "$status" -eq 0 ]]; then status=$opencode_status; fi
 if [[ "$status" -eq 0 ]]; then status=$app_status; fi
 
 # How many tests passed in the target whose `Running` line matches PATTERN.
@@ -174,8 +174,9 @@ passed() {
     END { print n + 0 }' "$1"
 }
 core_passed="$(passed "$RUN/core.log" '/integration-[0-9a-f]+\)$')"
+opencode_passed="$(passed "$RUN/opencode.log" '/integration-[0-9a-f]+\)$')"
 app_passed="$(passed "$RUN/app.log" '/live-[0-9a-f]+\)$')"
-say "passed: $core_passed integration, $app_passed live"
+say "passed: $core_passed integration, $opencode_passed of OpenCode's, $app_passed live"
 # tallied STATE PROVIDER LOG...: how many `ccm-live-test: STATE PROVIDER` lines (extended regexes) the logs hold, a
 # --nocapture one possibly after other output on its line.
 tallied() {
@@ -184,14 +185,19 @@ tallied() {
   cat "$@" | grep -cE "ccm-live-test: $state $provider " || true
 }
 counts=""
-for provider in claude agy codex; do
-  ran="$(tallied ran "$provider" "$RUN/core.log" "$RUN/app.log")"
-  skipped="$(tallied skipped "$provider" "$RUN/core.log" "$RUN/app.log")"
+for provider in claude agy codex opencode; do
+  ran="$(tallied ran "$provider" "${LOGS[@]}")"
+  skipped="$(tallied skipped "$provider" "${LOGS[@]}")"
   counts="${counts:+$counts; }$provider $ran ran, $skipped skipped"
-  # Targeted: named by a filter, or with none, every provider signed in.
+  # Targeted: named by a filter, or with none, every provider signed in, and OpenCode unless its tests found no program. The
+  # one on a real model skips without a key too, so a skip alone says nothing.
   targeted=0
   if [[ "$#" -eq 0 ]]; then
-    if [[ $provider != codex || -n "${CCM_LIVE_CODEX_AUTH:-}" ]]; then targeted=1; fi
+    case $provider in
+      codex) if [[ -n "${CCM_LIVE_CODEX_AUTH:-}" ]]; then targeted=1; fi ;;
+      opencode) if [[ "$(tallied skipped 'opencode [^ ]+ not installed:' "${LOGS[@]}")" -eq 0 ]]; then targeted=1; fi ;;
+      *) targeted=1 ;;
+    esac
   else
     for filter in "$@"; do
       if [[ "$filter" == *"$provider"* ]]; then targeted=1; fi
@@ -203,20 +209,21 @@ for provider in claude agy codex; do
   fi
 done
 say "$counts"
+while read -r found; do say "opencode $found"; done < <(cat "${LOGS[@]}" | sed -n 's/.*ccm-live-opencode: //p' | sort -u)
 # A failed run keeps its own exit code: its panic, not the count, is the diagnosis. A filter may match one tree only.
 if [[ "$status" -eq 0 ]]; then
-  if [[ "$#" -eq 0 && ("$core_passed" -lt 1 || "$app_passed" -lt 1) ]] || [[ $((core_passed + app_passed)) -lt 1 ]]; then
+  if [[ "$#" -eq 0 && ("$core_passed" -lt 1 || "$app_passed" -lt 1) ]] || [[ $((core_passed + opencode_passed + app_passed)) -lt 1 ]]; then
     say "a tree passed no test: ${*:-(no filter)}"
     status=1
   fi
-  core_tallied="$(tallied '(ran|skipped)' '[a-z]+' "$RUN/core.log")"
-  if [[ "$core_tallied" -ne "$core_passed" ]]; then
-    say "$core_passed integration tests passed but $core_tallied printed a ccm-live-test line: declare each with live! in ccm-core/tests/integration/main.rs"
+  core_tallied="$(tallied '(ran|skipped)' '[a-z]+' "$RUN/core.log" "$RUN/opencode.log")"
+  if [[ "$core_tallied" -ne $((core_passed + opencode_passed)) ]]; then
+    say "$((core_passed + opencode_passed)) integration tests passed but $core_tallied printed a ccm-live-test line: declare each with live! in ccm-core/tests/integration/main.rs"
     status=1
   fi
 fi
 
-secs="$(cat "$RUN/core.log" "$RUN/app.log" | sed -n 's/^test result: .*finished in \([0-9.]*\)s$/\1/p' | sort -n | tail -1)"
+secs="$(cat "${LOGS[@]}" | sed -n 's/^test result: .*finished in \([0-9.]*\)s$/\1/p' | sort -n | tail -1)"
 if [[ -z "$secs" ]]; then
   say "no cargo test printed a finished in"
   secs="?"

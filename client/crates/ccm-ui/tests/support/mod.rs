@@ -9,6 +9,7 @@
 pub mod commands;
 pub mod fixtures;
 pub mod fleet;
+pub mod opencode;
 pub mod replay;
 pub mod reply_timestamps;
 pub mod screenshots;
@@ -26,8 +27,9 @@ use std::time::{Duration, Instant};
 
 use ccm_core::Command;
 use ccm_core::persist::{ConfigDir, ConfigStore, MetaStore, RecordingOpener};
-use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_store};
+use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_store, wall_clock};
 use ccm_core::store::{DiscoverCache, Generating, OpenCache, Roots, SessionFile, Store as SessionStore};
+use ccm_core::testkit::opencode::{FakeService, Hold};
 use ccm_domain::backend::chat::{ChatCommand, PromptId, SendMode};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
@@ -36,6 +38,7 @@ use ccm_ui::State;
 use rune::{App, Env, Runtime};
 
 pub use fixtures::{Ids, NOW_MS, lay_out_codex, long_session, messages, session_file};
+pub use opencode::lay_out_opencode;
 pub use replay::{For, Replay};
 pub use shared_append::append;
 
@@ -70,6 +73,12 @@ pub struct TestApp {
     /// What Open in Zed was asked to open.
     pub opener: Arc<RecordingOpener>,
     clock: Arc<AtomicI64>,
+    /// When the backend's clock began to run with the wall's, for a `serving` one.
+    runs: Option<Instant>,
+    /// What the service keeps back until the test ends (`keep`).
+    kept: Vec<Hold>,
+    /// OpenCode's service, where a recording plays it.
+    pub service: Option<FakeService>,
     holds: BTreeMap<String, PathBuf>,
     /// The writers keeping replays at their holds, by hold.
     holding: BTreeMap<String, replay::Release>,
@@ -111,6 +120,7 @@ pub struct Seed {
     /// The login shell's variables the CLIs get (`LoginEnv`).
     login: Vec<(String, String)>,
     clock: i64,
+    serves: Option<String>,
     mounted: bool,
     draw: Option<ccm_ui::state::capture::Draw>,
     remotes: Vec<fleet::Remote>,
@@ -144,6 +154,7 @@ impl Seed {
             plays: Vec::new(),
             login: Vec::new(),
             clock: NOW_MS,
+            serves: None,
             mounted: true,
             draw: None,
             remotes: Vec::new(),
@@ -189,6 +200,18 @@ impl Seed {
     /// The shared fixtures and the Codex sessions beside them (`fixtures::CODEX_SESSIONS`), on a copy of its own.
     pub fn with_codex(self) -> Seed {
         self.copy(lay_out_codex)
+    }
+
+    /// The shared fixtures and OpenCode's sessions beside them (`opencode::lay_out_opencode`), on a copy of its own.
+    pub fn with_opencode(self) -> Seed {
+        self.copy(lay_out_opencode)
+    }
+
+    /// OpenCode's service runs and plays `recording`, whose times are those of the playing: the backend's clock is the
+    /// wall's, as the driver has checks of its own to make on time.
+    pub fn serving(mut self, recording: &str) -> Seed {
+        self.serves = Some(recording.to_owned());
+        self.copied()
     }
 
     pub fn copy(mut self, prepare: impl FnOnce(&Path, &mut Ids) + 'static) -> Seed {
@@ -363,6 +386,7 @@ impl Seed {
             plays,
             login,
             clock,
+            serves,
             mounted,
             draw,
             remotes,
@@ -417,6 +441,15 @@ impl Seed {
         let mut config_doc = Config::default();
         config_doc.sessions.agy.binary_path = cli.join("agy").display().to_string();
         config_doc.sessions.codex.binary_path = cli.join("codex").display().to_string();
+        config_doc.sessions.opencode.binary_path = cli.join("opencode").display().to_string();
+        let service = serves.map(|recording| {
+            let (service, starts) = opencode::serve(&root, &recording);
+            replay::opencode(&cli, &starts);
+            service
+        });
+        if service.is_none() && copy.is_some() {
+            opencode::switch_off(&root);
+        }
         settings.into_iter().for_each(|edit| edit(&mut config_doc));
         ConfigStore::new(config.config_json()).save(config_doc).unwrap_or_else(|e| panic!("config.json: {e}"));
         if !meta.is_empty() {
@@ -425,7 +458,8 @@ impl Seed {
             MetaStore::new(config.meta_json()).save(&MetaDoc::default(), doc).unwrap_or_else(|e| panic!("session-meta.json: {e}"));
         }
         files.into_iter().for_each(|write| write(&config, &ids));
-        let clock = Arc::new(AtomicI64::new(clock));
+        let runs = service.is_some().then(Instant::now);
+        let clock = Arc::new(AtomicI64::new(if runs.is_some() { wall_clock()() } else { clock }));
         let agy_home = if agy_runs { Ok(config.path().join("agy-home")) } else { Err(AGY_HOME_REFUSAL.to_owned()) };
         let (cache_dir, open_cache) = caches
             .map(|caches| {
@@ -443,6 +477,7 @@ impl Seed {
             claude_config_dir: Some(root.join("claude")),
             agy_root: agy_store(&root.join("agy-home")),
             codex_root: root.join("codex"),
+            opencode: Some(opencode::home_in(&root)),
             agy_home,
             config_dir: config.clone(),
             cache_dir,
@@ -455,7 +490,7 @@ impl Seed {
             local_offset: Arc::new(|_| 0),
             clock: {
                 let clock = Arc::clone(&clock);
-                Arc::new(move || clock.load(Ordering::Relaxed))
+                Arc::new(move || at(&clock, runs))
             },
             poll_interval: None,
             shims: None,
@@ -468,12 +503,7 @@ impl Seed {
         }));
         let fleet = (fleet || !remotes.is_empty()).then(|| {
             let clock = Arc::clone(&clock);
-            fleet::Fleet::new(
-                Arc::clone(&backend),
-                &remotes,
-                clock.load(Ordering::Relaxed),
-                Arc::new(move || clock.load(Ordering::Relaxed)),
-            )
+            fleet::Fleet::new(Arc::clone(&backend), &remotes, at(&clock, runs), Arc::new(move || at(&clock, runs)))
         });
         if let Some(fleet) = fleet.as_ref().filter(|_| late_list) {
             fleet.hold_lists();
@@ -509,6 +539,9 @@ impl Seed {
             config,
             opener,
             clock,
+            runs,
+            kept: Vec::new(),
+            service,
             holds,
             holding: BTreeMap::new(),
             wakes,
@@ -525,7 +558,7 @@ impl Seed {
                 let composer = data.versions.composer > 0;
                 data.settings.is_some()
                     && data.versions.meta > 0
-                    && data.programs.len() == 2
+                    && data.programs.len() == 3
                     && composer
                     && (empty || !data.rows.is_empty())
             };
@@ -535,6 +568,12 @@ impl Seed {
         }
         app
     }
+}
+
+/// What the backend's clock reads: `clock`, and the time gone by since it `runs`.
+fn at(clock: &AtomicI64, runs: Option<Instant>) -> i64 {
+    let gone = runs.map_or(0, |since| i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX));
+    clock.load(Ordering::Relaxed) + gone
 }
 
 impl Default for Seed {
@@ -573,7 +612,12 @@ impl TestApp {
 
     /// What the backend's clock reads.
     pub fn now_ms(&self) -> i64 {
-        self.clock.load(Ordering::Relaxed)
+        at(&self.clock, self.runs)
+    }
+
+    /// The service says nothing from what `hold` holds on, for as long as this app runs.
+    pub fn keep(&mut self, hold: Hold) {
+        self.kept.push(hold);
     }
 
     /// Moves the backend's clock by `ms`.
@@ -859,7 +903,10 @@ impl TestApp {
             others.iter_mut().for_each(|rt| {
                 rt.frame(step);
             });
-            self.advance_clock((step * 1_000.0).round() as i64);
+            // One that runs with the wall's times a service that no frame hurries.
+            if self.runs.is_none() {
+                self.advance_clock((step * 1_000.0).round() as i64);
+            }
             if done(&self.rt, others) {
                 return true;
             }
@@ -995,6 +1042,7 @@ fn init_shared(include_long: bool) -> SharedLayout {
     let root = dir.keep().canonicalize().unwrap_or_else(|e| panic!("canonicalize: {e}"));
     let lock = claim(&root);
     let mut ids = fixtures::lay_out(&root);
+    opencode::switch_off(&root);
     let caches = warm(&root, &mut ids, include_long);
     // Every test reads this layout at once: one that wrote to it (a replay's `--append`, a fork) would change what
     // the others read, so its store is read-only and such a write fails where it happens. Write through `Seed::copied`.
@@ -1028,7 +1076,7 @@ fn warm(root: &Path, ids: &mut Ids, long: bool) -> Caches {
     let generated = long.then(|| long_session(root, 2_000));
     let cache_dir = root.join("cache");
     let open_cache = Arc::new(OpenCache::new());
-    let roots = Roots { claude: Some(root.join("claude")), agy: Some(agy_store(&root.join("agy-home"))), codex: None };
+    let roots = Roots { claude: Some(root.join("claude")), agy: Some(agy_store(&root.join("agy-home"))), ..Roots::default() };
     let store = SessionStore::new(roots, DiscoverCache::from_dir(Some(cache_dir.clone()))).with_open_cache(Arc::clone(&open_cache));
     let found = store.discover().unwrap_or_else(|e| panic!("warming discovery: {e}"));
     if let Some(id) = generated {

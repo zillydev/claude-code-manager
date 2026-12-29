@@ -57,7 +57,7 @@ pub struct SessionStats {
     /// Current context-window size: the last real assistant turn's full request
     /// input (input + cache_creation + cache_read). Matches Claude Code's TUI.
     pub context_tokens: u64,
-    /// The CLI's version, where the session's file names one for the whole session (a Codex rollout's header).
+    /// The CLI's version, where one is stored for the whole session (Codex, OpenCode).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli_version: Option<String>,
     /// The span `duration_secs` measures, kept so appended lines can widen it.

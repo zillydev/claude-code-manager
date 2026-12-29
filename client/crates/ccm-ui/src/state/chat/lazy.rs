@@ -145,7 +145,7 @@ impl State {
     pub(super) fn show_lazy(&mut self, mut target: LazyTarget) {
         let key = target.key();
         let doc = self.shared.composer_doc();
-        let tab = doc.last_tab(&key).unwrap_or(self.config().ui.default_new_provider);
+        let tab = self.offered_tab(doc.last_tab(&key).unwrap_or(self.config().ui.default_new_provider));
         let text = doc.draft(&key).to_owned();
         self.chat.draft.replace_text(text.clone());
         self.chat.draft.focused = true;

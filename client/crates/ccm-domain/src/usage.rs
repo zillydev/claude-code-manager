@@ -113,7 +113,7 @@ pub enum UsageUpdate {
     /// A running CLI said its limits changed (Codex's `account/rateLimits/updated`): only what it named, so it never
     /// stands for a fetch.
     Heard { usage: UsageSnapshot },
-    /// The provider's CLI is not installed here, or this copy may not run it.
+    /// The provider's CLI is not installed here, or this copy may not run it; or OpenCode's service does not run.
     Missing,
 }
 
@@ -178,7 +178,8 @@ impl UsageBoard {
         match update {
             UsageUpdate::Refreshing => {
                 entry.refreshing = true;
-                entry.missing = false;
+                // Asked again at each hover, OpenCode's row would come and go with every ask.
+                entry.missing &= provider == Provider::OpenCode;
             }
             UsageUpdate::Fetched { at_ms, usage, no_limits } => {
                 match usage {
@@ -209,12 +210,10 @@ impl UsageBoard {
         }
     }
 
-    /// A refresh of `provider` (every one for `None`) was asked: each reads refreshing until its answer, so a second
-    /// hover before then asks nothing.
-    pub fn asking(&mut self, provider: Option<Provider>) {
-        for p in provider.map_or_else(|| Provider::ALL.to_vec(), |p| vec![p]) {
-            self.providers.entry(p).or_default().refreshing = true;
-        }
+    /// A refresh of `provider` was asked: it reads refreshing until its answer, so a second hover before then asks
+    /// nothing.
+    pub fn asking(&mut self, provider: Provider) {
+        self.providers.entry(provider).or_default().refreshing = true;
     }
 
     /// The connection every running fetch would have answered on was lost: none still reads as refreshing, so a hover
@@ -234,9 +233,12 @@ impl UsageBoard {
         Provider::ALL.into_iter().filter_map(|p| self.providers.get(&p).filter(|u| !u.missing).map(|u| (p, u)))
     }
 
-    /// What a hover fetches: every provider never heard from, and every installed one whose answer is stale.
+    /// What a hover fetches: every provider never heard from, every installed one whose answer is stale, and OpenCode
+    /// while its service did not run, which it may by now.
     pub fn stale(&self, now_ms: i64) -> Vec<Provider> {
-        Provider::ALL.into_iter().filter(|p| self.providers.get(p).is_none_or(|u| u.stale(now_ms))).collect()
+        let asks =
+            |p: &Provider| self.providers.get(p).is_none_or(|u| u.stale(now_ms) || *p == Provider::OpenCode && u.missing && !u.refreshing);
+        Provider::ALL.into_iter().filter(asks).collect()
     }
 
     /// The highest severity of any installed provider's last limits at `now_ms`.

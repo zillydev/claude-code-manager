@@ -57,7 +57,7 @@ pub fn answering(card: &RequestCard, s: &CardState, box_text: &str) -> Answering
     }
 }
 
-/// The placeholder of a card that takes no words: a question part of options only, a Codex or Antigravity permission.
+/// The placeholder of a card that takes no words: a question part of options only, or a permission whose no carries none.
 const CHOOSE: &str = "Choose one of the options above";
 
 /// Refused for ⌃Enter with text while the card waits; on a card that takes no words, why the text stays in the box.
@@ -69,7 +69,7 @@ pub fn waiting_line(card: &RequestCard, s: &CardState) -> String {
     format!("{} is waiting for your answer: Enter {what} with your text, Esc stops the reply.", asker(card))
 }
 
-/// Allow then Deny (Claude's, and Codex's command `accept` / `cancel`). Agy's carry more options, read by number.
+/// Allow then Deny (Claude's, and Codex's command `accept` / `cancel`). One with more options is read by number.
 pub fn two_way(p: &Permission) -> bool {
     matches!(p.options.iter().map(|o| o.kind).collect::<Vec<_>>().as_slice(), [PermissionKind::AllowOnce, PermissionKind::RejectOnce])
 }

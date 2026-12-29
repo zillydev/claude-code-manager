@@ -38,6 +38,8 @@ pub enum Protocol {
     Claude,
     Codex,
     Agy,
+    #[value(name = "opencode")]
+    OpenCode,
 }
 
 impl From<Protocol> for Client {
@@ -46,6 +48,7 @@ impl From<Protocol> for Client {
             Protocol::Claude => Self::Claude,
             Protocol::Agy => Self::Agy,
             Protocol::Codex => Self::Codex,
+            Protocol::OpenCode => Self::OpenCode,
         }
     }
 }
@@ -62,6 +65,7 @@ fn session_start(store: &RegistryStore, client: Client) -> Result<String> {
         },
         Client::Codex => source == Some("resume"),
         Client::Agy => false,
+        Client::OpenCode => true,
     };
     if skip {
         return Ok(String::new());
@@ -100,9 +104,9 @@ fn pre_tool(store: &RegistryStore, client: Client) -> Result<Option<Refusal>> {
         Client::Claude => std::env::var_os("CLAUDE_PROJECT_DIR")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
-        Client::Codex => Some(
+        Client::Codex | Client::OpenCode => Some(
             std::env::current_dir()
-                .context("cannot read Codex hook directory. Restart in an accessible folder")?,
+                .context("cannot read hook directory. Restart in an accessible folder")?,
         ),
         Client::Agy => None,
     };

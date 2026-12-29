@@ -1,4 +1,4 @@
-//! A shell call (Claude's `Bash`, Agy's `run_command`, Codex's `exec_command`) as the snippet it is: its description
+//! A shell call (`is_shell`) as the snippet it is: its description
 //! and settings as `#` notes, then the script a line at a time.
 
 use serde_json::Value;
@@ -7,7 +7,7 @@ use super::json::{is_true, pick, positive};
 
 /// A shell command, as each CLI names the tool.
 pub fn is_shell(name: &str) -> bool {
-    matches!(name, "Bash" | "run_command" | "exec_command")
+    matches!(name, "Bash" | "run_command" | "exec_command" | "shell")
 }
 
 /// One drawn line: a dim `# note`, or a line of the script.
@@ -25,10 +25,10 @@ pub fn lines(input: &Value) -> Option<Vec<ShellLine>> {
     if let Some(d) = pick(input, &["description", "toolSummary"]) {
         note(d.to_owned());
     }
-    if let Some(cwd) = pick(input, &["Cwd", "cwd"]) {
+    if let Some(cwd) = pick(input, &["Cwd", "cwd", "workdir"]) {
         note(format!("in {cwd}"));
     }
-    if is_true(input, "run_in_background") {
+    if is_true(input, "run_in_background") || is_true(input, "background") {
         note("runs in the background".to_owned());
     }
     if is_true(input, "IsDaemon") {

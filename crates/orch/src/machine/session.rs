@@ -2,7 +2,7 @@
 //! notes, and the clocks `wait` and the reaper read. It changes only through `Fact`s the host reported and the verbs
 //! the machine runs, each at a `now` its caller read from the injected clock.
 
-use ccm_domain::backend::chat::{AsyncQuestion, ModelChoice, SendMode};
+use ccm_domain::backend::chat::{AsyncQuestion, BackgroundTask, ModelChoice, SendMode};
 use ccm_domain::backend::request::RequestCard;
 use ccm_domain::session::Provider;
 
@@ -16,6 +16,11 @@ pub enum Fact {
     Info {
         native: Option<String>,
         models: Vec<ModelChoice>,
+    },
+    /// What the session runs on now, whoever chose it.
+    Settings {
+        model: Option<String>,
+        effort: Option<String>,
     },
     /// A turn is running.
     Running,
@@ -42,6 +47,8 @@ pub enum Fact {
     },
     /// Commands still running past the turn (Claude's background tasks, Agy's detached work).
     Background(u32),
+    /// Those of them that the CLI can stop one by one (`stoppable`).
+    Tasks(Vec<String>),
     /// Prompts sent mid-turn that the CLI holds for a later turn (ccm-core's withdrawable list).
     Waiting(u32),
     /// What the turn is doing now (`thinking`, `tool:Bash`).
@@ -85,6 +92,7 @@ pub struct Session {
     pub pgid: Option<i32>,
     pub provider: Provider,
     pub cwd: String,
+    /// What was last asked for here, or, on OpenCode, what the session last said it runs on (`says_settings`).
     pub model: Option<String>,
     pub effort: Option<String>,
     /// The models (and their efforts) the CLI last listed, which a `send --model`/`--effort` is held to.
@@ -115,6 +123,9 @@ pub struct Session {
     /// This turn's async notes, repeated in its final report.
     pub notes: Vec<Note>,
     pub background: u32,
+    /// What of `background` a `stop` between turns can end.
+    #[serde(skip)]
+    pub tasks: Vec<String>,
     /// Prompts waiting to start a turn of their own: the turn that just ended is not the one a `send` asked about.
     pub waiting: u32,
     pub step: Option<String>,
@@ -123,8 +134,11 @@ pub struct Session {
     pub last_wire: Millis,
     /// When a quiet warning last went out: the next one is a whole quiet interval later.
     pub quiet_alerted: Option<Millis>,
-    /// `stop` was asked: past this the host is ended if the turn still runs.
+    /// `stop` was asked: past this the host is ended if what it was to stop still runs.
     pub stop_deadline: Option<Millis>,
+    /// That is background work, and the turn its end wakes.
+    #[serde(default)]
+    pub(super) stops_work: bool,
     /// The daemon is ending the host (close, the idle TTL, a stop's escalation).
     pub closing: bool,
 }
@@ -156,12 +170,14 @@ impl Session {
             answered: Vec::new(),
             notes: Vec::new(),
             background: 0,
+            tasks: Vec::new(),
             waiting: 0,
             step: None,
             open_tool: None,
             last_wire: now,
             quiet_alerted: None,
             stop_deadline: None,
+            stops_work: false,
             closing: false,
         }
     }
@@ -173,9 +189,44 @@ impl Session {
             self.since = now;
             said.push((WatchKind::State, state_name(state).to_owned()));
         }
-        if !matches!(state, State::Running | State::AwaitingInput) {
-            self.stop_deadline = None;
+        let stopping = match state {
+            State::Running | State::AwaitingInput => true,
+            State::BackgroundWork => self.stops_work,
+            State::Starting | State::Idle | State::Failed | State::Cold => false,
+        };
+        if !stopping {
+            (self.stop_deadline, self.stops_work) = (None, false);
         }
+    }
+
+    /// Stops the work that ran on past the last turn, where the CLI can stop it: what to stop, none while a turn runs.
+    pub(super) fn stop_work(&mut self, deadline: Millis) -> Vec<String> {
+        let work = if self.outcome == Outcome::None {
+            Vec::new()
+        } else {
+            self.tasks.clone()
+        };
+        if !work.is_empty() {
+            (self.stop_deadline, self.stops_work) = (Some(deadline), true);
+        }
+        work
+    }
+
+    /// Whether a turn that begins now is one that stopped work wakes, which was not asked for either.
+    pub(super) fn woken_by_stop(&self) -> bool {
+        self.stops_work && self.outcome != Outcome::None
+    }
+
+    /// Whether what a client asks it to run on holds already. OpenCode keeps a session's settings itself and may refuse
+    /// a start over them, so with no host they hold only once the session says so.
+    pub(super) fn takes_settings(&self) -> bool {
+        self.provider != Provider::OpenCode || self.warm()
+    }
+
+    /// Whether what its host says it runs on is the session's own word, as OpenCode's is, since a terminal changes it
+    /// too. A start repeats what it was asked for before the session is open.
+    pub(super) fn says_settings(&self) -> bool {
+        self.provider == Provider::OpenCode && self.warm() && self.state != State::Starting
     }
 
     /// A prompt is on its way: a cold session starts its CLI, any other runs (or keeps running) a turn. Answers what
@@ -196,7 +247,10 @@ impl Session {
         }
         if !mid_turn {
             self.begin_turn(now);
+            self.stop_deadline = None;
         }
+        // Nothing this prompt starts was stopped.
+        self.stops_work = false;
         let next = if cold {
             State::Starting
         } else if mid_turn || self.state == State::AwaitingInput {
@@ -222,7 +276,11 @@ impl Session {
     pub fn apply(&mut self, fact: Fact, now: Millis, said: &mut Vec<Said>) {
         if !matches!(
             fact,
-            Fact::Exit { .. } | Fact::Background(_) | Fact::Waiting(_)
+            Fact::Exit { .. }
+                | Fact::Background(_)
+                | Fact::Tasks(_)
+                | Fact::Waiting(_)
+                | Fact::Settings { .. }
         ) {
             self.last_wire = now;
         }
@@ -230,6 +288,11 @@ impl Session {
             Fact::Info { .. } | Fact::Wire => {
                 if self.state == State::Starting {
                     self.set(State::Running, now, said);
+                }
+            }
+            Fact::Settings { model, effort } => {
+                if self.says_settings() {
+                    (self.model, self.effort) = (model, effort);
                 }
             }
             Fact::Running => {
@@ -278,6 +341,7 @@ impl Session {
                 });
             }
             Fact::Background(count) => self.set_background(count, now, said),
+            Fact::Tasks(tasks) => self.tasks = tasks,
             Fact::Waiting(count) => self.waiting = count,
             Fact::Step(label) => {
                 if label != self.step {
@@ -315,7 +379,7 @@ impl Session {
     fn card_left(&mut self, now: Millis, said: &mut Vec<Said>) {
         if self.cards.is_empty() && self.state == State::AwaitingInput {
             // Agy can cancel the card on interrupt without clearing its detached work count.
-            if self.stop_deadline.is_some() && self.outcome != Outcome::None {
+            if self.stop_deadline.is_some() && !self.stops_work && self.outcome != Outcome::None {
                 self.background = 0;
             }
             self.set(self.turn_state(), now, said);
@@ -391,13 +455,17 @@ impl Session {
         self.cards.clear();
         self.answered.clear();
         (self.background, self.step, self.open_tool, self.closing) = (0, None, None, false);
-        let mut why = why.unwrap_or_else(|| "the CLI exited".to_owned());
+        self.tasks.clear();
         // Only an open turn can contribute a pending failure to the exit reason.
-        if self.outcome == Outcome::None
-            && let Some(failure) = &self.failure
-        {
-            why = format!("{failure}; {why}");
-        }
+        let failure = self
+            .failure
+            .as_ref()
+            .filter(|_| self.outcome == Outcome::None);
+        let mut why = match (failure, why) {
+            (Some(failure), Some(why)) => format!("{failure}; {why}"),
+            (Some(failure), None) => failure.clone(),
+            (None, why) => why.unwrap_or_else(|| "the CLI exited".to_owned()),
+        };
         if !closed && self.waiting > 0 {
             why.push_str(&format!(
                 "; {} queued prompt(s) never ran: send them again",
@@ -447,6 +515,15 @@ impl Session {
                 .saturating_add(quiet)
         })
     }
+}
+
+/// The ids of the `tasks` that their CLI can stop one by one.
+pub fn stoppable(tasks: &[BackgroundTask]) -> Vec<String> {
+    tasks
+        .iter()
+        .filter(|t| t.can_stop)
+        .map(|t| t.id.clone())
+        .collect()
 }
 
 pub fn state_name(state: State) -> &'static str {

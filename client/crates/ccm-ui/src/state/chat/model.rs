@@ -1,17 +1,23 @@
 //! The ⌥P panel over the chip (⌥P, the chip, `/model`, `/effort`): every change is the shown session's at once (its
 //! pick stored and told to its host, which core keeps for the next start while none runs), ⌘↵ saves the session's
 //! choice and provider as the default for new sessions, and on a start screen Tab (⇧Tab) shows the next (previous)
-//! provider's tab, whose choice is stored apart (`start_key`) until the first send.
+//! provider's tab, whose choice is stored apart (`start_key`) until the first send. A list by vendor narrows to what is
+//! typed or pasted, which Esc clears before it closes the panel.
 
+use ccm_core::Command;
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
 use ccm_domain::backend::composer::{ComposerCommand, Pick, default_key};
+use rune::Tx;
 
 use crate::chat::keys::Press;
+use crate::chat::model::search::typed;
+use crate::chat::model::vendors::{Heights, groups};
 use crate::chat::model::{
-    self, Change, Menu, MenuAction, ModelRow, Shown, current_row, default_text, live, menu_key, menu_rows, reduce, saved,
+    self, Change, Menu, MenuAction, ModelRow, Shown, current_row, default_text, live, menu_key, menu_rows, reduce, saved, searched,
 };
 use crate::state::State;
+use crate::state::chat::reveal::model_row;
 use crate::state::shared::Ran;
 
 impl State {
@@ -33,9 +39,14 @@ impl State {
     }
 
     /// What the shown session's own file says it last ran on (`model::ran`); none on a start screen or a rewound branch.
+    /// The row of one that keeps its settings itself says so too, and what it was switched to since.
     pub(in crate::state) fn ran_pick(&self) -> Option<Pick> {
         if self.start_tab().is_some() {
             return None;
+        }
+        if self.chat_provider().is_some_and(Provider::keeps_settings) {
+            let row = self.data.row(self.active.as_ref()?)?;
+            return Some(model::ran_on(row.model.as_deref()?, row.effort.as_deref(), self.chat_models()));
         }
         let transcript = self.transcript().filter(|t| t.branch.is_none() && Some(&t.session) == self.active.as_ref())?;
         model::ran(&transcript.turns, self.chat_models())
@@ -61,19 +72,29 @@ impl State {
             Some(pick) => model::chosen(pick),
             None => {
                 let ran = self.ran_pick();
-                model::shown(provider, hosted.map(|c| &c.settings), doc.pick_for(&key, provider, ran.as_ref()))
+                let new = self.active.as_ref().is_none_or(|id| self.data.created.contains_key(id));
+                model::shown(provider, hosted.map(|c| &c.settings), doc.pick_for(&key, provider, ran.as_ref(), new))
             }
         };
-        // Codex's configured thread model can differ from model/list's default. Replay picks with the model offering the level.
-        if provider == Provider::Codex && shown.model.is_none() {
+        // Codex's configured thread model can differ from model/list's default, and OpenCode's levels are each model's own.
+        // Replay picks with the model offering the level.
+        if matches!(provider, Provider::Codex | Provider::OpenCode) && shown.model.is_none() {
             shown.model.clone_from(&default_model);
         }
         Shown { default_model, ..shown }.normalized(provider, self.chat_models()).with_model_defaults(provider, self.chat_models())
     }
 
-    /// The row ticked as the shown session's model.
-    pub fn model_ticked(&self, rows: &[ModelRow], shown: &Shown) -> Option<usize> {
-        current_row(rows, shown.model.as_deref(), shown.default_model.as_deref())
+    /// `model_rows` with the row ticked as the shown session's model.
+    pub fn model_panel(&self) -> (Vec<ModelRow>, Option<usize>, Shown) {
+        let (rows, shown) = self.model_rows();
+        let ticked = current_row(&rows, shown.model.as_deref(), shown.default_model.as_deref());
+        (rows, ticked, shown)
+    }
+
+    /// The open panel's lit place (`Menu::lit`).
+    pub fn model_lit(&self) -> Option<usize> {
+        let (rows, ticked, _) = self.model_panel();
+        self.chat.model.as_ref()?.lit(&rows, ticked)
     }
 
     /// The chip's words; `narrow` keeps only the model.
@@ -97,12 +118,12 @@ impl State {
 
     /// ⌥P, the chip, `/model` or `/effort`: the panel opens on the session's row (the `/` menu closes).
     pub fn open_model_menu(&mut self) {
-        let (rows, shown) = self.model_rows();
-        let current = self.model_ticked(&rows, &shown);
         self.chat.slash = None;
         self.chat.tasks = None;
         self.chat.stash = None;
-        self.chat.model = Some(Menu::open(&rows, current));
+        self.chat.model = Some(Menu::default());
+        // So `model_composed` takes back only what comes in from here on.
+        self.chat.draft.break_history_group();
     }
 
     /// The chip: the panel opens with the box focused, so its keys reach it, or closes.
@@ -117,11 +138,74 @@ impl State {
         self.chat.model.take().is_some()
     }
 
+    /// A press on a vendor's header stays there: its fill hides the row scrolled under it from the eye only.
+    pub fn keep_model_menu(&mut self) {}
+
+    /// Esc: what is typed in the search line goes first, then the panel.
+    pub(in crate::state) fn escape_model_menu(&mut self) -> bool {
+        if !self.chat.model.as_ref().is_some_and(Menu::narrows) {
+            return self.close_model_menu();
+        }
+        self.model_action(MenuAction::Query(String::new()));
+        true
+    }
+
+    /// ⌘V over a list by vendor: text goes to its search line; anything else is the box's and closes the panel.
+    pub(super) fn model_paste(&mut self, text: &str) -> bool {
+        let Some(menu) = self.chat.model.as_ref().filter(|_| searched(&self.model_rows().0)) else { return false };
+        if text.trim().is_empty() {
+            self.close_model_menu();
+            return false;
+        }
+        let query = typed(menu.kept(), text);
+        self.model_action(MenuAction::Query(query));
+        true
+    }
+
+    /// The box took text while the panel is open, as an input method writes to the focused field: over a list by vendor it
+    /// moves to the search line, and any other panel closes, as it does on a letter typed. True when it left the box.
+    pub(super) fn model_composed(&mut self) -> bool {
+        let Some(menu) = &self.chat.model else { return false };
+        if !searched(&self.model_rows().0) {
+            self.close_model_menu();
+            return false;
+        }
+        let mut before = self.chat.draft.clone();
+        before.undo();
+        let (from, to) = before.range();
+        let after = &self.chat.draft.text;
+        // Where the text written over the selection ends, by what follows it.
+        let end = (after.len() + to).saturating_sub(before.text.len());
+        let Some(written) = after.get(from..end).filter(|w| !w.is_empty() && before.text != *after) else { return false };
+        let query = typed(menu.kept(), written);
+        self.chat.draft.amend_text(before.text.as_str());
+        self.model_action(MenuAction::Query(query));
+        true
+    }
+
+    /// The panel with nothing typed is laid out `h` high where `max_h` fits.
+    pub fn model_laid(&mut self, h: f32, max_h: Option<f32>) {
+        let filled = max_h.is_some_and(|max| h > max - LAID_SLACK);
+        self.chat.model_h = Some(if filled { f32::INFINITY } else { h });
+    }
+
+    /// The list by vendor is laid out `room` high: it scrolls to its lit row.
+    pub fn model_list_laid(&self, room: f32, heights: Heights, tx: &mut Tx) {
+        let Some(menu) = &self.chat.model else { return };
+        let (rows, ticked, _) = self.model_panel();
+        let groups = groups(&rows, &menu.listed(&rows, ticked));
+        let first = menu.lit(&rows, ticked).and_then(|lit| heights.opens_on(&groups, room, lit));
+        let group = first.and_then(|first| groups.iter().find(|g| g.rows.contains(&first)));
+        if let (Some(first), Some(group)) = (first, group) {
+            tx.scroll_key_to(model_row(first), heights.header(group));
+        }
+    }
+
     /// A key while the panel is open; false when it goes on to the box.
     pub(super) fn model_press(&mut self, p: &Press) -> bool {
         let Some(menu) = self.chat.model.clone() else { return false };
-        let (rows, shown) = self.model_rows();
-        let Some(action) = menu_key(p, &menu, &rows, &shown) else { return false };
+        let (rows, ticked, shown) = self.model_panel();
+        let Some(action) = menu_key(p, &menu, &rows, ticked, &shown) else { return false };
         let handled = action.handled();
         if matches!(action, MenuAction::Close { .. } | MenuAction::Pick(_) | MenuAction::SaveDefault) {
             self.chat.held.hold(p);
@@ -147,20 +231,28 @@ impl State {
                 self.save_model_default();
                 self.chat.model = None;
             }
-            MenuAction::Tab { back } => {
-                if let Some(tab) = self.start_tab() {
-                    self.model_tab(next_tab(tab, back));
-                }
-            }
-            other @ (MenuAction::Swallow | MenuAction::Highlight(_) | MenuAction::More) => {
-                self.chat.model = Some(reduce(&menu, &other));
+            MenuAction::Tab { back } => match self.start_tab() {
+                Some(tab) => self.model_tab(next_tab(&self.start_tabs(), tab, back)),
+                None if menu.narrows() => self.model_action(MenuAction::Query(String::new())),
+                None => {}
+            },
+            own @ (MenuAction::Swallow | MenuAction::Highlight(_) | MenuAction::More | MenuAction::Query(_) | MenuAction::Mark(_)) => {
+                let (rows, ticked, _) = self.model_panel();
+                self.chat.model = Some(reduce(&menu, &own, &rows, ticked));
             }
         }
     }
 
-    /// A start screen's panel shows `provider`'s tab, on its row; the draft stays as it is.
+    /// The start screen's provider tabs: each provider its machine runs.
+    pub fn start_tabs(&self) -> Vec<Provider> {
+        let machine = self.active_machine();
+        Provider::ALL.into_iter().filter(|p| self.data.runs(&machine, *p)).collect()
+    }
+
+    /// The user turns a start screen's panel to `provider`'s tab, on its row; the draft stays as it is.
     pub fn model_tab(&mut self, provider: Provider) {
         self.show_start_tab(provider);
+        self.shared.send_on(&self.active_machine(), Command::ChooseProvider { provider });
         if self.chat.model.is_some() {
             self.open_model_menu();
         }
@@ -170,8 +262,7 @@ impl State {
     /// and the session's host told, or core, which keeps it for the next start while no host runs.
     fn change_model(&mut self, change: &Change) {
         let Some(key) = self.pick_key() else { return };
-        let (rows, shown) = self.model_rows();
-        let ticked = self.model_ticked(&rows, &shown);
+        let (rows, ticked, shown) = self.model_panel();
         let Some(made) = live(change, &rows, ticked, &shown, self.shared.now_ms()) else { return };
         self.shared.compose(ComposerCommand::SetPick { key, pick: Some(made.pick.clone()) });
         let Some(id) = self.active.clone().filter(|_| self.start_tab().is_none()) else { return };
@@ -181,11 +272,11 @@ impl State {
         made.commands.into_iter().for_each(|command| self.send_chat(command));
     }
 
-    /// ⌘↵: new sessions start on the shown session's provider, model, effort and ultracode.
+    /// ⌘↵: new sessions start on the shown session's provider and all its panel shows chosen.
     fn save_model_default(&mut self) {
         let Some(provider) = self.chat_provider() else { return };
-        let (rows, shown) = self.model_rows();
-        let pick = saved(&rows, self.model_ticked(&rows, &shown), &shown, self.shared.now_ms());
+        let (rows, ticked, shown) = self.model_panel();
+        let pick = saved(&rows, ticked, &shown, self.shared.now_ms());
         self.shared.compose(ComposerCommand::SetPick { key: default_key(provider), pick: Some(pick) });
         if provider != self.config().ui.default_new_provider {
             self.save_settings(|c| c.ui.default_new_provider = provider);
@@ -193,23 +284,28 @@ impl State {
     }
 }
 
-/// The start screen's tab after `provider` (before it when `back`), in `Provider::ALL`'s order, wrapping.
-fn next_tab(provider: Provider, back: bool) -> Provider {
-    let all = Provider::ALL;
-    let at = all.iter().position(|p| *p == provider).unwrap_or(0);
-    let step = if back { all.len() - 1 } else { 1 };
-    all[(at + step) % all.len()]
+/// Rounding in a height as laid out.
+const LAID_SLACK: f32 = 0.5;
+
+/// The one of `tabs` after `provider` (before it when `back`), wrapping.
+fn next_tab(tabs: &[Provider], provider: Provider, back: bool) -> Provider {
+    let at = tabs.iter().position(|p| *p == provider).unwrap_or(0);
+    let count = tabs.len().max(1);
+    let step = if back { count - 1 } else { 1 };
+    tabs.get((at + step) % count).copied().unwrap_or(provider)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Provider::{Agy, Claude, Codex, OpenCode};
 
     #[test]
-    fn tab_and_shift_tab_walk_the_three_tabs_wrapping() {
-        let forward: Vec<Provider> = Provider::ALL.iter().map(|p| next_tab(*p, false)).collect();
-        assert_eq!(forward, [Provider::Agy, Provider::Codex, Provider::Claude]);
-        let back: Vec<Provider> = Provider::ALL.iter().map(|p| next_tab(*p, true)).collect();
-        assert_eq!(back, [Provider::Codex, Provider::Claude, Provider::Agy]);
+    fn tab_and_shift_tab_walk_the_tabs_wrapping() {
+        let walk = |tabs: &[Provider], back| tabs.iter().map(|p| next_tab(tabs, *p, back)).collect::<Vec<_>>();
+        assert_eq!(walk(&Provider::ALL, false), [Agy, Codex, OpenCode, Claude]);
+        assert_eq!(walk(&Provider::ALL, true), [OpenCode, Claude, Agy, Codex]);
+        let older = [Claude, Agy, Codex];
+        assert_eq!((walk(&older, false), walk(&older, true)), (vec![Agy, Codex, Claude], vec![Codex, Claude, Agy]));
     }
 }

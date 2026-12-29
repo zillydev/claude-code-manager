@@ -108,7 +108,7 @@ pub const NARROW_PANE: [Case; 6] = [
     },
     Case {
         name: "chat-model-codex-narrow",
-        seed: || large(crate::chat::start_tabs::three_cached()),
+        seed: || large(crate::chat::start_tabs::every_cached()),
         setup: |app, _| {
             super::chat_menus::codex_tab(app, "persistent");
             assert_narrow(app);

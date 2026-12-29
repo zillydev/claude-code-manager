@@ -321,6 +321,29 @@ fn antigravity_meets_only_its_own_refusals() {
 }
 
 #[test]
+fn opencode_meets_only_its_own_refusals() {
+    let command = |name: &str| SlashCommand {
+        name: name.into(),
+        description: String::new(),
+        argument_hint: None,
+        aliases: Vec::new(),
+        builtin: true,
+    };
+    let info = ChatInfo { provider: Provider::OpenCode, commands: vec![command("init"), command("compact")], ..ChatInfo::default() };
+    let l = list(Some(&info), true);
+    let said = |text: &str| match verdict(text, l.as_ref(), Provider::OpenCode) {
+        Verdict::Send => None,
+        Verdict::Refuse(refusal) => Some((refusal.text, refusal.send_anyway)),
+    };
+    assert_eq!((said("/init"), said("/compact now")), (None, None));
+    let unlisted = "OpenCode doesn't list /share here. It may work if you run opencode in a terminal.";
+    assert_eq!(said("/share"), Some((unlisted.to_owned(), true)));
+    assert_eq!(said("/new"), Some(("/clear isn't available here: use + New to start a new session.".to_owned(), false)));
+    let offered: Vec<&str> = l.iter().flat_map(|l| menu_rows(l, Provider::OpenCode)).map(|r| r.name.as_str()).collect();
+    assert_eq!(offered, ["init", "compact", "model", "effort"], "and the window's own two");
+}
+
+#[test]
 fn menu_lines() {
     assert_eq!(no_match_line("qq"), "No command matches /qq");
     assert_eq!(no_list_line(C), "Claude lists its commands once it has started in this folder. Send a message, then type / again.");

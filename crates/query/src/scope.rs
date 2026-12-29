@@ -10,7 +10,8 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use rusqlite::{params, Connection};
 
-use claude_code_manager_core::store::paths::short_id;
+use claude_code_manager_core::store::paths::{id_starts_with, short_id, short_len};
+use claude_code_manager_core::store::Provider;
 
 use crate::derive::head;
 use crate::out::commas;
@@ -21,7 +22,7 @@ use crate::workers;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scope {
     pub work: WorkFilter,
-    /// Keep the sessions one CLI recorded: `claude`, `agy` or `codex`.
+    /// Keep the sessions one CLI recorded, by [`Provider::as_str`].
     pub provider: Option<String>,
     /// UTC timestamps, as the views print them. Turns, calls and events are kept by their own.
     pub since: Option<String>,
@@ -103,26 +104,27 @@ fn before(a: &Stored, b: &Stored) -> bool {
     (a.birth_ns, &a.id) < (b.birth_ns, &b.id)
 }
 
-/// The shortest prefix of each id, 8 characters or more, that no other id shares.
+/// The shortest prefix of each id, from [`short_len`], that no other id shares in any case.
 fn short_ids(ids: &[&str]) -> HashMap<String, String> {
     let mut sorted: Vec<&str> = ids.to_vec();
-    sorted.sort_unstable();
-    let shared = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    sorted.sort_by_cached_key(|id| id.to_ascii_lowercase());
+    let shared = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count();
     sorted
         .iter()
         .enumerate()
         .map(|(i, id)| {
             let prev = i.checked_sub(1).map_or(0, |p| shared(id, sorted[p]));
             let next = sorted.get(i + 1).map_or(0, |n| shared(id, n));
-            (id.to_string(), head(id, (prev.max(next) + 1).max(8)).to_string())
+            (id.to_string(), head(id, (prev.max(next) + 1).max(short_len(id))).to_string())
         })
         .collect()
 }
 
-const PROVIDERS: &[&str] = &["claude", "agy", "codex"];
-
-/// How sessions are listed by provider wherever they are counted per CLI.
-pub const PROVIDER_ORDER: &str = "case provider when 'claude' then 0 when 'agy' then 1 else 2 end, provider";
+/// The SQL that lists providers in [`Provider::ALL`]'s order, wherever sessions are counted per CLI.
+pub fn provider_order() -> String {
+    let ranks: String = Provider::ALL.iter().enumerate().map(|(i, p)| format!(" when '{}' then {i}", p.as_str())).collect();
+    format!("case provider{ranks} end")
+}
 
 const VIEWS: &[&str] = &[
     "board", "swarms", "workflows", "children", "failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns",
@@ -146,15 +148,14 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
     let by_key: HashMap<i64, &Stored> = stored.iter().map(|s| (s.key, s)).collect();
     let sids = short_ids(&stored.iter().map(|s| s.id.as_str()).collect::<Vec<_>>());
 
-    if let Some(p) = scope.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
-        bail!("--provider must be claude, agy or codex, got '{p}'");
+    if let Some(p) = scope.provider.as_deref().filter(|p| Provider::parse(p).is_none()) {
+        bail!("--provider must be {}, got '{p}'", Provider::one_of());
     }
     let keys_of = |prefixes: &[String], flag: &str| -> Result<String> {
         let mut keys = BTreeSet::new();
         for prefix in prefixes {
-            let p = prefix.to_ascii_lowercase();
-            let mut matches = stored.iter().filter(|s| s.id.starts_with(&p)).peekable();
-            if p.is_empty() || matches.peek().is_none() {
+            let mut matches = stored.iter().filter(|s| id_starts_with(&s.id, prefix)).peekable();
+            if prefix.is_empty() || matches.peek().is_none() {
                 bail!("{flag} {prefix}: no session id starts with it");
             }
             keys.extend(matches.map(|s| s.key.to_string()));
@@ -184,7 +185,6 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
     )?;
 
     // A turn is a copy when another session holds the same content key and comes first.
-    let mut copied: HashMap<i64, i64> = HashMap::new();
     let mut first_copy: HashMap<i64, (i64, i64)> = HashMap::new();
     {
         let mut insert = conn.prepare("insert or ignore into x_copy values (?, ?)")?;
@@ -204,7 +204,6 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
                     .map(|s| s.key);
                 for (session, n) in group.iter().filter(|(s, _)| Some(*s) != owner) {
                     insert.execute(params![session, n])?;
-                    *copied.entry(*session).or_default() += 1;
                     let first = first_copy.entry(*session).or_insert((*n, owner.unwrap_or(*session)));
                     if *n < first.0 {
                         *first = (*n, owner.unwrap_or(*session));
@@ -224,12 +223,16 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
         }
         flush(&mut group)?;
     }
+    // So is one that a session's child holds, where it is counted: a fork of a subagent is a session of its own.
+    conn.execute_batch("insert or ignore into x_copy select session, n from s_turns where key in (select key from s_child_keys);")?;
 
     {
         let by_id: HashMap<&str, &Stored> = stored.iter().map(|s| (s.id.as_str(), s)).collect();
         // A session not stored is named as far as no stored id shares, so the name never opens another session.
         let name_of = |id: &str| by_id.get(id).map_or_else(|| short_id(id, stored.iter().map(|s| s.id.as_str())), |p| sids[&p.id].clone());
-        let mut insert = conn.prepare("insert into x_sessions values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)")?;
+        let mut insert = conn.prepare(
+            "insert into x_sessions values (?1, ?2, ?3, (select count(*) from x_copy where session = ?1), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0)",
+        )?;
         for s in &stored {
             // The stamp names the session it was forked from; without one, the owner of its first copied turn.
             let from = match &s.stamp {
@@ -243,7 +246,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
             let name = work.map(|w|w.name.clone()).or_else(||s.cwd.as_deref().map(label_from_cwd));
             let label = work.map(|w|w.label.as_str()).or(name.as_deref());
             let worker = workers::resolve(&s.id, parents);
-            insert.execute(params![s.key, sids[&s.id], from, copied.get(&s.key).copied().unwrap_or(0),
+            insert.execute(params![s.key, sids[&s.id], from,
                 name, work.map(|w|w.repos.join(",")),work.map(|w|&w.workspace.kind),work.map(|w|&w.workspace.space),label,keep,
                 worker.as_ref().map(|w| name_of(w.parent)), worker.as_ref().map(|w| name_of(w.root)),
                 worker.and_then(|w| by_id.get(w.root)).map(|r| r.key)])?;
@@ -425,7 +428,7 @@ pub fn header(conn: &Connection) -> Result<Header> {
         [],
         |r| Ok(Header { sessions: n(r, 0)?, hold_copies: n(r, 1)?, subagents: n(r, 2)?, workflows: n(r, 3)?, unreadable: n(r, 4)?, ..Header::default() }),
     )?;
-    let mut q = conn.prepare(&format!("select provider, count(*) from sessions where error is null group by provider order by {PROVIDER_ORDER}"))?;
+    let mut q = conn.prepare(&format!("select provider, count(*) from sessions where error is null group by provider order by {}", provider_order()))?;
     h.providers = q.query_map([], |r| Ok((r.get::<_, String>(0)?, n(r, 1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if h.providers.len() < 2 {
         h.providers.clear();
@@ -589,6 +592,14 @@ mod tests {
         assert_eq!(sids["aaaaaaaa-1111-0000"], "aaaaaaaa-11");
         assert_eq!(sids["aaaaaaaa-1211-0000"], "aaaaaaaa-12");
         assert_eq!(sids["bbbbbbbb-0000-0000"], "bbbbbbbb");
+    }
+
+    #[test]
+    fn short_ids_differ_without_case_and_keep_8_characters_after_an_opencode_prefix() {
+        // Sorted with case, the first and the last are not neighbours.
+        let ids = ["ses_0d43eb1cAbC", "ses_0d43eb1cZzZ", "ses_0d43eb1cabD", "ses_0e55eb1cAbC"];
+        let sids = short_ids(&ids);
+        assert_eq!(ids.map(|id| sids[id].as_str()), ["ses_0d43eb1cAbC", "ses_0d43eb1cZ", "ses_0d43eb1cabD", "ses_0e55eb1c"]);
     }
 
     #[test]

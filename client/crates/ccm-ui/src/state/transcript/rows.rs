@@ -167,7 +167,7 @@ impl TurnRev {
     }
 }
 
-/// How a fork's origin marker reads: the parent's turns above it copied into this file (Claude, Agy), read from the
+/// How a fork's origin marker reads: the parent's turns above it copied into it (Claude, Agy, OpenCode), read from the
 /// parent's (Codex), or, at the top, not on disk at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OriginSays {
@@ -263,7 +263,8 @@ pub fn build(turns: &[Turn], keys: &[String], revs: &[TurnRev], folds: &Folds, i
 
 fn origin(input: &RowInput<'_>, parent: &SessionId, message: Option<String>, says: OriginSays) -> RowKind {
     let label = (input.chip)(parent, RefKind::Forked);
-    RowKind::Origin { parent: parent.clone(), listed: label.is_some(), label: label.unwrap_or_else(|| short_id(parent)), message, says }
+    let (listed, label) = (label.is_some(), label.unwrap_or_else(|| parent.short().to_owned()));
+    RowKind::Origin { parent: parent.clone(), listed, label, message, says }
 }
 
 fn row(key: String, id: &str, turn: usize, kind: RowKind, gap: Gap, rev: u64) -> Row {
@@ -307,15 +308,8 @@ fn chip_label(kind: RefKind, label: Option<String>, session: &SessionId) -> Stri
     match (kind, label) {
         (RefKind::Forked, Some(l)) => l,
         (RefKind::Copied, Some(l)) => format!("{l} (copy)"),
-        (_, None) => short_id(session),
+        (_, None) => session.short().to_owned(),
     }
-}
-
-/// How much of a session id names it where its title is unknown.
-const SHORT_ID: usize = 8;
-
-fn short_id(session: &SessionId) -> String {
-    session.as_str().chars().take(SHORT_ID).collect()
 }
 
 fn next_gap(above: &mut Above) -> Gap {

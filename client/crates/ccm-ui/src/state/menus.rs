@@ -174,7 +174,7 @@ pub enum Pick {
     /// Adds the tag to the filter or takes it out; the menu stays open.
     Tag(String),
     Window(Option<TimeWindow>),
-    /// The provider filter; `None` lists both CLIs.
+    /// The provider filter; `None` lists every CLI.
     Provider(Option<Provider>),
     /// The machine filter; `None` lists every machine.
     Machine(Option<MachineId>),
@@ -285,6 +285,7 @@ pub fn provider_filter_label(provider: Option<Provider>) -> &'static str {
         Some(Provider::Claude) => "Claude Code",
         Some(Provider::Agy) => "Antigravity (agy)",
         Some(Provider::Codex) => "Codex",
+        Some(Provider::OpenCode) => "OpenCode",
     }
 }
 

@@ -1,11 +1,10 @@
-//! Hosts over the real `ClaudeDriverFactory` against `ccm-replay` playing Claude Code 2.1.332's recordings (a temp
+//! Hosts over the real `Clis` against `ccm-replay` playing Claude Code 2.1.332's recordings (a temp
 //! `CLAUDE_CONFIG_DIR`).
 
 use std::path::Path;
 use std::sync::Arc;
 
-use ccm_core::claude::ClaudeDriverFactory;
-use ccm_core::hosts::Cli;
+use ccm_core::hosts::{Cli, Clis, wall_clock};
 use ccm_core::process::wait_group_gone;
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, PromptStage, SendMode};
 use ccm_domain::backend::request::{Answer, RequestAnswer, RequestBody};
@@ -19,7 +18,7 @@ use crate::{MAIN, NEVER, ended};
 /// Hosts whose every Claude replays `trace` with the flags `flags` gives for the temp folder.
 fn harness(trace: &str, flags: impl FnOnce(&Path) -> Vec<String> + 'static) -> Harness {
     let trace = claude_trace(trace);
-    Harness::with(Arc::new(ClaudeDriverFactory), move |launch, dir| {
+    Harness::with(Arc::new(Clis { clock: wall_clock() }), move |launch, dir| {
         let args = std::iter::once(trace).chain(flags(dir)).collect();
         launch.claude = Cli { program: replay().into(), args, env: Vec::new(), env_remove: vec!["CLAUDE_CODE_ENTRYPOINT".into()] };
         launch.claude_config_dir = Some(dir.join("claude"));
@@ -94,7 +93,7 @@ fn crash_then_resume(dir: &Path) -> Cli {
 
 #[test]
 fn a_claude_crash_returns_the_queued_prompt_and_the_next_send_resumes_the_file() {
-    let mut h = Harness::with(Arc::new(ClaudeDriverFactory), |launch, dir| {
+    let mut h = Harness::with(Arc::new(Clis { clock: wall_clock() }), |launch, dir| {
         launch.claude = crash_then_resume(dir);
         launch.claude_config_dir = Some(dir.join("claude"));
     });

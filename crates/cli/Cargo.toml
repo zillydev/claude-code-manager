@@ -2,7 +2,7 @@
 name = "claude-code-manager-cli"
 version = "0.1.5"
 edition = "2021"
-description = "`ccm`: read Claude Code, Antigravity CLI and Codex CLI sessions, and run live ones."
+description = "`ccm`: read Claude Code, Antigravity CLI, Codex CLI and OpenCode sessions, and run live ones."
 license = "MIT"
 repository = "https://github.com/zillydev/claude-code-manager"
 

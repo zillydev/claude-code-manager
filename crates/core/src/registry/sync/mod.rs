@@ -6,7 +6,7 @@ pub(super) mod managed;
 mod scripts;
 mod trust;
 
-use super::{git, guard::Client, Opened, RegistryStore, Space, Workspace};
+use super::{git, guard, guard::Client, Opened, RegistryStore, Space, Workspace};
 use anyhow::{ensure, Context, Result};
 use managed::Outputs;
 use std::{
@@ -156,6 +156,26 @@ impl RegistryStore {
         self.dir.join("delivery").join(format!("{id}.json"))
     }
 
+    fn sync_kinds(&self, name: &str, space: &Space) -> Result<()> {
+        let _guard = space.lock_repos([space.harness])?;
+        let harness = space.repo_path(space.harness);
+        let config = space.config()?;
+        super::kinds::layout(&harness, &config.kinds)?;
+        self.update_if(|reg, _| {
+            let current = reg
+                .spaces
+                .get_mut(name)
+                .context("space removed during sync")?;
+            ensure!(
+                current.harness == space.harness,
+                "space changed during sync"
+            );
+            let changed = current.kinds != config.kinds;
+            current.kinds = config.kinds;
+            Ok(((), changed))
+        })
+    }
+
     fn root_rules(&self, name: &str, space: &Space, check: bool) -> Result<()> {
         let _guard = if check {
             None
@@ -163,23 +183,6 @@ impl RegistryStore {
             Some(space.lock_repos([space.harness])?)
         };
         let harness = space.repo_path(space.harness);
-        if !check {
-            let config = space.config()?;
-            super::kinds::layout(&harness, &config.kinds)?;
-            self.update_if(|reg, _| {
-                let current = reg
-                    .spaces
-                    .get_mut(name)
-                    .context("space removed during sync")?;
-                ensure!(
-                    current.harness == space.harness,
-                    "space changed during sync"
-                );
-                let changed = current.kinds != config.kinds;
-                current.kinds = config.kinds;
-                Ok(((), changed))
-            })?;
-        }
         let guidance = rules(&harness)?;
         let skills = skill_source(&harness)?.is_some();
         if skills && !check {
@@ -207,26 +210,40 @@ impl RegistryStore {
         })
     }
 
-    fn needs_delivery(&self, id: Uuid, w: &Workspace, space: &Space) -> Result<bool> {
-        let state = self.state(id);
-        let skills = space.repo_path(space.harness).join("skills");
-        if skills.is_symlink()
-            || skills.try_exists()?
-            || state.try_exists()?
-            || state.with_added_extension("pending").try_exists()?
-        {
-            return Ok(true);
-        }
+    fn needs_delivery(&self, _id: Uuid, w: &Workspace, _space: &Space) -> Result<bool> {
         ensure!(
             w.in_place(),
             "missing or redirected folder {}",
             w.path.display()
         );
-        Ok(false)
+        Ok(true)
     }
 
     pub(super) fn deliver(&self, id: Uuid, w: &Workspace, space: &Space) -> Result<()> {
         self.workspace_rules(id, w, space, false)
+    }
+
+    fn opencode_config(space: &Space, w: &Workspace) -> Result<String> {
+        // OpenCode does not walk up to the space's own file outside the home folder.
+        let mut told = vec![space.root.join("AGENTS.md")];
+        if kind_rules(space, w)?.is_some() {
+            told.push(space.kind_dir(&w.kind).join("rules.md"));
+        }
+        let told: Vec<_> = told.iter().map(|file| file.to_string_lossy()).collect();
+        Ok(serde_json::json!({ "instructions": told }).to_string())
+    }
+
+    pub(super) fn refresh_opencode_config(
+        &self,
+        id: Uuid,
+        w: &Workspace,
+        space: &Space,
+    ) -> Result<()> {
+        let staging = space.root.join("w");
+        let config = Self::opencode_config(space, w)?;
+        Outputs::update(&w.path, &self.state(id), |out| {
+            out.copy_text_in(&staging, Path::new(".opencode/opencode.json"), config);
+        })
     }
 
     fn workspace_rules(&self, id: Uuid, w: &Workspace, space: &Space, check: bool) -> Result<()> {
@@ -235,12 +252,19 @@ impl RegistryStore {
         }
         let harness = space.repo_path(space.harness);
         let skills = skill_source(&harness)?;
+        let staging = space.root.join("w");
+        let config = Self::opencode_config(space, w)?;
         Outputs::apply(&w.path, &self.state(id), check, |out| {
             if let Some(skills) = skills {
-                out.generate_in(&space.root.join("w"), Path::new(".agents/skills"), |dst| {
+                out.generate_in(&staging, Path::new(".agents/skills"), |dst| {
                     copy_skills(&skills, dst, &harness, 0)
                 });
             }
+            out.copy_text_in(&staging, Path::new(".opencode/opencode.json"), config);
+            let script = Path::new(".opencode/ccm-guard.sh");
+            out.copy_text_in(&staging, script, Client::OpenCode.script(""));
+            let asks = guard::opencode_plugin(&w.path.join(script));
+            out.copy_text_in(&staging, Path::new(guard::OPENCODE_PLUGIN.0), asks);
             out.retire_workspace_hooks(&w.space);
         })
     }
@@ -305,6 +329,10 @@ impl RegistryStore {
                         issues.push(format!("{}: {e:#}", repo.name));
                     }
                 }
+            }
+            if let Err(e) = self.sync_kinds(name, space) {
+                issues.push(format!("{name}: {e:#}"));
+                continue;
             }
             for (id, w) in reg.workspaces.iter().filter(|(_, w)| w.space == *name) {
                 let active = w.archived_at.is_none();
@@ -384,7 +412,7 @@ impl RegistryStore {
         }
         let mut layers = Vec::new();
         let needs_space = match client {
-            Client::Claude => false,
+            Client::Claude | Client::OpenCode => false,
             Client::Agy => true,
             Client::Codex => {
                 !space.root.join(".ccm-space").is_file()

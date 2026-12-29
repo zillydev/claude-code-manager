@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::read::DecoderReader;
 use base64::Engine;
 
 use crate::session::render::RenderedImage;
@@ -80,8 +82,25 @@ pub fn image_from_bytes(media_type: &str, bytes: &[u8], cap: u64) -> Result<Rend
     }
     Ok(RenderedImage {
         media_type: media_type.to_string(),
-        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        data: STANDARD.encode(bytes),
     })
+}
+
+/// An image a session keeps as base64, under the same cap; `None` for anything else.
+pub(crate) fn image_from_base64(media_type: &str, data: &str) -> Option<RenderedImage> {
+    if !media_type.starts_with("image/") || data.is_empty() || data.len() as u64 > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return None;
+    }
+    // Validate the exact decoded size with fixed scratch space. The renderer consumes the original base64.
+    let mut decoder = DecoderReader::new(data.as_bytes(), &STANDARD);
+    let size = std::io::copy(&mut decoder, &mut std::io::sink()).ok()?;
+    (size <= MAX_IMAGE_BYTES).then(|| RenderedImage { media_type: media_type.to_owned(), data: data.to_owned() })
+}
+
+/// The image in a `data:<media type>;base64,<data>` URL.
+pub(crate) fn image_from_data_url(url: &str) -> Option<RenderedImage> {
+    let (media, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    image_from_base64(media, data)
 }
 
 #[cfg(test)]
@@ -96,9 +115,7 @@ mod tests {
     }
 
     fn decode(img: &RenderedImage) -> Vec<u8> {
-        base64::engine::general_purpose::STANDARD
-            .decode(&img.data)
-            .unwrap()
+        STANDARD.decode(&img.data).unwrap()
     }
 
     #[test]

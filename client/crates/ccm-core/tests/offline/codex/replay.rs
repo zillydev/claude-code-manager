@@ -87,6 +87,7 @@ pub(super) fn spec() -> DriverSpec {
         fast: None,
         title: None,
         permissions: ccm_core::driver::Permissions { auto_approve: true, sandbox: true },
+        start_service: false,
         returned: Vec::new(),
     }
 }

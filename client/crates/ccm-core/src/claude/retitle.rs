@@ -1,4 +1,4 @@
-//! A fresh title for any session, Claude's, Agy's or Codex's, idle or running: a hostless `claude -p` sent
+//! A fresh title for any session, whichever CLI's, idle or running: a hostless `claude -p` sent
 //! `initialize` and `generate_session_title` with `persist: false`, which names the description it is given with one
 //! Haiku call whatever title a session holds, and writes nothing (KB `agents/claude-code-headless-stream-json.md`).
 //! A running session's own host never hears of it, except a Codex host: `title_for` names its untitled session, which it

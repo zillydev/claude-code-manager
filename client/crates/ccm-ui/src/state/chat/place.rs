@@ -170,6 +170,8 @@ impl State {
     fn land(&mut self, carried: Carried) {
         if let Some((tab, pick)) = carried.model {
             self.show_start_tab(tab);
+            // The place may not offer that tab, and the one shown instead runs none of its models.
+            let pick = pick.filter(|_| self.start_tab() == Some(tab));
             if let (Some(key), Some(pick)) = (self.pick_key(), pick) {
                 self.shared.compose(ComposerCommand::SetPick { key, pick: Some(pick) });
             }

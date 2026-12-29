@@ -25,10 +25,16 @@ pub mod code {
 }
 
 pub const LINE_MIN: u32 = 1;
-pub const LINE_MAX: u32 = 3;
+pub const LINE_MAX: u32 = 4;
+/// From this line on, either end reads OpenCode's name; the whole message is lost on one that does not.
+pub const OPENCODE_LINE: u32 = 4;
 pub use ccm_domain::backend::run::Attempt;
 fn legacy_protocol() -> u32 {
     LINE_MIN
+}
+/// The newest line spoken by a daemon that does not say which in its `Hello`.
+fn unsaid_line() -> u32 {
+    3
 }
 
 /// Each verb uses a fresh connection, so the daemon accepting it must check the roots again after hello.
@@ -117,6 +123,10 @@ pub struct LsSpec {
 impl Request {
     pub fn minimum(&self) -> u32 {
         match self {
+            Self::Spawn {
+                provider: Provider::OpenCode,
+                ..
+            } => OPENCODE_LINE,
             Self::Automation(_)
             | Self::Spawn {
                 automation: Some(_),
@@ -190,6 +200,9 @@ pub enum Response {
         checks_roots: bool,
         #[serde(default)]
         protocol: u32,
+        /// The newest line protocol the daemon speaks.
+        #[serde(default = "unsaid_line")]
+        line: u32,
         #[serde(default)]
         duplex: bool,
         /// Kept for clients that wait for a legacy daemon to exit.
@@ -262,9 +275,9 @@ pub enum SendAction {
     Started,
     /// The session was cold: its CLI resumes it by id, then runs the prompt.
     Resumed,
-    /// Waits until the running turn ends, then runs as its own (Claude, Codex).
+    /// Waits until the running turn ends, then runs as its own (Claude, Codex, OpenCode).
     Queued,
-    /// Joins the running turn at its next model step (Agy always; Codex with `--now`).
+    /// Joins the running turn at its next model step (Agy always; Codex and OpenCode with `--now`).
     Steered,
     /// The running turn was stopped so the prompt runs next (Claude with `--now`).
     Interrupted,
@@ -389,7 +402,7 @@ pub struct Listing {
     /// A client can trust the host filter even when a failed turn has no RSS reading.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live_only: bool,
-    /// Matches beyond the requested limit.
+    /// Matches beyond the requested limit, and those the client is too old to read.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: usize,
     /// Every warm session's process-group footprint, summed.
@@ -467,6 +480,22 @@ pub fn line<T: Serialize>(value: &T) -> String {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_daemon_that_names_no_line_speaks_the_last_one_before_it_was_said() {
+        let hello = |line: &str| {
+            let raw = format!(r#"{{"type":"hello","build":"b","retiring":false{line}}}"#);
+            match serde_json::from_str(&raw).unwrap() {
+                Response::Hello { line, .. } => line,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!((hello(""), hello(r#","line":4"#)), (3, 4));
+        assert!(
+            OPENCODE_LINE > unsaid_line(),
+            "such a daemon can't read OpenCode's name"
+        );
+    }
 
     #[test]
     fn ls_remains_an_additive_line_request() {

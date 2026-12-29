@@ -54,7 +54,10 @@ esac"#,
         let kit = s.remote(
             "kit",
             "alice",
-            &[("space.toml", &config), ("kinds/sample/template/notes/x", "file")],
+            &[
+                ("space.toml", &config),
+                ("kinds/sample/template/notes/x", "file"),
+            ],
         );
         s.remote("app", "alice", &[("file", "base\n")]);
         s.list("app");
@@ -173,11 +176,15 @@ fn a_link_asks_github_only_for_a_repo_not_registered_yet() {
         let name = before[linked.as_str().unwrap()]["name"].as_str().unwrap();
         assert_eq!(name, if query == "kit" { "kit" } else { "renamed" });
     }
-    assert!(s.error(&["workspace", "link", "guide"]).contains("knowledge base"));
+    assert!(s
+        .error(&["workspace", "link", "guide"])
+        .contains("knowledge base"));
     assert_eq!((calls().as_str(), &s.registry()["repos"]), ("", &before));
 
     s.list("fresh");
-    let list = fs::read_to_string(s.root.join("list")).unwrap().replace("\"A\"", "\"F\"");
+    let list = fs::read_to_string(s.root.join("list"))
+        .unwrap()
+        .replace("\"A\"", "\"F\"");
     fs::write(s.root.join("list"), list).unwrap();
     let fresh = s.ok(&["workspace", "link", "fresh"])["linked_repo"].clone();
     assert!(calls().contains("repo list alice"), "{}", calls());
@@ -185,9 +192,15 @@ fn a_link_asks_github_only_for_a_repo_not_registered_yet() {
     let fresh = fresh.as_str().unwrap();
     assert_eq!(reg["repos"][fresh]["github_id"], "F");
     assert_eq!(reg["workspaces"][id]["linked_repo"], fresh);
-    assert!(!s.root.join("dev/repos").join(fresh).exists(), "nothing is cloned");
+    assert!(
+        !s.root.join("dev/repos").join(fresh).exists(),
+        "nothing is cloned"
+    );
     let miss = s.error(&["workspace", "link", "frsh"]);
-    assert!(miss.contains("Closest matches") && miss.contains("fresh"), "{miss}");
+    assert!(
+        miss.contains("Closest matches") && miss.contains("fresh"),
+        "{miss}"
+    );
 }
 
 #[test]
@@ -394,10 +407,7 @@ fn unsafe_submodules_block_removal_even_when_ignored() {
         .contains("submodule"));
     assert!(s.ok(&["workspace", "get"])["archived_at"].is_null());
     s.git(&lib, &["push", "origin", "HEAD:refs/heads/preserved"]);
-    s.interrupt(
-        &["workspace", "archive"],
-        "status --ignore-submodules=all",
-    );
+    s.interrupt(&["workspace", "archive"], "status --ignore-submodules=all");
     let slots = fs::read_dir(s.main("app").with_added_extension("removing")).unwrap();
     let moved = slots
         .map(|e| e.unwrap().path().join("checkout/lib"))

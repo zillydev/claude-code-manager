@@ -4,7 +4,9 @@ use super::Daemon;
 use crate::daemon::disk;
 use crate::journal::{Index, Live};
 use crate::machine::{ConnId, Input, listing};
-use crate::protocol::{Envelope, Listing, LsSpec, Request, Response};
+use crate::protocol::{Envelope, Listing, LsSpec, OPENCODE_LINE, Request, Response};
+use ccm_domain::Provider;
+use claude_code_manager_core::store::paths::id_starts_with;
 
 impl Daemon {
     /// A request, with every session it names that the machine does not know found on disk first.
@@ -21,8 +23,17 @@ impl Daemon {
         if protocol_min.max(request.minimum()) > protocol_max.min(crate::protocol::LINE_MAX) {
             return self.reply(conn, Response::error("incompatible CCM protocol"), true);
         }
+        let opencode = matches!(
+            request,
+            Request::Spawn {
+                provider: Provider::OpenCode,
+                ..
+            }
+        ) || named(&mut request)
+            .iter()
+            .any(|id| id_starts_with(id, "ses_"));
         match roots {
-            Some(roots) if *roots != self.cfg.session_roots() => {
+            Some(roots) if self.cfg.session_roots().refuse(&roots, opencode) => {
                 return self.reply(conn, Response::error(
                     "the running daemon uses different session roots. Set CCM_ORCH_RUNTIME_DIR to a separate directory for this environment"
                 ), true);
@@ -34,6 +45,7 @@ impl Daemon {
             }
             _ => {}
         }
+        self.name_caller(&mut request);
         if let Request::Automation(action) = request {
             if let Some(reply) = self.replies.remove(&conn) {
                 self.scheduler.action(
@@ -108,7 +120,7 @@ impl Daemon {
             return;
         }
         if let Request::Ls(spec) = request {
-            let listing = self.listing(spec);
+            let listing = self.listing(spec, protocol_max);
             return self.reply(conn, Response::Listing(listing), true);
         }
         for id in named(&mut request) {
@@ -130,6 +142,15 @@ impl Daemon {
                 }
                 Err(why) => return self.reply(conn, Response::error(why), true),
             }
+        }
+        if protocol_max < OPENCODE_LINE
+            && let Request::Wait(spec) = &request
+            && let Some(id) = spec.sessions.iter().find(|id| self.runs_opencode(id))
+        {
+            let why = format!(
+                "session {id} runs on OpenCode, which this ccm is too old to report on: update ccm"
+            );
+            return self.reply(conn, Response::error(why), true);
         }
         if let Some(refusal) = self.refusal(&request) {
             return self.reply(conn, refusal, true);
@@ -170,6 +191,28 @@ impl Daemon {
             && self.replies.contains_key(&conn)
         {
             self.subscribe(conn, token, &sessions, tools_only);
+        }
+    }
+
+    /// Has a request from an OpenCode session's command come from the session the user started, a subagent's too.
+    fn name_caller(&self, request: &mut Request) {
+        let (from, attempt) = match request {
+            Request::Spawn {
+                parent, automation, ..
+            } => (parent, Some(automation)),
+            Request::ReserveWorkspace { exclude, .. } => (exclude, None),
+            _ => return,
+        };
+        let Some(id) = from else { return };
+        *id = disk::caller(&self.roots, id);
+        // A subagent's command has none of the variables that name an automation's attempt, nor has the session's own once
+        // a terminal opened it. One that no host runs is the terminal's alone, and none of the attempt's work.
+        if let Some(attempt) = attempt.filter(|a| a.is_none())
+            && let Some(session) = self.machine.session(id)
+            && session.provider == Provider::OpenCode
+            && session.warm()
+        {
+            attempt.clone_from(&session.automation);
         }
     }
 
@@ -214,8 +257,20 @@ impl Daemon {
         }
     }
 
-    fn listing(&self, spec: LsSpec) -> Listing {
-        let mut list = listing(self.machine.sessions(), self.clock.now(), spec);
+    fn runs_opencode(&self, id: &str) -> bool {
+        self.machine
+            .session(self.machine.current(id))
+            .is_some_and(|s| s.provider == Provider::OpenCode)
+    }
+
+    /// What `ls` shows a client that speaks `line`: a row it can't read would cost it the whole listing.
+    fn listing(&self, spec: LsSpec, line: u32) -> Listing {
+        let (shown, unread): (Vec<_>, Vec<_>) = self
+            .machine
+            .sessions()
+            .partition(|s| line >= OPENCODE_LINE || s.provider != Provider::OpenCode);
+        let mut list = listing(shown.into_iter(), self.clock.now(), spec);
+        list.omitted += unread.iter().filter(|s| !spec.live || s.warm()).count();
         // Worker memory includes warm hosts beyond the displayed page.
         let rss: BTreeMap<_, _> = self
             .machine

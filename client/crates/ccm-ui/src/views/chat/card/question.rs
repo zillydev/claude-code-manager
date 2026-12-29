@@ -1,5 +1,5 @@
 //! A question card: Claude's `AskUserQuestion` part by part, Agy's `interaction_*` choice and its elicitation form
-//! (`qN`, its `qN_other` the write-in). The head is the part's header chip, `‹ n of N ›` when there are several, and
+//! (`qN`, its `qN_other` the write-in), or OpenCode's form. The head is the part's header chip, `‹ n of N ›` when there are several, and
 //! the question; the rows thumbnails of the images it names, its options (a circle, or a square to tick, a check once picked, each with its description),
 //! then the own answer the box types; under them the highlighted option's preview.
 

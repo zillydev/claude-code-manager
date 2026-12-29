@@ -225,6 +225,20 @@ impl<'a> Outputs<'a> {
         check: bool,
         build: impl FnOnce(&mut Self),
     ) -> Result<()> {
+        Self::run(root, state, check, true, build)
+    }
+
+    pub fn update(root: &'a Path, state: &Path, build: impl FnOnce(&mut Self)) -> Result<()> {
+        Self::run(root, state, false, false, build)
+    }
+
+    fn run(
+        root: &'a Path,
+        state: &Path,
+        check: bool,
+        prune: bool,
+        build: impl FnOnce(&mut Self),
+    ) -> Result<()> {
         ensure!(
             root.is_dir() && root.canonicalize()? == root,
             "missing or redirected folder {}",
@@ -245,8 +259,12 @@ impl<'a> Outputs<'a> {
                 out.recover(state)?;
             }
             build(&mut out);
-            while let Some((rel, record)) = out.previous.pop_first() {
-                out.discard(rel, record);
+            if prune {
+                while let Some((rel, record)) = out.previous.pop_first() {
+                    out.discard(rel, record);
+                }
+            } else {
+                out.current.extend(std::mem::take(&mut out.previous));
             }
             if !check {
                 out.save(state)?;
@@ -309,6 +327,10 @@ impl<'a> Outputs<'a> {
             );
         }
         Ok(self.root.join(rel))
+    }
+
+    pub fn copy_text_in(&mut self, staging: &Path, rel: &Path, text: String) {
+        self.generate_in(staging, rel, |dst| Ok(fs::write(dst, text)?));
     }
 
     pub fn copy_text(&mut self, rel: &Path, text: String) {

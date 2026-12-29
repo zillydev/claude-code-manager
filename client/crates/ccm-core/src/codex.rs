@@ -6,7 +6,7 @@
 //! - `native`: `thread/fork` and `thread/archive`, each in one short run.
 //! - `translate`: the sans-IO translator, wire lines in, `ChatEvent`s and lines to write out.
 //! - `title`: when an untitled session asks Claude for a title, which the translator sets as the thread's name.
-//! - `driver`: `CodexDriver`, the translator in the shared process shell, and the `DriverFactory`.
+//! - `driver`: `CodexDriver`, the translator in the shared process shell.
 
 mod driver;
 pub mod native;
@@ -16,7 +16,7 @@ mod title;
 pub mod translate;
 pub mod usage;
 
-pub use driver::{CodexDriver, CodexDriverFactory};
+pub use driver::CodexDriver;
 pub use native::HELD_ELSEWHERE;
 pub use probe::{Page, models_page, probe};
 pub use title::untitled;

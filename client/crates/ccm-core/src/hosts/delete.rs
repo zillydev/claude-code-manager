@@ -1,6 +1,7 @@
 //! Delete admission and send admission share the state lock. Ownership extends into native archive callbacks.
 use super::{Hosts, SessionId};
 use crate::util::wait;
+use ccm_domain::session::Provider;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -46,7 +47,8 @@ impl Hosts {
                 continue;
             }
             if state.activity.iter().any(|a| a.session == id && a.state.is_busy()) {
-                reserved.refused.push((id, crate::real::BUSY.into()));
+                let opencode = matches!(state.catalog.get(&id), Some((Provider::OpenCode, _)));
+                reserved.refused.push((id, if opencode { crate::opencode::WORKING } else { crate::real::BUSY }.into()));
             } else if !state.deleting.insert(id.clone()) {
                 reserved.refused.push((id, DELETING.into()));
             } else {
@@ -69,6 +71,41 @@ impl Hosts {
                 return left;
             }
             state = wait(&self.inner.released, state, rest);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ccm_domain::backend::SessionActivity;
+    use ccm_domain::backend::chat::HostPhase;
+    use ccm_domain::session::SessionState;
+
+    use super::super::{Clis, HostStores, Launch, wall_clock};
+    use super::*;
+    use crate::persist::ReturnedStore;
+
+    #[test]
+    fn a_session_whose_host_works_is_refused_in_its_own_clis_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let stores = HostStores::returning(Arc::new(ReturnedStore::new(dir.path().join("returned.json"))));
+        let hosts = Hosts::new(Arc::new(Clis { clock: wall_clock() }), Launch::default(), Arc::new(|_| ()), stores);
+        for (provider, why) in [(Provider::Codex, crate::real::BUSY), (Provider::OpenCode, crate::opencode::WORKING)] {
+            let session = SessionId::new(provider.as_str()).unwrap();
+            let working = SessionActivity {
+                session: session.clone(),
+                state: SessionState::Running,
+                waiting_since_ms: None,
+                phase: HostPhase::Live,
+                window: None,
+            };
+            let mut state = hosts.inner.lock();
+            state.catalog.insert(session.clone(), (provider, None));
+            state.activity.push(working);
+            drop(state);
+            assert_eq!(hosts.reserve_delete(vec![session.clone()]).refused, [(session, why.to_owned())]);
         }
     }
 }

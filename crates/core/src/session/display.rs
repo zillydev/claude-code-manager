@@ -347,9 +347,8 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
         input.get(list)?.as_array()?.first()?.get(field)?.as_str().map(str::to_string)
     };
     let listed = match name {
-        "AskUserQuestion" => first_of("questions", "question"),
-        "TodoWrite" => first_of("todos", "content"),
-        "ask_question" => first_of("questions", "question"),
+        "AskUserQuestion" | "ask_question" | "question" => first_of("questions", "question"),
+        "TodoWrite" | "todowrite" => first_of("todos", "content"),
         "update_steps" => first_of("steps", "title"),
         "invoke_subagent" => first_of("Subagents", "Role").or_else(|| first_of("Subagents", "Prompt")),
         _ => None,
@@ -369,8 +368,10 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
         "Bash" => &["command", "description"],
         "Read" | "Write" | "Edit" | "MultiEdit" => &["file_path"],
         "NotebookEdit" => &["notebook_path"],
-        "Grep" | "Glob" => &["pattern"],
-        "WebFetch" => &["url"],
+        "Grep" | "Glob" | "grep" | "glob" => &["pattern"],
+        "WebFetch" | "webfetch" => &["url"],
+        "skill" => &["id"],
+        "execute" => &["code"],
         "WebSearch" => &["query"],
         "Agent" | "Task" => &["description", "prompt"],
         "image_generation" => &["prompt", "path"],
@@ -499,6 +500,11 @@ fn named_label(name: &str, input: &serde_json::Value) -> Option<String> {
             (server, uri) => uri.or(server),
         },
         "list_resources" => field("ServerName"),
+        "patch" => {
+            let patch = input.get("patchText")?.as_str()?;
+            let files: Vec<&str> = patch.lines().filter_map(|l| Some(l.strip_prefix("*** ")?.split_once(" File: ")?.1)).collect();
+            (!files.is_empty()).then(|| files.join(", "))
+        }
         _ => None,
     }
 }

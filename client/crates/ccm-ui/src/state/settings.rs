@@ -1,5 +1,5 @@
-//! Settings (⌘,): the dialog, its pickers' menus, and its text fields' drafts (a custom UI or Mono font, the agy and
-//! codex binaries), each saved on Return or blur and put back by Escape without closing the dialog. Every change saves the
+//! Settings (⌘,): the dialog, its pickers' menus, and its text fields' drafts (a custom UI or Mono font, each CLI's
+//! binary), each saved on Return or blur and put back by Escape without closing the dialog. Every change saves the
 //! whole document at once through `Shared::save_settings`, which every window restyles from.
 
 use ccm_domain::appearance::{self, MODES};
@@ -20,10 +20,12 @@ pub enum TextSetting {
     MonoFont,
     AgyBinary,
     CodexBinary,
+    OpenCodeBinary,
 }
 
 impl TextSetting {
-    const ALL: [TextSetting; 4] = [TextSetting::UiFont, TextSetting::MonoFont, TextSetting::AgyBinary, TextSetting::CodexBinary];
+    const ALL: [TextSetting; 5] =
+        [TextSetting::UiFont, TextSetting::MonoFont, TextSetting::AgyBinary, TextSetting::CodexBinary, TextSetting::OpenCodeBinary];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -31,6 +33,7 @@ impl TextSetting {
             TextSetting::MonoFont => "mono-font-custom",
             TextSetting::AgyBinary => "agy-binary",
             TextSetting::CodexBinary => "codex-binary",
+            TextSetting::OpenCodeBinary => "opencode-binary",
         }
     }
 
@@ -41,6 +44,7 @@ impl TextSetting {
             TextSetting::MonoFont => &c.typography.mono_font,
             TextSetting::AgyBinary => &c.sessions.agy.binary_path,
             TextSetting::CodexBinary => &c.sessions.codex.binary_path,
+            TextSetting::OpenCodeBinary => &c.sessions.opencode.binary_path,
         }
     }
 
@@ -50,6 +54,7 @@ impl TextSetting {
             TextSetting::MonoFont => c.typography.mono_font = value,
             TextSetting::AgyBinary => c.sessions.agy.binary_path = value,
             TextSetting::CodexBinary => c.sessions.codex.binary_path = value,
+            TextSetting::OpenCodeBinary => c.sessions.opencode.binary_path = value,
         }
     }
 }
@@ -87,7 +92,7 @@ struct Draft {
 
 /// The Settings dialog's text fields, by `TextSetting`.
 #[derive(Clone, Debug, Default)]
-pub struct SettingsDrafts([Draft; 4]);
+pub struct SettingsDrafts([Draft; TextSetting::ALL.len()]);
 
 impl SettingsDrafts {
     pub fn edit(&self, field: TextSetting) -> &TextEdit {

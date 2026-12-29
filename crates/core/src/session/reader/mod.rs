@@ -39,6 +39,7 @@ use super::event::Event;
 use super::render::{render_session, RenderedBlock, RenderedSession, RenderedTurn};
 use super::Session;
 use crate::store::agy::transcript::{Loaded, Reading};
+use crate::store::recorded::read_recorded;
 use crate::store::{paths, Provider};
 
 #[derive(Debug, Clone)]
@@ -184,7 +185,12 @@ impl Doc {
         let path = paths::agy_db_from_transcript(path).unwrap_or_else(|| path.to_path_buf());
         match Provider::from_path(&path) {
             Provider::Agy => Ok(Doc::from_reading(crate::store::agy::transcript::read(&path)?).0),
-            Provider::Codex => Ok(crate::store::codex::read(&path)?.doc),
+            Provider::Codex | Provider::OpenCode => read_recorded(&path).map(|(doc, _)| doc),
+            // Claude Code writes none, so another CLI did, and a database's path alone names no session in it.
+            Provider::Claude if path.extension().is_some_and(|e| e == "db") => bail!(
+                "{} is not one session: Antigravity CLI's are conversations/<uuid>.db, OpenCode's <database>/<session id>",
+                path.display()
+            ),
             Provider::Claude => match crate::store::agent_id(&path).map(str::to_string) {
                 Some(agent) => Ok(Doc::from_agent(&crate::store::open_agent(path)?, agent)),
                 None => Ok(Doc::from_session(&crate::store::open_session(path, String::new())?)),
@@ -301,9 +307,9 @@ impl Doc {
                     let text = display::command_label(&content).unwrap_or(content);
                     (Kind::System, timestamp, Vec::new(), vec![Part::Text(text)])
                 }
-                // An Antigravity summary is a checkpoint's, which repeats earlier turns as a compaction's recap does.
+                // Every other CLI's summary is a compaction's, which repeats earlier turns as Claude Code's recap does.
                 RenderedTurn::Summary { timestamp, content } => {
-                    let kind = if rendered.provider == Provider::Agy { Kind::Recap } else { Kind::Summary };
+                    let kind = if rendered.provider == Provider::Claude { Kind::Summary } else { Kind::Recap };
                     (kind, timestamp, Vec::new(), vec![Part::Text(content)])
                 }
             };

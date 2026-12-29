@@ -1,15 +1,18 @@
 //! A new session's model menu before its first send, on the installed CLIs: showing a session on a cold cache asks the
-//! provider (`claude -p` answering `initialize`, `agy models` under the sandbox's HOME, `codex app-server`'s `model/list`) with no host and no session file,
-//! and the first turn's own list holds every id the probe gave, so a pick replays as the CLI expects. Claude's alias
-//! rows (`opus`, `default`) name the versioned model they resolve to, which the chip reads (`Opus 5.5`).
+//! provider (`claude -p` answering `initialize`, `agy models` under the sandbox's HOME, `codex app-server`'s
+//! `model/list`, OpenCode's service) with no host and no session file, and the first turn's own list holds every id
+//! the probe gave, so a pick replays as the CLI expects. Claude's alias rows (`opus`, `default`) name the versioned
+//! model they resolve to, which the chip reads (`Opus 5.5`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use ccm_core::opencode::Locator;
 use ccm_core::real::agy_store;
 use ccm_domain::backend::chat::{ChatEvent, ModelChoice};
 use ccm_domain::details::model_name;
-use ccm_domain::{Event, Provider};
+use ccm_domain::{Command, Event, Provider};
+use claude_code_manager_core::store::opencode::sessions;
 
 use crate::rig::Rig;
 use crate::scenarios::OK;
@@ -21,12 +24,14 @@ fn files_under(dir: &Path) -> BTreeSet<PathBuf> {
     paths.flat_map(|p| if p.is_dir() { files_under(&p) } else { BTreeSet::from([p]) }).collect()
 }
 
-/// Where a session of the provider writes its file: Claude's `projects/`, Agy's `conversations/`, Codex's `sessions/`.
+/// Where a session of the provider writes its file: Claude's `projects/`, Agy's `conversations/`, Codex's `sessions/`,
+/// OpenCode's rows.
 fn session_store(rig: &Rig) -> BTreeSet<PathBuf> {
     match rig.provider {
         Provider::Claude => files_under(&rig.claude_dir.join("projects")),
         Provider::Agy => files_under(&agy_store(&rig.agy_home).join("conversations")),
         Provider::Codex => files_under(&rig.codex_home.join("sessions")),
+        Provider::OpenCode => sessions(&rig.opencode().home.db).iter().map(Locator::path).collect(),
     }
 }
 
@@ -36,6 +41,10 @@ pub fn cold_models(provider: Provider) {
     let from = rig.mark();
     let session = rig.session();
     assert_eq!(rig.snapshot(&session).info, None, "a fresh config dir caches nothing");
+    if provider == Provider::OpenCode {
+        // Showing it only asks a service that runs; choosing its tab starts one.
+        rig.send(Command::ChooseProvider { provider });
+    }
     let at = rig.wait(from, "the provider's info", |e| matches!(e, Event::ProviderInfo { info } if info.provider == provider));
     let Event::ProviderInfo { info: probed } = rig.seen[at].clone() else { panic!("not a ProviderInfo") };
     assert!(!probed.models.is_empty(), "{} listed its models: {probed:#?}", provider.as_str());

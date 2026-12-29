@@ -8,7 +8,6 @@ pub mod raw;
 pub mod reader;
 pub mod render;
 pub mod status;
-pub mod subagents;
 pub mod summary;
 pub mod tree;
 pub mod usage;

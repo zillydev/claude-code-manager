@@ -12,7 +12,7 @@ use super::{FAILED, READY, ShimLaunch};
 use crate::hosts::Hosts;
 use crate::transport::{framing, local};
 use crate::{timing, util};
-use ccm_domain::backend::chat::{ChatEvent, HostPhase};
+use ccm_domain::backend::chat::{ChatEvent, HostExit, HostPhase};
 use ccm_domain::backend::shim::{SHIM_PROTOCOL, ShimHello, ShimRequest, ShimResponse};
 use ccm_domain::usage::UsageUpdate;
 use ccm_domain::{Event, SessionId};
@@ -20,6 +20,8 @@ use ccm_domain::{Event, SessionId};
 enum Output {
     Batch(Vec<Event>, i64),
     Attach(UnixStream, Box<ShimHello>),
+    /// A daemon that came once the host had ended.
+    Late(UnixStream),
     Done(ccm_domain::backend::chat::Applied),
     Synced(u64),
     Detach,
@@ -102,9 +104,15 @@ fn connection(hosts: &Hosts, id: &SessionId, started: i64, stream: UnixStream, t
     }
     stream.set_read_timeout(None)?;
     let writer = stream.try_clone()?;
+    let mut hosted = false;
     hosts.shim_hello(id, started, |hello| {
+        hosted = true;
         tx.send(Output::Attach(writer, Box::new(hello))).ok();
     });
+    if !hosted {
+        tx.send(Output::Late(stream)).ok();
+        return Ok(());
+    }
     while let Ok(request) = framing::read(&stream) {
         match request {
             ShimRequest::Command { command, owner } => {
@@ -126,12 +134,15 @@ fn pump(hosts: &Hosts, id: &SessionId, ttl: Duration, started: i64, rx: mpsc::Re
     let mut link = Link::default();
     let mut last_wire = started;
     let mut deadline = Instant::now().checked_add(ttl);
+    // A shim is launched for a prompt, which follows the attach. Until then an end waits here, for the prompt to go back.
+    let (mut commanded, mut ended) = (false, None);
     loop {
         let next = match deadline {
             None => rx.recv().ok(),
             Some(end) => match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
                 Ok(output) => Some(output),
                 Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(mpsc::RecvTimeoutError::Timeout) if ended.is_some() => None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     deadline = None;
                     hosts.reap_idle(id);
@@ -174,17 +185,28 @@ fn pump(hosts: &Hosts, id: &SessionId, ttl: Duration, started: i64, rx: mpsc::Re
                     }
                 }
                 if let Some(exit) = exit {
-                    drop(socket);
-                    link.write(&ShimResponse::Exited { exit });
-                    return;
+                    if !link.attached {
+                        return refuse(&rx, start_failure(&link.buffered, exit));
+                    }
+                    if commanded {
+                        return exited(link, socket, exit);
+                    }
+                    ended = Some(exit);
+                    deadline = Instant::now().checked_add(timing::HOST_END);
                 }
             }
             Some(Output::Attach(stream, mut hello)) => {
                 hello.last_wire_ms = last_wire;
                 link.attach(stream, hello);
             }
+            // Its host's end is behind it in the queue, and nothing else keeps a daemon from a hello.
+            Some(Output::Late(_)) => {}
             Some(Output::Done(wants)) => {
                 link.write(&ShimResponse::CommandDone { wants });
+                commanded = true;
+                if let Some(exit) = ended.take() {
+                    return exited(link, socket, exit);
+                }
             }
             Some(Output::Synced(seq)) => {
                 link.write(&ShimResponse::DiskSynced { seq });
@@ -193,9 +215,38 @@ fn pump(hosts: &Hosts, id: &SessionId, ttl: Duration, started: i64, rx: mpsc::Re
                 link.write(&ShimResponse::Detached);
                 link.stream = None;
             }
-            None => return,
+            None => {
+                if let Some(exit) = ended {
+                    exited(link, socket, exit);
+                }
+                return;
+            }
         }
     }
+}
+
+fn exited(mut link: Link, socket: Socket, exit: HostExit) {
+    drop(socket);
+    link.write(&ShimResponse::Exited { exit });
+}
+
+/// Answers the daemon that launched this shim with `why` its start failed. It attaches only once the shim is up, and a
+/// start can be over before that.
+fn refuse(rx: &mpsc::Receiver<Output>, why: String) {
+    let end = Instant::now() + timing::HOST_END;
+    while let Ok(output) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if let Output::Late(stream) = output {
+            framing::write(&stream, &ShimResponse::Error { message: why }).ok();
+            return;
+        }
+    }
+}
+
+fn start_failure(said: &[ChatEvent], exit: HostExit) -> String {
+    let failure = said.iter().rev().find_map(|e| if let ChatEvent::Failure { failure } = e { Some(failure.message.clone()) } else { None });
+    let printed = (!exit.stderr_tail.is_empty()).then(|| exit.stderr_tail.join("\n"));
+    let status = exit.code.map(|code| format!("exit status {code}"));
+    failure.or(printed).or(status).unwrap_or_else(|| "the CLI exited at once".into())
 }
 
 const LIMIT: usize = 4096;
@@ -203,6 +254,8 @@ const LIMIT: usize = 4096;
 #[derive(Default)]
 struct Link {
     stream: Option<UnixStream>,
+    /// A daemon was told of the host, now or before.
+    attached: bool,
     buffered: Vec<ChatEvent>,
     overflowed: bool,
 }
@@ -244,6 +297,7 @@ impl Link {
             result = framing::write(&stream, &response);
         }
         if result.is_ok() {
+            self.attached = true;
             self.stream = Some(stream);
             self.overflowed = false;
         } else if let ShimResponse::Hello(hello) = response {
@@ -256,7 +310,32 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    use ccm_domain::backend::chat::TurnFailure;
+
     use super::*;
+
+    #[test]
+    fn a_failed_start_is_told_by_the_most_that_was_said_of_it() {
+        let failure = TurnFailure {
+            kind: "session_start".into(),
+            status: None,
+            message: "the session is gone".into(),
+            resets_at: None,
+            action_url: None,
+            prompts: Vec::new(),
+            texts: Vec::new(),
+            stop_reason: None,
+            limit: None,
+        };
+        let told = |said: &[ChatEvent], printed: &[&str], code| {
+            let stderr_tail = printed.iter().map(|l| (*l).to_owned()).collect();
+            start_failure(said, HostExit { code, stderr_tail, closed: false, at_start: true, during_turn: false, spawn_failed: false })
+        };
+        assert_eq!(told(&[ChatEvent::Failure { failure }], &["boom"], Some(1)), "the session is gone");
+        assert_eq!(told(&[], &["boom", "at line 3"], Some(1)), "boom\nat line 3");
+        assert_eq!(told(&[], &[], Some(1)), "exit status 1");
+        assert_eq!(told(&[], &[], None), "the CLI exited at once");
+    }
 
     #[test]
     fn overflow_discards_the_entire_partial_replay() {

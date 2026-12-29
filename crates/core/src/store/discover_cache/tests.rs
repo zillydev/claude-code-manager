@@ -124,7 +124,7 @@ fn a_same_second_length_change_invalidates() {
     let cache = DiscoverCache::in_dir(&cache_dir);
     run(&root, &cache);
     cache.take_stats();
-    let prompt = |d: &Discovery| d.sessions.iter().find(|s| s.id == uuid(0xa)).unwrap().latest_prompt.clone();
+    let prompt = |d: &Discovery| d.sessions.iter().find(|s| s.id == uuid(0xa).to_string()).unwrap().latest_prompt.clone();
 
     append_keeping_mtime(&files[0], &user(uuid(4), Some(uuid(2)), "second a", None));
     let d = run(&root, &cache);
@@ -269,7 +269,7 @@ fn a_deleted_file_is_pruned() {
 
     fs::remove_file(&files[0]).unwrap();
     let d = run(&root, &cache);
-    assert!(d.sessions.iter().all(|s| s.id != uuid(0xa)));
+    assert!(d.sessions.iter().all(|s| s.id != uuid(0xa).to_string()));
     assert_eq!(cache.take_stats().pruned, 1);
     assert!(cache.lock().file(&files[0]).is_none());
     assert_eq!(rows(&cache_dir, &format!("path = '{}'", files[0].display())), 0);
@@ -328,9 +328,9 @@ fn warm_output_is_byte_identical_to_cold() {
     fs::create_dir_all(proj.join(format!("{}.jsonl", uuid(0xe)))).unwrap();
 
     let cold = run(&root, &DiscoverCache::in_memory());
-    let b = cold.sessions.iter().find(|s| s.id == uuid(0xb)).unwrap();
+    let b = cold.sessions.iter().find(|s| s.id == uuid(0xb).to_string()).unwrap();
     assert_eq!(b.copied_from, Some(uuid(0xa).to_string()), "the fixture has a copy");
-    assert!(cold.sessions.iter().find(|s| s.id == uuid(0xf)).unwrap().forked_from.is_some(), "and a fork");
+    assert!(cold.sessions.iter().find(|s| s.id == uuid(0xf).to_string()).unwrap().forked_from.is_some(), "and a fork");
     assert_eq!(cold.warnings.len(), 1, "{:?}", cold.warnings);
 
     let cache_dir = at.join("cache");
@@ -423,6 +423,7 @@ fn the_parser_fingerprint_covers_what_the_parse_imports() {
         ("src/store/discover_cache/mod.rs", "the cache's own types; their stored form is codec.rs"),
         ("src/store/par.rs", "runs the parse, in order, without changing it"),
         ("src/store/codex/mod.rs", "paths.rs resolves Codex ids with it; no Claude Code line is parsed there"),
+        ("src/store/opencode/mod.rs", "paths.rs names OpenCode sessions with it; no Claude Code line is parsed there"),
     ];
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let build = fs::read_to_string(crate_dir.join("build.rs")).unwrap();
@@ -525,7 +526,7 @@ proptest! {
         let id = uuid(0x1d);
         let path = PathBuf::from(format!("/r/projects/-p/{id}.jsonl"));
         let summary = SessionSummary {
-            id,
+            id: id.to_string(),
             file_path: path.clone(),
             project_label: label,
             cwd: texts[0].clone(),

@@ -12,7 +12,7 @@ help:
 	  test "make lint, the shared crates' and scripts' tests, then make test-client" \
 	  cli-rune-free 'the ccm CLI resolves no rune package (part of make test)' \
 	  test-client "the app's scripts/check, fmt, clippy, offline tests and script tests" \
-	  test-live "the app's and the session daemon's live tests on the installed claude, agy and codex, each in its own sandbox (real model turns)" \
+	  test-live "the app's and the session daemon's live tests on the installed claude, agy, codex and opencode, each in its own sandbox (real model turns)" \
 	  perf "the app's scroll, streaming, find and phys_footprint gates, under the heavy-test lock" \
 	  app 'client/build/Claude Code Manager.app: the release app, checked and signed ad hoc, never launched' \
 	  install 'make app, then install it into /Applications (user terminal, or via scripts/land.sh on merge)' \
@@ -139,11 +139,11 @@ test-client:
 	$(PAR_WAIT)
 
 # The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's live walks on the installed
-# claude, agy and codex at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the largest cargo
-# `finished in` must stay under the budget. Real model turns, so never part of `test`.
+# claude, agy, codex and opencode at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the
+# largest cargo `finished in` must stay under the budget. Real model turns, so never part of `test`.
 # Then crates/orch's live tests (scripts/orch-live.sh): `ran` fails the run when one named here did not run.
 LIVE_BUDGET_S := 45
-ORCH_LIVE := claude_session_lifecycle agy_session_lifecycle codex_session_lifecycle claude_workspace_guidance agy_workspace_guidance guidance::payload::agy_full_startup_and_guard codex_workspace_guidance claude_automation_reload agy_automation_reload codex_automation_reload
+ORCH_LIVE := $(foreach cli,claude agy codex opencode,$(cli)_session_lifecycle $(cli)_workspace_guidance $(cli)_automation_reload) guidance::payload::agy_full_startup_and_guard
 test-live:
 	client/scripts/live-tests.sh --budget $(LIVE_BUDGET_S)
 	@$(call ran,scripts/orch-live.sh,$(ORCH_LIVE))

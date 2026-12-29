@@ -1,8 +1,8 @@
 //! The chat box's menus' picture cases on a session its own host ran (so the box knows the commands and models that CLI
 //! listed): the slash menu, a command's ghost after ⇥, the model panel from ⌥P with ultracode off and turned on, its
 //! footer after ⌘↵, an Antigravity session's panel (one row per model, its levels on the Effort strip), the panel over a
-//! tall draft, the keys sheet, and a new session's model panel and its tabs before any send, Codex's tab among them at
-//! every window size (`EVERY_SIZE`): every effort inside the panel however narrow.
+//! tall draft, the keys sheet, and a new session's model panel and its tabs before any send, Codex's and OpenCode's
+//! among them at every window size (`EVERY_SIZE`): every effort inside the panel however narrow.
 
 use ccm_domain::Provider;
 use ccm_domain::SessionState::Idle;
@@ -12,7 +12,7 @@ use rune::{Key, Mods};
 use super::Case;
 use super::chat::{assert_narrow, replied};
 use crate::chat::model_chip::{cached_default, unpicked};
-use crate::chat::start_tabs::{ASTRA_EFFORTS, both_cached, three_cached};
+use crate::chat::start_tabs::{ASTRA_EFFORTS, both_cached, every_cached};
 use crate::chat::{HOSTED, enter};
 use crate::support::{Replay, Seed, TestApp, click, cmd, elements, press, rect, settle, type_text};
 
@@ -113,20 +113,27 @@ pub const CASES: [Case; 16] = [
     },
 ];
 
-/// Codex's tab on a start screen, at every window size: at high and at persistent.
-pub const EVERY_SIZE: [Case; 2] = [
+/// Codex's tab on a start screen, at every window size: at high and at persistent; and OpenCode's.
+pub const EVERY_SIZE: [Case; 3] = [
     Case {
         name: "chat-start-codex-tab",
-        seed: || three_cached().settings(|c| c.typography.font_size = 16),
+        seed: || every_cached().settings(|c| c.typography.font_size = 16),
         setup: |app, _| codex_tab(app, "high"),
         shows: &["model-tab-codex", "model-row-0", "model-strip", "level-persistent", "model-default"],
         sidebar: false,
     },
     Case {
         name: "chat-model-codex",
-        seed: three_cached,
+        seed: every_cached,
         setup: |app, _| codex_tab(app, "persistent"),
         shows: &["model-tab-codex", "model-row-0", "model-strip", "level-persistent", "model-default", "chip-text"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-start-opencode-tab",
+        seed: every_cached,
+        setup: |app, _| start_tab(app, Provider::OpenCode),
+        shows: &["model-tab-opencode", "model-row-0", "model-save", "chip-text"],
         sidebar: false,
     },
 ];
@@ -249,21 +256,26 @@ fn start_agy_tab(app: &mut TestApp, size: (f32, f32)) {
     assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy));
 }
 
-/// A new session's start screen with every provider cached, ⌥P, Tab twice: Codex's tab, at `level` pressed on its strip,
-/// whose last level lies inside the panel.
-pub(super) fn codex_tab(app: &mut TestApp, level: &str) {
+/// A new session's start screen with every provider cached, ⌥P, Tab until `provider`'s tab shows.
+pub(super) fn start_tab(app: &mut TestApp, provider: Provider) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
     app.rt.update(|s, _| s.new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == Provider::ALL.len());
     click(&mut app.rt, "composer");
     option_p(app);
-    press(&mut app.rt, Key::Tab, Mods::default());
-    press(&mut app.rt, Key::Tab, Mods::default());
+    for _ in Provider::ALL.iter().take_while(|p| **p != provider) {
+        press(&mut app.rt, Key::Tab, Mods::default());
+    }
     settle(&mut app.rt);
+    assert_eq!(app.rt.state.start_tab(), Some(provider));
+}
+
+/// Codex's tab, at `level` pressed on its strip, whose last level lies inside the panel.
+pub(super) fn codex_tab(app: &mut TestApp, level: &str) {
+    start_tab(app, Provider::Codex);
     click(&mut app.rt, &format!("level-{level}"));
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex));
     assert!(app.rt.state.chat_chip(false).ends_with(level), "{}", app.rt.state.chat_chip(false));
     assert_levels_fit(app, &ASTRA_EFFORTS);
 }
@@ -396,11 +408,7 @@ fn agy_neon_minimal_seed() -> Seed {
         id: id.into(),
         label: label.into(),
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
+        ..ModelChoice::default()
     };
     let agy_info = ChatInfo {
         provider: Provider::Agy,

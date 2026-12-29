@@ -28,6 +28,46 @@ fn spawn(cfg: &OrchConfig, cwd: &Path, flags: &[&str]) -> Result<String> {
     Ok(cwd)
 }
 
+#[test]
+fn spawn_takes_every_provider_by_the_name_a_reader_shows_it_under() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = OrchConfig::in_dir(dir.path());
+    let parse = |provider: &str| {
+        let cwd = dir.path().to_str().unwrap();
+        Cli::try_parse_from([
+            "ccm",
+            "session",
+            "spawn",
+            "--provider",
+            provider,
+            "--cwd",
+            cwd,
+            "prompt",
+        ])
+    };
+    for named in claude_code_manager_core::store::Provider::ALL {
+        let Some(CliCommand::Session {
+            op: SessionOp::Live(op),
+        }) = parse(named.as_str()).unwrap().command
+        else {
+            panic!("expected live verb")
+        };
+        let (request, _) = request(&op, &cfg, &|_| None).unwrap();
+        assert!(
+            matches!(&request, Request::Spawn { provider, .. } if provider.as_str() == named.as_str()),
+            "{request:?}"
+        );
+    }
+    let refused = parse("gemini")
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        refused.contains("[possible values: claude, agy, codex, opencode]"),
+        "{refused}"
+    );
+}
+
 const BOTH: &[&str] = &["--allow-worktree", "--allow-unregistered"];
 
 #[test]

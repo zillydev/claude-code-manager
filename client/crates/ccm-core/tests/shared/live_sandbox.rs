@@ -1,16 +1,24 @@
 //! One live test's sandbox (`make test-client-live`): a fresh `TempDir` holding Claude's config dir, signed in by the
 //! inherited `CLAUDE_CODE_OAUTH_TOKEN`, a `HOME` for agy holding a copy of only the auth and settings files under
 //! `$CCM_LIVE_AGY_AUTH` (a signed-in `.gemini`), and a `CODEX_HOME` holding a fresh `config.toml` and, when the runner
-//! handed one down, a copy of `$CCM_LIVE_CODEX_AUTH` (Codex's `auth.json` with an empty refresh token). Nothing a test
-//! runs reads or writes another test's folders or the user's own `~/.claude`, `~/.gemini` and `~/.codex`: the sandbox holds to `Scratch`'s rule before a CLI runs in it. Shared by
-//! `ccm-core`'s integration tests and `ccm-app`'s live walks, with `record`, where both note what `live-tests.sh` checks
-//! for orphans, and `tally`, which prints the line `live-tests.sh` counts each provider's run and skipped tests by.
+//! handed one down, a copy of `$CCM_LIVE_CODEX_AUTH` (Codex's `auth.json` with an empty refresh token). `Sandbox::opencode`
+//! adds the installed `opencode` on folders, a service and a scripted model of the test's own, which needs no sign-in.
+//! Nothing a test runs reads or writes another test's folders or the user's own `~/.claude`, `~/.gemini`, `~/.codex` and
+//! OpenCode's: the sandbox holds to `Scratch`'s rule before a CLI runs in it, and the runner's shell reads no file of the
+//! user's, whose exports ccm would start OpenCode's service with. Shared by `ccm-core`'s integration tests,
+//! `ccm-app`'s live walks and `crates/orch`'s live tests, with `record`, where they note what the runners check for
+//! orphans, and `tally`, which prints the line `live-tests.sh` counts each provider's run and skipped tests by.
 
 use std::io::Write;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
+use ccm_core::real::installed;
 use ccm_core::real::scratch::{self, Scratch};
 use ccm_domain::Provider;
+use serde_json::Value;
+
+use super::opencode_kit::real::Installed;
 
 pub const TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 pub const AGY_AUTH_ENV: &str = "CCM_LIVE_AGY_AUTH";
@@ -19,6 +27,8 @@ pub const CODEX_AUTH_ENV: &str = "CCM_LIVE_CODEX_AUTH";
 const RUNNER: &str = "run client/scripts/live-tests.sh (make test-client-live)";
 /// Starts the line `tally` prints: `ccm-live-test: ran <provider> <name>` or `ccm-live-test: skipped <provider> <name>: <why>`.
 pub const TALLY: &str = "ccm-live-test:";
+/// Starts the line that says which OpenCode a test's service was, `ccm-live-opencode: <version> <program>`.
+const OPENCODE: &str = "ccm-live-opencode:";
 
 /// Codex's settings in every sandbox, never the user's (whose `notify` and MCP servers would run on every turn): the
 /// default level `low`, the sign-in read from `auth.json`, and no temp folder writable under `workspace-write`, so a
@@ -43,8 +53,8 @@ const AGY_FILES: [&str; 8] = [
     "config/projects/default-cli-project.json",
 ];
 
+/// Its folder stays for the runner to look at once the tests are over: a process they left still has files open there.
 pub struct Sandbox {
-    _dir: tempfile::TempDir,
     /// The sandbox folder, canonical.
     pub root: PathBuf,
     /// `CLAUDE_CONFIG_DIR` and Claude's root.
@@ -58,13 +68,17 @@ impl Sandbox {
     /// down, or naming the rule a folder broke.
     pub fn new() -> Sandbox {
         assert!(std::env::var(TOKEN_ENV).is_ok_and(|t| !t.is_empty()), "{TOKEN_ENV} is unset: {RUNNER}");
-        let auth = agy_auth();
+        Sandbox::within(&run_dir(), &agy_auth())
+    }
+
+    /// `new` in the run's folder `run`, with agy signed in as in `auth`.
+    pub fn within(run: &Path, auth: &Path) -> Sandbox {
         let scratch = Scratch::from_env().unwrap();
-        // In the run's folder, which the runner removes once the tests stopped: a test killed before its `Drop` leaves no
-        // copy of a sign-in behind. Checked before anything is written in it.
-        let run = scratch.check(RUN_ENV, &run_dir()).unwrap_or_else(|e| panic!("{e}"));
-        let dir = tempfile::Builder::new().prefix("ccm-live-").tempdir_in(&run).unwrap();
-        let root = scratch.check("the sandbox", dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        // In the run's folder, which the runner removes with the copies of the sign-ins. Checked before anything is written in it.
+        let run = scratch.check(RUN_ENV, run).unwrap_or_else(|e| panic!("{e}"));
+        let dir = tempfile::Builder::new().prefix("ccm-live-").tempdir_in(&run).unwrap().keep();
+        let root = scratch.check("the sandbox", &dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir(root.join("bin")).unwrap();
         let claude = root.join("claude");
         std::fs::create_dir(&claude).unwrap();
         // The cheapest model, as every turn here only checks what the CLI and the backend do with it, and the thinking
@@ -72,6 +86,7 @@ impl Sandbox {
         std::fs::write(claude.join("settings.json"), "{\"model\": \"haiku\", \"showThinkingSummaries\": true}\n").unwrap();
         let codex = root.join("codex");
         std::fs::create_dir(&codex).unwrap();
+        std::fs::create_dir_all(root.join("opencode/home")).unwrap();
         std::fs::write(codex.join("config.toml"), CODEX_CONFIG).unwrap();
         if let Some(signed) = codex_auth(&run) {
             let to = codex.join("auth.json");
@@ -92,7 +107,7 @@ impl Sandbox {
         config["model"] = serde_json::json!("Gemini Carbon (Low)");
         std::fs::write(settings, serde_json::to_vec(&config).unwrap()).unwrap();
         scratch.check("the sandbox", &root).unwrap_or_else(|e| panic!("{e}"));
-        Sandbox { _dir: dir, root, claude, agy_home }
+        Sandbox { root, claude, agy_home }
     }
 
     /// agy's store under its home.
@@ -105,12 +120,62 @@ impl Sandbox {
         self.root.join("codex")
     }
 
+    /// OpenCode's folders (`CCM_OPENCODE_HOME`): its database, and the state file its service is found through.
+    pub fn opencode_home(&self) -> PathBuf {
+        self.root.join("opencode")
+    }
+
+    /// The home folder of OpenCode's tests: the program's own, and ccm's, which has it list a new session's models there.
+    pub fn home(&self) -> PathBuf {
+        self.opencode_home().join("home")
+    }
+
+    /// The PATH the test's CLIs are looked up on and run with: the sandbox's own programs before the installed ones.
+    pub fn path(&self) -> String {
+        format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default())
+    }
+
+    /// The installed `opencode` in this sandbox: on a scripted model with the settings `scripted` beside, or without them on
+    /// OpenCode's own vendors, signed in to none.
+    pub fn opencode(&self, scripted: Option<&Value>) -> OpenCode {
+        let program = installed_opencode().unwrap_or_else(|e| panic!("{e}"));
+        let installed = Installed::new(&program, &self.opencode_home(), &self.root.join("bin"), scripted).unwrap();
+        OpenCode { installed, program }
+    }
+
     /// A new folder `name` for `provider`'s sessions to start in, canonical.
     pub fn workdir(&self, provider: Provider, name: &str) -> PathBuf {
         let dir = self.root.join(format!("work-{}-{name}", provider.as_str()));
         std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         dir.canonicalize().unwrap()
     }
+}
+
+/// The installed OpenCode in a test's sandbox. All it runs ends with it.
+pub struct OpenCode {
+    installed: Installed,
+    program: PathBuf,
+}
+
+impl Deref for OpenCode {
+    type Target = Installed;
+
+    fn deref(&self) -> &Installed {
+        &self.installed
+    }
+}
+
+impl Drop for OpenCode {
+    fn drop(&mut self) {
+        if let Some(version) = self.installed.registered().and_then(|service| service.version) {
+            say(&format!("{OPENCODE} {version} {}", self.program.display()));
+        }
+    }
+}
+
+/// The `opencode` ccm would run, or why it would run none.
+fn installed_opencode() -> Result<PathBuf, String> {
+    installed("opencode", std::env::home_dir().as_deref(), std::env::var("PATH").ok().as_deref())
 }
 
 /// `$CCM_LIVE_AGY_AUTH`, canonical: a signed-in `.gemini` that resolves inside `<config>/claude-code-manager` (the agents'
@@ -149,17 +214,33 @@ pub fn run_dir() -> PathBuf {
     run.unwrap_or_else(|| panic!("{RUN_ENV} names no folder: {RUNNER}"))
 }
 
-/// Runs `body` as `provider`'s live test or walk `name`, then prints `ccm-live-test: ran`; a Codex one with no Codex
-/// sign-in handed down prints `ccm-live-test: skipped` instead of running, so `live-tests.sh` never counts it as run.
+/// Runs `body` as `provider`'s live test or walk `name` and prints `ccm-live-test: ran`, or `skipped` with no Codex sign-in handed
+/// down or no `opencode` to run: by `not installed` the runner knows that from tests that are gone.
 pub fn tally<T>(provider: Provider, name: &str, body: impl FnOnce() -> T) -> Option<T> {
-    let provider_name = provider.as_str();
-    if provider == Provider::Codex && std::env::var_os(CODEX_AUTH_ENV).is_none_or(|v| v.is_empty()) {
-        eprintln!("{TALLY} skipped {provider_name} {name}: the runner found no codex on PATH or no Codex sign-in in ~/.codex");
+    let missing = match provider {
+        Provider::Claude | Provider::Agy => None,
+        Provider::Codex => std::env::var_os(CODEX_AUTH_ENV)
+            .is_none_or(|v| v.is_empty())
+            .then(|| "the runner found no codex on PATH or no Codex sign-in in ~/.codex".to_owned()),
+        Provider::OpenCode => installed_opencode().err().map(|why| format!("not installed: {why}")),
+    };
+    if let Some(why) = missing {
+        skipped(provider, name, &why);
         return None;
     }
     let done = body();
-    eprintln!("{TALLY} ran {provider_name} {name}");
+    say(&format!("{TALLY} ran {} {name}", provider.as_str()));
     Some(done)
+}
+
+/// Says that `provider`'s live test `name` did not run, and why.
+pub fn skipped(provider: Provider, name: &str, why: &str) {
+    say(&format!("{TALLY} skipped {} {name}: {why}", provider.as_str()));
+}
+
+/// Writes a line the runner reads in one piece: the harness prints to the same file at the same time.
+fn say(line: &str) {
+    std::io::stderr().write_all(format!("{line}\n").as_bytes()).unwrap();
 }
 
 /// Notes `lines` in a new file of its own under `$CCM_LIVE_RUN/<kind>/` (`groups`: process groups; `sessions`: ids),

@@ -209,15 +209,23 @@ fn a_persistent_daemon_recovers_even_if_the_reload_caller_dies() {
 fn managed_reload(kill_caller: bool) {
     use std::os::unix::fs::PermissionsExt;
 
-    struct Job(std::path::PathBuf);
-    impl Job {
+    /// The daemon the stub launchctl started last.
+    struct Job<'a>(&'a Env);
+    impl Job<'_> {
         fn pid(&self) -> i32 {
-            fs::read_to_string(&self.0).unwrap().trim().parse().unwrap()
+            fs::read_to_string(self.0.path("job.pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
         }
     }
-    impl Drop for Job {
+    impl Drop for Job<'_> {
         fn drop(&mut self) {
-            if let Some(pid) = fs::read_to_string(&self.0).ok().and_then(|p| p.trim().parse().ok()) {
+            // With the job unloaded nothing starts it again, neither here nor in the helper that watches over a reload.
+            fs::remove_file(self.0.path("loaded")).ok();
+            let pid = fs::read_to_string(self.0.path("job.pid"));
+            if let Some(pid) = pid.ok().and_then(|p| p.trim().parse().ok()) {
                 // SAFETY: the PID is the daemon this test's launchctl started.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
             }
@@ -225,7 +233,7 @@ fn managed_reload(kill_caller: bool) {
     }
 
     let env = Env::sandboxed();
-    let job = Job(env.path("job.pid"));
+    let job = Job(&env);
     let stub = env.path("bin/launchctl");
     fs::write(
         &stub,
@@ -302,6 +310,12 @@ esac
     assert_ne!(job.pid(), old);
     let out = ccm(&["_attach", "--probe"]);
     assert!(out.status.success(), "{}", stderr(&out));
+    // It starts the daemon again when it finds none, so it must be over before this test ends its own.
+    let helper = format!("_daemon --recover-reload {old}$");
+    wait_for(|| {
+        let found = Command::new("pgrep").args(["-f", "--", &helper]).output();
+        found.unwrap().stdout.is_empty()
+    });
 }
 
 #[test]
@@ -477,6 +491,7 @@ fn answer_hello(mut stream: UnixStream, line: &str, cfg: &OrchConfig) {
         build: cfg.build_id.clone(),
         checks_roots: true,
         protocol: client::PROTOCOL,
+        line: claude_code_manager_orch::protocol::LINE_MAX,
         duplex: true,
         retiring: false,
         busy: false,

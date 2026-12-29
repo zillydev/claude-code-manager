@@ -43,6 +43,11 @@ pub enum Entry {
         #[serde(default)]
         effort: Option<String>,
     },
+    /// What an OpenCode session said it runs on, which only its host hears.
+    Settings {
+        model: Option<String>,
+        effort: Option<String>,
+    },
     State {
         state: State,
     },
@@ -93,6 +98,13 @@ pub enum Entry {
 }
 
 impl Entry {
+    pub(super) fn settings(session: &Session) -> Entry {
+        Entry::Settings {
+            model: session.model.clone(),
+            effort: session.effort.clone(),
+        }
+    }
+
     /// The entry for a `watch` line, so the journal holds what any watcher saw.
     pub fn said(kind: WatchKind, text: &str) -> Entry {
         let text = text.to_owned();
@@ -359,12 +371,17 @@ fn fold_session(
                     SendAction::Started => (r.last, r.failure) = (State::Running, None),
                     SendAction::Queued | SendAction::Steered | SendAction::Interrupted => {}
                 }
-                if model.is_some() {
+                // As `Session::takes_settings`: an OpenCode session that starts says what it took.
+                let took = r.provider != Provider::OpenCode || *action != SendAction::Resumed;
+                if took && model.is_some() {
                     r.model.clone_from(model);
                 }
-                if effort.is_some() {
+                if took && effort.is_some() {
                     r.effort.clone_from(effort);
                 }
+            }
+            Entry::Settings { model, effort } => {
+                (r.model, r.effort) = (model.clone(), effort.clone());
             }
             // An older daemon also cut off finished turns still running background work: their outcome stands.
             Entry::Interrupted => {

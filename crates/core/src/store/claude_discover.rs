@@ -158,7 +158,7 @@ fn stamp_lineage(files: &[Arc<CachedFile>], found: &mut Found) {
             summary.forked_from_message = branch.map(|(at, _)| at.to_string());
             summary.fork_boundary = summary.forked_from_message.clone();
             summary.fork_label = branch.and_then(|(_, label)| label.map(str::to_owned));
-        } else if let Some((ancestor_id, overlap)) = links.get(&summary.id) {
+        } else if let Some((ancestor_id, overlap)) = links.get(&file.uuids.id) {
             summary.copied_from = Some(ancestor_id.to_string());
             summary.copied_overlap = Some(*overlap);
             summary.copied_from_message = file.uuids.head.map(|h| h.to_string());

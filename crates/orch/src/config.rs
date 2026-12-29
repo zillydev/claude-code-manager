@@ -2,9 +2,12 @@
 //! (`OrchConfig::in_dir`), and only `OrchConfig::from_env` (checks.toml's orch-runtime-dir rule) reads the process
 //! environment, so no test ever reaches the user's live daemon, its sessions or the app's session locks.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use claude_code_manager_core::store::opencode::{self, Home};
 use serde::{Deserialize, Serialize};
 
 /// The daemon's socket, state and timers, and where the CLIs it hosts keep their sessions.
@@ -23,6 +26,10 @@ pub struct OrchConfig {
     /// The `HOME` agy runs under, or why it may not run here.
     pub agy_home: Result<PathBuf, String>,
     pub codex_root: PathBuf,
+    /// OpenCode's folders, settled for the daemon's whole life before anything reads them (`use_login`). `None` where its
+    /// sessions are kept in memory.
+    #[serde(default)]
+    pub opencode: Option<Home>,
     pub home: Option<PathBuf>,
     /// The PATH each CLI is looked up on and runs with.
     pub path: Option<String>,
@@ -51,6 +58,21 @@ pub struct SessionRoots {
     home: Option<PathBuf>,
     config_dir: PathBuf,
     state_dir: PathBuf,
+    /// Any shell can move it for other programs' sake (`XDG_DATA_HOME`), so it counts only where OpenCode is asked for.
+    #[serde(default)]
+    opencode_db: Option<PathBuf>,
+}
+
+impl SessionRoots {
+    /// Whether a daemon on these roots must refuse a client on `theirs`; `opencode`: its request is about OpenCode.
+    pub(crate) fn refuse(&self, theirs: &SessionRoots, opencode: bool) -> bool {
+        let shared = |roots: &SessionRoots| SessionRoots {
+            opencode_db: None,
+            ..roots.clone()
+        };
+        shared(self) != shared(theirs)
+            || opencode && theirs.opencode_db.is_some() && theirs.opencode_db != self.opencode_db
+    }
 }
 
 /// Every wall-clock duration the daemon keeps, on its injected `Clock`.
@@ -111,17 +133,6 @@ impl OrchConfig {
             &std::env::temp_dir(),
         ))?;
         let state_dir = absolute(state_dir(var, &config_dir))?;
-        let custom_roots = [
-            "CCM_ORCH_RUNTIME_DIR",
-            "CCM_ORCH_STATE_DIR",
-            claude_code_manager_core::store::paths::CONFIG_DIR_VAR,
-            "CLAUDE_CONFIG_DIR",
-            "CCM_AGY_ROOT",
-            "CCM_AGY_HOME",
-            "CODEX_HOME",
-        ]
-        .into_iter()
-        .any(|key| var(key).is_some());
         Ok(OrchConfig {
             runtime_dir,
             state_dir,
@@ -131,11 +142,12 @@ impl OrchConfig {
             agy_root: roots.agy_root,
             agy_home: roots.agy_home,
             codex_root: roots.codex_root,
+            opencode: roots.opencode,
             home,
             path: var("PATH"),
             desktop: false,
             shim_exe: None,
-            custom_roots,
+            custom_roots: custom_roots(var),
             build_id: build_id(),
             timers: Timers::default(),
         })
@@ -152,6 +164,7 @@ impl OrchConfig {
             agy_root: dir.join("home/.gemini/antigravity-cli"),
             agy_home: Ok(dir.join("home")),
             codex_root: dir.join("codex"),
+            opencode: sandbox_home(&dir.join("opencode")),
             home: Some(dir.join("home")),
             path: None,
             desktop: false,
@@ -160,6 +173,27 @@ impl OrchConfig {
             build_id: "test".to_owned(),
             timers: Timers::default(),
         }
+    }
+
+    /// Moves OpenCode's folders where the `login` shell puts them, but for what this process's environment (`own`) names:
+    /// the user's terminals use those, and with two answers two OpenCode services would run on one database.
+    pub(crate) fn use_login(
+        &mut self,
+        login: &[(String, String)],
+        own: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<(), String> {
+        let own = |key: &str| own(key).filter(|v| !v.is_empty());
+        let exported: BTreeMap<&str, &str> = login
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .filter(|(key, _)| opencode::LOGIN_VARS.contains(key))
+            .collect();
+        if !exported.is_empty() {
+            let var = |key: &str| own(key).or_else(|| exported.get(key).map(Into::into));
+            self.opencode = Home::from_vars(var, self.home.as_deref())
+                .map_err(|e| format!("cannot resolve OpenCode's folders: {e}"))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn session_roots(&self) -> SessionRoots {
@@ -176,6 +210,7 @@ impl OrchConfig {
             home: self.home.as_deref().map(comparison_path),
             config_dir: comparison_path(&self.config_dir),
             state_dir: comparison_path(&self.state_dir),
+            opencode_db: self.opencode.as_ref().map(|home| comparison_path(&home.db)),
         }
     }
 
@@ -208,6 +243,12 @@ impl OrchConfig {
     }
 }
 
+/// OpenCode's folders all inside `dir`, as `CCM_OPENCODE_HOME` puts them.
+fn sandbox_home(dir: &Path) -> Option<Home> {
+    let var = |key: &str| (key == opencode::HOME_VAR).then(|| dir.into());
+    Home::from_vars(var, None).ok().flatten()
+}
+
 /// `sizeof(sockaddr_un.sun_path)` on macOS (Linux allows 108): a socket path must be shorter, its NUL included.
 pub const SOCKET_PATH_MAX: usize = 104;
 
@@ -231,6 +272,23 @@ fn absolute(path: impl AsRef<Path>) -> Result<PathBuf, String> {
             path.as_ref().display()
         )
     })
+}
+
+/// Whether `ccm` runs apart from the user's installed service. OpenCode's own variables are no sign of it: they concern
+/// only what is asked of OpenCode (`SessionRoots::refuse`).
+fn custom_roots(var: impl Fn(&str) -> Option<String>) -> bool {
+    [
+        "CCM_ORCH_RUNTIME_DIR",
+        "CCM_ORCH_STATE_DIR",
+        claude_code_manager_core::store::paths::CONFIG_DIR_VAR,
+        "CLAUDE_CONFIG_DIR",
+        "CCM_AGY_ROOT",
+        "CCM_AGY_HOME",
+        "CODEX_HOME",
+        opencode::HOME_VAR,
+    ]
+    .into_iter()
+    .any(|key| var(key).is_some())
 }
 
 fn runtime_dir(
@@ -401,6 +459,8 @@ mod tests {
                 .env("CODEX_HOME", "codex")
                 .env("CCM_AGY_ROOT", "store")
                 .env("CCM_AGY_HOME", "sandbox")
+                .env("OPENCODE_DB", "my.db")
+                .env("XDG_DATA_HOME", "data")
                 .output()?;
             assert!(output.status.success(), "{output:?}");
             return Ok(());
@@ -421,7 +481,23 @@ mod tests {
         assert_eq!(reader.claude, Some(cfg.claude_root));
         assert_eq!(reader.agy, Some(cfg.agy_root));
         assert_eq!(reader.codex, Some(cfg.codex_root));
+        let opencode = cfg.opencode.ok_or("no OpenCode folders")?;
+        assert_eq!(opencode.db, cwd.join("data/opencode/my.db"));
+        assert_eq!(reader.opencode, Some(opencode));
+        assert!(cfg.custom_roots, "the installed service serves other roots");
         Ok(())
+    }
+
+    /// A `ccm` that skips the installed service runs no automation and may replace the service's daemon.
+    #[test]
+    fn a_setting_of_opencodes_own_leaves_ccm_on_the_installed_service() {
+        let set = |name: &'static str| custom_roots(move |key| (key == name).then(|| "/x".into()));
+        for users in ["OPENCODE_DB", "OPENCODE_CONFIG_DIR", "XDG_DATA_HOME"] {
+            assert!(!set(users), "{users}");
+        }
+        for apart in ["CCM_ORCH_RUNTIME_DIR", "CODEX_HOME", "CCM_OPENCODE_HOME"] {
+            assert!(set(apart), "{apart}");
+        }
     }
 
     #[test]

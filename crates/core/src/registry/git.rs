@@ -151,8 +151,8 @@ pub(super) fn predicate(path: &Path, args: &[&str]) -> Result<bool> {
     Ok(true)
 }
 
-/// One word of a command a message tells the user to run.
-pub(super) fn quoted(word: impl std::fmt::Display) -> String {
+/// `word` as one word of a shell's.
+pub(crate) fn quoted(word: impl std::fmt::Display) -> String {
     format!("'{}'", word.to_string().replace('\'', "'\\''"))
 }
 

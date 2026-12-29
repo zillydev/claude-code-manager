@@ -102,6 +102,8 @@ pub struct ChatPane {
     clear_seen: u64,
     pub slash: Option<Slash>,
     pub model: Option<ModelMenu>,
+    /// The model panel's height with nothing typed, which a search keeps; endless when it filled its room.
+    pub model_h: Option<f32>,
     held: Held,
     /// Notices dismissed, by session and the fold's notice number.
     dismissed: BTreeSet<(SessionId, u64)>,
@@ -222,8 +224,14 @@ impl State {
         }
     }
 
+    /// The tab a start screen opens on for `provider`: that one, unless its machine runs none of its sessions.
+    pub(super) fn offered_tab(&self, provider: Provider) -> Provider {
+        if self.data.runs(&self.active_machine(), provider) { provider } else { Provider::default() }
+    }
+
     /// The start screen shows `provider`'s tab; the draft stays as it is.
     pub fn show_start_tab(&mut self, provider: Provider) {
+        let provider = self.offered_tab(provider);
         if let Some(lazy) = &mut self.chat.lazy {
             lazy.tab = provider;
         } else if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {
@@ -274,7 +282,7 @@ impl State {
             let cwd = cwd.to_owned();
             let sent = self.data.created.get(&session).is_some_and(|c| c.sent);
             let doc = self.shared.composer_doc();
-            let tab = doc.start_provider(&cwd).unwrap_or(self.config().ui.default_new_provider);
+            let tab = self.offered_tab(doc.start_provider(&cwd).unwrap_or(self.config().ui.default_new_provider));
             if !sent {
                 self.shared.compose(ComposerCommand::MoveDraft { from: folder_key(&cwd), to: session_key(&session) });
             }

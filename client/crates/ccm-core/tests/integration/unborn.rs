@@ -13,7 +13,7 @@ use crate::scenarios::OK;
 pub fn chosen_at_send(provider: Provider) {
     let other = match provider {
         Provider::Claude => Provider::Agy,
-        Provider::Agy | Provider::Codex => Provider::Claude,
+        Provider::Agy | Provider::Codex | Provider::OpenCode => Provider::Claude,
     };
     let mut rig = Rig::minted("provider at send", provider);
     let early = rig.mark();

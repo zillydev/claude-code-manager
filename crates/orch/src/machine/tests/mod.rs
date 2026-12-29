@@ -6,6 +6,7 @@
 mod answer;
 mod props;
 mod recovery;
+mod settings;
 mod timers;
 mod until;
 mod verbs;
@@ -280,6 +281,7 @@ pub fn model(id: &str, efforts: &[&str]) -> ModelChoice {
         id: id.into(),
         label: id.into(),
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        vendor: None,
         description: None,
         resolved: None,
         default_effort: None,

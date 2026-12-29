@@ -17,7 +17,7 @@ use claude_code_manager_orch::{
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 
-mod workspace;
+pub mod workspace;
 
 struct Ui {
     backend: DaemonBackend,

@@ -210,7 +210,7 @@ Conventions
 - workspace is the current name or outside folder. sessions.label adds the single counted repo for types grouped by repo. repos lists linked names separated by commas. kind and space are registry keys.
 - Join on (sid,n), plus k for a call. Use at with ccm session show.
 - UTC ISO-8601 ts compares as text. *_tok are reported tokens, *_chars are characters. tok(chars) estimates tokens.
-- provider is claude, agy or codex. op normalizes tool names across providers.
+- provider is claude, agy, codex or opencode. op normalizes tool names across providers.
 - Flags are 0/1, NULL unrecorded. is_error includes tool_failed and nonzero shell exits. See report silent for pipelines.
 - JSON columns include input, programs, options, versions, meta and data. Input strings stop at 500 characters. Results retain 300 characters or the first 1,200 and last 600 on failure. Use show for the rest.
 - turn_kind in turns includes user command bash assistant task recap error system summary interrupt. prompts keeps user command bash. interrupted marks a stopped turn. reply_n is its trigger.

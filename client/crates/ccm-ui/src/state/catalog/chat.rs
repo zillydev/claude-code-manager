@@ -454,23 +454,27 @@ impl Data {
     }
 
     /// The host's ultracode or fast setting becomes the session's stored pick, so a restart's replay asks for what the
-    /// CLI last said rather than the menu's older choice.
-    pub(super) fn follow_toggles(&mut self, session: &SessionId, ultracode: Option<bool>, fast: Option<bool>) {
+    /// CLI last said rather than the menu's older choice. A session that keeps its settings itself has the pick once its
+    /// host says any, and replaying it later would undo another client's switch.
+    pub(super) fn follow_settings(&mut self, session: &SessionId, applied: &Applied) {
         let key = session_key(session);
         let Some(pick) = self.composer.picks.get(&key) else { return };
-        let uc_changed = ultracode.is_some_and(|on| pick.ultracode.unwrap_or(false) != on);
-        let fast_changed = fast.is_some_and(|on| pick.fast.unwrap_or(false) != on);
-        if !uc_changed && !fast_changed {
+        if self.provider_of(session).is_some_and(Provider::keeps_settings) {
+            if self.chat_of(session).is_some_and(SessionChat::hosted) {
+                self.compose(ComposerCommand::SetPick { key, pick: None });
+            }
             return;
         }
         let mut next = pick.clone();
-        if uc_changed {
-            next.ultracode = ultracode;
+        if applied.ultracode.is_some_and(|on| pick.ultracode.unwrap_or(false) != on) {
+            next.ultracode = applied.ultracode;
         }
-        if fast_changed {
-            next.fast = fast;
+        if applied.fast.is_some_and(|on| pick.fast.unwrap_or(false) != on) {
+            next.fast = applied.fast;
         }
-        self.compose(ComposerCommand::SetPick { key, pick: Some(next) });
+        if next != *pick {
+            self.compose(ComposerCommand::SetPick { key, pick: Some(next) });
+        }
     }
 
     /// `machine` dropped: prompts held for a run's pick (`Shared::release_held`) never go out on their own once it is

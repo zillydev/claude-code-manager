@@ -14,12 +14,11 @@ use serde_json::{json, Value};
 
 use super::meta::{meta_of, Meta};
 use super::previews::Previews;
-pub use super::results::Usage;
 use super::results;
 use super::secret::redact;
 use super::{file_path, rollout_id, root_of, titles};
 use crate::session::reader::{assign_ids, one_line, Call, CallResult, Doc, Kind, Origin, Part, Turn};
-use crate::session::render::ToolTokens;
+use crate::store::recorded::{CallRecord, Completion, Recorded, TurnRecord, Usage};
 use crate::store::Provider;
 
 const TITLE_CHARS: usize = 100;
@@ -28,18 +27,14 @@ const ROOT_AGENT: &str = "/root";
 /// Raw calls that are not calls of their own: `exec` runs a script whose tools complete as items, `wait` polls it.
 const SCRIPT_CALLS: &[&str] = &["exec", "wait"];
 
-/// What the store needs of one `Doc` turn.
+/// What a rollout says of one `Doc` turn.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnInfo {
-    pub model: Option<String>,
-    pub effort: Option<String>,
+    /// `interrupted` marks the last turn of a Codex turn that was stopped.
+    pub record: TurnRecord,
     pub fast: Option<bool>,
-    /// An assistant turn's responses, each counted once; `None` for any other turn.
-    pub usage: Option<Usage>,
     /// Its last response's whole input that reported one: the context window that response filled.
     pub context: Option<u64>,
-    /// It is the last turn of a Codex turn that was stopped.
-    pub interrupted: bool,
     /// It is the reply that ends a Codex turn that completed or was stopped: `thread/fork`'s `lastTurnId` keeps that
     /// whole turn, and a turn still running names no fork point.
     pub forks_here: bool,
@@ -51,22 +46,6 @@ pub struct TurnInfo {
     pub part_times: Vec<Option<DateTime<Utc>>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct CallInfo {
-    pub started: Option<DateTime<Utc>>,
-    pub completed: Option<DateTime<Utc>>,
-    pub exit_code: Option<i64>,
-    pub context_tokens: Option<ToolTokens>,
-}
-
-/// A Codex turn that completed: the `Doc` turn it ended on, when, and how long it ran.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Completion {
-    pub turn: usize,
-    pub at: Option<DateTime<Utc>>,
-    pub duration_ms: i64,
-}
-
 #[derive(Debug, Clone)]
 pub struct Reading {
     pub doc: Doc,
@@ -74,7 +53,7 @@ pub struct Reading {
     /// One per `doc` turn.
     pub turns: Vec<TurnInfo>,
     /// By call id.
-    pub calls: HashMap<String, CallInfo>,
+    pub calls: HashMap<String, CallRecord>,
     pub completions: Vec<Completion>,
     /// Whether its last Codex turn completed; `None` with none.
     pub ended: Option<bool>,
@@ -84,6 +63,16 @@ pub struct Reading {
     pub context: u64,
     /// The newest line's time.
     pub last_at: Option<DateTime<Utc>>,
+}
+
+impl Reading {
+    pub fn into_recorded(self) -> (Doc, Recorded) {
+        let Meta { cwd, branch, version, forked_from, .. } = self.meta;
+        let turns = self.turns.into_iter().map(|t| t.record).collect();
+        let (calls, completions, ended) = (self.calls, self.completions, self.ended);
+        let recorded = Recorded { cwd, branch, version, forked_from, turns, calls, completions, ended, ..Recorded::default() };
+        (self.doc, recorded)
+    }
 }
 
 pub fn read(path: &Path) -> Result<Reading> {
@@ -210,7 +199,7 @@ struct Builder {
     /// The Codex turn running: a raw call's line does not name its turn.
     active: Option<String>,
     pending: HashMap<String, Pending>,
-    calls: HashMap<String, CallInfo>,
+    calls: HashMap<String, CallRecord>,
     /// Each spawned agent's address, with the `spawn_agent` call that started it.
     spawned: HashMap<String, String>,
     /// Where each raw call was placed, as (turn, part).
@@ -267,7 +256,7 @@ impl Builder {
                     // A record with no input measured nothing and keeps the last context size.
                     let input = p.pointer("/usage/input_tokens").and_then(Value::as_u64).filter(|&n| n > 0);
                     let i = self.assistant(&t, at);
-                    self.info[i].usage.get_or_insert_default().add(Usage::of(p.get("usage").unwrap_or(&Value::Null)));
+                    self.info[i].record.usage.get_or_insert_default().add(results::usage(p.get("usage").unwrap_or(&Value::Null)));
                     if let Some(n) = input {
                         self.step_usage.on_usage(t, n, &self.turns, &mut self.calls);
                         self.context = n;
@@ -306,7 +295,8 @@ impl Builder {
         let i = self.turns.len();
         self.turns.push(Turn { n: i + 1, id: String::new(), uuids: uuid.into_iter().collect(), segment: 1, kind, ts: at, parts });
         let usage = (kind == Kind::Assistant).then(Usage::default);
-        self.info.push(TurnInfo { usage, codex_turn: turn.to_string(), ..TurnInfo::default() });
+        let record = TurnRecord { usage, ..TurnRecord::default() };
+        self.info.push(TurnInfo { record, codex_turn: turn.to_string(), ..TurnInfo::default() });
         self.turn_of.push(turn.to_string());
         self.codex.entry(turn.to_string()).or_default().last = Some(i);
         i
@@ -348,7 +338,7 @@ impl Builder {
     }
 
     /// Place `call` last in `turn`'s assistant turn, numbered after the calls already there.
-    fn call(&mut self, turn: &str, at: Option<DateTime<Utc>>, mut call: Call, info: CallInfo) -> (usize, usize) {
+    fn call(&mut self, turn: &str, at: Option<DateTime<Utc>>, mut call: Call, info: CallRecord) -> (usize, usize) {
         let i = self.assistant(turn, at);
         call.k = self.turns[i].call_count() + 1;
         let id = call.id.clone();
@@ -405,7 +395,7 @@ impl Builder {
                     let n = |k: &str| d.get(k).and_then(Value::as_i64).unwrap_or(0);
                     chrono::Duration::milliseconds(n("secs") * 1000 + n("nanos") / 1_000_000)
                 });
-                let info = CallInfo { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: results::exit_code(item), context_tokens: None };
+                let info = CallRecord { started: done.zip(took).map(|(d, t)| d - t).or(started), completed: done, exit_code: results::exit_code(item), ..CallRecord::default() };
                 let (i, _) = self.call(turn, at, call(id.clone(), "exec_command", input, results::text(item, ""), 0), info);
                 self.carry(i, &id);
             }
@@ -416,19 +406,19 @@ impl Builder {
                     let field = |f: &str| change.get(f).and_then(Value::as_str).unwrap_or_default();
                     let diff = [field("unified_diff"), field("content")].into_iter().find(|d| !d.is_empty()).unwrap_or_default();
                     let input = json!({ "path": path, "kind": field("type"), "unified_diff": diff });
-                    let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
+                    let info = CallRecord { started, completed: done, ..CallRecord::default() };
                     let (i, _) = self.call(turn, at, call(format!("{id}#{}", k + 1), "apply_patch", input, out.clone(), 0), info);
                     self.carry(i, &id);
                 }
             }
             "ImageView" => {
-                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
+                let info = CallRecord { started, completed: done, ..CallRecord::default() };
                 let input = json!({ "path": file_path(&s("path")) });
                 let (i, _) = self.call(turn, at, call(id.clone(), "view_image", input, results::text(item, ""), 1), info);
                 self.carry(i, &id);
             }
             "ImageGeneration" => {
-                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
+                let info = CallRecord { started, completed: done, ..CallRecord::default() };
                 let input = results::image_gen_input(item);
                 let has_image = !failed && (!s("saved_path").is_empty() || !s("result").is_empty());
                 let (i, _) = self.call(turn, at, call(id.clone(), "image_generation", input, results::text(item, ""), usize::from(has_image)), info);
@@ -436,7 +426,7 @@ impl Builder {
             }
             "Extension" if s("kind") == "web.search" => {
                 let input = super::web_input(item);
-                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
+                let info = CallRecord { started, completed: done, ..CallRecord::default() };
                 let (i, _) = self.call(turn, at, call(id.clone(), "web__run", input, results::text(item, ""), 0), info);
                 self.carry(i, &id);
             }
@@ -444,7 +434,7 @@ impl Builder {
             "McpToolCall" if !self.pending.contains_key(&id) && !self.placed.contains_key(&id) => {
                 let text = results::text(item, "");
                 let input = item.get("arguments").cloned().unwrap_or(Value::Null);
-                let info = CallInfo { started, completed: done, exit_code: None, context_tokens: None };
+                let info = CallRecord { started, completed: done, ..CallRecord::default() };
                 let (i, _) = self.call(turn, at, call(id.clone(), &format!("mcp__{}__{}", s("server"), s("tool")), input, text, 0), info);
                 self.carry(i, &id);
             }
@@ -483,7 +473,7 @@ impl Builder {
                 self.spawned.insert(task, call_id.to_string());
             }
         }
-        let info = CallInfo { started: c.at, completed: at, exit_code: None, context_tokens: None };
+        let info = CallRecord { started: c.at, completed: at, ..CallRecord::default() };
         let call = Call { k: 0, id: call_id.to_string(), name: c.name, input: c.input, result: Some(CallResult { text, is_error: false, images: 0 }) };
         let at_part = self.call(&c.turn, at, call, info);
         self.carry(at_part.0, call_id);
@@ -529,21 +519,21 @@ impl Builder {
         for (id, c) in waiting {
             let i = self.assistant(&c.turn, c.at);
             let k = self.turns[i].call_count() + 1;
-            self.calls.insert(id.clone(), CallInfo { started: c.at, ..CallInfo::default() });
+            self.calls.insert(id.clone(), CallRecord { started: c.at, ..CallRecord::default() });
             self.turns[i].parts.push(Part::Call(Call { k, id, name: c.name, input: c.input, result: None }));
             self.info[i].part_times.push(c.at);
         }
         for (i, t) in self.turn_of.iter().enumerate() {
             let Some(ct) = self.codex.get(t) else { continue };
             if self.turns[i].kind == Kind::Assistant {
-                self.info[i].model = ct.model.clone();
-                self.info[i].effort = ct.effort.clone();
+                self.info[i].record.model = ct.model.clone();
+                self.info[i].record.effort = ct.effort.clone();
                 self.info[i].fast = ct.fast;
             }
         }
         for ct in self.codex.values() {
             let Some(last) = ct.last else { continue };
-            self.info[last].interrupted |= ct.aborted;
+            self.info[last].record.interrupted |= ct.aborted;
             self.info[last].forks_here = (ct.completed || ct.aborted) && self.turns[last].kind == Kind::Assistant;
         }
         let completions = self

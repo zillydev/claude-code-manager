@@ -2,7 +2,7 @@
 //! what a press on it does, the placeholder, the model chip, the context figure, the activity row, the notice over the
 //! box, the queue tray's rows and the start screen's facts. The words are `crate::chat`'s; this joins them to the state.
 
-use ccm_domain::backend::chat::{PromptId, PromptStage, SendMode};
+use ccm_domain::backend::chat::{HostExit, PromptId, PromptStage, SendMode, TurnFailure};
 use ccm_domain::backend::projects::{Place, WorkspaceRecord};
 use ccm_domain::machines::queue::{Capabilities, ComposerTurn};
 use ccm_domain::{MachineId, SessionId};
@@ -49,7 +49,7 @@ pub struct Start {
 }
 
 impl State {
-    /// The session's CLI takes a steer into the running turn: Claude, Codex, Agy from 1.5.
+    /// The session's CLI takes a steer into the running turn: every one but Agy before 1.5.
     pub fn chat_steers(&self) -> bool {
         let Some(provider) = self.chat_provider() else { return false };
         let caps = self.chat_info().filter(|i| i.provider == provider).map_or(Capabilities::for_provider(provider, None), Capabilities::of);
@@ -169,6 +169,11 @@ impl State {
         let backend = self.shared.backend();
         let zone = |ms: i64| backend.utc_offset_min(ms);
         match (&chat.failure, &chat.exit) {
+            // The CLI took no session and ends, for which the failure is the reason: there is no reply to retry.
+            (Some(f), exit) if f.kind == TurnFailure::SESSION_START => {
+                let exit = HostExit { stderr_tail: vec![f.message.clone()], ..exit.clone()? };
+                exit_notice(&exit, chat.returned, provider)
+            }
             (Some(f), _) => {
                 let machine = self.active.as_ref().map(|id| self.data.machine_of(id)).unwrap_or_default();
                 let ssh = self.data.ssh_target(&machine).filter(|_| machine != ccm_domain::MachineId::Local);

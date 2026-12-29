@@ -182,6 +182,7 @@ fn send_now_names_what_each_provider_does_mid_turn() {
         ),
         (Provider::Codex, SendAction::Queued, SendAction::Steered),
         (Provider::Agy, SendAction::Steered, SendAction::Steered),
+        (Provider::OpenCode, SendAction::Queued, SendAction::Steered),
     ] {
         let mut r = Rig::new();
         let s = r.spawned(provider, None);
@@ -522,6 +523,30 @@ fn a_host_that_dies_mid_turn_reports_the_turns_failure_with_its_exit() {
             assert_eq!(report.sessions[0].failure.as_deref(), Some(why));
         }
     }
+}
+
+#[test]
+fn a_start_that_failed_with_a_reason_is_reported_as_that_reason_alone() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::OpenCode, None);
+    r.fact(&s, exit(true));
+    r.request(send(&s, "go on", false));
+    let message = "This OpenCode session was archived or deleted".to_owned();
+    r.fact(&s, Fact::Failure { message });
+    r.fact(
+        &s,
+        Fact::Exit {
+            closed: false,
+            at_start: true,
+            why: None,
+        },
+    );
+    let w = r.wait(&[&s], |_| {});
+    let why = "the CLI did not start: This OpenCode session was archived or deleted";
+    assert_eq!(
+        r.report(w).unwrap().sessions[0].failure.as_deref(),
+        Some(why)
+    );
 }
 
 #[test]

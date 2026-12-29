@@ -43,8 +43,8 @@ pub fn call(spec: &DriverSpec, call: &NativeCall, within: Duration) -> Result<Na
 
 fn request(call: &NativeCall) -> String {
     match call {
-        NativeCall::Fork { session, last_turn } => {
-            let params = json!({"threadId": session.as_str(), "lastTurnId": last_turn, "excludeTurns": true});
+        NativeCall::Fork { session, point } => {
+            let params = json!({"threadId": session.as_str(), "lastTurnId": point, "excludeTurns": true});
             rpc::request(CALL, "thread/fork", params)
         }
         NativeCall::Archive { session } => rpc::request(CALL, "thread/archive", json!({"threadId": session.as_str()})),
@@ -77,10 +77,10 @@ mod tests {
 
     #[test]
     fn a_fork_keeps_the_turn_and_asks_for_no_turns_back() {
-        let line = request(&NativeCall::Fork { session: sid("t1"), last_turn: "u2".into() });
+        let line = request(&NativeCall::Fork { session: sid("t1"), point: "u2".into() });
         let sent: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(sent, json!({"id": 2, "method": "thread/fork", "params": {"threadId": "t1", "lastTurnId": "u2", "excludeTurns": true}}));
-        let made = done(&NativeCall::Fork { session: sid("t1"), last_turn: "u2".into() }, &json!({"thread": {"id": "f9"}}));
+        let made = done(&NativeCall::Fork { session: sid("t1"), point: "u2".into() }, &json!({"thread": {"id": "f9"}}));
         assert_eq!(made, Ok(NativeDone::Forked(sid("f9"))));
     }
 

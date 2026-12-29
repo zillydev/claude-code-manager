@@ -1,50 +1,16 @@
-//! `AgyDriver`: `agy acp` in the shared process shell (`line_driver`), and its `DriverFactory`, which starts it
-//! reconciled against its steps.
+//! `AgyDriver`: `agy acp` in the shared process shell (`line_driver`), which a host runs reconciled against its steps.
 
 use std::process::Command;
 
 use ccm_domain::Provider;
 
-use super::probe::probe;
 use super::reconcile::Reconciled;
 use super::translate::Translator;
-use super::usage::usage;
 use super::{ACP_ARGS, ENV_REMOVE};
-use crate::driver::{ChatDriver, DriverError, DriverFactory, DriverSpec, ProbeDone, Sink, UsageDone, UsageFailure, answer_on_thread};
+use crate::driver::{ChatDriver, DriverError, DriverSpec, Sink};
 use crate::hosts::{Clock, wall_clock};
 use crate::line_driver::LineDriver;
 use crate::timing;
-
-/// Starts `AgyDriver`s; refuses any other provider.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AgyDriverFactory;
-
-impl DriverFactory for AgyDriverFactory {
-    fn start(&self, provider: Provider, spec: DriverSpec, sink: Sink) -> Result<Box<dyn ChatDriver>, DriverError> {
-        match provider {
-            Provider::Agy => AgyDriver::host(spec, sink, wall_clock()),
-            Provider::Claude | Provider::Codex => Err(DriverError::Unsupported("AgyDriverFactory starts agy only".into())),
-        }
-    }
-
-    fn probe(&self, provider: Provider, spec: DriverSpec, done: ProbeDone) {
-        match provider {
-            Provider::Agy => {
-                answer_on_thread("ccm-agy-probe", move || probe(&spec, timing::INFO_PROBE), done, |why| Err(DriverError::Spawn(why)));
-            }
-            Provider::Claude | Provider::Codex => done(Err(DriverError::Unsupported("AgyDriverFactory asks agy only".into()))),
-        }
-    }
-
-    fn usage(&self, provider: Provider, spec: DriverSpec, done: UsageDone) {
-        match provider {
-            Provider::Agy => {
-                answer_on_thread("ccm-agy-usage", move || usage(&spec, timing::USAGE), done, |why| Err(UsageFailure::Failed(why)))
-            }
-            Provider::Claude | Provider::Codex => done(Err(UsageFailure::Failed("AgyDriverFactory asks agy only".into()))),
-        }
-    }
-}
 
 /// One `agy acp` for one session.
 pub type AgyDriver = LineDriver<Translator>;

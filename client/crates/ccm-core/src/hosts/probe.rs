@@ -3,6 +3,7 @@
 //! when a window shows a session that no host runs and its provider's cached info lists no models, or lists the ones
 //! read from disk at start, a previous run's (every provider's, for a new session no provider is chosen for yet); the
 //! answer fills the cache, and `Event::ProviderInfo` brings it to every window standing in with that provider's info.
+//! OpenCode's lists come from its background service, which showing a session only asks and choosing OpenCode starts.
 
 use std::sync::Arc;
 
@@ -51,28 +52,41 @@ impl Step<'_> {
         }
         let sessions = self.st.sessions.get(session).map(|s| s.provider);
         match sessions.or_else(|| self.st.catalog.get(session).map(|(p, _)| *p)) {
-            Some(provider) => self.ask_cli(provider, session),
+            Some(provider) => self.ask_cli(provider, session, false),
             None if self.st.minted.contains_key(session) => {
                 for provider in Provider::ALL {
                     if let Some(info) = self.st.infos.get(&provider).filter(|i| !i.models.is_empty()) {
                         self.emit(Event::ProviderInfo { info: info.clone() });
                     }
-                    self.ask_cli(provider, session);
+                    self.ask_cli(provider, session, false);
                 }
             }
             None => {}
         }
     }
 
-    fn ask_cli(&mut self, provider: Provider, session: &SessionId) {
+    /// The user chose `provider` for a new session: a CLI that lists its models only from a background service may start
+    /// that, unless a list is known already, if only a previous run's.
+    pub(super) fn choose_provider(&mut self, provider: Provider) {
+        let listed = self.st.infos.get(&provider).is_some_and(|i| !i.models.is_empty());
+        if provider == Provider::OpenCode
+            && !listed
+            && let Ok(asking) = SessionId::new("probe")
+        {
+            self.ask_cli(provider, &asking, true);
+        }
+    }
+
+    /// `start`: its background service may be started for the answer, which an ask that is out may have been refused.
+    fn ask_cli(&mut self, provider: Provider, session: &SessionId, start: bool) {
         let cached = self.st.infos.get(&provider).is_some_and(|i| !i.models.is_empty()) && !self.st.reprobe.contains(&provider);
-        if cached || self.st.probes.contains_key(&provider) {
+        if cached || (!start && self.st.probes.contains_key(&provider)) {
             return;
         }
         match self.st.launch.one_shot_spec(provider, session) {
             Ok(spec) => {
                 self.st.probes.insert(provider, Probing::Asking);
-                self.probing.push((provider, spec));
+                self.probing.push((provider, DriverSpec { start_service: start, ..spec }));
             }
             Err(_) => {
                 self.st.probes.insert(provider, Probing::Failed);
@@ -101,8 +115,13 @@ impl Step<'_> {
                 }
             }
             Err(err) => {
-                self.st.probes.insert(provider, Probing::Failed);
-                if !matches!(err, DriverError::Unsupported(_)) {
+                if provider == Provider::OpenCode {
+                    // Its service is another one a moment later, so the next showing asks again, which starts nothing.
+                    self.st.probes.remove(&provider);
+                } else {
+                    self.st.probes.insert(provider, Probing::Failed);
+                }
+                if !matches!(err, DriverError::Unsupported(_) | DriverError::NotRunning) {
                     eprintln!("ccm-core: asking {} what it offers: {err}", provider.as_str());
                 }
             }

@@ -216,6 +216,8 @@ pub fn edit(name: &str, input: &Value) -> Option<DiffFile> {
     match name {
         "Edit" | "Update" => replace(s("old_string"), s("new_string")?, "file_path"),
         "Write" => write("content", "file_path"),
+        "edit" => replace(s("oldString"), s("newString")?, "path"),
+        "write" => write("content", "path"),
         "NotebookEdit" => replace(Some(s("old_source").unwrap_or_default()), s("new_source")?, "notebook_path"),
         "MultiEdit" => multi(input.get("edits")?, "old_string", "new_string", str_of(input, "file_path")),
         "edit_file" => replace(s("Target"), s("Replacement")?, "Path"),
@@ -240,8 +242,24 @@ fn patch(input: &Value) -> Option<DiffFile> {
             _ => DiffFile::new(path, "", body),
         });
     }
+    Some(unified(path, body))
+}
+
+/// `hunks`, a file's part of a unified diff from its first `@@` on, as the diff of the file at `path`.
+fn unified(path: Option<&str>, hunks: &str) -> DiffFile {
     let name = path.unwrap_or_default().trim_start_matches('/');
-    Some(DiffFile { path: path.map(str::to_owned), hunks: Hunks::of(format!("--- a/{name}\n+++ b/{name}\n{body}")) })
+    DiffFile { path: path.map(str::to_owned), hunks: Hunks::of(format!("--- a/{name}\n+++ b/{name}\n{hunks}")) }
+}
+
+/// What a waiting call would do to each file, where its permission says so: OpenCode's `files`, each with its patch.
+pub fn asked(input: &Value) -> Vec<DiffFile> {
+    let files = input.get("files").and_then(Value::as_array).into_iter().flatten();
+    files
+        .filter_map(|f| {
+            let patch = str_of(f, "patch")?;
+            Some(unified(Some(str_of(f, "file")?), &patch[patch.find("@@")?..]))
+        })
+        .collect()
 }
 
 fn multi(list: &Value, old: &str, new: &str, path: Option<&str>) -> Option<DiffFile> {

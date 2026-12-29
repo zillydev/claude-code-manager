@@ -318,6 +318,53 @@ fn a_daemon_is_never_sent_a_refresh_or_a_read_report_it_does_not_offer_to_take()
     Ok(())
 }
 
+/// The name alone would end an older daemon's connection.
+#[test]
+fn a_daemon_is_never_sent_opencodes_name_unless_it_offers_to_take_it() -> Result<(), String> {
+    use ccm_domain::{Provider, backend::ChatCommand};
+    for offered in [vec![USAGE.to_owned()], vec![USAGE.to_owned(), OPENCODE.to_owned()]] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let runtime = dir.path().join("run");
+        crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+        let path = runtime.join("test.sock");
+        let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+        let offers = offered.clone();
+        let server = std::thread::spawn(move || -> io::Result<Vec<Command>> {
+            let (mut s, _) = accept_offering(&listener, 1, offers)?;
+            let mut heard = Vec::new();
+            loop {
+                match framing::read(&mut s)? {
+                    ClientFrame::Command { command, .. } => heard.push(command.0),
+                    ClientFrame::Ping(nonce) => framing::write(&mut s, &ServerFrame::Pong(nonce))?,
+                    ClientFrame::Detach => {
+                        framing::write(&mut s, &ServerFrame::Detached)?;
+                        return Ok(heard);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+        let session = SessionId::new("test").map_err(|e| e.to_string())?;
+        let choose = |provider| {
+            let command = ChatCommand::SetProvider { provider };
+            Command::Chat { session: session.clone(), window: "main#1".into(), command }
+        };
+        let of = |provider| [choose(provider), Command::RefreshUsage { provider: Some(provider) }];
+        let every = Command::RefreshUsage { provider: None };
+        let tab = Command::ChooseProvider { provider: Provider::Codex };
+        for command in [tab.clone()].into_iter().chain(of(Provider::OpenCode)).chain(of(Provider::Codex)).chain([every.clone()]) {
+            backend.send(command);
+        }
+        backend.ping()?;
+        backend.detach();
+        let heard = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
+        let named = if offered.len() > 1 { [vec![tab], of(Provider::OpenCode).to_vec()].concat() } else { Vec::new() };
+        assert_eq!(heard, [named, of(Provider::Codex).to_vec(), vec![every]].concat(), "offered {offered:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_daemon_without_media_snapshots_gets_downgraded_read_image() -> Result<(), String> {
     let key = ccm_domain::backend::TurnImageKey {

@@ -29,6 +29,7 @@ fn spec(dir: &std::path::Path, program: std::path::PathBuf) -> DriverSpec {
         fast: None,
         title: None,
         permissions: Default::default(),
+        start_service: false,
         returned: Vec::new(),
     }
 }

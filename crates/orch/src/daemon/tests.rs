@@ -1,4 +1,5 @@
 use super::*;
+use claude_code_manager_core::store::opencode::Home;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -10,6 +11,49 @@ pub(super) fn inject_panic() {
     {
         panic!("critical failure in {target}");
     }
+}
+
+/// The login shell's exports move all three readers of OpenCode's folders, and this process's own stand over them.
+#[test]
+fn the_disk_reader_the_root_check_and_the_engine_use_one_opencode_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = OrchConfig::in_dir(dir.path());
+    let (sandbox, own_roots) = (cfg.opencode.clone().unwrap(), cfg.session_roots());
+    assert!(sandbox.db.starts_with(dir.path().join("opencode")));
+    let login = |vars: &[(&str, &str)]| -> Vec<(String, String)> {
+        vars.iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    cfg.use_login(&login(&[("PATH", "/bin"), ("CODEX_HOME", "/x")]), |_| None)
+        .unwrap();
+    assert_eq!(
+        cfg.opencode.as_ref(),
+        Some(&sandbox),
+        "nothing exported moves OpenCode"
+    );
+
+    let exported = login(&[
+        ("OPENCODE_DB", "/login/my.db"),
+        ("OPENCODE_CONFIG_DIR", "/login/config"),
+        ("XDG_STATE_HOME", "/login"),
+    ]);
+    let own = |key: &str| (key == "XDG_STATE_HOME").then(|| "/own".into());
+    cfg.use_login(&exported, own).unwrap();
+    let home = cfg.opencode.clone().unwrap();
+    assert_eq!(
+        [&home.db, &home.config, &home.state],
+        ["/login/my.db", "/login/config", "/own/opencode"].map(std::path::Path::new)
+    );
+    let clock: ccm_core::hosts::Clock = Arc::new(|| 0);
+    let engine = real(&cfg, Arc::new(LoginEnv::with_path(None)), clock);
+    let read: [Option<Home>; 2] = [disk::roots(&cfg).opencode, engine.opencode];
+    assert_eq!(read, [Some(home.clone()), Some(home)]);
+    assert!(
+        cfg.session_roots().refuse(&own_roots, true),
+        "a caller on the old folders"
+    );
+    assert!(!cfg.session_roots().refuse(&own_roots, false));
 }
 
 #[test]

@@ -2,7 +2,6 @@
 //! holds both answers in clear (`testdata/codex/secret/`): every reader shows the public answer and redacts the secret.
 
 use serde_json::{json, Value};
-use uuid::Uuid;
 
 use super::secret::{redact, REDACTED};
 use super::testkit::Root;
@@ -46,7 +45,7 @@ fn the_secret_answer_reads_redacted_and_the_public_one_beside_it_as_given() {
     assert!(!drawn.contains(SECRET), "the transcript draws no secret: {drawn}");
     assert!(drawn.contains(r#"\"language\":{\"answers\":[\"Rust\"]}"#), "the public answer is drawn: {drawn}");
 
-    let sf = SearchFile { path: path.clone(), session_id: Uuid::parse_str(THREAD).unwrap(), only_uuids: None };
+    let sf = SearchFile { path: path.clone(), session_id: THREAD.to_string(), only_uuids: None };
     let find = |text: &str| store::search_messages(std::slice::from_ref(&sf), &MessageFilters { text: text.into(), limit: 10, ..MessageFilters::default() }).0;
     assert!(find(&SECRET.to_lowercase()).is_empty(), "the app's find never matches the secret");
 }

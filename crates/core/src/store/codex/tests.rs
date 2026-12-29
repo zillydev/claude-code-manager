@@ -11,6 +11,7 @@ use crate::session::reader::{address, tree};
 use crate::session::reader::family::Family;
 use crate::session::reader::{DocKind, Kind, Op, Part};
 use crate::store::paths::{self, Roots};
+use crate::store::recorded::Usage;
 use crate::store::Provider;
 
 const SPAWN_PARENT: &str = "01a24d63-5351-7683-ad12-4da816810fc5";
@@ -41,7 +42,7 @@ fn thread_total(path: &Path) -> Usage {
 
 fn summed(r: &Reading) -> Usage {
     let mut sum = Usage::default();
-    for u in r.turns.iter().filter_map(|t| t.usage) {
+    for u in r.turns.iter().filter_map(|t| t.record.usage) {
         sum.input += u.input;
         sum.cached += u.cached;
         sum.output += u.output;
@@ -108,7 +109,7 @@ fn one_exec_s_commands_are_its_calls_and_the_script_and_its_wait_are_not() {
     assert!(reply.parts.iter().any(|p| matches!(p, Part::Note(n) if n.contains("Rerunning chat test cases"))), "a reasoning summary is a note");
     let last = reply.calls().last().unwrap();
     assert!(last.input["cmd"].as_str().unwrap().starts_with("scripts/test-lock.sh"), "the command completing after its script's output");
-    assert_eq!((r.turns[1].model.as_deref(), r.turns[1].effort.as_deref()), (Some("gpt-6.2-sol"), Some("xhigh")));
+    assert_eq!((r.turns[1].record.model.as_deref(), r.turns[1].record.effort.as_deref()), (Some("gpt-6.2-sol"), Some("xhigh")));
     assert_eq!(r.doc.git_branch.as_deref(), Some("main"));
     assert_eq!(r.completions.len(), 1);
     assert_eq!(r.ended, Some(true));
@@ -134,8 +135,8 @@ fn a_patch_an_image_view_and_a_web_search_are_calls_and_a_prompt_s_image_is_a_pa
     assert_eq!(patch.input["kind"], "update");
     assert!(patch.result.as_ref().unwrap().text.starts_with("Success. Updated the following files"));
     assert!(r.doc.turns[0].parts.iter().any(|p| matches!(p, Part::Image)), "the prompt attached an image");
-    assert_eq!(r.turns[1].effort, None, "the first turn recorded no effort");
-    assert_eq!(r.turns[3].effort.as_deref(), Some("xhigh"));
+    assert_eq!(r.turns[1].record.effort, None, "the first turn recorded no effort");
+    assert_eq!(r.turns[3].record.effort.as_deref(), Some("xhigh"));
     assert_eq!(r.doc.git_branch, None, "no Git metadata");
     assert!(r.doc.title.starts_with("[Image #1]"), "no index entry: the first prompt's first line: {}", r.doc.title);
 }
@@ -152,7 +153,7 @@ fn a_resume_appends_a_turn_under_the_one_header_and_an_exec_session_is_titled_by
 #[test]
 fn a_stopped_turn_is_interrupted_its_killed_command_failed_with_minus_one_and_it_has_no_duration() {
     let r = read(&rollout("interrupt", "01a24d64")).unwrap();
-    assert_eq!(r.turns.iter().map(|t| t.interrupted).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(r.turns.iter().map(|t| t.record.interrupted).collect::<Vec<_>>(), [false, true]);
     let killed = r.doc.model_calls().next().unwrap();
     assert!(killed.result.as_ref().unwrap().is_error);
     assert_eq!(r.calls[&killed.id].exit_code, Some(-1));
@@ -369,7 +370,7 @@ fn an_all_zero_usage_record_keeps_the_last_context_size() {
     let tmp = Root::of(&["commands"]);
     let r = with_zero_usage(&tmp, |_| {});
     assert_eq!(r.context, 103354, "the last record that measured an input");
-    let reply = r.turns.iter().rfind(|t| t.usage.is_some()).unwrap();
+    let reply = r.turns.iter().rfind(|t| t.record.usage.is_some()).unwrap();
     assert_eq!(reply.context, Some(103354));
 
     let tmp = Root::of(&["commands"]);
@@ -500,7 +501,7 @@ fn only_a_thread_named_in_the_index_lists_a_generated_title() {
     let generated = || -> Vec<bool> {
         let found = super::discover::discover(&root.dir).unwrap();
         let named = titles(&root.dir);
-        assert!(found.sessions.iter().all(|s| s.has_generated_title == named.contains_key(&s.id.to_string())));
+        assert!(found.sessions.iter().all(|s| s.has_generated_title == named.contains_key(&s.id)));
         found.sessions.iter().map(|s| s.has_generated_title).collect()
     };
     assert!(generated().contains(&true));

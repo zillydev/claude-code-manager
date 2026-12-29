@@ -17,11 +17,11 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 
 use super::payload::read_missing;
-use super::{open_db_ro, read_meta, read_steps, stat, DbMeta, DbStep, Progress, SessionFiles, StepKind, StepLine};
+use super::{read_meta, read_steps, stat, DbMeta, DbStep, Progress, SessionFiles, StepKind, StepLine};
+use crate::store::sqlite::open_db_ro;
 
-pub use render::{open, open_with, read, render, Generating, Reading};
-pub(crate) use search::{branch_snippets, previews, search_lines, search_turns};
-pub use subagents::subagent_efforts;
+pub use render::{open, read, render, Reading};
+pub(crate) use search::{previews, search_lines, search_turns};
 pub(crate) use subagents::{read_manifests, Manifest};
 pub use system::{backgrounded, spawned_conversation, system_body};
 

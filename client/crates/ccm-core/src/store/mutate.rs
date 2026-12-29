@@ -14,7 +14,7 @@ use super::{SessionFile, is_under};
 
 /// Why the store copies or removes no file of a provider whose CLI forks and archives its own sessions
 /// (`Provider::forks_natively`): the backend has that CLI do it.
-pub const NATIVE: &str = "Codex forks and archives its own sessions";
+pub const NATIVE: &str = "this CLI forks and archives its own sessions";
 
 /// The session a fork wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,20 +39,20 @@ pub struct Deleted {
 }
 
 pub(super) fn fork(roots: &Roots, file: &SessionFile, at_message: &str) -> Result<Forked, String> {
-    let cut = Uuid::parse_str(at_message).map_err(|e| format!("not a message uuid: {at_message:?} ({e})"))?;
+    let cut = || Uuid::parse_str(at_message).map_err(|e| format!("not a message uuid: {at_message:?} ({e})"));
     let made = match file.provider {
         Provider::Claude => {
             let root = root_of(roots.claude.as_deref(), file, "projects")?;
             let lines = read_raw(&file.path).map_err(|e| format!("{e:#}"))?;
             let cwd = first_cwd(&lines).ok_or("could not determine the session's working directory")?;
-            let made = clone_prefix(root, &lines, cut, &CloneOpts { target_cwd: cwd }).map_err(|e| format!("{e:#}"))?;
+            let made = clone_prefix(root, &lines, cut()?, &CloneOpts { target_cwd: cwd }).map_err(|e| format!("{e:#}"))?;
             beside_source(made, &file.path)?
         }
         Provider::Agy => {
             root_of(roots.agy.as_deref(), file, "conversations")?;
-            agy::fork::fork(&file.path, cut).map_err(|e| format!("{e:#}"))?
+            agy::fork::fork(&file.path, cut()?).map_err(|e| format!("{e:#}"))?
         }
-        Provider::Codex => return Err(NATIVE.into()),
+        Provider::Codex | Provider::OpenCode => return Err(NATIVE.into()),
     };
     Ok(Forked {
         session: SessionId::new(made.new_session_id).map_err(|e| e.to_string())?,
@@ -107,7 +107,7 @@ fn delete_one(roots: &Roots, file: &SessionFile) -> Result<(Option<PathBuf>, Vec
             root_of(roots.agy.as_deref(), file, "conversations")?;
             Ok((None, agy::delete::delete(&file.path).map_err(|e| format!("{e:#}"))?))
         }
-        Provider::Codex => Err(NATIVE.into()),
+        Provider::Codex | Provider::OpenCode => Err(NATIVE.into()),
     }
 }
 
@@ -117,6 +117,7 @@ fn root_of<'r>(root: Option<&'r Path>, file: &SessionFile, sub: &str) -> Result<
         Provider::Claude => "Claude Code",
         Provider::Agy => "Antigravity CLI",
         Provider::Codex => "Codex CLI",
+        Provider::OpenCode => "OpenCode",
     };
     let root = root.ok_or_else(|| format!("no {name} root is configured"))?;
     if !is_under(&file.path, &root.join(sub)) {

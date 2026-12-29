@@ -1,4 +1,4 @@
-//! What the three providers' usage fetches share: how a CLI run that gave no answer reads to the user, and the words
+//! What the providers' usage fetches share: how a CLI run that gave no answer reads to the user, and the words
 //! plan and limit ids become.
 
 use ccm_domain::usage::UsageSnapshot;

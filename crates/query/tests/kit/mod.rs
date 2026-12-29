@@ -2,11 +2,14 @@
 
 #![allow(dead_code)]
 
+pub mod twins;
+
 use std::path::PathBuf;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
+use claude_code_manager_core::store::opencode::testkit::{self as opencode, done};
 use claude_code_manager_core::store::paths::{encode_project_dir, Roots};
 use rusqlite::Connection;
 
@@ -159,7 +162,8 @@ impl Lines {
     }
 }
 
-/// A Claude root in the temp directory, an Antigravity root inside it at `agy/`, and their store; removed when dropped.
+/// A Claude root in the temp directory, an Antigravity root at `agy/` and OpenCode's home at `opencode/` inside it, and
+/// their store; removed when dropped.
 pub struct Root {
     pub dir: PathBuf,
 }
@@ -191,8 +195,14 @@ impl Root {
         self.dir.join("agy")
     }
 
+    /// OpenCode's home, whose one database holds every session; made on first use.
+    pub fn opencode(&self) -> opencode::Store {
+        opencode::Store::at(&self.dir.join("opencode"))
+    }
+
     pub fn roots(&self) -> Roots {
-        Roots { claude: Some(self.dir.clone()), agy: Some(self.agy()), codex: None }
+        let opencode = opencode::home(&self.dir.join("opencode"));
+        Roots { claude: Some(self.dir.clone()), agy: Some(self.agy()), opencode: Some(opencode), ..Roots::default() }
     }
 
     pub fn open(&self, scope: Scope) -> Sessions {
@@ -310,7 +320,7 @@ pub fn corpus() -> Root {
     root
 }
 
-/// The corpus, and an Antigravity session in A's project and span of time.
+/// The corpus, and an Antigravity and an OpenCode session in A's project and span of time.
 pub fn mixed_corpus() -> Root {
     let root = corpus();
     let id = uuid::Uuid::parse_str("dddddddd-0000-0000-0000-000000000004").unwrap();
@@ -326,6 +336,18 @@ pub fn mixed_corpus() -> Root {
         .planner("Took theirs.", &[("send_message", json!({ "Message": "merged" }))])
         .result("sent");
     f.write();
+    let store = root.opencode();
+    let sides = json!({ "questions": [{ "question": "Which side?", "header": "Side", "options": [{ "label": "Theirs" }, { "label": "Ours" }] }] });
+    let mut talk = store.begin(twins::OPENCODE, "/work/app", twins::TEN + 5 * 60_000 - 4000);
+    talk.user("merge")
+        .reply("", &[("shell", json!({ "command": "git merge main" }), done("conflict in lib.rs\nExit code: 1", json!({ "exit": 1 })))])
+        .reply("Conflict in lib.rs.", &[])
+        .idle("succeeded")
+        .user("take theirs")
+        .reply("", &[("question", sides, done("User has answered your questions: \"Which side?\"=\"Theirs\".", json!({ "answers": [["Theirs"]] })))])
+        .compaction("auto", "A merge with a conflict.");
+    talk.spawn("ses_0d43eb1c0ffeQqQqQqQqQqQqQq", "check the merge").reply("It builds.", &[]).idle("succeeded");
+    talk.reply("Took theirs.", &[]).idle("succeeded");
     root
 }
 
@@ -464,6 +486,7 @@ pub fn dump(conn: &Connection) -> String {
         ("s_questions", child("s_questions", "t.n, t.k, t.q"), Some(1)),
         ("s_events", child("s_events", "t.ts, t.type, t.data"), Some(1)),
         ("s_children", child("s_children", "t.child"), Some(1)),
+        ("s_child_keys", child("s_child_keys", "t.key"), Some(1)),
         ("s_workflows", child("s_workflows", "t.wf"), Some(1)),
         ("s_swarms", child("s_swarms", "t.swarm_id, t.inherited"), Some(1)),
         ("s_board", child("s_board", "t.seq"), Some(1)),

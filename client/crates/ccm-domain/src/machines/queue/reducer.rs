@@ -23,8 +23,6 @@ pub struct Queue {
     turn: Vec<PromptId>,
     /// `turn`'s turn ended and no later one has been seen to start.
     turn_ended: bool,
-    /// Agy: a turn ended and its prompts' fates (`Cancelled` for what it never took) are still arriving, until `Idle`.
-    fates: bool,
     /// A card blocks the active turn (`RunState::RequiresAction`), so queued prompts wait for the user's answer.
     requires_action: bool,
     /// Agy's prompt RPC is open only for background tasks (`WAITING_TASKS`), ready to drain one queued prompt.
@@ -44,7 +42,6 @@ impl Queue {
             detached: false,
             turn: Vec::new(),
             turn_ended: false,
-            fates: false,
             requires_action: false,
             waiting_tasks: false,
         }
@@ -134,6 +131,7 @@ impl Queue {
             QueueInput::Close | QueueInput::Quit => self.end_host(&mut out),
             QueueInput::Event(event) => self.event(event, now_ms, &mut out),
         }
+        self.hand_back(&mut out);
         // A cancel ends with the stopped turn; with no turn running nor a prompt on its way (a Stop before Agy's session
         // opened, on a detached card) nothing will end, and the next prompt must not wait for it.
         if !self.running && !self.prompts.iter().any(|p| matches!(p.stage, Stage::Sending | Stage::Queued)) {
@@ -156,6 +154,7 @@ impl Queue {
             behind: false,
             taken_ms: None,
             steered: false,
+            settling: false,
             unanswered: false,
             withdrawing: false,
             announced: false,
@@ -175,12 +174,12 @@ impl Queue {
                 self.waiting_tasks = false;
                 self.turn.clear();
                 self.turn_ended = false;
-                self.fates = false;
-                // Idle means no turn: nothing taken can be put back any more, and what Agy let go goes back together.
-                let (returning, rest) = std::mem::take(&mut self.prompts).into_iter().partition(|p| p.stage == Stage::Returning);
-                self.prompts = rest;
+                // Idle means no turn: nothing taken can be put back any more, and nothing it let go is still to be named,
+                // but for what a Stop has reached since, whose fate a late Idle does not say.
                 self.prompts.retain(|p| p.stage != Stage::Taken);
-                self.give_back(returning, out);
+                if !self.cancelling {
+                    self.prompts.iter_mut().for_each(|p| p.settling = false);
+                }
             }
             // Detached work asking a question runs with no prompt RPC, so a queued send still starts a new turn.
             ChatEvent::Run { run: RunState::RequiresAction } if self.detached && !self.running => {}
@@ -194,7 +193,7 @@ impl Queue {
             ChatEvent::Activity { activity } => {
                 self.waiting_tasks = activity.label.as_deref() == Some(WAITING_TASKS);
             }
-            ChatEvent::Prompt { prompt, stage } => self.stage(&prompt, stage, now_ms, out),
+            ChatEvent::Prompt { prompt, stage } => self.stage(&prompt, stage, now_ms),
             // Names only: a stream with no prompt RPC behind it (Agy's detached work) must not hold prompts back.
             ChatEvent::StreamStart { prompts, .. } => {
                 if !prompts.is_empty() {
@@ -209,7 +208,6 @@ impl Queue {
                 self.requires_action = false;
                 self.waiting_tasks = false;
                 self.turn_ended = true;
-                self.fates = self.caps.provider == Provider::Agy;
                 self.cancelling = false;
                 // Agy's prompt RPC replies with the turn's end, even when nothing said its prompt started. Claude always reports
                 // `Started`, and a turn of its own (a background task's) ends with the next prompt still waiting.
@@ -220,13 +218,13 @@ impl Queue {
                 }
                 // Agy's and Codex's drivers say `Steering` as they send a steer into a running turn, so one still unheard came
                 // after the turn's end, as did one Codex left unanswered: it starts the next turn, ahead of what is queued.
-                if self.caps.provider != Provider::Claude
-                    && let Some(crossed) =
-                        self.prompts.iter_mut().find(|p| p.behind && p.mode == SendMode::Steer && p.stage == Stage::Sending)
-                {
-                    crossed.behind = false;
-                    self.turn.clear();
-                    self.turn_ended = false;
+                if !self.caps.requeues_steers {
+                    self.settle();
+                    if let Some(crossed) = self.prompts.iter_mut().find(|p| is_steer(p) && p.stage == Stage::Sending) {
+                        crossed.behind = false;
+                        self.turn.clear();
+                        self.turn_ended = false;
+                    }
                 }
             }
             ChatEvent::Detached { active } => self.detached = active,
@@ -235,7 +233,7 @@ impl Queue {
         }
     }
 
-    fn stage(&mut self, id: &PromptId, stage: PromptStage, now_ms: u64, out: &mut Vec<QueueEffect>) {
+    fn stage(&mut self, id: &PromptId, stage: PromptStage, now_ms: u64) {
         // The CLI can only speak of a prompt it was given; a held one has not been.
         let Some(at) = self.prompts.iter().position(|p| &p.id == id && p.stage != Stage::Held) else { return };
         let unanswered = std::mem::take(&mut self.prompts[at].unanswered);
@@ -284,18 +282,11 @@ impl Queue {
             PromptStage::Completed => {
                 self.prompts.remove(at);
             }
-            // Agy names each prompt of an ended turn on its own: those it never took go back together once it is idle, though
-            // an Interrupt's prompt was written meanwhile.
-            PromptStage::Cancelled if self.fates && self.prompts[at].stage != Stage::Taken => {
-                self.prompts[at].stage = Stage::Returning;
+            PromptStage::Cancelled if self.prompts[at].stage == Stage::Taken => {
+                self.prompts.remove(at);
             }
-            PromptStage::Cancelled => {
-                let p = self.prompts.remove(at);
-                // Cancelled before it ever started (a withdraw, a steer a stop dropped): the user gets it back.
-                if p.stage != Stage::Taken {
-                    self.give_back(vec![p], out);
-                }
-            }
+            // Cancelled before it ever started (a withdraw, a steer a stop dropped): the user gets it back.
+            PromptStage::Cancelled => self.prompts[at].stage = Stage::Returning,
         }
     }
 
@@ -356,8 +347,8 @@ impl Queue {
         let from = self.turn.len().saturating_sub(STOP_NAMES);
         // A steer Claude took into the turn goes back on its queue if the stop lands before the model read it, and would
         // then run ahead of what the stop made way for.
-        let put_back = |p: &Pending| self.caps.provider == Provider::Claude && p.stage == Stage::Taken;
-        let cancel_steers = self.prompts.iter().any(|p| self.unread_steer(p) || (p.behind && p.mode == SendMode::Steer && put_back(p)));
+        let put_back = |p: &Pending| self.caps.requeues_steers && p.stage == Stage::Taken;
+        let cancel_steers = self.prompts.iter().any(|p| self.unread_steer(p) || (is_steer(p) && put_back(p)));
         // Any stop while an Interrupt's prompt is held makes way for it: Codex's queue stays paused and nothing is written
         // until the stopped turn ends.
         let urgent = urgent || self.prompts.iter().any(|p| p.stage == Stage::Held && p.mode == SendMode::Interrupt);
@@ -365,7 +356,29 @@ impl Queue {
         // Agy's `wait-for-prompt`: the turn is over only when its prompt RPC replies. Codex's driver only lets go of a steer
         // left unanswered, whose turn's end would never come; one sent since starts a turn.
         let ends = self.running || self.prompts.iter().any(|p| !p.unanswered && (starts_turn(p) || self.unread_steer(p)));
-        self.cancelling = (urgent && ends) || self.caps.provider == Provider::Agy;
+        self.cancelling = (urgent && ends) || self.caps.settles_stop;
+        self.settle();
+    }
+
+    /// A Stop or a turn's end reached every prompt the CLI was given: it says next which it lets go of.
+    fn settle(&mut self) {
+        self.prompts.iter_mut().for_each(|p| p.settling = p.stage != Stage::Held);
+    }
+
+    /// A CLI names what it lets go of prompt by prompt, and each hand-back goes on top of the box: what is let go
+    /// together waits for the last of it, to go back as one in send order.
+    fn hand_back(&mut self, out: &mut Vec<QueueEffect>) {
+        let owed = |p: &Pending| match p.stage {
+            Stage::Sending => p.settling || p.unanswered,
+            Stage::Queued | Stage::Taken => p.settling && is_steer(p),
+            Stage::Held | Stage::Returning => false,
+        };
+        if self.prompts.iter().any(owed) {
+            return;
+        }
+        let (returning, rest) = std::mem::take(&mut self.prompts).into_iter().partition(|p| p.stage == Stage::Returning);
+        self.prompts = rest;
+        self.give_back(returning, out);
     }
 
     /// Writes held prompts as far as the CLI can take them now: an Interrupt's first, as soon as the stopped turn ended
@@ -388,8 +401,7 @@ impl Queue {
             }
             // Once nothing runs, a steer sent into Agy's or Codex's ended turn and unread counts as dropped with it; Claude runs
             // its next.
-            let dropped =
-                |p: &Pending| !self.running && self.caps.provider != Provider::Claude && p.stage == Stage::Queued && self.unread_steer(p);
+            let dropped = |p: &Pending| !self.running && !self.caps.requeues_steers && p.stage == Stage::Queued && self.unread_steer(p);
             let busy = self.running || self.prompts.iter().any(|p| matches!(p.stage, Stage::Sending | Stage::Queued) && !dropped(p));
             // An Interrupt's prompt waits only for the stopped turn and for steers the CLI still holds, which would run
             // ahead of it; never for the CLI's own queue, which stays paused.
@@ -456,7 +468,6 @@ impl Queue {
         self.detached = false;
         self.turn.clear();
         self.turn_ended = false;
-        self.fates = false;
         self.requires_action = false;
         self.waiting_tasks = false;
     }
@@ -484,6 +495,11 @@ impl Queue {
             }
         }
     }
+}
+
+/// Written to join the running turn.
+fn is_steer(p: &Pending) -> bool {
+    p.behind && p.mode == SendMode::Steer
 }
 
 /// A prompt written as the next turn's start that the CLI has not yet taken.

@@ -9,7 +9,7 @@ use ccm_domain::backend::settings::Config;
 
 use crate::Event;
 use crate::driver::DriverFactory;
-use crate::hosts::{Cli, Clock, EventSink, HostStores, Hosts, Launch};
+use crate::hosts::{Cli, Clis, Clock, EventSink, HostStores, Hosts, Launch};
 use crate::outbox::Outbox;
 use crate::persist::{
     ComposerStore, ConfigStore, InfoStore, MediaStore, MetaStore, Opener, ParentsStore, PendingStore, ReturnedStore, StatusPublisher,
@@ -101,10 +101,16 @@ impl Shared {
             moved_to: projects::moved_to(&cfg.config_dir),
             clock: Arc::clone(&cfg.clock),
         };
-        let factory = factory.unwrap_or_else(|| Arc::new(RealFactory { programs: Arc::clone(&programs), clock: Arc::clone(&cfg.clock) }));
+        let factory = factory
+            .unwrap_or_else(|| Arc::new(RealFactory { programs: Arc::clone(&programs), clis: Clis { clock: Arc::clone(&cfg.clock) } }));
         let hosts = Hosts::new(factory, launch(&cfg, owner), sink, stores);
         hosts.use_registry(claude_code_manager_core::registry::RegistryStore::new(cfg.config_dir.path()));
-        let roots = Roots { claude: Some(cfg.claude_root.clone()), agy: Some(cfg.agy_root.clone()), codex: Some(cfg.codex_root.clone()) };
+        let roots = Roots {
+            claude: Some(cfg.claude_root.clone()),
+            agy: Some(cfg.agy_root.clone()),
+            codex: Some(cfg.codex_root.clone()),
+            opencode: cfg.opencode.clone(),
+        };
         let cache = cfg.cache_dir.as_deref().map_or_else(DiscoverCache::in_memory, DiscoverCache::in_dir);
         let store = match cfg.open_cache {
             Some(open_cache) => Store::new(roots, cache).with_open_cache(open_cache),
@@ -145,7 +151,7 @@ impl Shared {
             host_events,
             usage: Mutex::default(),
         });
-        Shared { runtime, outbox, windows: Mutex::default(), views: Arc::default(), logs: Mutex::default() }
+        Shared::over(runtime, outbox, true)
     }
 
     /// The worker's first job: the login environment (asked once, off the hosts' lock), the settings, the meta sweep, the
@@ -218,7 +224,7 @@ pub fn host_kit(cfg: &RealConfig, settings: &Config, owner: &str) -> HostKit {
     let programs = programs(cfg);
     let mut launch = launch(cfg, owner);
     configure(&programs, &mut launch, settings);
-    HostKit { factory: Arc::new(RealFactory { programs, clock: Arc::clone(&cfg.clock) }), launch }
+    HostKit { factory: Arc::new(RealFactory { programs, clis: Clis { clock: Arc::clone(&cfg.clock) } }), launch }
 }
 
 fn programs(cfg: &RealConfig) -> Arc<Programs> {
@@ -227,20 +233,24 @@ fn programs(cfg: &RealConfig) -> Arc<Programs> {
         claude_path: Mutex::default(),
         agy: Mutex::new(String::new()),
         codex: Mutex::new(String::new()),
+        opencode: Mutex::new(String::new()),
         agy_home: cfg.agy_home.clone(),
+        opencode_home: cfg.opencode.clone(),
         home: cfg.home.clone(),
         login: Arc::clone(&cfg.login_env),
     })
 }
 
-/// What `settings` changes in how CLIs start: Agy's and Codex's binaries, permissions and modes, Claude's bypass.
+/// What `settings` changes in how CLIs start: each one's binary, permissions and modes, Claude's bypass.
 fn configure(programs: &Programs, launch: &mut Launch, settings: &Config) {
     lock(&programs.claude_path).clone_from(&settings.sessions.claude_binary_path);
     *lock(&programs.agy) = settings.sessions.agy.binary_path.clone();
     *lock(&programs.codex) = settings.sessions.codex.binary_path.clone();
+    *lock(&programs.opencode) = settings.sessions.opencode.binary_path.clone();
     launch.claude_skip_permissions = settings.sessions.even_more_dangerously_skip_permissions;
     launch.agy_config = settings.sessions.agy.clone();
     launch.codex_config = settings.sessions.codex.clone();
+    launch.opencode_config = settings.sessions.opencode.clone();
 }
 
 /// Workers inherit configuration and get their own store roots and sandbox settings.
@@ -277,6 +287,7 @@ fn launch(cfg: &RealConfig, owner: &str) -> Launch {
         claude: cli(Provider::Claude),
         agy,
         codex: cli(Provider::Codex),
+        opencode: cli(Provider::OpenCode),
         claude_root: cfg.claude_root.clone(),
         claude_config_dir: cfg.claude_config_dir.clone(),
         claude_skip_permissions: Config::default().sessions.even_more_dangerously_skip_permissions,
@@ -285,6 +296,9 @@ fn launch(cfg: &RealConfig, owner: &str) -> Launch {
         agy_config: Config::default().sessions.agy,
         codex_home: cfg.codex_root.clone(),
         codex_config: Config::default().sessions.codex,
+        home: cfg.home.clone(),
+        opencode_home: cfg.opencode.clone(),
+        opencode_config: Config::default().sessions.opencode,
         meta: Some(cfg.config_dir.meta_json()),
         confine: cfg.live.clone(),
         locks: Some(LockDir { dir: cfg.config_dir.locks_dir(), owner: owner.to_owned() }),
@@ -307,6 +321,7 @@ mod tests {
             claude_config_dir: None,
             agy_root: PathBuf::from("/nohome/u/.gemini/antigravity-cli"),
             codex_root: PathBuf::from("/nohome/u/.codex"),
+            opencode: None,
             agy_home: agy_home.map(PathBuf::from).map_err(str::to_owned),
             config_dir: ConfigDir::new("/nohome/u/.config/ccm"),
             cache_dir: None,
@@ -361,7 +376,7 @@ mod tests {
             let cfg = RealConfig { login_env: Arc::new(login), ..cfg_with(Some("/nohome/u"), Ok("/nohome/u")) };
             let programs = programs(&cfg);
             *lock(&programs.codex) = "/nohome/codex".into();
-            let [_, codex] = programs.found();
+            let [_, codex, _] = programs.found();
             let ccm_domain::Event::Program { found: Err(why), .. } = codex else { panic!("{codex:?}") };
             why
         };

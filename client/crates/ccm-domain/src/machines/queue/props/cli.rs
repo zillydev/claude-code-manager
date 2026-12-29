@@ -3,6 +3,7 @@
 use super::{Harness, Wire, Written};
 use crate::backend::chat::{ChatEvent, PromptStage, RunState};
 use crate::machines::queue::Placement;
+use crate::session::Provider;
 
 impl Harness {
     /// Agy's session opened: it sends the prompts it held, in order, the first as the turn and the rest as steers.
@@ -20,13 +21,15 @@ impl Harness {
         }
     }
 
-    /// The CLI starts the i-th written prompt (Agy and Codex steer in a steer while their turn runs).
+    /// The CLI starts the i-th written prompt (every CLI but Claude steers in a steer while its turn runs, though
+    /// OpenCode says `Started` of the first of ours in a turn it runs for another client).
     pub(super) fn start(&mut self, i: usize) {
         let (id, place) = (self.written[i].id.clone(), self.written[i].place);
         self.written[i].wire = Wire::Started;
         self.waiting_tasks = false;
         self.consumed.insert(id.clone());
-        let steer = (self.agy || self.codex) && place == Placement::Steer && self.running;
+        let first = self.opencode() && (!self.turn_open || self.turn.is_empty());
+        let steer = !self.claude() && !first && place == Placement::Steer && self.running;
         if !steer {
             self.set_detached(false);
         }
@@ -43,30 +46,31 @@ impl Harness {
 
     /// The interrupt as each CLI takes it. Claude asked to cancels every steer it holds; an Interrupt's waits for the
     /// stopped turn. Agy before its session opened drops what it held; Agy with no prompt RPC open cancels its detached
-    /// card and work and goes idle; otherwise the open RPC replies later.
+    /// card and work and goes idle; otherwise the open RPC replies later, as OpenCode's turn or inbox does.
     pub(super) fn interrupted(&mut self, cancel_steers: bool, hold_queue: bool) {
-        if !self.agy {
-            if cancel_steers && !self.codex {
-                while let Some(i) = self.pick(0, |w| w.place == Placement::Steer && w.wire != Wire::Started) {
-                    let w = self.written.remove(i);
-                    self.turn.retain(|t| t != &w.id);
-                    self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
-                }
-            }
-            // Codex's driver lets go of the steers the last turn left unanswered, and with no other turn nothing will end.
-            while let Some(i) = self.pick(0, |w| w.unanswered && w.wire != Wire::Started) {
-                let w = self.written.remove(i);
-                self.turn.retain(|t| t != &w.id);
-                self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
-            }
-            self.cancel_sent = hold_queue && (!self.codex || self.turn_running());
+        // Codex's driver lets go of the steers the last turn left unanswered, and with no other turn nothing will end.
+        let (claude, codex, unopened) = (self.claude(), self.codex(), !self.open);
+        let drops = |w: &Written| {
+            let steer = w.place == Placement::Steer;
+            w.wire != Wire::Started && (unopened || (codex && w.unanswered) || (claude && cancel_steers && steer))
+        };
+        let mut dropped = Vec::new();
+        while let Some(i) = self.pick(0, drops) {
+            let id = self.written.remove(i).id;
+            self.turn.retain(|t| t != &id);
+            self.later.push(ChatEvent::Prompt { prompt: id.clone(), stage: PromptStage::Cancelled });
+            dropped.push(id);
+        }
+        self.let_go = dropped;
+        if self.opencode() {
+            self.cancel_sent = true;
             return;
         }
-        if !self.open {
-            for w in std::mem::take(&mut self.written) {
-                self.turn.retain(|t| t != &w.id);
-                self.later.push(ChatEvent::Prompt { prompt: w.id, stage: PromptStage::Cancelled });
-            }
+        if !self.agy() {
+            self.cancel_sent = hold_queue && (!self.codex() || self.turn_running());
+            return;
+        }
+        if unopened {
             return;
         }
         if std::mem::take(&mut self.card) && !self.rpc_open() {
@@ -86,28 +90,68 @@ impl Harness {
         !self.running && self.written.iter().any(|w| w.unanswered) && self.written.iter().filter(|w| starts(w)).all(|w| w.unanswered)
     }
 
-    /// Agy and Codex say `Steering` of each steer they took into the running turn, before anything of its end.
+    /// Every CLI but Claude says `Steering` of each steer it took into the running turn, before anything of its end.
     pub(super) fn hear_steering(&mut self) {
         let unheard = |w: &Written| w.place == Placement::Steer && w.wire == Wire::Sent && !w.crossed;
         while !self.claude()
             && let Some(i) = self.pick(0, unheard)
         {
             self.written[i].wire = Wire::Queued;
+            self.written[i].unanswered = false;
             self.stage(self.written[i].id.clone(), PromptStage::Steering);
         }
     }
 
-    /// The turn ends. Claude's prompts complete before its `TurnEnded`; Agy's and Codex's settle after it, then what the
-    /// turn never took comes back, and the oldest steer that crossed the end starts the next turn.
+    /// Something runs that can end: OpenCode's prompt that no turn took ends only by a Stop.
+    pub(super) fn can_end(&self) -> bool {
+        if self.opencode() { self.running || self.awaiting_end() } else { self.turn_running() }
+    }
+
+    /// OpenCode lets go of the n-th prompt its turn has not taken; with no turn, of every one: as a Stop's, else newest
+    /// first, since each then goes back on top of the box by itself.
+    pub(super) fn let_go_untaken(&mut self, n: usize) {
+        self.hear_steering();
+        let mut dropped = Vec::new();
+        while let Some(i) = self.pick(n, |w| w.wire != Wire::Started) {
+            dropped.push(self.written.remove(i).id);
+            if self.running {
+                break;
+            }
+        }
+        dropped.sort_by_key(|id| self.submitted.iter().position(|(s, _)| s == id));
+        if self.cancel_sent {
+            self.let_go.clone_from(&dropped);
+        } else {
+            dropped.reverse();
+        }
+        self.idle_due |= !dropped.is_empty() && !self.cli_busy();
+        for id in dropped {
+            self.stage(id, PromptStage::Cancelled);
+        }
+    }
+
+    /// The turn ends: Claude's prompts complete before its `TurnEnded`, the others' settle after it, and what the turn
+    /// never took comes back. The oldest steer that crossed the end, or that OpenCode's turn left, starts the next one.
     pub(super) fn end_turn(&mut self, interrupted: bool) {
         self.hear_steering();
         self.ended = true;
         let mut dropped = Vec::new();
-        if !self.agy {
+        if self.opencode() {
+            let stopped = interrupted || self.cancel_sent;
+            while let Some(i) = self.pick(0, |w| stopped && w.wire != Wire::Started && !w.crossed) {
+                dropped.push(self.written.remove(i).id);
+            }
+            while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.place == Placement::Steer && !w.crossed) {
+                self.written[i].crossed = true;
+                self.written[i].unanswered = true;
+                self.written[i].wire = Wire::Sent;
+                self.stage(self.written[i].id.clone(), PromptStage::Sending);
+            }
+        } else if !self.agy() {
             while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && !w.behind()) {
                 self.start(i);
             }
-            if self.codex {
+            if self.codex() {
                 while let Some(i) = self.pick(0, |w| w.wire != Wire::Started && w.place == Placement::Steer && !w.crossed) {
                     dropped.push(self.written.remove(i).id);
                 }
@@ -127,7 +171,8 @@ impl Harness {
             }
         }
         let mut settled = Vec::new();
-        while let Some(i) = self.pick(0, |w| w.wire == Wire::Started || (w.wire == Wire::Sent && !w.behind())) {
+        let opencode = self.opencode();
+        while let Some(i) = self.pick(0, |w| w.wire == Wire::Started || (!opencode && w.wire == Wire::Sent && !w.behind())) {
             let w = self.written.remove(i);
             self.consumed.insert(w.id.clone());
             if self.claude() {
@@ -150,14 +195,15 @@ impl Harness {
         for w in &mut self.written {
             w.crossed = false;
         }
-        self.idle_due = !self.claude();
+        self.idle_due = !self.claude() && !(self.opencode() && self.cli_busy());
+        self.let_go.clone_from(&dropped);
         self.feed(ChatEvent::TurnEnded { ok: !interrupted, interrupted, local: false, text: None });
-        let fate = if self.agy && interrupted { PromptStage::Cancelled } else { PromptStage::Completed };
-        for id in settled {
+        let fate = if self.agy() && interrupted { PromptStage::Cancelled } else { PromptStage::Completed };
+        let settled = settled.into_iter().map(|id| (id, fate));
+        let dropped = dropped.into_iter().map(|id| (id, PromptStage::Cancelled));
+        let fates: Vec<_> = if self.opencode() { dropped.chain(settled).collect() } else { settled.chain(dropped).collect() };
+        for (id, fate) in fates {
             self.stage(id, fate);
-        }
-        for id in dropped {
-            self.stage(id, PromptStage::Cancelled);
         }
     }
 
@@ -172,7 +218,19 @@ impl Harness {
         }
     }
 
-    fn claude(&self) -> bool {
-        !self.agy && !self.codex
+    pub(super) fn claude(&self) -> bool {
+        self.cli == Provider::Claude
+    }
+
+    pub(super) fn agy(&self) -> bool {
+        self.cli == Provider::Agy
+    }
+
+    pub(super) fn codex(&self) -> bool {
+        self.cli == Provider::Codex
+    }
+
+    pub(super) fn opencode(&self) -> bool {
+        self.cli == Provider::OpenCode
     }
 }

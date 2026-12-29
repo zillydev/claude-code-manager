@@ -26,6 +26,7 @@ impl Drop for Running {
 
 pub(super) fn verify(provider: Provider) {
     let (sandbox, path) = guidance::automation_space();
+    let _opencode = (provider == Provider::OpenCode).then(|| sandbox.opencode(Some(&json!({}))));
     let socket = tempfile::tempdir().unwrap();
     let mut cfg = OrchConfig::in_dir(&sandbox.root);
     cfg.custom_roots = true;
@@ -38,12 +39,21 @@ pub(super) fn verify(provider: Provider) {
     cfg.home = Some(sandbox.agy_home.clone());
     cfg.agy_home = Ok(sandbox.agy_home.clone());
     cfg.agy_root = sandbox.agy_store();
+    cfg.opencode = Some(opencode_kit::home(&sandbox.opencode_home()));
     cfg.path = Some(path);
     let reg = RegistryStore::new(&cfg.config_dir);
     let (id, w) = reg.init_automation("sandbox", "ask", None).unwrap();
     let db = reg.automations();
     const MARKER: &str = "ccm-automation-approval";
     let prompt = match provider {
+        Provider::OpenCode => {
+            // This space was committed no harness, so its guard would refuse every tool.
+            fs::remove_dir_all(w.path.join(".opencode")).unwrap();
+            let option = |label: &str| json!({ "label": label, "description": "" });
+            let question = json!({ "header": "Color", "question": "Which color?", "options": [option("Red"), option("Blue")] });
+            let ask = Say::call("question", json!({ "questions": [question] }));
+            asking(provider, "Ask me.", &[&[ask], &[Say::text("Red")]])
+        }
         Provider::Codex => {
             // A write outside the workspace needs a blocking approval even outside Plan mode.
             ConfigStore::new(ConfigDir::new(&cfg.config_dir).config_json())
@@ -95,6 +105,7 @@ id=$("$CCM" session spawn --provider {} {model} '{prompt}')
         ("HOME", &sandbox.agy_home),
         ("CLAUDE_CONFIG_DIR", &cfg.claude_root),
         ("CODEX_HOME", &cfg.codex_root),
+        ("CCM_OPENCODE_HOME", &sandbox.opencode_home()),
         ("CCM_ORCH_RUNTIME_DIR", &cfg.runtime_dir),
         ("CCM_ORCH_STATE_DIR", &cfg.state_dir),
         ("CLAUDE_CODE_MANAGER_CONFIG_DIR", &cfg.config_dir),

@@ -30,6 +30,12 @@ pub enum AnswerPayload {
     /// Codex's `{answers: {<question id>: {answers}}}`: each answered question's chosen labels, then its typed text.
     /// Empty for a dismissed card, which Codex reads as no answer.
     CodexAnswers { answers: Vec<(String, Vec<String>)> },
+    /// OpenCode's `{decision, message}` to a permission request. A `reject` without a message ends the whole turn.
+    OpenCodeReply { decision: String, message: Option<String> },
+    /// OpenCode's `{answer: {<field>: value}}`: typed text goes under its field's own key, beside what was chosen.
+    OpenCodeForm { answer: Vec<(String, FormValue)> },
+    /// OpenCode's form cancelled with why. Without a message the whole turn ends.
+    OpenCodeFormCancel { message: Option<String> },
 }
 
 /// One form field's value.
@@ -57,6 +63,9 @@ pub const QUESTION_DISMISSED: &str = "The user dismissed the question without an
 /// What Claude reads for a deny without words.
 pub const PERMISSION_DENIED: &str = "The user denied this.";
 
+/// OpenCode's reply that refuses a permission request.
+const OPENCODE_REJECT: &str = "reject";
+
 /// A deny carrying what the user said to do instead, in the TUI's own words.
 pub fn deny_message(text: &str) -> String {
     format!(
@@ -65,40 +74,54 @@ pub fn deny_message(text: &str) -> String {
     )
 }
 
+const ASKS_PERMISSION: &str = "this source asks permissions, never questions";
+const ASKS_QUESTIONS: &str = "this source asks questions, never permissions";
+
 fn err<T>(why: impl Into<String>) -> Result<T, PayloadError> {
     Err(PayloadError(why.into()))
 }
 
-/// The payload for `answer` to `card`. `Dismiss`'s `interrupt` is the driver's to act on after sending it.
+/// The payload for `answer` to `card`. `Dismiss`'s `interrupt` is the driver's to act on after sending it, but for
+/// OpenCode, whose turn ends with a refusal that says nothing.
 pub fn payload(card: &RequestCard, answer: &RequestAnswer) -> Result<AnswerPayload, PayloadError> {
     match (&card.body, answer) {
         (RequestBody::Questions { questions }, RequestAnswer::Answers { answers }) => {
             let ordered = in_question_order(questions, answers)?;
             questions_payload(card.source, ordered)
         }
-        (RequestBody::Questions { .. }, RequestAnswer::Dismiss { .. }) => Ok(match card.source {
-            RequestSource::AgyForm => AnswerPayload::AgyFormDecline,
-            RequestSource::AgyInteraction => AnswerPayload::AgyCancelled,
-            RequestSource::CodexQuestion => AnswerPayload::CodexAnswers { answers: Vec::new() },
-            _ => AnswerPayload::ClaudeDeny { message: QUESTION_DISMISSED.into() },
-        }),
-        (RequestBody::Permission(p), RequestAnswer::Permit { option, reason }) => permit(card.source, p, option, reason.as_deref()),
-        (RequestBody::Permission(p), RequestAnswer::Dismiss { reason, .. }) => match card.source {
-            RequestSource::ClaudePermission => permit(card.source, p, CLAUDE_DENY, reason.as_deref()),
-            RequestSource::CodexApproval => Ok(AnswerPayload::CodexDecision {
-                decision: p
-                    .options
-                    .iter()
-                    .find(|o| o.kind == PermissionKind::RejectOnce)
-                    .map_or(CODEX_CANCEL, |o| o.id.as_str())
-                    .to_owned(),
-            }),
-            _ => Ok(p
-                .options
-                .iter()
-                .find(|o| o.kind == PermissionKind::RejectOnce)
-                .map_or(AnswerPayload::AgyCancelled, |o| AnswerPayload::AgySelected { option: o.id.clone() })),
+        (RequestBody::Questions { .. }, RequestAnswer::Dismiss { interrupt, .. }) => match card.source {
+            RequestSource::ClaudeQuestion => Ok(AnswerPayload::ClaudeDeny { message: QUESTION_DISMISSED.into() }),
+            RequestSource::AgyForm => Ok(AnswerPayload::AgyFormDecline),
+            RequestSource::AgyInteraction => Ok(AnswerPayload::AgyCancelled),
+            RequestSource::CodexQuestion => Ok(AnswerPayload::CodexAnswers { answers: Vec::new() }),
+            RequestSource::OpenCodeForm => {
+                Ok(AnswerPayload::OpenCodeFormCancel { message: (!interrupt).then(|| QUESTION_DISMISSED.to_owned()) })
+            }
+            RequestSource::ClaudePermission
+            | RequestSource::AgyPermission
+            | RequestSource::CodexApproval
+            | RequestSource::OpenCodePermission => err(ASKS_PERMISSION),
         },
+        (RequestBody::Permission(p), RequestAnswer::Permit { option, reason }) => permit(card.source, p, option, reason.as_deref()),
+        (RequestBody::Permission(p), RequestAnswer::Dismiss { reason, interrupt }) => {
+            let reject = p.options.iter().find(|o| o.kind == PermissionKind::RejectOnce).map(|o| o.id.as_str());
+            match card.source {
+                RequestSource::ClaudePermission => permit(card.source, p, CLAUDE_DENY, reason.as_deref()),
+                RequestSource::CodexApproval => Ok(AnswerPayload::CodexDecision { decision: reject.unwrap_or(CODEX_CANCEL).to_owned() }),
+                RequestSource::AgyPermission => {
+                    Ok(reject.map_or(AnswerPayload::AgyCancelled, |id| AnswerPayload::AgySelected { option: id.to_owned() }))
+                }
+                RequestSource::OpenCodePermission if *interrupt => {
+                    Ok(AnswerPayload::OpenCodeReply { decision: OPENCODE_REJECT.to_owned(), message: None })
+                }
+                RequestSource::OpenCodePermission => permit(card.source, p, OPENCODE_REJECT, reason.as_deref()),
+                RequestSource::ClaudeQuestion
+                | RequestSource::AgyInteraction
+                | RequestSource::AgyForm
+                | RequestSource::CodexQuestion
+                | RequestSource::OpenCodeForm => err(ASKS_QUESTIONS),
+            }
+        }
         (RequestBody::Questions { .. }, RequestAnswer::Permit { .. }) => err("a question is answered, not permitted"),
         (RequestBody::Permission(_), RequestAnswer::Answers { .. }) => err("a permission is permitted or denied, not answered"),
     }
@@ -113,15 +136,23 @@ fn permit(source: RequestSource, p: &Permission, option: &str, reason: Option<&s
         return err("this permission's answer takes no words: they would never reach the CLI");
     }
     match source {
-        RequestSource::ClaudePermission => {}
-        RequestSource::CodexApproval => return Ok(AnswerPayload::CodexDecision { decision: option.to_string() }),
-        _ => return Ok(AnswerPayload::AgySelected { option: option.to_string() }),
+        RequestSource::ClaudePermission => Ok(match (option, words) {
+            (CLAUDE_ALLOW, _) => AnswerPayload::ClaudeAllow,
+            (_, Some(words)) => AnswerPayload::ClaudeDeny { message: deny_message(words) },
+            (_, None) => AnswerPayload::ClaudeDeny { message: PERMISSION_DENIED.into() },
+        }),
+        RequestSource::AgyPermission => Ok(AnswerPayload::AgySelected { option: option.to_string() }),
+        RequestSource::CodexApproval => Ok(AnswerPayload::CodexDecision { decision: option.to_string() }),
+        RequestSource::OpenCodePermission => Ok(AnswerPayload::OpenCodeReply {
+            decision: option.to_owned(),
+            message: (option == OPENCODE_REJECT).then(|| words.unwrap_or(PERMISSION_DENIED).to_owned()),
+        }),
+        RequestSource::ClaudeQuestion
+        | RequestSource::AgyInteraction
+        | RequestSource::AgyForm
+        | RequestSource::CodexQuestion
+        | RequestSource::OpenCodeForm => err(ASKS_QUESTIONS),
     }
-    Ok(match (option, words) {
-        (CLAUDE_ALLOW, _) => AnswerPayload::ClaudeAllow,
-        (_, Some(words)) => AnswerPayload::ClaudeDeny { message: deny_message(words) },
-        (_, None) => AnswerPayload::ClaudeDeny { message: PERMISSION_DENIED.into() },
-    })
 }
 
 /// Each answered question with its answer, in the card's order; every chosen value must be one of its options.
@@ -184,7 +215,7 @@ fn questions_payload(source: RequestSource, ordered: Vec<(&Question, &Answer)>) 
                 .collect(),
         }),
         // Claude reads one string per question: the chosen labels, then the typed text, joined ", ".
-        _ => Ok(AnswerPayload::ClaudeAnswers {
+        RequestSource::ClaudeQuestion => Ok(AnswerPayload::ClaudeAnswers {
             answers: ordered
                 .into_iter()
                 .map(|(q, a)| {
@@ -194,7 +225,21 @@ fn questions_payload(source: RequestSource, ordered: Vec<(&Question, &Answer)>) 
                 })
                 .collect(),
         }),
+        RequestSource::OpenCodeForm => {
+            Ok(AnswerPayload::OpenCodeForm { answer: ordered.into_iter().map(|(q, a)| (q.key.clone(), field_value(q, a))).collect() })
+        }
+        RequestSource::ClaudePermission
+        | RequestSource::AgyPermission
+        | RequestSource::CodexApproval
+        | RequestSource::OpenCodePermission => err(ASKS_PERMISSION),
     }
+}
+
+/// The one value an OpenCode field takes: what was chosen, in option order, then the typed text.
+fn field_value(q: &Question, a: &Answer) -> FormValue {
+    let mut said: Vec<String> = q.options.iter().filter(|o| a.chosen.contains(&o.value)).map(|o| o.value.clone()).collect();
+    said.extend(typed(a).map(str::to_owned));
+    if q.multi_select { FormValue::List(said) } else { FormValue::Text(said.join(", ")) }
 }
 
 fn form_values(q: &Question, a: &Answer) -> Vec<(String, FormValue)> {

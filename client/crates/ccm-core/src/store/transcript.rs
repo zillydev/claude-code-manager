@@ -2,16 +2,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use ccm_domain::backend::transcript::Transcript;
 use ccm_domain::{Provider, SessionId};
-use claude_code_manager_core::session::render::{RenderedSession, render_session};
+use claude_code_manager_core::session::render::render_session;
 use claude_code_manager_core::session::tree;
-use claude_code_manager_core::store::{agy, codex, open_session};
+use claude_code_manager_core::store::open_session;
+use claude_code_manager_core::store::opencode::{Home, Locator};
 
-use super::tail::{ClaudeTail, RenderTail, Tail};
+use super::tail::{self, ClaudeTail, RenderTail, Tail};
 use super::turns;
 use super::{Generating, SessionFile};
 
@@ -25,16 +26,24 @@ pub struct Opened {
 
 type FileStamp = (u64, Option<SystemTime>);
 
+/// What changes with a session on disk.
+#[derive(Hash, PartialEq, Eq)]
+enum Stamp {
+    /// Its file, and the `-wal` beside an SQLite one.
+    File(FileStamp, Option<FileStamp>),
+    /// An OpenCode session's newest stored change; its file is every other session's too.
+    Change(i64),
+}
+
 #[derive(Hash, PartialEq, Eq)]
 struct OpenKey {
     path: PathBuf,
     branch: Option<String>,
     generating: Generating,
-    file: FileStamp,
-    wal: Option<FileStamp>,
+    stamp: Stamp,
 }
 
-/// In-memory cache of rendered transcripts keyed by `(path, branch, len, mtime)` (plus any SQLite `-wal`).
+/// In-memory cache of rendered transcripts, each used again until its session changes on disk.
 /// Callers opt in when many backends open the same immutable session files repeatedly.
 #[derive(Default)]
 pub struct OpenCache {
@@ -46,14 +55,11 @@ impl OpenCache {
         OpenCache::default()
     }
 
-    pub(super) fn open(&self, file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
-        let Some(key) = open_key(&file.path, branch, generating) else {
-            return open(file, branch, generating);
-        };
+    fn open(&self, key: OpenKey, open: impl FnOnce() -> Result<Opened, String>) -> Result<Opened, String> {
         if let Some(hit) = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
             return Ok(hit.clone());
         }
-        let opened = open(file, branch, generating)?;
+        let opened = open()?;
         self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, opened.clone());
         Ok(opened)
     }
@@ -64,26 +70,34 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some((meta.len(), meta.modified().ok()))
 }
 
-fn open_key(path: &Path, branch: Option<&str>, generating: Generating) -> Option<OpenKey> {
-    let file = file_stamp(path)?;
-    let mut wal_os = path.as_os_str().to_os_string();
-    wal_os.push("-wal");
-    let wal = file_stamp(Path::new(&wal_os));
-    Some(OpenKey { path: path.to_path_buf(), branch: branch.map(str::to_owned), generating, file, wal })
+fn stamp(path: &Path) -> Option<Stamp> {
+    if let Some(session) = Locator::parse(path) {
+        return session.stamp().map(Stamp::Change);
+    }
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    Some(Stamp::File(file_stamp(path)?, file_stamp(Path::new(&wal))))
 }
 
-pub(super) fn open(file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
-    match file.provider {
-        Provider::Claude => open_claude(file, branch),
-        // An Agy or Codex session has one branch.
-        Provider::Agy => {
-            let rendered = agy::transcript::open_with(&file.path, file.project.clone(), generating).map_err(|e| format!("{e:#}"))?;
-            whole(file, &rendered, Tail::Agy)
-        }
-        Provider::Codex => {
-            let rendered = codex::transcript::open(&file.path, file.project.clone(), true).map_err(|e| format!("{e:#}"))?;
-            whole(file, &rendered, Tail::Codex)
-        }
+/// Opens sessions: through the renders already in `cache`, if there is one, and with OpenCode's pictures from the folders
+/// `opencode` names.
+#[derive(Clone, Default)]
+pub(super) struct Opener {
+    pub cache: Option<Arc<OpenCache>>,
+    pub opencode: Option<Home>,
+}
+
+impl Opener {
+    pub fn open(&self, file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
+        let open = || match file.provider {
+            Provider::Claude => open_claude(file, branch),
+            // These sessions have one branch.
+            Provider::Agy | Provider::Codex | Provider::OpenCode => open_whole(file, generating, self.opencode.as_ref()),
+        };
+        let Some(cache) = &self.cache else { return open() };
+        // Stamped before the read, so what is written meanwhile is read again.
+        let Some(stamp) = stamp(&file.path) else { return open() };
+        cache.open(OpenKey { path: file.path.clone(), branch: branch.map(str::to_owned), generating, stamp }, open)
     }
 }
 
@@ -113,7 +127,9 @@ fn open_claude(file: &SessionFile, branch: Option<&str>) -> Result<Opened, Strin
 }
 
 /// A session rendered whole, and the tail that renders it whole again.
-fn whole(file: &SessionFile, rendered: &RenderedSession, tail: fn(RenderTail) -> Tail) -> Result<Opened, String> {
+fn open_whole(file: &SessionFile, generating: Generating, opencode: Option<&Home>) -> Result<Opened, String> {
+    let mark = tail::mark(file, generating);
+    let rendered = tail::render(file, generating, opencode)?;
     let transcript = Transcript {
         machine: Default::default(),
         session: session_id(&rendered.id)?,
@@ -124,14 +140,15 @@ fn whole(file: &SessionFile, rendered: &RenderedSession, tail: fn(RenderTail) ->
         stats: turns::stats(&rendered.stats, rendered.event_count),
         turns: turns::map_all(&rendered.turns, &Default::default()),
     };
-    let tail = tail(RenderTail {
-        path: file.path.clone(),
-        project: file.project.clone(),
+    let tail = RenderTail {
+        file: file.clone(),
+        opencode: opencode.cloned(),
+        mark,
         shown: transcript.turns.clone(),
         heading: (transcript.title.clone(), transcript.latest_prompt.clone()),
         stats: transcript.stats.clone(),
-    });
-    Ok(Opened { transcript, tail: Some(tail) })
+    };
+    Ok(Opened { transcript, tail: Some(Tail::Whole(Box::new(tail))) })
 }
 
 fn session_id(id: &str) -> Result<SessionId, String> {

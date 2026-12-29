@@ -105,10 +105,10 @@ pub fn models_page(result: &Value) -> Page {
             label: str_at(entry, "displayName").filter(|l| !l.is_empty()).unwrap_or(id).to_owned(),
             efforts: efforts.iter().filter_map(|e| str_at(e, "reasoningEffort")).map(str::to_owned).collect(),
             description: str_at(entry, "description").filter(|d| !d.is_empty()).map(str::to_owned),
-            resolved: None,
             default_effort: str_at(entry, "defaultReasoningEffort").map(str::to_owned),
             fast_description,
             default_fast,
+            ..ModelChoice::default()
         });
     }
     page

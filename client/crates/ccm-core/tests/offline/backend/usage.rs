@@ -1,6 +1,6 @@
 //! Usage through `RealBackend`, each CLI playing what it said: every provider fetched at once on a thread of its own,
 //! a second ask joining the fetch already running, agy's slow run holding up neither other, and a provider whose CLI
-//! is not there left out.
+//! is not there, or whose service does not run, left out.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -53,7 +53,7 @@ fn each_provider_is_fetched_once_however_often_it_is_asked_and_agy_holds_up_neit
         panic!("agy answered no limits")
     };
     assert_eq!(agy.buckets.len(), 1);
-    for provider in Provider::ALL {
+    for provider in [Provider::Claude, Provider::Agy, Provider::Codex] {
         assert_eq!(count(&rig, provider, |u| matches!(u, UsageUpdate::Refreshing)), 1, "{provider:?} said refreshing once");
         assert_eq!(count(&rig, provider, |u| matches!(u, UsageUpdate::Fetched { .. })), 1, "{provider:?} answered once");
     }
@@ -76,7 +76,7 @@ fn a_provider_whose_cli_is_not_there_is_missing() {
     });
     rig.send(Command::RefreshUsage { provider: None });
     let mark = rig.mark();
-    for provider in [Provider::Agy, Provider::Codex] {
+    for provider in [Provider::Agy, Provider::Codex, Provider::OpenCode] {
         rig.rewind(mark);
         rig.until("a missing CLI", |e| matches!(e, Event::Usage { provider: p, update: UsageUpdate::Missing } if *p == provider));
     }

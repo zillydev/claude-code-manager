@@ -1,9 +1,9 @@
 //! What a session's rows need beyond the reader's `Doc`, read from what each CLI records.
 //! Each provider fills one [`Facts`]; [`crate::rows::build`] owns every rule they share.
 
-mod codex;
+mod recorded;
 
-pub use codex::codex;
+pub use recorded::recorded;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -58,12 +58,23 @@ pub struct Facts {
     pub tokens: [Option<u64>; 4],
 }
 
+/// What of a turn its content key hashes.
+#[derive(Debug, Clone, Default)]
+pub enum KeySaid {
+    #[default]
+    Nothing,
+    /// Its text and the ids of its calls.
+    Turn,
+    /// What its CLI stored first of it, which a fork that cut the turn short holds too.
+    First(String),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TurnFacts {
     /// The content key's timestamp at full precision.
     pub key_ts: Option<DateTime<Utc>>,
-    /// The key hashes the turn's text and calls too, as a timestamp that may repeat does not tell turns apart.
-    pub key_content: bool,
+    /// What it hashes beside that, where the timestamp may repeat.
+    pub key_said: KeySaid,
     /// The turn is only an interrupt marker: its kind is `interrupt`.
     pub marker: bool,
     pub interrupted: bool,
@@ -330,7 +341,7 @@ pub fn claude(session: &Session, doc: &Doc, dir_name: &str) -> Facts {
             };
             TurnFacts {
                 key_ts: turn.ts,
-                key_content: true,
+                key_said: KeySaid::Turn,
                 marker,
                 interrupted: marker,
                 model: first_assistant(&assistants, |a| a.message.model.clone()),
@@ -438,7 +449,7 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
         let db_time = head.and_then(|s| s.row).and_then(|r| r.created_at);
         turns.push(TurnFacts {
             key_ts: db_time.or_else(|| head.and_then(|s| s.created())),
-            key_content: db_time.is_none(),
+            key_said: if db_time.is_some() { KeySaid::Nothing } else { KeySaid::Turn },
             marker: turn.kind == Kind::ApiError && turn.prose() == CANCELED_TEXT,
             // Declining a call stops the reply as Esc does.
             interrupted: of().any(|s| s.progress() == Progress::Canceled)

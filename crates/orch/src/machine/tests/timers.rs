@@ -1,10 +1,12 @@
 //! Every deadline on virtual time: quiet warnings, background work against `--idle` and the reaper, the idle TTL, a
 //! stop's escalation, a handshake that never comes, the daemon's idle exit and UI attachments.
 
+use ccm_domain::SessionId;
+use ccm_domain::backend::chat::ChatCommand;
 use ccm_domain::backend::request::RequestSource;
 use ccm_domain::session::Provider;
 
-use super::super::{Fact, Input, Outcome};
+use super::super::{Effect, Fact, HostCmd, Input, Outcome, UiChat};
 use super::{MIN, Rig, choose, exit, question, send};
 use crate::protocol::{Request, Response, SendAction, State, Wake, code};
 
@@ -506,6 +508,189 @@ fn the_daemon_exits_a_minute_after_its_last_host_and_never_while_one_is_warm() {
     assert!(r.m.exited() && r.m.next_deadline().is_none());
     r.advance(MIN);
     assert_eq!(r.exits(), 1, "it exits once");
+}
+
+/// A session whose turn ended with `tasks` running on.
+fn with_work(tasks: &[&str]) -> (Rig, String) {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::OpenCode, Some("ses_a"));
+    working(&mut r, &s, tasks);
+    r.ended(&s, "started them");
+    assert_eq!(r.state(&s), State::BackgroundWork);
+    (r, s)
+}
+
+/// What the host says as the tasks that run change.
+fn working(r: &mut Rig, s: &str, tasks: &[&str]) {
+    r.fact(s, Fact::Tasks(tasks.iter().map(|t| (*t).into()).collect()));
+    r.fact(s, Fact::Background(tasks.len().try_into().unwrap()));
+}
+
+/// The tasks ended since `from`, and how many Stops the CLI was sent.
+fn stopped(r: &Rig, from: usize) -> (Vec<&str>, usize) {
+    let commands = r.effects[from..].iter();
+    let tasks = commands.clone().filter_map(|e| match e {
+        Effect::Host(HostCmd::StopTask { task, .. }) => Some(task.as_str()),
+        _ => None,
+    });
+    let stops = commands.filter(|e| matches!(e, Effect::Host(HostCmd::Stop { .. })));
+    (tasks.collect(), stops.count())
+}
+
+#[test]
+fn a_stop_between_turns_ends_the_work_and_the_turn_that_its_end_wakes() {
+    let (mut r, s) = with_work(&["shell", "subagent"]);
+    let from = r.effects.len();
+    r.request(Request::Stop { session: s.clone() });
+    assert_eq!(stopped(&r, from), (vec!["shell", "subagent"], 0));
+    let idle = r.wait(&[&s], |w| w.idle = true);
+    assert_eq!((r.state(&s), r.report(idle)), (State::BackgroundWork, None));
+
+    working(&mut r, &s, &["subagent"]);
+    assert_eq!(r.m.next_deadline(), Some(10_000), "one still runs");
+    r.fact(&s, Fact::Running);
+    working(&mut r, &s, &[]);
+    r.fact(&s, Fact::Running);
+    assert_eq!(stopped(&r, from).1, 1, "the CLI tells the model of it");
+    assert_eq!(r.report(idle), None);
+    stopped_turn(&mut r, &s);
+    assert_eq!(r.wakes(idle), Some((code::DONE, vec![Wake::Done])));
+    r.advance(20_000);
+    assert_eq!((r.state(&s), r.closes(&s)), (State::Idle, 0));
+    r.fact(&s, Fact::Running);
+    assert_eq!(stopped(&r, from).1, 1, "the Stop is over");
+}
+
+#[test]
+fn work_that_a_stop_does_not_end_ends_the_host_after_the_grace() {
+    let (mut r, s) = with_work(&["a", "b"]);
+    r.request(Request::Stop { session: s.clone() });
+    working(&mut r, &s, &["b"]);
+    r.advance(9_999);
+    assert_eq!((r.state(&s), r.closes(&s)), (State::BackgroundWork, 0));
+    r.advance(1);
+    assert_eq!(r.closes(&s), 1);
+    r.fact(&s, exit(true));
+    assert_eq!(r.m.session(&s).unwrap().tasks, Vec::<String>::new());
+}
+
+/// The turn's own end settles its Stop.
+#[test]
+fn a_stop_of_a_turn_leaves_its_background_work() {
+    let mut r = Rig::new();
+    let s = r.spawned(Provider::OpenCode, Some("ses_a"));
+    working(&mut r, &s, &["a"]);
+    let from = r.effects.len();
+    r.request(Request::Stop { session: s.clone() });
+    assert_eq!(stopped(&r, from), (vec![], 1));
+    stopped_turn(&mut r, &s);
+    r.advance(20_000);
+    assert_eq!((r.state(&s), r.closes(&s)), (State::BackgroundWork, 0));
+}
+
+fn stopped_turn(r: &mut Rig, s: &str) {
+    let end = Fact::TurnEnded {
+        ok: true,
+        interrupted: true,
+        text: None,
+    };
+    r.fact(s, end);
+}
+
+/// The host lists a task just before it counts it.
+#[test]
+fn a_stop_of_an_idle_session_stops_nothing() {
+    let (mut r, s) = with_work(&["a"]);
+    working(&mut r, &s, &[]);
+    r.fact(&s, Fact::Tasks(vec!["b".into()]));
+    let from = r.effects.len();
+    let conn = r.request(Request::Stop { session: s.clone() });
+    assert!(matches!(
+        r.replies(conn).as_slice(),
+        [Response::Stopped {
+            interrupted: false,
+            ..
+        }]
+    ));
+    assert_eq!(stopped(&r, from), (vec![], 0));
+    assert_eq!(r.m.session(&s).unwrap().stop_deadline, None);
+}
+
+/// Also one queued behind the turn that a stopped task woke, while another task has not ended yet.
+#[test]
+fn a_prompt_queued_after_a_stop_of_background_work_runs() {
+    let (mut r, s) = with_work(&["subagent", "shell"]);
+    r.request(Request::Stop { session: s.clone() });
+    r.fact(&s, Fact::Running);
+    working(&mut r, &s, &["shell"]);
+    let queued = r.request(send(&s, "go on", false));
+    assert!(matches!(
+        r.replies(queued).as_slice(),
+        [Response::Sent {
+            action: SendAction::Queued,
+            ..
+        }]
+    ));
+    stopped_turn(&mut r, &s);
+    let from = r.effects.len();
+    r.fact(&s, Fact::Running);
+    r.advance(20_000);
+    assert_eq!((stopped(&r, from), r.closes(&s)), ((vec![], 0), 0));
+}
+
+#[test]
+fn a_prompt_sent_after_a_stop_of_background_work_runs() {
+    let (mut r, s) = with_work(&["a"]);
+    r.request(Request::Stop { session: s.clone() });
+    let from = r.effects.len();
+    r.request(send(&s, "go on", false));
+    r.fact(&s, Fact::Running);
+    working(&mut r, &s, &[]);
+    r.advance(20_000);
+    assert_eq!((stopped(&r, from), r.closes(&s)), ((vec![], 0), 0));
+    assert_eq!(r.state(&s), State::Running);
+}
+
+/// The question goes with the subagent that asked it, while the other task runs on.
+#[test]
+fn a_stop_on_a_background_questions_card_ends_the_work_behind_it() {
+    let (mut r, s) = with_work(&["subagent", "shell"]);
+    let mut card = question("q");
+    card.detached = true;
+    r.fact(&s, Fact::Card(card));
+    let from = r.effects.len();
+    r.request(Request::Stop { session: s.clone() });
+    assert_eq!(stopped(&r, from).0, ["subagent", "shell"]);
+    let idle = r.wait(&[&s], |w| w.idle = true);
+    card_gone(&mut r, &s);
+    assert_eq!(r.state(&s), State::BackgroundWork);
+    working(&mut r, &s, &["shell"]);
+    let again = r.wait(&[&s], |w| w.idle = true);
+    assert_eq!(r.report(again), None, "not idle yet");
+    working(&mut r, &s, &[]);
+    assert_eq!(r.wakes(again), Some((code::DONE, vec![Wake::Done])));
+    assert!(r.report(idle).is_some());
+}
+
+/// Its Stop is for the turn on the screen, which may have ended as it was pressed.
+#[test]
+fn the_apps_stop_leaves_background_work_alone() {
+    let (mut r, s) = with_work(&["a"]);
+    let from = r.effects.len();
+    r.input(Input::Ui {
+        chat: Box::new(UiChat {
+            conn: 9,
+            session: SessionId::new(&s).unwrap(),
+            window: String::new(),
+            command: ChatCommand::Stop,
+        }),
+        picks: None,
+    });
+    assert_eq!(stopped(&r, from).0, Vec::<&str>::new());
+    r.advance(20_000);
+    let row = r.m.session(&s).unwrap();
+    assert_eq!((row.state, row.background), (State::BackgroundWork, 1));
+    assert_eq!(r.closes(&s), 0);
 }
 
 #[test]

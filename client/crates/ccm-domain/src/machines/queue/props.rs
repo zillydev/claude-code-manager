@@ -1,10 +1,12 @@
-//! Random interleavings of user inputs in every send mode and CLI events, for Claude, for Agy before and from 1.5.0
-//! and for Codex with and without `thread/queue/*`, through `Queue::apply`, against a model CLI that only ever speaks
-//! of prompts it was written. Every invariant is checked after every step. The model Agy holds what it is written until
-//! its session opens, and works detached or asks on a card with no prompt RPC open, so a Stop there gets no
-//! `TurnEnded`. The model Claude cancels the steers it holds on an interrupt that asks it to. The model Codex queues a
-//! queue row, steers a steer into the running turn, starts a row as a turn of its own (its queue draining), cancels one
-//! a withdraw took off its queue, drops a steer a stopped turn never showed, and may say mid-run that it has no queue.
+//! Random interleavings of user inputs in every send mode and CLI events, for Claude, for Agy before and from 1.5.0,
+//! for Codex with and without `thread/queue/*` and for OpenCode, through `Queue::apply`, against a model CLI that only
+//! ever speaks of prompts it was written. Every invariant is checked after every step. The model Agy holds what it is
+//! written until its session opens, and works detached or asks on a card with no prompt RPC open, so a Stop there gets
+//! no `TurnEnded`. The model Claude cancels the steers it holds on an interrupt that asks it to. The model Codex queues
+//! a queue row, steers a steer into the running turn, starts a row as a turn of its own (its queue draining), cancels
+//! one a withdraw took off its queue, drops a steer a stopped turn never showed, and may say mid-run that it has no
+//! queue. The model OpenCode runs turns other clients started, gives back on a Stop whatever it has not taken, and may
+//! let go of a waiting prompt with no turn to end.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +25,7 @@ enum Cli {
     Agy(Option<&'static str>, bool),
     /// Codex, and whether it has `thread/queue/*` from the start.
     Codex(bool),
+    OpenCode,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +52,7 @@ enum Op {
     /// Claude puts a started steer back in its queue.
     CliPutBack(usize),
     /// Claude cancels the n-th prompt it holds (a withdraw's answer, a failed turn); Agy cancels only at a turn's end.
+    /// OpenCode lets go of one its turn has not taken, or, with no turn and so no `TurnEnded`, of every one.
     CliCancel(usize),
     CliStream,
     CliEnd {
@@ -68,6 +72,8 @@ enum Op {
     /// The CLI runs a turn of its own (Claude's background task's end, a row Codex drains) with no prompt of ours:
     /// running, a stream, `TurnEnded`.
     CliOwnTurn,
+    /// Another client's prompt or a background result starts a turn of OpenCode's, which runs on until `CliEnd`.
+    CliForeignTurn,
     CliExit,
     /// Agy's `session/new|resume` replied: it takes the prompts written so far, in order.
     CliOpen,
@@ -112,9 +118,8 @@ impl Written {
 }
 
 struct Harness {
-    agy: bool,
-    codex: bool,
-    /// The CLI takes a steer into the running turn: Claude, Agy that steers, Codex.
+    cli: Provider,
+    /// The CLI takes a steer into the running turn: Claude, Agy that steers, Codex, OpenCode.
     steers: bool,
     /// The CLI keeps its own queue: Codex with `thread/queue/*`.
     queues: bool,
@@ -132,15 +137,17 @@ struct Harness {
     detached: bool,
     /// Agy: the open prompt RPC is waiting only on background tasks.
     waiting_tasks: bool,
-    /// An interrupt was written that the client waits out: Agy's while a prompt RPC is open, an Interrupt's while a turn
-    /// runs or a prompt is on its way.
+    /// An interrupt was written that the client waits out: Agy's while a prompt RPC is open, OpenCode's and an
+    /// Interrupt's while a turn runs or a prompt is on its way.
     cancel_sent: bool,
     /// The CLI ended the turn and the client has not heard so.
     ended: bool,
-    /// Agy and Codex: a turn ended and its `Run{Idle}` is still to be heard, before anything of a later turn.
+    /// All but Claude: a turn ended and its `Run{Idle}` is still to be heard, before anything of a later turn.
     idle_due: bool,
     /// What the CLI says about an input, heard once the input's own effects are carried out.
     later: Vec<ChatEvent>,
+    /// The prompts a Stop or a turn's end last let go of, which go back as one hand-back.
+    let_go: Vec<PromptId>,
     // The ledger.
     submitted: Vec<(PromptId, String)>,
     modes: BTreeMap<PromptId, SendMode>,
@@ -152,14 +159,14 @@ struct Harness {
 
 impl Harness {
     fn new(cli: Cli) -> Harness {
-        let (caps, agy, steers) = match cli {
-            Cli::Claude => (Capabilities::claude(), false, true),
-            Cli::Agy(_, steers) => (Capabilities::agy(None), true, steers),
-            Cli::Codex(_) => (Capabilities::codex(), false, true),
+        let (caps, steers) = match cli {
+            Cli::Claude => (Capabilities::claude(), true),
+            Cli::Agy(_, steers) => (Capabilities::agy(None), steers),
+            Cli::Codex(_) => (Capabilities::codex(), true),
+            Cli::OpenCode => (Capabilities::opencode(), true),
         };
         let mut h = Harness {
-            agy,
-            codex: matches!(cli, Cli::Codex(_)),
+            cli: caps.provider,
             steers,
             queues: matches!(cli, Cli::Codex(_)),
             q: Queue::new(caps),
@@ -167,7 +174,7 @@ impl Harness {
             running: false,
             turn: Vec::new(),
             turn_open: false,
-            open: !agy,
+            open: caps.provider != Provider::Agy,
             card: false,
             detached: false,
             waiting_tasks: false,
@@ -175,6 +182,7 @@ impl Harness {
             ended: false,
             idle_due: false,
             later: Vec::new(),
+            let_go: Vec::new(),
             submitted: Vec::new(),
             modes: BTreeMap::new(),
             ever_written: BTreeSet::new(),
@@ -227,12 +235,12 @@ impl Harness {
 
     /// Agy has a prompt RPC open that will reply: a turn runs, or a prompt went out once the session was open.
     fn rpc_open(&self) -> bool {
-        self.agy && self.open && self.cli_busy()
+        self.agy() && self.open && self.cli_busy()
     }
 
     /// The client waits out a cancel: Agy's for its prompt RPC's reply, an Interrupt's for the stopped turn's end.
     fn awaiting_end(&self) -> bool {
-        let open = if self.agy { self.rpc_open() } else { self.cli_busy() };
+        let open = if self.agy() { self.rpc_open() } else { self.cli_busy() };
         self.cancel_sent && open
     }
 
@@ -253,7 +261,7 @@ impl Harness {
         self.running = false;
         self.turn.clear();
         self.turn_open = false;
-        self.open = !self.agy;
+        self.open = !self.agy();
         self.card = false;
         self.detached = false;
         self.waiting_tasks = false;
@@ -269,7 +277,7 @@ impl Harness {
     }
 
     fn step(&mut self, op: &Op) {
-        let closed = self.agy && !self.open;
+        let closed = self.agy() && !self.open;
         let user = matches!(
             op,
             Op::Submit { .. } | Op::Flood | Op::SendNow | Op::Withdraw(_) | Op::Stop | Op::Edit(_) | Op::Close | Op::Quit | Op::CliIdle
@@ -329,29 +337,29 @@ impl Harness {
             | Op::CliDetached
             | Op::CliWaitingTasks
                 if closed => {}
-            Op::CliDetachedCard if self.agy && !self.running && !self.card && self.written.is_empty() => {
+            Op::CliDetachedCard if self.agy() && !self.running && !self.card && self.written.is_empty() => {
                 // A request can be the first sign of detached work, before any background stream.
                 self.set_detached(true);
                 self.card = true;
                 self.feed(ChatEvent::Run { run: RunState::RequiresAction });
             }
-            Op::CliDetached if self.agy && !self.running && self.written.is_empty() => {
+            Op::CliDetached if self.agy() && !self.running && self.written.is_empty() => {
                 self.set_detached(!self.detached);
             }
-            Op::CliWaitingTasks if self.agy && self.running && !self.card => {
+            Op::CliWaitingTasks if self.agy() && self.running && !self.card => {
                 self.waiting_tasks = true;
                 let activity = Activity { label: Some(WAITING_TASKS.into()), background: 1, ..Activity::default() };
                 self.feed(ChatEvent::Activity { activity });
             }
-            Op::CliNoQueue if self.codex && self.steers => self.no_queue(),
-            Op::CliSteerLost(n) if self.codex && self.running => {
+            Op::CliNoQueue if self.codex() && self.steers => self.no_queue(),
+            Op::CliSteerLost(n) if self.codex() && self.running => {
                 let Some(i) = self.pick(n, |w| w.wire != Wire::Started && w.place == Placement::Steer) else { return };
                 self.hear_steering();
                 let w = self.written.remove(i);
                 self.end_turn(true);
                 self.stage(w.id, PromptStage::Cancelled);
             }
-            Op::CliQueue(n) if !self.agy => {
+            Op::CliQueue(n) if self.claude() || self.codex() => {
                 // A steer past its turn's end is on Codex's queue once it met another turn, or a turn that took none.
                 let (running, queues) = (self.running, self.queues);
                 let past = |w: &Written| w.unanswered || w.late;
@@ -366,6 +374,8 @@ impl Harness {
                 self.stage(self.written[i].id.clone(), said);
             }
             Op::CliStart(n) => {
+                // OpenCode's inbox is taken in order.
+                let n = if self.opencode() { 0 } else { n };
                 if let Some(i) = self.pick(n, |w| w.wire != Wire::Started) {
                     self.start(i);
                 }
@@ -375,7 +385,7 @@ impl Harness {
                     self.start(i);
                 }
             }
-            Op::CliPutBack(n) if !self.agy && !self.codex && self.running => {
+            Op::CliPutBack(n) if self.claude() && self.running => {
                 let Some(i) = self.pick(n, |w| w.wire == Wire::Started && w.place == Placement::Steer) else { return };
                 let id = self.written[i].id.clone();
                 self.written[i].wire = Wire::Queued;
@@ -383,14 +393,15 @@ impl Harness {
                 self.turn.retain(|t| t != &id);
                 self.stage(id, PromptStage::Steering);
             }
-            Op::CliCancel(n) if !self.agy => {
+            Op::CliCancel(n) if self.opencode() => self.let_go_untaken(n),
+            Op::CliCancel(n) if !self.agy() => {
                 let Some(i) = self.pick(n, |_| true) else { return };
                 let w = self.written.remove(i);
                 if w.wire != Wire::Started {
                     self.turn.retain(|t| t != &w.id);
                 }
                 // Codex refusing a turn's start also gives back the steers that waited for its id.
-                let refused = self.codex && w.place.starts_turn() && w.wire != Wire::Started && !self.running;
+                let refused = self.codex() && w.place.starts_turn() && w.wire != Wire::Started && !self.running;
                 let mut dropped = vec![w.id];
                 while let Some(i) = self.pick(0, |s| refused && s.place == Placement::Steer && s.wire != Wire::Started) {
                     dropped.push(self.written.remove(i).id);
@@ -406,8 +417,8 @@ impl Harness {
                 prompts: self.turn.clone(),
                 settles_each: false,
             }),
-            Op::CliEnd { interrupted } if self.turn_running() => self.end_turn(interrupted),
-            Op::CliEndCrossed { interrupted, mode } if (self.agy || self.codex) && self.turn_running() => {
+            Op::CliEnd { interrupted } if self.can_end() => self.end_turn(interrupted),
+            Op::CliEndCrossed { interrupted, mode } if !self.claude() && self.can_end() => {
                 self.hear_steering();
                 self.ended = true;
                 match mode {
@@ -416,7 +427,7 @@ impl Harness {
                 }
                 self.end_turn(interrupted);
             }
-            Op::CliEndUnanswered { interrupted } if self.codex && self.running => {
+            Op::CliEndUnanswered { interrupted } if self.codex() && self.running => {
                 self.hear_steering();
                 while let Some(i) = self.pick(0, |w| w.place == Placement::Steer && w.wire != Wire::Started && !w.crossed) {
                     self.written[i].crossed = true;
@@ -433,7 +444,12 @@ impl Harness {
                 self.turn_open = false;
                 self.feed(ChatEvent::Run { run: RunState::Idle });
             }
-            Op::CliOwnTurn if !self.agy && !self.running => {
+            Op::CliForeignTurn if self.opencode() && !self.running => {
+                self.running = true;
+                self.start_turn_if_closed();
+                self.feed(ChatEvent::Run { run: RunState::Running });
+            }
+            Op::CliOwnTurn if (self.claude() || self.codex()) && !self.running => {
                 self.feed(ChatEvent::Run { run: RunState::Running });
                 self.feed(ChatEvent::StreamStart {
                     message_id: "own".into(),
@@ -447,7 +463,7 @@ impl Harness {
                 self.cancel_sent = false;
                 // Codex drops a steer the turn never showed, after its end.
                 let mut dropped = Vec::new();
-                while let Some(i) = self.pick(0, |w| self.codex && w.place == Placement::Steer && w.wire != Wire::Started) {
+                while let Some(i) = self.pick(0, |w| self.codex() && w.place == Placement::Steer && w.wire != Wire::Started) {
                     dropped.push(self.written.remove(i).id);
                 }
                 self.feed(ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None });
@@ -497,6 +513,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => any::<bool>().prop_map(|interrupted| Op::CliEndUnanswered { interrupted }),
         1 => Just(Op::CliIdle),
         1 => Just(Op::CliOwnTurn),
+        2 => Just(Op::CliForeignTurn),
         2 => Just(Op::CliOpen),
         1 => Just(Op::CliDetachedCard),
         1 => Just(Op::CliDetached),
@@ -518,6 +535,7 @@ fn cli() -> impl Strategy<Value = Cli> {
         1 => Just(Cli::Agy(None, false)),
         2 => Just(Cli::Codex(true)),
         1 => Just(Cli::Codex(false)),
+        3 => Just(Cli::OpenCode),
     ]
 }
 

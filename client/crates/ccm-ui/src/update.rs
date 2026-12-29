@@ -277,12 +277,7 @@ fn decode_filters(value: &Value) -> Option<RelaunchFilters> {
         };
         Some(ProjectPick::Dir(Folder { machine, path: path.to_owned() }))
     });
-    let provider = obj.get("provider").and_then(Value::as_str).and_then(|s| match s {
-        "claude" => Some(Provider::Claude),
-        "agy" => Some(Provider::Agy),
-        "codex" => Some(Provider::Codex),
-        _ => None,
-    });
+    let provider = obj.get("provider").and_then(Value::as_str).and_then(Provider::parse);
     let machine = obj.get("machine").and_then(Value::as_str).and_then(decode_machine);
     let tags = obj
         .get("tags")
@@ -461,7 +456,7 @@ mod tests {
         };
         let filters_two = RelaunchFilters {
             project: Some(ProjectPick::Dir(Folder { machine: MachineId::Remote("box:22".into()), path: "/home/z/repo".into() })),
-            provider: Some(Provider::Codex),
+            provider: Some(Provider::OpenCode),
             machine: Some(MachineId::Remote("box:22".into())),
             ..RelaunchFilters::default()
         };

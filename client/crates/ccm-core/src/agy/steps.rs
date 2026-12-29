@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::chat::{AgyStep, StepBlock};
-use claude_code_manager_core::store::agy::{open_db_ro, proto::Message, user_text};
+use claude_code_manager_core::store::agy::{proto::Message, user_text};
+use claude_code_manager_core::store::sqlite::open_db_ro;
 use rusqlite::Connection;
 
 use crate::timing;

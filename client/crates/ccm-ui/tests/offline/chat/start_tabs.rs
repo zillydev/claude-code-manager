@@ -1,5 +1,5 @@
 //! A new session's start screen chooses its provider: the panel's Tab (⇧Tab) shows the next (previous) provider's tab
-//! of three, a tab whose CLI listed nothing saying so, keeping the draft
+//! of those its machine runs, a tab whose CLI listed nothing saying so, keeping the draft
 //! and each tab's own choice (`start_key`), and a start screen opens on the tab chosen last in its folder; the first
 //! send names the tab's provider to core, then replays the tab's choice, then sends, and from then on the session shows
 //! only its own provider's models, with no tabs.
@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 
 use ccm_core::persist::InfoStore;
-use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatInfo, ModelChoice};
-use ccm_domain::backend::composer::{Pick, session_key, start_key};
+use ccm_domain::backend::composer::{Pick, default_key, session_key, start_key};
+use ccm_domain::{Command, Provider};
 use ccm_ui::State;
+use ccm_ui::chat::model::MenuAction;
 use rune::{Key, Mods, Runtime};
 
 use super::{HOSTED, box_text, enter, show};
@@ -21,19 +22,175 @@ fn choice(id: &str, label: &str, resolved: Option<&str>, efforts: &[&str]) -> Mo
         id: id.into(),
         label: label.into(),
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
-        description: None,
         resolved: resolved.map(str::to_owned),
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
+        ..ModelChoice::default()
     }
 }
 
 pub const ASTRA_EFFORTS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
-/// Each provider's cached models, as its CLI last listed them: Claude's aliases, Agy's one row per model, and Codex's
-/// `model/list` rows (codex-cli 0.177.1) with their default levels.
-fn infos() -> [ChatInfo; 3] {
+/// A model's id at its vendor, its name and the levels it takes.
+type Listed = (&'static str, &'static str, &'static [&'static str]);
+
+/// What OpenCode lists where six vendors are signed in: each vendor's name, the id it goes by, and its models with the
+/// levels each takes.
+const VENDORS: [(&str, &str, &[Listed]); 6] = {
+    const CLAUDE: &[&str] = &["low", "medium", "high", "max"];
+    const GPT: &[&str] = &["none", "low", "medium", "high", "xhigh"];
+    const THINKING: &[&str] = &["thinking"];
+    [
+        (
+            "Anthropic",
+            "anthropic",
+            &[
+                ("claude-fable-5-2", "Claude Fable 5.2", CLAUDE),
+                ("claude-fable-5", "Claude Fable 5", CLAUDE),
+                ("claude-opus-5-5", "Claude Opus 5.5", CLAUDE),
+                ("claude-opus-5", "Claude Opus 5", CLAUDE),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5", CLAUDE),
+                ("claude-sonnet-5", "Claude Sonnet 5", CLAUDE),
+                ("claude-haiku-5-5", "Claude Haiku 5.5", CLAUDE),
+                ("claude-haiku-4-5-20251001", "Claude Haiku 4.5", &[]),
+                ("claude-haiku-4-5", "Claude Haiku 4.5 (latest)", &[]),
+            ],
+        ),
+        (
+            "Google",
+            "google",
+            &[
+                ("gemini-4-neon", "Gemini 4 Neon", &["low", "high"]),
+                ("gemini-4-carbon", "Gemini 4 Carbon", &["low", "high"]),
+                ("gemini-3-pro", "Gemini 3 Pro", &["low", "high"]),
+                ("gemini-3-flash", "Gemini 3 Flash", &["minimal", "low", "medium", "high"]),
+                ("gemini-3-flash-lite", "Gemini 3 Flash Lite", &[]),
+                ("gemma-4-27b", "Gemma 4 27B", &[]),
+                ("gemma-4-12b", "Gemma 4 12B", &[]),
+            ],
+        ),
+        (
+            "Moonshot AI",
+            "moonshotai",
+            &[
+                ("kimi-k3", "Kimi K3", THINKING),
+                ("kimi-k3-turbo", "Kimi K3 Turbo", THINKING),
+                ("kimi-k2.6", "Kimi K2.6", THINKING),
+                ("kimi-k2.5", "Kimi K2.5", &[]),
+                ("kimi-dev", "Kimi Dev", &[]),
+            ],
+        ),
+        (
+            "OpenAI",
+            "openai",
+            &[
+                ("gpt-6.3-astra", "GPT-6.3 Astra", GPT),
+                ("gpt-6.2-astra", "GPT-6.2 Astra", GPT),
+                ("gpt-6.2-sol", "GPT-6.2 Sol", GPT),
+                ("gpt-6.1-terra", "GPT-6.1 Terra", GPT),
+                ("gpt-6.1-sol", "GPT-6.1 Sol", GPT),
+                ("gpt-6-astra", "GPT-6 Astra", GPT),
+                ("gpt-6-sol", "GPT-6 Sol", GPT),
+                ("gpt-6-luna", "GPT-6 Luna", GPT),
+                ("gpt-5.6-luna", "GPT-5.6 Luna", GPT),
+                ("o5-mini", "o5-mini", &["low", "medium", "high"]),
+            ],
+        ),
+        (
+            "OpenCode Zen",
+            "opencode",
+            &[
+                ("big-pickle", "Big Pickle", &[]),
+                ("claude-opus-5-5", "Claude Opus 5.5", CLAUDE),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5", CLAUDE),
+                ("gpt-6.3-astra", "GPT-6.3 Astra", GPT),
+                ("gemini-4-carbon", "Gemini 4 Carbon", &["low", "high"]),
+                ("glm-5.2", "GLM-5.2", THINKING),
+                ("kimi-k3", "Kimi K3", THINKING),
+                ("minimax-m3", "MiniMax M3", &[]),
+                ("qwen4-coder", "Qwen4 Coder", &[]),
+                ("grok-code-2", "Grok Code 2", &[]),
+            ],
+        ),
+        (
+            "xAI",
+            "xai",
+            &[
+                ("grok-5", "Grok 5", &["low", "high"]),
+                ("grok-5-fast", "Grok 5 Fast", &[]),
+                ("grok-4.2", "Grok 4.2", &["low", "high"]),
+                ("grok-4.2-fast", "Grok 4.2 Fast", &[]),
+                ("grok-code-2", "Grok Code 2", &[]),
+                ("grok-code-fast-1", "Grok Code Fast 1", &[]),
+                ("grok-4-heavy", "Grok 4 Heavy", &[]),
+            ],
+        ),
+    ]
+};
+
+/// A model as OpenCode's driver hands it on: one with levels takes its own default first.
+fn of_vendor(vendor: &str, id: &str, label: &str, levels: &[&str]) -> ModelChoice {
+    let own = &["default"][..usize::from(!levels.is_empty())];
+    ModelChoice {
+        vendor: Some(vendor.to_owned()),
+        default_effort: own.first().map(|l| (*l).to_owned()),
+        ..choice(id, label, None, &[own, levels].concat())
+    }
+}
+
+fn opencode_models() -> Vec<ModelChoice> {
+    let of = |(vendor, at, models): &(&str, &str, &[Listed])| -> Vec<ModelChoice> {
+        models.iter().map(|(id, label, levels)| of_vendor(vendor, &format!("{at}/{id}"), label, levels)).collect()
+    };
+    VENDORS.iter().flat_map(of).collect()
+}
+
+/// What OpenCode 2.6.7 lists for its own two vendors: a vendor, an id, a name and its levels a line.
+const OWN: &str = include_str!("../../support/opencode-models.txt");
+
+/// OpenCode with only those signed in to, and Kimi K3.1 Pro what it runs on unpicked.
+pub fn own_vendors() -> ChatInfo {
+    let models = OWN.lines().map(|line| match line.split('\t').collect::<Vec<_>>()[..] {
+        [vendor, id, label, levels] => of_vendor(vendor, id, label, &levels.split_whitespace().collect::<Vec<_>>()),
+        _ => panic!("four parts: {line}"),
+    });
+    ChatInfo {
+        provider: Provider::OpenCode,
+        version: Some("2.6.7".into()),
+        models: models.collect(),
+        default_model: Some("opencode-go/kimi-k3.1-pro".into()),
+        ..ChatInfo::default()
+    }
+}
+
+/// Every provider's cached models, OpenCode's `own_vendors`.
+pub fn own_vendors_cached() -> Seed {
+    let [claude, agy, codex, _] = infos();
+    cached([claude, agy, codex, own_vendors()])
+}
+
+/// A model OpenCode reaches through OpenRouter, whose ids hold its maker's name too.
+pub fn of_openrouter(id: &str, label: &str) -> ModelChoice {
+    of_vendor("OpenRouter", &format!("openrouter/{id}"), label, &[])
+}
+
+/// `own_vendors_cached` and three of OpenRouter's whose ids are too long for their rows: two of one model, as OpenCode 2.6.7
+/// lists them, and one with a name and an id longer than any it lists.
+pub fn long_ids_cached() -> Seed {
+    let [claude, agy, codex, _] = infos();
+    let mut opencode = own_vendors();
+    opencode.models.extend([
+        of_openrouter("deepseek/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214"),
+        of_openrouter("deepseek/deepseek-v4.1-flash-1214:tee", "DeepSeek V4.1 Flash 1214 (TEE)"),
+        of_openrouter(
+            "thinkingmachines/inkling-2-mini-instruct-preview-2026-12-01:free",
+            "Thinking Machines: Inkling 2 Mini Instruct Preview 2026-12 (free)",
+        ),
+    ]);
+    cached([claude, agy, codex, opencode])
+}
+
+/// Each provider's cached models, as its CLI last listed them: Claude's aliases, Agy's one row per model, Codex's
+/// `model/list` rows (codex-cli 0.177.1) with their default levels, and every vendor's OpenCode is signed in to.
+fn infos() -> [ChatInfo; 4] {
     let levels = ["low", "medium", "high", "xhigh", "max"];
     let claude = ChatInfo {
         provider: Provider::Claude,
@@ -77,17 +234,24 @@ fn infos() -> [ChatInfo; 3] {
         default_model: Some("gpt-6.3-astra".into()),
         ..ChatInfo::default()
     };
-    [claude, agy, codex]
+    let opencode = ChatInfo {
+        provider: Provider::OpenCode,
+        version: Some("2.6.7".into()),
+        models: opencode_models(),
+        default_model: Some("anthropic/claude-sonnet-5-5".into()),
+        ..ChatInfo::default()
+    };
+    [claude, agy, codex, opencode]
 }
 
-/// Claude's and Agy's cached models; Codex has listed none.
+/// Claude's and Agy's cached models; Codex and OpenCode have listed none.
 pub fn both_cached() -> Seed {
-    let [claude, agy, _] = infos();
+    let [claude, agy, ..] = infos();
     cached([claude, agy])
 }
 
 /// Every provider's cached models.
-pub fn three_cached() -> Seed {
+pub fn every_cached() -> Seed {
     cached(infos())
 }
 
@@ -254,10 +418,10 @@ fn a_first_send_whose_cli_cannot_run_leaves_the_tabs_to_choose_again() {
 /// level stored under the tab, and ⌘↵ making Codex, its model and level what new sessions start on.
 #[test]
 fn the_codex_tab_shows_its_default_level_and_saves_as_the_default() {
-    let mut app = three_cached().start();
+    let mut app = every_cached().start();
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
     start_in(&mut app, &cwd);
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == 3);
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == Provider::ALL.len());
     option_p(&mut app.rt);
     key(&mut app.rt, Key::Tab);
     key(&mut app.rt, Key::Tab);
@@ -294,16 +458,17 @@ fn the_codex_tab_shows_its_default_level_and_saves_as_the_default() {
 #[test]
 fn an_unsent_astra_pick_reopens_on_codex_and_follows_the_first_send_to_its_thread() {
     let play = Replay::new("codex-wire/model-list-0.177.1").then(Replay::new("codex-wire/turn-tools-0.175.0"));
-    let [claude, agy, mut codex] = infos();
+    let [claude, agy, mut codex, opencode] = infos();
     codex.models.retain(|m| m.id != "gpt-6.3-astra");
     codex.default_model = Some("gpt-6.2-sol".into());
-    let mut app = cached([claude, agy, codex]).with_codex().replay_codex(play).start();
+    let mut app = cached([claude, agy, codex, opencode]).with_codex().replay_codex(play).start();
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
     start_in(&mut app, &cwd);
     app.pump_until("the refreshed list offers Astra", |rt| {
         rt.state.data().infos.get(&Provider::Codex).is_some_and(|i| i.models.iter().any(|m| m.id == "gpt-6.3-astra"))
     });
     option_p(&mut app.rt);
+    shift_tab(&mut app.rt);
     shift_tab(&mut app.rt);
     click(&mut app.rt, "level-persistent");
     key(&mut app.rt, Key::Escape);
@@ -317,4 +482,66 @@ fn an_unsent_astra_pick_reopens_on_codex_and_follows_the_first_send_to_its_threa
     let applied = app.rt.state.chat().map(|c| c.settings.clone()).unwrap_or_default();
     assert_eq!((applied.model.as_deref(), applied.effort.as_deref()), (Some("gpt-6.3-astra"), Some("persistent")));
     assert_eq!(pick(&app.rt, &start_key(&cwd, Provider::Codex)), None, "spend the Codex tab's pick on first send");
+}
+
+/// Anthropic's dated Haiku and its undated one are both OpenCode's to run, and each stays the one picked.
+#[test]
+fn an_opencode_model_and_its_dated_twin_are_picked_ticked_and_saved_each_as_itself() {
+    let mut app = every_cached().settings(|c| c.ui.default_new_provider = Provider::OpenCode).start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == Provider::ALL.len());
+    let dated = ("anthropic/claude-haiku-4-5-20251001", "Claude Haiku 4.5");
+    let undated = ("anthropic/claude-haiku-4-5", "Claude Haiku 4.5 (latest)");
+    for (id, name) in [dated, undated, dated] {
+        option_p(&mut app.rt);
+        let row = app.rt.state.model_rows().0.iter().position(|r| r.value == id).unwrap_or_else(|| panic!("no row of {id}"));
+        app.rt.update(|s, _| s.model_action(MenuAction::Pick(row)));
+        settle(&mut app.rt);
+        assert_eq!(model(pick(&app.rt, &start_key(&cwd, Provider::OpenCode))).as_deref(), Some(id));
+        assert_eq!(app.rt.state.chat_chip(false), name);
+        assert_eq!(app.rt.state.model_panel().1, Some(row), "{id} is ticked");
+    }
+    option_p(&mut app.rt);
+    press(&mut app.rt, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
+    settle(&mut app.rt);
+    assert_eq!(model(pick(&app.rt, &default_key(Provider::OpenCode))).as_deref(), Some(dated.0));
+    assert_eq!(app.rt.state.model_default(), (Provider::OpenCode, dated.1.to_owned()));
+}
+
+/// OpenCode lists its models only from a background service of the user's, which only their choice of it may start.
+#[test]
+fn turning_to_a_tab_tells_core_and_one_a_screen_opens_on_does_not() {
+    let mut app = every_cached().on_fleet().settings(|c| c.ui.default_new_provider = Provider::OpenCode).start();
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::OpenCode));
+    option_p(&mut app.rt);
+    assert_eq!(chosen(&app), []);
+    key(&mut app.rt, Key::Tab);
+    shift_tab(&mut app.rt);
+    click(&mut app.rt, "model-tab-codex");
+    assert_eq!(chosen(&app), [Provider::Claude, Provider::OpenCode, Provider::Codex]);
+}
+
+/// The tabs the user turned to, as This Mac's core heard of them.
+pub fn chosen(app: &TestApp) -> Vec<Provider> {
+    let sent = app.fleet.as_ref().unwrap_or_else(|| panic!("a `Seed::on_fleet`")).sent_to("This Mac");
+    sent.into_iter().filter_map(|c| if let Command::ChooseProvider { provider } = c { Some(provider) } else { None }).collect()
+}
+
+#[test]
+fn a_machine_whose_ccm_predates_opencode_offers_no_tab_of_it() {
+    let mut app = every_cached().on_fleet().settings(|c| c.ui.default_new_provider = Provider::OpenCode).start();
+    let older = |rt: &Runtime<State>| !rt.state.data().runs(&ccm_domain::MachineId::Local, Provider::OpenCode);
+    assert!(!older(&app.rt), "an in-process backend never says");
+    app.fleet.as_ref().unwrap_or_else(|| panic!("no fleet")).local_offers(&["attach", "usage"]);
+    app.pump_until("This Mac's capabilities", older);
+    let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
+    start_in(&mut app, &cwd);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude), "the default is not offered here");
+    option_p(&mut app.rt);
+    assert!(elements(&app.rt).has("model-tab-codex") && !elements(&app.rt).has("model-tab-opencode"));
+    shift_tab(&mut app.rt);
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Codex));
 }

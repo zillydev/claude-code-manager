@@ -69,11 +69,8 @@ fn cached() -> Seed {
             id: id.into(),
             label: label.into(),
             efforts: ["low", "medium", "high", "xhigh", "max", "ultra"].map(str::to_owned).to_vec(),
-            description: None,
-            resolved: None,
             default_effort: Some("low".into()),
-            fast_description: None,
-            default_fast: None,
+            ..ModelChoice::default()
         };
         let models = vec![level("gpt-6.2-sol", "GPT-6.2-Sol"), level("gpt-6.2-astra", "GPT-6.2-Astra")];
         let info = ChatInfo { provider: Provider::Codex, models, default_model: Some("gpt-6.2-sol".into()), ..ChatInfo::default() };
@@ -128,8 +125,8 @@ fn an_external_sessions_chip_and_first_send_keep_what_it_ran_on_not_the_provider
     shown(&mut app);
     assert!(app.rt.state.chat().is_some_and(|c| !c.hosted()), "no host runs yet");
     assert_eq!(app.rt.state.chat_chip(false), RAN, "not the saved default, `GPT-6.2-Astra · medium`");
-    let (rows, shown) = app.rt.state.model_rows();
-    let ticked = app.rt.state.model_ticked(&rows, &shown).and_then(|t| rows.get(t)).map(|r| r.value.clone());
+    let (rows, ticked, shown) = app.rt.state.model_panel();
+    let ticked = ticked.and_then(|t| rows.get(t)).map(|r| r.value.clone());
     assert_eq!((ticked.as_deref(), shown.level()), (Some("gpt-6.2-sol"), Some("high")), "the panel ticks the same");
     assert_eq!(session_pick(&app), None, "nothing is stored for the session until the user picks");
 

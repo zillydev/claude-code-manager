@@ -3,7 +3,7 @@ use ccm_domain::backend::projects::{ProjectAction, ProjectActionOutcome, Project
 use claude_code_manager_core::registry::{RegistryStore, testkit};
 use claude_code_manager_orch::client;
 
-fn workspace() -> (Rig, String) {
+pub fn workspace() -> (Rig, String) {
     let dir = tempfile::tempdir().unwrap();
     let store = RegistryStore::new(dir.path().join("config"));
     testkit::space(&store, "dev", &dir.path().join("space")).unwrap();

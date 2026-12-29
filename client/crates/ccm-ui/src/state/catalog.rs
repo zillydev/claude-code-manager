@@ -521,10 +521,7 @@ impl Data {
             }
             Event::Chat(envelope) => {
                 if self.docs_mut(machine).floors.admit(&envelope) {
-                    let (ultracode, fast) = match &envelope.event {
-                        ChatEvent::Settings(applied) => (applied.ultracode, applied.fast),
-                        _ => (None, None),
-                    };
+                    let settings = if let ChatEvent::Settings(applied) = &envelope.event { Some(applied.clone()) } else { None };
                     let unspawned = matches!(&envelope.event, ChatEvent::Exit { exit } if exit.spawn_failed);
                     let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());
                     let before = SessionChat::moves_host_facts(&envelope.event).then(|| session.host_facts());
@@ -534,7 +531,9 @@ impl Data {
                     if before.is_some_and(|b| b != session.host_facts()) {
                         v.hosts += 1;
                     }
-                    self.follow_toggles(&envelope.session, ultracode, fast);
+                    if let Some(applied) = settings {
+                        self.follow_settings(&envelope.session, &applied);
+                    }
                     if unspawned {
                         self.unsend(&envelope.session);
                     }

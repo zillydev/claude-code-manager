@@ -1,7 +1,7 @@
 //! The session store as the backend reads and changes it: plain synchronous adapters over claude-code-manager-core
 //! (discovery, transcripts, the live tail, fork, delete and global find) that speak `ccm_domain` types. Every
 //! call blocks on disk, so the backend runs them on worker threads; nothing here reads the user's default roots: the
-//! caller names both roots and the discovery cache.
+//! caller names the roots and the discovery cache.
 
 mod branch;
 mod discover;
@@ -22,15 +22,16 @@ use ccm_domain::{Provider, SessionId, SessionRow};
 use claude_code_manager_core::session::status::RUNNING_STALE_SECS;
 
 pub use branch::branch_of;
-pub use claude_code_manager_core::store::agy::transcript::Generating;
 pub use claude_code_manager_core::store::paths::Roots;
-pub use claude_code_manager_core::store::{DiscoverCache, External};
-pub use discover::{Activity, Discovered};
+pub use claude_code_manager_core::store::{DiscoverCache, External, Generating};
+pub use discover::{Activity, Discovered, provider};
 pub use follow::Follower;
 pub use mutate::{Deleted, Forked, NATIVE};
 pub use search::{PAGE as FIND_PAGE, SearchRequest, Selection, search_request};
 pub use tail::Tail;
+use transcript::Opener;
 pub use transcript::{OpenCache, Opened};
+pub(crate) use turns::result as tool_result;
 pub use turns::tool_summary;
 
 /// How far back `Store::activity` reads files: core counts an unfinished turn as running until it is this quiet, so the
@@ -42,7 +43,7 @@ pub const ACTIVITY_SECS: u64 = RUNNING_STALE_SECS.unsigned_abs();
 pub struct SessionFile {
     pub id: SessionId,
     pub provider: Provider,
-    /// A Claude `.jsonl` or an Agy `conversations/<id>.db`.
+    /// A Claude `.jsonl`, an Agy `conversations/<id>.db`, a Codex rollout, or OpenCode's `<database>/<id>`.
     pub path: PathBuf,
     /// The project label the transcript header shows.
     pub project: String,
@@ -54,23 +55,24 @@ impl From<&SessionRow> for SessionFile {
     }
 }
 
-/// Both providers' roots and the one discovery cache every poll shares. `Send + Sync`: one per process, used from any
+/// Every provider's root and the one discovery cache every poll shares. `Send + Sync`: one per process, used from any
 /// worker thread.
 pub struct Store {
     roots: Roots,
     cache: DiscoverCache,
-    open_cache: Option<Arc<OpenCache>>,
+    opener: Opener,
 }
 
 impl Store {
     /// A store over exactly `roots`; `cache` is `DiscoverCache::in_memory()` or one in a directory the caller owns.
     pub fn new(roots: Roots, cache: DiscoverCache) -> Store {
-        Store { roots, cache, open_cache: None }
+        let opener = Opener { cache: None, opencode: roots.opencode.clone() };
+        Store { roots, cache, opener }
     }
 
-    /// Reuses rendered transcripts from `open_cache` whenever the file's length and mtime are unchanged.
+    /// Reuses rendered transcripts from `open_cache` while their sessions are unchanged on disk.
     pub fn with_open_cache(mut self, open_cache: Arc<OpenCache>) -> Store {
-        self.open_cache = Some(open_cache);
+        self.opener.cache = Some(open_cache);
         self
     }
 
@@ -79,7 +81,7 @@ impl Store {
         &self.roots
     }
 
-    /// Every session under both roots, most recently changed first, as idle rows.
+    /// Every session under the roots, most recently changed first, as idle rows.
     pub fn discover(&self) -> Result<Discovered, String> {
         discover::discover(&self.roots, &self.cache)
     }
@@ -90,24 +92,21 @@ impl Store {
         claude_code_manager_core::store::dir_signature(&self.roots)
     }
 
-    /// Sessions touched within `ACTIVITY_SECS`, and Agy sessions another process holds open, with what their files say.
+    /// Sessions touched within `ACTIVITY_SECS`, Agy sessions another process holds open and OpenCode sessions with a turn
+    /// open, with what their files say.
     pub fn activity(&self) -> Vec<Activity> {
         discover::activity(&self.roots, ACTIVITY_SECS)
     }
 
     /// Renders `file` (the rewound branch ending at message `branch`, when that names one) and the tail that follows
-    /// it; a branch view has none. `generating` is what an Agy render does with the reply agy is still writing.
+    /// it; a branch view has none. `generating` is what an Agy or OpenCode render does with what its CLI is still writing.
     pub fn open(&self, file: &SessionFile, branch: Option<&str>, generating: Generating) -> Result<Opened, String> {
-        match &self.open_cache {
-            Some(cache) => cache.open(file, branch, generating),
-            None => transcript::open(file, branch, generating),
-        }
+        self.opener.open(file, branch, generating)
     }
 
-    /// What reads a regenerated title's slice, on any thread: it holds only the open cache, so a long session's read
-    /// never holds up the caller.
+    /// What reads a regenerated title's slice, on any thread, so a long session's read never holds up the caller.
     pub fn title_slicer(&self) -> TitleSlicer {
-        TitleSlicer { open_cache: self.open_cache.clone() }
+        TitleSlicer(self.opener.clone())
     }
 
     /// Copies `file` up to and including message `at_message` into a new session beside it.
@@ -132,20 +131,16 @@ impl Store {
     }
 }
 
-/// Reads what a regenerated title is asked with; `Store::title_slicer` makes one, and the default opens files uncached.
+/// Reads what a regenerated title is asked with; `Store::title_slicer` makes one, and the default opens files uncached
+/// and no OpenCode session.
 #[derive(Clone, Default)]
-pub struct TitleSlicer {
-    open_cache: Option<Arc<OpenCache>>,
-}
+pub struct TitleSlicer(Opener);
 
 impl TitleSlicer {
     /// `naming::title_slice` of `file`'s own main-chain turns, those after message `fork_boundary` for a fork; `None`
     /// when they hold too little to name.
     pub fn slice(&self, file: &SessionFile, fork_boundary: Option<&str>) -> Result<Option<String>, String> {
-        let opened = match &self.open_cache {
-            Some(cache) => cache.open(file, None, Generating::Draw),
-            None => transcript::open(file, None, Generating::Draw),
-        }?;
+        let opened = self.0.open(file, None, Generating::Draw)?;
         Ok(ccm_domain::naming::title_slice(file.provider, &opened.transcript.turns, fork_boundary))
     }
 }

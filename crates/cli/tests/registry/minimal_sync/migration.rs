@@ -62,7 +62,15 @@ impl Sandbox {
         collect(&self.cwd, &self.cwd, &mut tree);
         assert_eq!(
             tree.into_keys().collect::<Vec<_>>(),
-            [PathBuf::from("AGENTS.md")]
+            [
+                ".opencode",
+                ".opencode/ccm-guard.sh",
+                ".opencode/opencode.json",
+                ".opencode/plugins",
+                ".opencode/plugins/ccm-guard.js",
+                "AGENTS.md",
+            ]
+            .map(PathBuf::from)
         );
         let before = self.guidance();
         self.ok(&["space", "doctor"]);
@@ -125,7 +133,8 @@ fn edited_registrations_keep_their_scripts_until_resolved() {
             assert_eq!(s.guidance(), after);
             let state: Value =
                 serde_json::from_slice(&fs::read(s.delivery_state()).unwrap()).unwrap();
-            assert_eq!(state.as_object().unwrap().len(), 2);
+            // Preserved edited hook + script plus OpenCode's three managed workspace files.
+            assert_eq!(state.as_object().unwrap().len(), 5);
             assert!(state.get(owned).is_some() && state.get(script).is_some());
             assert_eq!(fs::read(&path).unwrap(), bytes);
             let mut commands = vec![];

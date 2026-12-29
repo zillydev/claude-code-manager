@@ -156,7 +156,8 @@ pub(super) fn continue_reply(last: &mut Turn, last_step: &mut Option<StepMeta>, 
     }
     blocks.extend(b2);
     if let (Some(step), Some(sm2)) = (last_step.as_mut(), next_step)
-        && let Some((range, delta)) = step.merge(last_len, same_message, sm2)
+        // A step nothing measured keeps what its own render said.
+        && let Some((range, Some(delta))) = step.merge(last_len, same_message, sm2)
         && let Some(slice) = blocks.get_mut(range)
     {
         attribute_domain_blocks(slice, delta);
@@ -180,7 +181,7 @@ pub(super) fn continue_reply(last: &mut Turn, last_step: &mut Option<StepMeta>, 
     }
 }
 
-fn attribute_domain_blocks(blocks: &mut [Block], delta: Option<u64>) {
+fn attribute_domain_blocks(blocks: &mut [Block], delta: u64) {
     let mut prose_bytes = 0usize;
     let mut indices = Vec::new();
     let mut payloads = Vec::new();
@@ -202,7 +203,7 @@ fn attribute_domain_blocks(blocks: &mut [Block], delta: Option<u64>) {
     if indices.is_empty() {
         return;
     }
-    let attributed = attribute_step(&payloads, prose_bytes, delta);
+    let attributed = attribute_step(&payloads, prose_bytes, Some(delta));
     for (idx, tokens) in indices.into_iter().zip(attributed) {
         if let Block::ToolCall { context_tokens, .. } = &mut blocks[idx] {
             *context_tokens = tokens.map(|t| ToolTokens { tokens: t.tokens, exact: t.exact });
@@ -359,7 +360,7 @@ pub(super) fn stats(s: &SessionStats, events: usize) -> TurnStats {
     }
 }
 
-pub(super) fn result(u: &ToolResultUpdate) -> ToolResult {
+pub(crate) fn result(u: &ToolResultUpdate) -> ToolResult {
     ToolResult {
         tool_id: u.tool_use_id.clone(),
         text: u.text.clone(),

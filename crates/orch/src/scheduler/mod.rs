@@ -24,11 +24,12 @@ use claude_code_manager_core::automations::{
     plan::{Active, Phase, Record, Report},
     store::Store,
 };
+use claude_code_manager_core::store::opencode::Home;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -195,7 +196,7 @@ impl Scheduler {
             scheduler.reason = "missing ccm executable".into();
             return scheduler;
         };
-        let env = environment(&opts);
+        let env = environment(&opts, cfg.opencode.as_ref());
         let (tx, rx) = mpsc::channel();
         let wake_tx = tx.clone();
         if opts.sandbox.is_none() {
@@ -342,7 +343,9 @@ impl Drop for Scheduler {
     }
 }
 
-fn environment(opts: &Options) -> Vec<(String, String)> {
+/// What a command runs with: its `ccm` must reach this daemon, so the roots other shells may move are left out, and
+/// OpenCode's, which this daemon took from the same shells, are held to `opencode`.
+fn environment(opts: &Options, opencode: Option<&Home>) -> Vec<(String, String)> {
     if let Some(f) = &opts.sandbox {
         return f.env.clone();
     }
@@ -374,6 +377,11 @@ fn environment(opts: &Options) -> Vec<(String, String)> {
         "_",
     ] {
         vars.remove(key);
+    }
+    if let Some(home) = opencode {
+        let var = |key: &str| vars.get(key).map(Into::into);
+        let missing = home.env(var, vars.get("HOME").map(Path::new));
+        vars.extend(missing);
     }
     vars.into_iter().collect()
 }
@@ -457,5 +465,33 @@ fn context(id: Uuid, run: &Active) -> Attempt {
         automation_id: id.to_string(),
         run_id: run.run_id.to_string(),
         attempt: run.attempt,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command's `ccm` and `opencode` find this daemon's sessions, whichever shell's exports it was given.
+    #[test]
+    fn a_command_uses_the_daemons_opencode_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = OrchConfig::in_dir(dir.path());
+        for login in [
+            vec![],
+            vec![("OPENCODE_DB".to_owned(), "/login.db".to_owned())],
+        ] {
+            let opts = Options {
+                login: Arc::new(LoginEnv::fixed(login)),
+                wake: Arc::new(|| {}),
+                sandbox: None,
+            };
+            let env: BTreeMap<_, _> = environment(&opts, cfg.opencode.as_ref())
+                .into_iter()
+                .collect();
+            let home = env.get("HOME").map(Path::new);
+            let read = Home::from_vars(|key| env.get(key).map(Into::into), home).unwrap();
+            assert_eq!(read, cfg.opencode);
+        }
     }
 }

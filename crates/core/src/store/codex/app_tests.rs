@@ -62,7 +62,7 @@ fn discovery_lists_sessions_as_codex_rows_and_leaves_spawned_agents_and_archived
     std::fs::rename(&archived, archived_dir(&root.dir).join(archived.file_name().unwrap())).unwrap();
 
     let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
-    let mut ids: Vec<String> = found.sessions.iter().map(|s| s.id.to_string()).collect();
+    let mut ids: Vec<String> = found.sessions.iter().map(|s| s.id.clone()).collect();
     ids.sort();
     assert_eq!(
         ids,
@@ -71,7 +71,7 @@ fn discovery_lists_sessions_as_codex_rows_and_leaves_spawned_agents_and_archived
     assert!(found.sessions.iter().all(|s| s.provider == Provider::Codex));
     assert!(!ids.iter().any(|id| id == SPAWN_CHILD), "a spawned agent opens from its parent's call");
 
-    let fork = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
+    let fork = found.sessions.iter().find(|s| s.id == FORK).unwrap();
     assert_eq!(fork.forked_from.as_deref(), Some(PARENT));
     assert_eq!((fork.cwd.as_deref(), fork.project_label.as_str()), (Some("/work"), "work"));
     assert!(fork.awaiting_input, "its last turn completed");
@@ -84,7 +84,7 @@ fn a_row_names_the_model_and_effort_its_last_reply_ran_on() {
     let root = Root::of(&["fork", "mixed"]);
     let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
     let ran = |prefix: &str| {
-        let s = found.sessions.iter().find(|s| s.id.to_string().starts_with(prefix)).unwrap();
+        let s = found.sessions.iter().find(|s| s.id.starts_with(prefix)).unwrap();
         (s.model.as_deref(), s.effort.as_deref())
     };
     assert_eq!(ran(FORK), (Some("gpt-6.2-sol"), Some("low")));
@@ -99,9 +99,9 @@ fn a_fork_with_no_turn_of_its_own_names_the_model_its_parent_last_ran_on_below_t
     let head = text.lines().next().unwrap();
     assert!(head.contains(r#""type":"session_meta""#), "{head}");
     std::fs::write(&path, format!("{head}\n")).unwrap();
-    assert!(read(&path).unwrap().turns.iter().all(|t| t.model.is_none()), "nothing of its own names a model");
+    assert!(read(&path).unwrap().turns.iter().all(|t| t.record.model.is_none()), "nothing of its own names a model");
     let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
-    let fork = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
+    let fork = found.sessions.iter().find(|s| s.id == FORK).unwrap();
     assert_eq!((fork.model.as_deref(), fork.effort.as_deref()), (Some("gpt-6.2-sol"), Some("low")));
     assert!(fork.fork_boundary.is_some(), "read from the same parent turns");
 }
@@ -223,11 +223,11 @@ fn a_fork_shows_its_parent_s_turns_once_above_its_own_and_counts_only_its_own() 
     assert_eq!(fork_base(&path, &base).and_then(|b| b.boundary), boundary);
     assert!(boundary.is_some());
     let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
-    let row = found.sessions.iter().find(|s| s.id.to_string() == FORK).unwrap();
+    let row = found.sessions.iter().find(|s| s.id == FORK).unwrap();
     assert_eq!((&row.fork_boundary, &row.forked_from_message), (&boundary, &boundary), "the same turn in both transcripts");
     assert_eq!(fork.event_count, 2, "a prompt and its reply of its own");
     let own = read(&path).unwrap();
-    let input: u64 = own.turns.iter().filter_map(|t| t.usage).map(|u| u.input - u.cached).sum();
+    let input: u64 = own.turns.iter().filter_map(|t| t.record.usage).map(|u| u.input - u.cached).sum();
     assert_eq!(fork.stats.tokens.input, input, "the parent's tokens are the parent's");
 
     // Archived, the parent is still read; gone, the fork stands alone.
@@ -274,7 +274,7 @@ fn a_stopped_turn_ends_in_an_interrupted_marker() {
 fn find_and_previews_read_codex_turns() {
     let root = Root::of(&["fork"]);
     let path = rollout(&root.dir, "01a24d62-e411");
-    let session_id = Uuid::parse_str(FORK).unwrap();
+    let session_id = FORK.to_string();
     let opened = open(&path, String::new(), false).unwrap();
     let RenderedTurn::User { text, uuid, .. } = &opened.turns[opened.turns.len() - 2] else { panic!("the fork's prompt") };
     let word = text.split_whitespace().max_by_key(|w| w.len()).unwrap().to_lowercase();
@@ -330,7 +330,7 @@ fn a_reverted_thread_is_one_row_whose_file_is_its_newest_rollout() {
     std::fs::File::options().write(true).open(&newer).unwrap().set_modified(later).unwrap();
 
     let found = store::discover(&roots(&root.dir), &DiscoverCache::in_memory()).unwrap();
-    let rows: Vec<&PathBuf> = found.sessions.iter().filter(|s| s.id.to_string() == id).map(|s| &s.file_path).collect();
+    let rows: Vec<&PathBuf> = found.sessions.iter().filter(|s| s.id == id).map(|s| &s.file_path).collect();
     assert_eq!(rows, [&newer], "one row, on the newest rollout");
     assert_eq!(index(&root.dir).get(&id).map(|r| r.path.clone()), Some(newer.clone()), "what open and follow read");
     assert_eq!(index(&root.dir).rollouts.iter().filter(|r| r.id == id).count(), 1);
@@ -394,12 +394,12 @@ fn an_agent_listed_before_its_header_was_written_leaves_the_list_once_it_is() {
 fn find_reads_a_fork_s_inherited_turns_and_a_bookmark_on_one() {
     let root = Root::of(&["fork"]);
     let fork = rollout(&root.dir, "01a24d62-e411");
-    let session_id = Uuid::parse_str(FORK).unwrap();
+    let session_id = FORK.to_string();
     let parent = open(&rollout(&root.dir, "01a24d62-881b"), String::new(), false).unwrap();
     let RenderedTurn::User { uuid: inherited, .. } = &parent.turns[0] else { panic!("the parent's first prompt") };
     let inherited = Uuid::parse_str(inherited).unwrap();
     let search = |only: Option<Vec<Uuid>>, text: &str| {
-        let sf = SearchFile { path: fork.clone(), session_id, only_uuids: only };
+        let sf = SearchFile { path: fork.clone(), session_id: session_id.clone(), only_uuids: only };
         store::search_messages(&[sf], &MessageFilters { text: text.into(), limit: 10, ..MessageFilters::default() }).0
     };
     let hits = search(None, "base done");

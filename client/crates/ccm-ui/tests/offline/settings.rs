@@ -110,6 +110,8 @@ fn every_control_saves_the_whole_document() {
     saves(&mut app, "agy-mode-plan", |c| c.sessions.agy.execution_mode = "plan".into());
     saves(&mut app, "setting-agy-auto-approve", |c| c.sessions.agy.auto_approve = false);
     saves(&mut app, "setting-agy-sandbox", |c| c.sessions.agy.sandbox = true);
+    saves(&mut app, "setting-opencode-auto-approve", |c| c.sessions.opencode.auto_approve = false);
+    assert!(!elements(&app.rt).has("setting-opencode-sandbox"), "OpenCode has none to switch");
     saves(&mut app, "setting-publish-status", |c| c.integrations.publish_status = true);
 
     agy_field(&mut app.rt);

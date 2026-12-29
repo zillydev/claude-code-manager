@@ -13,16 +13,8 @@ use crate::support::{Seed, TestApp, click, elements};
 /// Claude's cached info naming the model an unpicked session runs on, as a host or probe last said it.
 pub fn cached_default() -> Seed {
     Seed::new().files(|config, _| {
-        let default = ModelChoice {
-            id: "default".into(),
-            label: "Default (recommended)".into(),
-            efforts: Vec::new(),
-            description: None,
-            resolved: None,
-            default_effort: None,
-            fast_description: None,
-            default_fast: None,
-        };
+        let default =
+            ModelChoice { id: "default".into(), label: "Default (recommended)".into(), efforts: Vec::new(), ..ModelChoice::default() };
         let info = ChatInfo {
             provider: Provider::Claude,
             version: Some("2.1.337".into()),

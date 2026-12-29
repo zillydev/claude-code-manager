@@ -1,4 +1,4 @@
-//! The Open tab: every Claude and Agy CLI the app runs, from `Event::Activity`, this window's first, running first and
+//! The Open tab: every CLI the app runs, from `Event::Activity`, this window's first, running first and
 //! then by last turn. A host's card opens its session here, or shows it in its home window (the one that last sent to
 //! or answered it) and brings that window forward; attached workers' hosts fold into their owner's card; its ✕ ends the host, and Close idle ends only the idle ones.
 

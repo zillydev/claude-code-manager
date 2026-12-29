@@ -225,7 +225,7 @@ impl State {
         match action {
             EscAction::CloseMenu(FIND_POPUP) => self.dismiss_find_popup(),
             EscAction::CloseMenu(SLASH_MENU) => self.close_slash(),
-            EscAction::CloseMenu(MODEL_MENU) => self.close_model_menu(),
+            EscAction::CloseMenu(MODEL_MENU) => self.escape_model_menu(),
             EscAction::CloseMenu(TASKS_PANEL) => self.close_tasks(),
             EscAction::CloseMenu(STASH_POPOVER) => self.close_stash(),
             EscAction::CloseMenu(USAGE_POPOVER) => self.close_usage(),

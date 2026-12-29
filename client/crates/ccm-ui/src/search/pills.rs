@@ -54,6 +54,7 @@ fn full_name(provider: Provider) -> &'static str {
         Provider::Claude => "Claude Code",
         Provider::Agy => "Antigravity CLI",
         Provider::Codex => "Codex CLI",
+        Provider::OpenCode => "OpenCode",
     }
 }
 

@@ -199,7 +199,10 @@ done"#,
         assert_eq!(s.git(&path, &["status", "--porcelain"]), "", "{case}");
         assert!(!main.with_added_extension("opening").exists(), "{case}");
         let left = s.git(&main, &["worktree", "list", "--porcelain"]);
-        assert!(!left.contains("prunable") && !left.contains("opening"), "{case}: {left}");
+        assert!(
+            !left.contains("prunable") && !left.contains("opening"),
+            "{case}: {left}"
+        );
         if case != "read" {
             s.ok(&["repo", "rm", "topic"]);
         }
@@ -292,7 +295,10 @@ fn listed(s: &Sandbox) -> Vec<String> {
 /// Runs the command `warning` ends with, where it says to.
 fn follow(s: &Sandbox, warning: &str) {
     let (place, command) = warning.split_once(" run ccm ").unwrap();
-    assert!(place.ends_with(&format!("then in '{}'", s.cwd.display())), "{warning}");
+    assert!(
+        place.ends_with(&format!("then in '{}'", s.cwd.display())),
+        "{warning}"
+    );
     super::removals::shell(s, &format!("ccm {command}"));
 }
 
@@ -341,7 +347,11 @@ fn unarchive_reopens_every_branch_it_can_and_names_the_ones_it_cannot() {
     s.git(&main, &["worktree", "remove", holder.to_str().unwrap()]);
     fs::remove_dir_all(&taken).unwrap();
     s.cwd = first;
-    assert_eq!(listed(&s), ["c"], "a branch that was not reopened is not listed");
+    assert_eq!(
+        listed(&s),
+        ["c"],
+        "a branch that was not reopened is not listed"
+    );
     let plan = s.cwd.with_added_extension("restore.json");
     assert!(!plan.exists());
     for warning in warnings {

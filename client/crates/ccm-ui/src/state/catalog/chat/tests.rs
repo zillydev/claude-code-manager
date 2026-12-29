@@ -282,6 +282,30 @@ fn the_first_send_makes_the_tabs_choice_the_sessions_over_any_older_pick() {
     assert_eq!(data.composer.picks.get("t"), None, "no tab choice: the provider's default, as the tab showed");
 }
 
+/// Another program may switch an OpenCode session at any time, so what was picked here is spent once its host has it: a
+/// later run's replay would undo the switch.
+#[test]
+fn a_hosts_settings_spend_the_pick_of_a_session_that_keeps_them_itself() {
+    let picked = |provider: Provider, hosted: bool| {
+        let mut data = Data::default();
+        let row = ccm_domain::SessionRow { id: sid("s"), provider, ..crate::state::catalog::tests::row("s") };
+        data.absorb(Event::Sessions(vec![row]));
+        let pick = Pick { model: Some("a/one".into()), ultracode: Some(false), ..Pick::default() };
+        data.compose(ComposerCommand::SetPick { key: session_key(&sid("s")), pick: Some(pick) });
+        if hosted {
+            data.absorb(at(1, 1, ChatEvent::Phase { phase: HostPhase::Live }));
+        }
+        let applied = Applied { model: Some("a/two".into()), ultracode: Some(true), ..Applied::default() };
+        data.absorb(at(1, 2, ChatEvent::Settings(applied)));
+        data.composer.picks.get("s").map(|p| (p.model.clone(), p.ultracode))
+    };
+    assert_eq!(picked(Provider::OpenCode, true), None);
+    let kept = Some((Some("a/one".to_owned()), Some(false)));
+    assert_eq!(picked(Provider::OpenCode, false), kept, "no host has it yet");
+    let followed = Some((Some("a/one".to_owned()), Some(true)));
+    assert_eq!(picked(Provider::Claude, true), followed, "a run of Claude's is told the pick again");
+}
+
 /// A take-back is one ask app-wide, claimed against the fold as it is now: a second ask for the same prompt, from any
 /// window, is refused while the host has not answered. The host's own events release it: a prompt Claude takes and then
 /// puts back is the user's to ask for again, whatever a window last drew.
@@ -347,11 +371,8 @@ fn an_earlier_changes_settings_leave_a_newer_change_showing_until_its_own() {
         id: id.into(),
         label: id.into(),
         efforts: Vec::new(),
-        description: None,
         resolved: Some(resolved.into()),
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
+        ..ModelChoice::default()
     };
     let models = vec![alias("opus", "claude-opus-5-5"), alias("haiku", "claude-haiku-4-5")];
     data.chat_mut(&sid("s")).info = Some(ChatInfo { models, ..ChatInfo::default() });

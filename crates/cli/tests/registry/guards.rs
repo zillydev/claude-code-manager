@@ -6,13 +6,15 @@ use std::{
     process::{Output, Stdio},
 };
 
-const CLIENTS: [&str; 3] = ["claude", "codex", "agy"];
+const CLIENTS: [&str; 4] = ["claude", "codex", "agy", "opencode"];
 
 fn input(client: &str, cwd: &Path, cmd: &str) -> Value {
-    if client == "agy" {
-        json!({"cwd":cwd,"toolCall":{"name":"run_command","args":{"CommandLine":cmd}}})
-    } else {
-        json!({"cwd":cwd,"tool_name":"Bash","tool_input":{"command":cmd}})
+    match client {
+        "agy" => {
+            json!({"cwd":cwd,"toolCall":{"name":"run_command","args":{"CommandLine":cmd}}})
+        }
+        "opencode" => json!({"cwd":cwd,"tool_name":"shell","tool_input":{"command":cmd}}),
+        _ => json!({"cwd":cwd,"tool_name":"Bash","tool_input":{"command":cmd}}),
     }
 }
 fn edit(client: &str, cwd: &Path, path: &Path) -> Value {
@@ -22,6 +24,9 @@ fn edit(client: &str, cwd: &Path, path: &Path) -> Value {
         }
         "codex" => {
             json!({"cwd":cwd,"tool_name":"apply_patch","tool_input":{"command":format!("*** Begin Patch\n*** Update File: notes\n*** Move to: {}\n*** End Patch",path.display())}})
+        }
+        "opencode" => {
+            json!({"cwd":cwd,"tool_name":"edit","tool_input":{"path":path,"oldString":"a","newString":"example"}})
         }
         _ => json!({"cwd":cwd,"toolCall":{"name":"write_to_file","args":{"TargetFile":path}}}),
     }
@@ -45,7 +50,7 @@ fn reason(client: &str, out: Output) -> String {
     assert!(out.stderr.is_empty(), "{out:?}");
     assert!(out.status.success(), "{out:?}");
     let result: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
-    if client == "agy" {
+    if matches!(client, "agy" | "opencode") {
         assert_eq!(result["decision"], "deny");
         result["reason"].as_str().unwrap().into()
     } else {
@@ -61,6 +66,7 @@ fn guarded() -> Sandbox {
     let kit = s.bare(
         "kit",
         &[
+            ("rules.md", "rules"),
             (
                 "space.toml",
                 "clone='owner/{name}'\ngithub_account='user'\nprotected_files=['~/.private-demo']\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true",
@@ -74,7 +80,24 @@ fn guarded() -> Sandbox {
 }
 
 impl Sandbox {
+    fn main_copy(&self) -> PathBuf {
+        let id = self.registry()["spaces"]["dev"]["harness"].clone();
+        self.root.join("dev/repos").join(id.as_str().unwrap())
+    }
+    /// A constant at the top of the plugin OpenCode loads.
+    fn plugin_const(&self, name: &str) -> String {
+        let plugin = fs::read_to_string(self.cwd.join(".opencode/plugins/ccm-guard.js")).unwrap();
+        let value = plugin
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("const {name} = ")))
+            .unwrap();
+        serde_json::from_str(value).unwrap()
+    }
+    /// The shell command a client runs before each tool.
     fn delivered(&self, client: &str) -> String {
+        if client == "opencode" {
+            return format!("/bin/sh '{}'", self.plugin_const("SCRIPT"));
+        }
         let (path, pointer) = match client {
             "claude" => (
                 self.root.join(".claude/settings.json"),
@@ -115,18 +138,48 @@ fn removing_a_folder_above_a_main_copy_or_store_is_refused() {
     symlink(&space, s.cwd.join("link")).unwrap();
     for client in CLIENTS {
         for (cmd, why) in [
-            (format!("rm -rf {}/repos", space.display()), "main copy of kit"),
-            (format!("cd {} && rm -rf repos/", space.display()), "main copy of kit"),
-            (format!("mv {} /tmp/away", space.display()), "main copy of kit"),
+            (
+                format!("rm -rf {}/repos", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("cd {} && rm -rf repos/", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("mv {} /tmp/away", space.display()),
+                "main copy of kit",
+            ),
             ("rm -rf link/".into(), "main copy of kit"),
-            (format!("rm -rf {}/repos/*", space.display()), "main copy of kit"),
-            (format!("cd {} && rm -rf r*", space.display()), "main copy of kit"),
-            (format!("rm -rf {}/{{w,repos}}", space.display()), "main copy of kit"),
-            (format!("find {} -name x -delete", space.display()), "main copy of kit"),
-            (format!("find -L {} -delete", space.display()), "main copy of kit"),
-            (format!("mv {}/repos{{,.bak}}", space.display()), "main copy of kit"),
+            (
+                format!("rm -rf {}/repos/*", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("cd {} && rm -rf r*", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("rm -rf {}/{{w,repos}}", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("find {} -name x -delete", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("find -L {} -delete", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("mv {}/repos{{,.bak}}", space.display()),
+                "main copy of kit",
+            ),
             (format!("rm {}/config/*", s.root.display()), "registry.json"),
-            (format!("rm -rf {}/config", s.root.display()), "registry.json"),
+            (
+                format!("rm -rf {}/config", s.root.display()),
+                "registry.json",
+            ),
         ] {
             s.refuse(client, input(client, &s.cwd, &cmd), why);
         }
@@ -163,10 +216,7 @@ fn a_linked_config_folder_is_protected_with_its_link() {
 #[test]
 fn every_client_enforces_all_boundaries_without_logging_protected_input() {
     let s = guarded();
-    let main = s
-        .root
-        .join("dev/repos")
-        .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
+    let main = s.main_copy();
     let read = s.cwd.join("read/kit@abcd");
     fs::create_dir_all(&read).unwrap();
     fs::write(main.join("space.toml"), "broken working file").unwrap();
@@ -200,7 +250,7 @@ fn every_client_enforces_all_boundaries_without_logging_protected_input() {
         assert!(out.status.success(), "{client} {out:?}");
         match client {
             "codex" => assert!(out.stdout.is_empty(), "{out:?}"),
-            "agy" => assert_eq!(
+            "agy" | "opencode" => assert_eq!(
                 serde_json::from_slice::<Value>(&out.stdout).unwrap()["decision"],
                 "allow"
             ),
@@ -211,9 +261,9 @@ fn every_client_enforces_all_boundaries_without_logging_protected_input() {
     let log = s.ok(&["hook", "log", "--days", "1"]);
     assert_eq!(
         log["counts"],
-        json!({"main-edit":3,"read-edit":6,"store-edit":6,"protected-file":6,"agent-cwd":3})
+        json!({"main-edit":4,"read-edit":8,"store-edit":8,"protected-file":8,"agent-cwd":4})
     );
-    assert_eq!(log["entries"].as_array().unwrap().len(), 24);
+    assert_eq!(log["entries"].as_array().unwrap().len(), 32);
     let text = fs::read_to_string(s.root.join("config/hooks.jsonl")).unwrap();
     assert!(!text.contains("private-demo") && !text.contains("secret-contents"));
     fs::write(main.join(".git/MERGE_HEAD"), "merging").unwrap();
@@ -228,6 +278,9 @@ fn every_client_enforces_all_boundaries_without_logging_protected_input() {
         input("claude", &s.cwd, "claude"),
         &format!("ccm workspace unarchive {id}"),
     );
+    let event =
+        json!({"cwd":s.cwd,"tool_name":"opencode_session_move","tool_input":{"directory":"."}});
+    s.refuse("opencode", event, &format!("ccm workspace unarchive {id}"));
 }
 
 #[test]
@@ -360,7 +413,7 @@ fn outside_sessions_skip_only_launch_checks_for_every_client() {
             allow.status.success() && allow.stderr.is_empty(),
             "{allow:?}"
         );
-        if client == "agy" {
+        if matches!(client, "agy" | "opencode") {
             assert_eq!(
                 serde_json::from_slice::<Value>(&allow.stdout).unwrap()["decision"],
                 "allow"
@@ -448,6 +501,10 @@ fn missing_scripts_give_native_recovery_without_shell_diagnostics() {
         s.ok(&["space", "sync"]);
         assert!(script.is_file());
     }
+    assert_eq!(
+        s.plugin_const("UNAVAILABLE"),
+        "ccm guard unavailable. From a terminal run ccm space sync."
+    );
 }
 
 #[test]
@@ -478,8 +535,14 @@ fn delivered_commands_translate_broken_registry_missing_crash_and_timeout_into_n
                 let s = &s;
                 scope.spawn(move || {
                     let text = reason(client, s.hook(client, input(client, &s.cwd, "pwd")));
+                    // With only its desktop app, no `opencode` is on the PATH, or it is the app's window.
+                    let last = match (client, cfg!(target_os = "macos")) {
+                        ("opencode", true) => "then run opencode service restart (with only the desktop app: /Applications/OpenCode.app/Contents/Resources/opencode-cli service restart).",
+                        ("opencode", false) => "then run opencode service restart (with only the desktop app: /usr/share/opencode/opencode-cli service restart).",
+                        _ => "then restart the session.",
+                    };
                     assert!(
-                        text.contains("terminal") && text.contains("ccm space doctor"),
+                        text.contains("ccm space doctor") && text.ends_with(last),
                         "{text}"
                     );
                 });
@@ -488,7 +551,7 @@ fn delivered_commands_translate_broken_registry_missing_crash_and_timeout_into_n
     }
     let log = s.ok(&["hook", "log"]);
     // One bad registry per client and four calls for each unavailable binary.
-    assert_eq!(log["counts"]["guard-error"], 15, "{log}");
+    assert_eq!(log["counts"]["guard-error"], 20, "{log}");
 }
 
 #[test]
@@ -507,18 +570,168 @@ fn effective_working_directory_patch_paths_and_non_edit_paths() {
             "Ask the user",
         );
     }
+    let event = json!({"cwd":s.cwd,"tool_name":"Grep","tool_input":{"pattern":".","path":"~","glob":".private-demo"}});
+    s.refuse("claude", event, "Ask the user");
     let event = json!({"cwd":s.cwd,"tool_name":"Write","tool_input":{"file_path":"notes.md","content":"example: cat ~/.private-demo"}});
     let out = s.hook("claude", event);
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
 }
 
 #[test]
+fn opencode_tools_are_checked_by_what_they_name() {
+    let s = guarded();
+    let main = s.main_copy();
+    let tilde = format!("~/{}", main.strip_prefix(&s.root).unwrap().display());
+    let patch = |header: &str| json!({"patchText":format!("*** Begin Patch\n*** Update File: notes\n@@\n-a\n+b\n{header}\n*** End Patch")});
+    let shell = |command: &str| json!({"action":{"type":"shell","command":command}});
+    let code = |code: &str| json!({"id":"aut_1","action":{"type":"code","code":code}});
+    for (tool, input, why) in [
+        (
+            "write",
+            json!({"path":"read/x@1/a","content":""}),
+            "read-only",
+        ),
+        (
+            "write",
+            json!({"path":format!("{tilde}/[id].ts"),"content":""}),
+            "main copy",
+        ),
+        ("patch", patch("*** Delete File: read/x@1/a"), "read-only"),
+        (
+            "shell",
+            json!({"command":"touch a","workdir":"read/x@1"}),
+            "read-only",
+        ),
+        (
+            "shell",
+            json!({"command":"touch a","workdir":tilde}),
+            "main copy",
+        ),
+        (
+            "shell",
+            json!({"command":"opencode run hi","workdir":s.root}),
+            "workspace ls",
+        ),
+        ("read", json!({"path":".private-demo"}), "Ask the user"),
+        (
+            "grep",
+            json!({"pattern":".","path":"~","include":".private-demo"}),
+            "Ask the user",
+        ),
+        (
+            "execute",
+            json!({"code":"await tools.read({path:'.private-demo'})"}),
+            "Ask the user",
+        ),
+        (
+            "kit_read_file",
+            json!({"path":"~/.private-demo"}),
+            "Ask the user",
+        ),
+        (
+            "generate_image",
+            json!({"prompt":"x","path":main.join("i.png")}),
+            "main copy",
+        ),
+        (
+            "generate_video",
+            json!({"prompt":"x","path":"read/x@1/v.mp4"}),
+            "read-only",
+        ),
+        ("automation_create", shell("touch read/x@1/a"), "read-only"),
+        (
+            "automation_update",
+            shell("cat ~/.private-demo"),
+            "Ask the user",
+        ),
+        (
+            "automation_update",
+            code("await tools.kit.read_file({path:'.private-demo'})"),
+            "Ask the user",
+        ),
+        (
+            "opencode_session_create",
+            json!({"directory":format!(" {tilde} ")}),
+            "Start the agent from",
+        ),
+        (
+            "opencode_session_create",
+            json!({"directory":"scratch"}),
+            "workspace root",
+        ),
+        (
+            "opencode_session_move",
+            json!({"directory":main}),
+            "Move the session inside",
+        ),
+        (
+            "opencode_session_move",
+            json!({"directory":format!(" {tilde} ")}),
+            "Move the session inside",
+        ),
+        (
+            "opencode_session_move",
+            json!({"directory":"../.."}),
+            "Move the session inside",
+        ),
+        // A relative folder starts at the other session's, which the call does not name.
+        (
+            "opencode_session_move",
+            json!({"directory":"scratch","sessionID":"ses_1"}),
+            "Write the directory out",
+        ),
+    ] {
+        s.refuse(
+            "opencode",
+            json!({"cwd":s.cwd,"tool_name":tool,"tool_input":input}),
+            why,
+        );
+    }
+    for (tool, input) in [
+        (
+            "write",
+            json!({"path":"notes.md","content":"cat ~/.private-demo"}),
+        ),
+        (
+            "patch",
+            patch("*** Add File: read-me\n+*** Add File: read/x@1/a"),
+        ),
+        ("shell", json!({"command":"opencode run hi"})),
+        (
+            "execute",
+            json!({"code":"return await tools.shell({command:'ls'})"}),
+        ),
+        ("todowrite", json!({"todos":[]})),
+        ("generate_image", json!({"prompt":"x"})),
+        ("automation_create", shell("touch scratch/a")),
+        (
+            "automation_create",
+            json!({"action":{"type":"prompt","prompt":"x"}}),
+        ),
+        ("opencode_session_create", json!({"prompt":"x"})),
+        ("opencode_session_create", json!({"directory":s.cwd})),
+        ("opencode_session_move", json!({"directory":"scratch"})),
+        (
+            "opencode_session_move",
+            json!({"directory":s.cwd.join("scratch"),"sessionID":"ses_1"}),
+        ),
+    ] {
+        let out = s.hook(
+            "opencode",
+            json!({"cwd":s.cwd,"tool_name":tool,"tool_input":input}),
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "{\"decision\":\"allow\"}\n",
+            "{tool} {input}"
+        );
+    }
+}
+
+#[test]
 fn main_copy_git_writes_and_agy_search_and_workflow_protected_files_are_refused() {
     let s = guarded();
-    let main = s
-        .root
-        .join("dev/repos")
-        .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
+    let main = s.main_copy();
     for sub in [
         "commit --no-verify -m bypass",
         "add space.toml",
@@ -536,7 +749,10 @@ fn main_copy_git_writes_and_agy_search_and_workflow_protected_files_are_refused(
     for sub in ["stash list", "stash show"] {
         let cmd = format!("git -C {} {sub}", main.display());
         let out = s.hook("claude", input("claude", &s.cwd, &cmd));
-        assert!(out.status.success() && out.stdout.is_empty(), "{sub}: {out:?}");
+        assert!(
+            out.status.success() && out.stdout.is_empty(),
+            "{sub}: {out:?}"
+        );
     }
     fs::write(main.join(".git/MERGE_HEAD"), "merging").unwrap();
     let out = s.hook(
@@ -553,6 +769,7 @@ fn main_copy_git_writes_and_agy_search_and_workflow_protected_files_are_refused(
     for event in [
         json!({"cwd":s.cwd,"toolCall":{"name":"grep_search","args":{"SearchPath":s.root.join(".private-demo"),"Query":"token"}}}),
         json!({"cwd":s.cwd,"toolCall":{"name":"grep_search","args":{"SearchPath":s.cwd,"Query":".private-demo"}}}),
+        json!({"cwd":s.cwd,"toolCall":{"name":"grep_search","args":{"SearchPath":"~","Query":".","Includes":["*.md",".private-demo"]}}}),
         json!({"cwd":s.cwd,"toolCall":{"name":"find_by_name","args":{"SearchDirectory":"~/.private-demo","Pattern":"*"}}}),
         json!({"cwd":s.cwd,"toolCall":{"name":"run_workflow","args":{"ScriptPath":s.root.join(".private-demo")}}}),
         json!({"cwd":s.cwd,"toolCall":{"name":"run_workflow","args":{"Script":"open('/tmp/.private-demo').read()"}}}),
@@ -577,10 +794,7 @@ fn main_copy_git_writes_and_agy_search_and_workflow_protected_files_are_refused(
 #[test]
 fn unreadable_committed_protection_rules_report_the_space_for_every_client() {
     let s = guarded();
-    let main = s
-        .root
-        .join("dev/repos")
-        .join(s.registry()["spaces"]["dev"]["harness"].as_str().unwrap());
+    let main = s.main_copy();
     fs::write(main.join("space.toml"), "protected_files = [").unwrap();
     let commit = s
         .command("git")
@@ -613,7 +827,76 @@ fn unreadable_committed_protection_rules_report_the_space_for_every_client() {
             );
         }
     }
-    assert_eq!(s.ok(&["hook", "log"])["counts"]["guard-error"], 6);
+    assert_eq!(s.ok(&["hook", "log"])["counts"]["guard-error"], 8);
+}
+
+/// An OpenCode service in this process whose answers are `bodies`, by the path asked for.
+fn opencode_service(home: &Path, bodies: Vec<(&'static str, String)>) {
+    use std::io::{BufRead, BufReader};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let state = home.join(".local/state/opencode");
+    fs::create_dir_all(&state).unwrap();
+    let service = json!({"id":"one","url":url,"password":"secret","pid":std::process::id(),"version":"2.6.7"});
+    fs::write(state.join("service.json"), service.to_string()).unwrap();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut line = String::new();
+            let mut request = BufReader::new(socket.try_clone().unwrap());
+            request.read_line(&mut line).unwrap();
+            let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            while request.read_line(&mut line).is_ok_and(|n| n > 2) {}
+            let body = bodies.iter().find(|(asked, _)| path.starts_with(asked));
+            let (status, body) = body.map_or((404, "{}"), |(_, body)| (200, body.as_str()));
+            write!(
+                socket,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+}
+
+#[test]
+fn doctor_asks_a_running_opencode_whether_it_loaded_the_guard() {
+    let s = guarded();
+    s.ok(&["space", "doctor"]);
+    let plugin = s.cwd.join(".opencode/plugins/ccm-guard.js");
+    let info = json!({"pid":std::process::id(),"version":"2.6.7"}).to_string();
+    let open =
+        json!([{"directory":s.cwd.join("worktrees/app")},{"directory":"/elsewhere"}]).to_string();
+    let failed = json!({"data":[
+        {"source":{"type":"local","path":plugin},"features":{},"state":{"status":"failed","error":"no export"}}
+    ]});
+    opencode_service(
+        &s.root,
+        vec![
+            ("/api/info", info),
+            ("/api/debug/location", open),
+            ("/api/plugin", failed.to_string()),
+        ],
+    );
+    let expected = format!(
+        "{}: OpenCode could not load {}: no export. Run ccm space sync, then opencode service restart",
+        s.cwd.display(),
+        plugin.display()
+    );
+    assert_eq!(s.error(&["space", "doctor"]), expected);
+    assert_eq!(s.error(&["space", "doctor", "dev"]), expected);
+    let missing = s.error(&["space", "doctor", "other"]);
+    assert_eq!(
+        missing, "unknown space other. Run ccm space ls",
+        "no word on another space's"
+    );
+    fs::write(&plugin, "// edited").unwrap();
+    let both = s.error(&["space", "doctor"]);
+    assert!(
+        both.ends_with(&expected) && both.lines().count() == 2,
+        "{both}"
+    );
 }
 
 #[path = "guard_matrix.rs"]

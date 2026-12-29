@@ -126,7 +126,9 @@ fn the_store_never_copies_or_removes_a_codex_rollout() {
     let home = codex_home(&dir, &["commands"]);
     let store = codex_store(&home);
     let target = file(&rows(&store), COMMANDS);
-    assert_eq!(store.fork(&target, "01a24c05-e9ab-7f80-a17f-ffc950a924c0"), Err(NATIVE.to_owned()));
+    for message in ["01a24c05-e9ab-7f80-a17f-ffc950a924c0", "no-uuid"] {
+        assert_eq!(store.fork(&target, message), Err(NATIVE.to_owned()));
+    }
     let deleted = store.delete(std::slice::from_ref(&target));
     assert_eq!(deleted.refused, [(target.id.clone(), NATIVE.to_owned())], "{deleted:?}");
     assert!(target.path.is_file(), "the rollout stays");

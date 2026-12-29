@@ -2,12 +2,15 @@
 //! ultracode where its CLI offers it. The chip names what answers next by the model's resolved name: the host's
 //! settings, else the pick a send replays (the session's, else what its file says it last ran on, else the provider's
 //! default, `ComposerDoc::pick_for`), at the picked level, else the level the model runs at unpicked (Codex's). The
-//! rows are in `rows`, the panel's keys in `menu`, what a change writes and sends in `apply`, the file's pick in `ran`.
+//! rows are in `rows`, a long list's search in `search` and its vendors in `vendors`, the panel's keys in `menu`, what a
+//! change writes and sends in `apply`, the file's pick in `ran`.
 
 mod apply;
 mod menu;
 mod ran;
 mod rows;
+pub mod search;
+pub mod vendors;
 
 use ccm_domain::Provider;
 pub use ccm_domain::backend::chat::EFFORTS;
@@ -16,9 +19,9 @@ use ccm_domain::backend::composer::Pick;
 use ccm_domain::details::{model_name, short_model};
 
 pub use apply::{Change, Live, live, saved};
-pub use menu::{Menu, MenuAction, menu_key, reduce};
-pub use ran::ran;
-pub use rows::{ModelRow, current_row, menu_rows, visible_count};
+pub use menu::{Lit, Menu, MenuAction, menu_key, reduce};
+pub use ran::{ran, ran_on};
+pub use rows::{ModelRow, current_row, menu_rows, searched, visible_count};
 
 /// The glyph each of `EFFORTS` draws with.
 const GLYPHS: [&str; EFFORTS.len()] = ["◌", "○", "◐", "●", "◉", "◈", "❖", "∞"];
@@ -26,6 +29,8 @@ const GLYPHS: [&str; EFFORTS.len()] = ["◌", "○", "◐", "●", "◉", "◈",
 pub const SHOWN_ROWS: usize = 5;
 /// Claude's row for whatever model the CLI runs a session on unpicked.
 pub const DEFAULT_ID: &str = "default";
+/// OpenCode's level for none picked, which goes unsaid where a model is named.
+pub const DEFAULT_LEVEL: &str = "default";
 /// The chip before anything names a model.
 const DEFAULT_MODEL: &str = "Default model";
 
@@ -81,6 +86,11 @@ impl Shown {
     pub fn level(&self) -> Option<&str> {
         self.effort.as_deref().or(self.default_effort.as_deref())
     }
+
+    /// `level` as it is said beside the model's name.
+    pub fn said_level(&self) -> Option<&str> {
+        self.level().filter(|level| *level != DEFAULT_LEVEL)
+    }
 }
 
 /// `applied`: the host's last `Settings`, when a host runs. Ultracode is Claude's and Fast is Codex's: once the host
@@ -89,13 +99,13 @@ pub fn shown(provider: Provider, applied: Option<&Applied>, pick: Option<&Pick>)
     let Applied { model, effort, ultracode, fast, .. } = applied.cloned().unwrap_or_default();
     let said = model.is_some() || ultracode.is_some();
     let ultracode = match provider {
-        Provider::Agy | Provider::Codex => None,
+        Provider::Agy | Provider::Codex | Provider::OpenCode => None,
         Provider::Claude if said => ultracode,
         Provider::Claude => Some(pick.and_then(|p| p.ultracode).unwrap_or(false)),
     };
     let fast = match provider {
         Provider::Codex => fast.or_else(|| pick.and_then(|p| p.fast)),
-        Provider::Claude | Provider::Agy => None,
+        Provider::Claude | Provider::Agy | Provider::OpenCode => None,
     };
     Shown {
         model: model.or_else(|| pick.and_then(|p| p.model.clone())),
@@ -133,7 +143,16 @@ fn agree<T: PartialEq>(want: Option<T>, said: Option<T>) -> bool {
 /// Whether `value` names `m`: its id, its label, the model it resolves to, or the same model without the `claude-`
 /// prefix and date.
 fn names(m: &ModelChoice, value: &str) -> bool {
-    m.id == value || m.label == value || m.resolved.as_deref() == Some(value) || short_model(&m.id) == short_model(value)
+    named(m.vendor.as_deref(), &m.label, std::iter::once(&m.id).chain(&m.resolved), value)
+}
+
+/// `names` for a model listed under `ids`. One of a vendor's goes by its id alone: OpenCode lists a dated model beside
+/// the undated one.
+fn named<'a>(vendor: Option<&str>, label: &str, mut ids: impl Iterator<Item = &'a String>, value: &str) -> bool {
+    if vendor.is_some() {
+        return ids.any(|id| id == value);
+    }
+    label == value || ids.any(|id| id == value || short_model(id) == short_model(value))
 }
 
 /// `id` as people name it: a listed model's resolved name (`opus` → `Opus 5.5`), else its label (Agy's), else the id
@@ -146,11 +165,13 @@ pub fn model_title(models: &[ModelChoice], id: &str) -> String {
     }
 }
 
-/// An id no list names: `model_name`'s reading, a bare alias capitalised, `default` as the CLI's default.
+/// An id no list names: `model_name`'s reading, a bare alias capitalised, `default` as the CLI's default, and one of
+/// OpenCode's (`<vendor>/<model>`) as the model alone.
 fn unlisted_name(id: &str) -> String {
     if id == DEFAULT_ID {
         return DEFAULT_MODEL.into();
     }
+    let id = if id.starts_with("arn:") { id } else { id.rsplit('/').next().unwrap_or(id) };
     let name = model_name(id);
     let mut chars = name.chars();
     match chars.next() {
@@ -178,7 +199,7 @@ pub fn chip_text(models: &[ModelChoice], s: &Shown, narrow: bool) -> String {
     }
     let ultracode = (s.ultracode == Some(true)).then(|| ULTRACODE_CHIP.to_owned());
     let fast = (s.fast == Some(true)).then(|| FAST_CHIP.to_owned());
-    std::iter::once(name).chain(s.level().map(str::to_owned)).chain(ultracode).chain(fast).collect::<Vec<_>>().join(" · ")
+    std::iter::once(name).chain(s.said_level().map(str::to_owned)).chain(ultracode).chain(fast).collect::<Vec<_>>().join(" · ")
 }
 
 /// What a session of `provider` would start on, from its saved default `pick` and the CLI's `info`: the footer's words.
@@ -228,9 +249,15 @@ pub fn model_command(text: &str) -> bool {
     matches!(text.trim(), "/model" | "/effort")
 }
 
-/// The strip's words for a model with no levels.
-pub fn no_effort_line(label: &str) -> String {
-    format!("{label} has no effort setting")
+/// The strip's words for a model with no levels, one its CLI does not list (`unlisted`) or `short`, where they share a
+/// line with the button.
+pub fn no_levels_line(provider: Provider, label: &str, unlisted: bool, short: bool) -> String {
+    match (unlisted, short) {
+        (false, false) => format!("{label} has no effort setting"),
+        (false, true) => "No effort setting".into(),
+        (true, false) => format!("{} doesn't list {label}, so its levels aren't known", provider.who()),
+        (true, true) => "Levels not known".into(),
+    }
 }
 
 /// One level's words on the strip: `◐ medium`.
@@ -243,12 +270,36 @@ pub const FAST_ABOUT: &str = "2x speed, increased usage";
 const FAST_CHIP: &str = "fast";
 pub const NEW_SESSIONS: &str = "New sessions:";
 pub const SAVE_DEFAULT: &str = "Save as default";
-pub const SAVE_DEFAULT_TOOLTIP: &str = "Start new sessions on this provider, model, effort and ultracode";
+/// The same beside the levels.
+pub const SAVE_SHORT: &str = "Save default";
+/// What OpenCode's `default` undoes a pick to.
+pub const DEFAULT_LEVEL_ABOUT: &str = "The model's own level";
+pub const SEARCH_HINT: &str = "Type a model, a vendor or an id";
 /// The start screen's tab key.
 pub const TAB_HINT: &str = "Tab";
 
+/// The save button's tooltip: the parts of `s` that new sessions then start on.
+pub fn save_about(s: &Shown) -> String {
+    let toggle = s.ultracode.map(|_| ULTRACODE_CHIP).or(s.fast.map(|_| FAST));
+    let last = toggle.map_or(" and effort".to_owned(), |toggle| format!(", effort and {toggle}"));
+    format!("Start new sessions on this provider, model{last}")
+}
+
 pub fn more_label(hidden: usize) -> String {
     format!("More models ({hidden})")
+}
+
+/// How much of the list a search leaves.
+pub fn found_label(found: usize, all: usize) -> String {
+    format!("{found} of {all}")
+}
+
+pub fn no_match_line(query: &str) -> String {
+    format!("No model matches “{}”.", query.trim_end())
+}
+
+pub fn clears_line(all: usize) -> String {
+    format!("Esc clears it and shows all {all}.")
 }
 
 pub fn no_models_line(provider: Provider) -> String {

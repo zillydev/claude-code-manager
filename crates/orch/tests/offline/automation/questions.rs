@@ -6,6 +6,7 @@ use ccm_domain::{
         request::{Question, QuestionOption, RequestBody, RequestCard, RequestSource},
     },
 };
+use claude_code_manager_core::store::opencode::testkit::Store;
 use claude_code_manager_orch::protocol::AnswerSpec;
 
 fn ask(host: &script::Scripted, key: &str) {
@@ -56,21 +57,39 @@ fn linked(
     started: &std::sync::mpsc::Receiver<script::Scripted>,
     native: Option<&str>,
 ) -> (String, script::Scripted) {
-    let mut reply = client::request(
-        &site.cfg,
-        &Request::Spawn {
-            automation: Some(ctx.clone()),
-            provider: Provider::Claude,
-            cwd: site.cwd.display().to_string(),
-            prompt: "hi".into(),
-            model: None,
-            effort: None,
-            parent: Some("owner".into()),
+    spawned(site, ctx, started, native, Some(ctx.clone()), "owner")
+}
+
+/// A spawn under `parent` of the CLI that names its sessions as `native` is, by a command that named the attempt `said`.
+fn spawn(site: &Site, native: Option<&str>, said: Option<Attempt>, parent: &str) -> Request {
+    let opencode = native.is_some_and(|id| id.starts_with("ses_"));
+    Request::Spawn {
+        automation: said,
+        provider: if opencode {
+            Provider::OpenCode
+        } else {
+            Provider::Claude
         },
-        None,
-    )
-    .unwrap()
-    .deadline(NEVER);
+        cwd: site.cwd.display().to_string(),
+        prompt: "hi".into(),
+        model: None,
+        effort: None,
+        parent: Some(parent.into()),
+    }
+}
+
+/// A session spawned under `parent` that must count as one of the attempt `ctx`, which its command named as `said`.
+fn spawned(
+    site: &Site,
+    ctx: &Attempt,
+    started: &std::sync::mpsc::Receiver<script::Scripted>,
+    native: Option<&str>,
+    said: Option<Attempt>,
+    parent: &str,
+) -> (String, script::Scripted) {
+    let mut reply = client::request(&site.cfg, &spawn(site, native, said, parent), None)
+        .unwrap()
+        .deadline(NEVER);
     let host = script::next(started);
     let state = site.state().active.unwrap();
     assert!(
@@ -168,6 +187,53 @@ fn two_questions_rejection_rekey_and_cancel_wait_for_the_entire_attempt() {
     release.send(()).unwrap();
     site.until(|r| r.active.is_none());
     assert!(first.closed() && second.closed());
+}
+
+/// OpenCode runs a subagent's commands without what its session was given, the attempt included, and the session's own
+/// too once a terminal opened it.
+#[test]
+fn what_an_opencode_session_or_its_subagent_spawns_is_its_attempts_too() {
+    const TOP: &str = "ses_d43e4c2d8ffe7y0FRdesX63X7G";
+    let mut site = Site::new("exec /bin/sleep 90", "");
+    let store = Store::at(site.cfg.claude_root.with_file_name("opencode").as_path());
+    let mut top = store.begin(TOP, "/w", 1_000);
+    top.user("go").spawn("ses_child", "look");
+    let (factory, started) = script::Factory::new();
+    site.start(Some(factory));
+    let run = site.run();
+    site.running(run, 1);
+    let ctx = site.attempt(run, 1);
+    let (session, top) = linked(&site, &ctx, &started, Some(TOP));
+    assert_eq!(session, TOP);
+    let workers =
+        [TOP, "ses_child"].map(|caller| spawned(&site, &ctx, &started, None, None, caller));
+
+    top.turn_ended("done");
+    site.one(Request::Close {
+        sessions: vec![TOP.into()],
+        all: false,
+    });
+    let counted = site.state().active.unwrap().sessions.len();
+    // The user's own terminal goes on with the one, and no other CLI's command loses what names its attempt.
+    let others = [TOP, workers[0].0.as_str()].map(|caller| {
+        let mut reply = client::request(&site.cfg, &spawn(&site, None, None, caller), None)
+            .unwrap()
+            .deadline(NEVER);
+        let other = script::next(&started);
+        other.handshake(None);
+        assert!(matches!(reply.next(), Some(Ok(Response::Spawned { .. }))));
+        let now = site.state().active.unwrap().sessions.len();
+        assert_eq!(now, counted, "{caller}");
+        other
+    });
+
+    site.cli(&["cancel", &run.to_string()]);
+    site.until(|r| r.active.is_none());
+    assert!(
+        workers.iter().all(|(_, worker)| worker.closed()),
+        "they end with the attempt"
+    );
+    assert!(!others.iter().any(script::Scripted::closed));
 }
 
 #[test]

@@ -9,6 +9,7 @@ pub use claude_code_manager_core::store::paths::agy_store;
 use claude_code_manager_core::store::paths::{AgyOverrides, claude_root_from, codex_root_from};
 
 use crate::hosts::{Clock, wall_clock};
+use crate::opencode::Home;
 use crate::persist::{ConfigDir, Opener, ZedOpener};
 use crate::store::OpenCache;
 use crate::timing;
@@ -29,6 +30,9 @@ pub struct RealConfig {
     /// The Codex CLI home discovery reads (`sessions/`, `archived_sessions/`, `session_index.jsonl`), and `CODEX_HOME`
     /// for every `codex` the app runs.
     pub codex_root: PathBuf,
+    /// OpenCode's folders, for every `opencode` the app runs and the database discovery reads. `None` where that is kept
+    /// in memory.
+    pub opencode: Option<Home>,
     /// The `HOME` agy runs under (it reads and writes `<home>/.gemini/antigravity-cli`), or why this copy must not
     /// start agy.
     pub agy_home: Result<PathBuf, String>,
@@ -38,9 +42,9 @@ pub struct RealConfig {
     pub cache_dir: Option<PathBuf>,
     /// Optional shared cache of rendered transcripts, keyed by file stamp; `None` in production.
     pub open_cache: Option<Arc<OpenCache>>,
-    /// A `claude` to run; `None` looks it up. agy's and codex's come from Settings (`sessions.*.binaryPath`).
+    /// A `claude` to run; `None` looks it up. The others' come from Settings (`sessions.*.binaryPath`).
     pub claude_binary: Option<PathBuf>,
-    /// The user's home: `~/` in a binary path and the `~/.local/bin` fallback.
+    /// The user's home: `~/` in a binary path and in the folders searched after the PATH.
     pub home: Option<PathBuf>,
     /// The login shell's environment: the PATH a CLI is looked up on and runs with, and the variables it adds.
     pub login_env: Arc<LoginEnv>,
@@ -66,6 +70,7 @@ pub struct EnvRoots {
     pub agy_root: PathBuf,
     pub agy_home: Result<PathBuf, String>,
     pub codex_root: PathBuf,
+    pub opencode: Option<Home>,
 }
 
 /// Why a copy with its own Agy store refuses to start agy without a home of its own.
@@ -88,7 +93,8 @@ impl EnvRoots {
             (None, None) => Ok(home_dir.to_path_buf()),
         };
         let codex_root = codex_root_from(var("CODEX_HOME"), None).map_err(error)?.unwrap_or_else(|| home_dir.join(".codex"));
-        Ok(EnvRoots { claude_root, claude_config_dir, agy_root, agy_home, codex_root })
+        let opencode = Home::from_vars(var, home).map_err(error)?;
+        Ok(EnvRoots { claude_root, claude_config_dir, agy_root, agy_home, codex_root, opencode })
     }
 }
 
@@ -121,6 +127,7 @@ impl RealConfig {
             agy_root: roots.agy_root,
             agy_home: roots.agy_home,
             codex_root: roots.codex_root,
+            opencode: roots.opencode,
             config_dir: ConfigDir::from_process_env(),
             cache_dir: Self::device_cache_dir(),
             open_cache: None,
@@ -148,6 +155,7 @@ impl RealConfig {
             agy_root: roots.agy_root,
             agy_home: roots.agy_home,
             codex_root: roots.codex_root,
+            opencode: roots.opencode,
             config_dir,
             cache_dir: None,
             open_cache: None,
@@ -205,6 +213,14 @@ mod tests {
         assert_eq!(got.agy_root, Path::new("/nohome/u/.gemini/antigravity-cli"));
         assert_eq!(got.agy_home, Ok(PathBuf::from("/nohome/u")));
         assert_eq!(got.codex_root, Path::new("/nohome/u/.codex"));
+        assert_eq!(got.opencode.unwrap().db, Path::new("/nohome/u/.local/share/opencode/opencode.db"));
+    }
+
+    #[test]
+    fn opencodes_variables_move_the_folders_discovery_reads_and_its_cli_runs_on() {
+        let got = roots(&[("OPENCODE_DB", "/sb/my.db"), ("XDG_STATE_HOME", "/sb/state")]).opencode.unwrap();
+        assert_eq!((got.db.as_path(), got.state.as_path()), (Path::new("/sb/my.db"), Path::new("/sb/state/opencode")));
+        assert_eq!(roots(&[("OPENCODE_DB", ":memory:")]).opencode, None, "the other CLIs' roots still resolve");
     }
 
     #[test]

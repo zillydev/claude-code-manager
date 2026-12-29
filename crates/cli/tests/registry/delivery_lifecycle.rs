@@ -99,8 +99,14 @@ fn unarchive_migrates_legacy_claude_md_and_warns_when_not_safe() {
         warnings.contains("CLAUDE.md") && warnings.contains("AGENTS.md"),
         "{restored}"
     );
-    assert_eq!(fs::read_to_string(both.join("AGENTS.md")).unwrap(), "# Current\n");
-    assert_eq!(fs::read_to_string(both.join("CLAUDE.md")).unwrap(), "# Old\n");
+    assert_eq!(
+        fs::read_to_string(both.join("AGENTS.md")).unwrap(),
+        "# Current\n"
+    );
+    assert_eq!(
+        fs::read_to_string(both.join("CLAUDE.md")).unwrap(),
+        "# Old\n"
+    );
 
     // Case 3: symlinked CLAUDE.md without AGENTS.md -> keep untouched and warn.
     s.new_work();

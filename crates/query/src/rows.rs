@@ -11,11 +11,11 @@ use claude_code_manager_core::session::reader::view::{self, Detail, Opts, Zone};
 use claude_code_manager_core::session::reader::{call_path, call_summary, input_text, Call, Doc, Kind, Op, Part, Turn};
 use claude_code_manager_core::session::Session;
 use claude_code_manager_core::store::agy::transcript::Reading;
-use claude_code_manager_core::store::codex;
+use claude_code_manager_core::store::recorded::Recorded;
 
 use crate::children::{self, ChildRows};
 use crate::derive;
-use crate::facts::{self, CallFacts, Facts};
+use crate::facts::{self, CallFacts, Facts, KeySaid, TurnFacts};
 
 const INPUT_CAP: usize = 500;
 
@@ -39,7 +39,7 @@ pub struct TurnRow {
     pub version: Option<String>,
     pub source: Option<String>,
     pub after_interrupt: Option<bool>,
-    /// The user stopped the agent here: Claude Code's marker turn, or a turn holding a canceled Antigravity step.
+    /// The user stopped the agent here: a turn that only marks it (Claude Code, OpenCode), or the reply it cut.
     pub interrupted: bool,
     pub calls: usize,
     pub failed: usize,
@@ -154,6 +154,21 @@ pub(crate) fn turn_text(turn: &Turn) -> String {
         }
         _ => turn.prose(),
     }
+}
+
+fn kind_of(turn: &Turn, facts: &TurnFacts) -> &'static str {
+    if facts.marker { "interrupt" } else { turn.kind.label() }
+}
+
+/// The content key of `turn`, whose [`turn_text`] is `text`; `None` where its CLI's forks copy no turns.
+pub(crate) fn content_key(turn: &Turn, text: &str, facts: &TurnFacts) -> Option<i64> {
+    let ns = facts.key_ts?.timestamp_nanos_opt()?;
+    let (said, ids) = match &facts.key_said {
+        KeySaid::Nothing => ("", Vec::new()),
+        KeySaid::Turn => (text, turn.calls().map(|c| c.id.as_str()).collect()),
+        KeySaid::First(said) => (said.as_str(), Vec::new()),
+    };
+    Some(derive::content_key(ns, kind_of(turn, facts), said, &ids))
 }
 
 /// Where the last text part starts in the turn's prose, and whether the turn ends on it.
@@ -310,7 +325,7 @@ pub enum Source<'a> {
     /// A Claude Code transcript, and the name of its project directory.
     Claude { session: &'a Session, dir: &'a str },
     Agy(Box<Reading>),
-    Codex(Box<codex::Reading>),
+    Recorded(Box<(Doc, Recorded)>),
 }
 
 /// Every row of a session, whichever CLI wrote it.
@@ -326,7 +341,11 @@ pub fn of(source: Source<'_>) -> SessionRows {
             let facts = facts::agy(&loaded, &doc, &turn_steps);
             build(&doc, facts)
         }
-        Source::Codex(reading) => build(&reading.doc, facts::codex(&reading)),
+        Source::Recorded(read) => {
+            let (doc, recorded) = *read;
+            let facts = facts::recorded(&doc, &recorded);
+            build(&doc, facts)
+        }
     }
 }
 
@@ -339,11 +358,11 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
     let mut closings: Vec<(Option<usize>, bool)> = Vec::with_capacity(doc.turns.len());
     let mut last_calls: Vec<Option<usize>> = Vec::with_capacity(doc.turns.len());
     let mut totals = extra;
-    let none = facts::TurnFacts::default();
+    let none = TurnFacts::default();
     for (i, turn) in doc.turns.iter().enumerate() {
         let tf = turn_facts.get(i).unwrap_or(&none);
         let text = turn_text(turn);
-        let kind = if tf.marker { "interrupt" } else { turn.kind.label() };
+        let kind = kind_of(turn, tf);
 
         let (mut calls, mut failed) = (0usize, 0usize);
         if turn.kind == Kind::Assistant {
@@ -361,9 +380,7 @@ pub fn build(doc: &Doc, facts: Facts) -> SessionRows {
         if let Some(t) = tf.tokens {
             add_tokens(&mut totals, t);
         }
-        let tool_ids: Vec<&str> = turn.calls().map(|c| c.id.as_str()).collect();
-        let (key_text, key_ids) = if tf.key_content { (text.as_str(), &tool_ids[..]) } else { ("", &[][..]) };
-        let key = tf.key_ts.and_then(|t| t.timestamp_nanos_opt()).map(|ns| derive::content_key(ns, kind, key_text, key_ids));
+        let key = content_key(turn, &text, tf);
         closings.push(if turn.kind == Kind::Assistant { closing(turn) } else { (None, false) });
         last_calls.push((turn.kind == Kind::Assistant).then(|| turn.call_count()).filter(|n| *n > 0));
         turn_rows.push(TurnRow {

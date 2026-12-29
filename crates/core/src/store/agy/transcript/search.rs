@@ -7,12 +7,12 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::super::payload::read_missing;
-use super::super::{agy_step_uuid, open_db_ro, stat, tool_name, user_text, SessionFiles, Stat, StepKind, StepLine};
+use super::super::{agy_step_uuid, stat, tool_name, user_text, SessionFiles, Stat, StepKind, StepLine};
 use super::{load, render};
 use crate::session::display::tool_input_summary;
+use crate::store::sqlite::{open_db_ro, DbStamp};
 use crate::store::turn_find::{self, hit, Said};
-use crate::store::watcher::DbStamp;
-use crate::store::{BranchSnippet, Hits, MessageFilters, MessagePreview, SearchFile, ToolPreview};
+use crate::store::{Hits, MessageFilters, MessagePreview, SearchFile, ToolPreview};
 
 /// Global find over one session's export, a line at a time, and over the steps it lacks, rebuilt from the database
 /// (all of them for `agy -p` and ACP runs); `false` once the page is full.
@@ -97,7 +97,7 @@ fn push_hit(sf: &SearchFile, files: &SessionFiles, step: &StepLine, f: &MessageF
         _ => return true,
     };
     let ts = step.created_at.map(|t| t.timestamp());
-    match hit(sf.session_id, agy_step_uuid(files.id, step.step_index), ts, &said, query_lower, f, false) {
+    match hit(&sf.session_id, agy_step_uuid(files.id, step.step_index), ts, &said, query_lower, f, false) {
         Some(found) => hits.push(found),
         None => true,
     }
@@ -108,21 +108,13 @@ fn push_hit(sf: &SearchFile, files: &SessionFiles, step: &StepLine, f: &MessageF
 pub(crate) fn search_turns(sf: &SearchFile, only: &[Uuid], f: &MessageFilters, query_lower: &str, hits: &mut Hits<'_>) -> bool {
     let Ok(loaded) = load(&sf.path) else { return true };
     let rendered = render(&loaded, String::new(), false);
-    turn_find::search(sf.session_id, &rendered.turns, Some(only), f, query_lower, hits)
+    turn_find::search(&sf.session_id, &rendered.turns, Some(only), f, query_lower, hits)
 }
 
 /// Previews of the turns holding `wanted`, each keyed by the uuid that was asked for.
-pub(crate) fn previews(db_path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, (MessagePreview, bool)> {
+pub(crate) fn previews(db_path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, MessagePreview> {
     let Ok(loaded) = load(db_path) else { return HashMap::new() };
     turn_find::previews(&render(&loaded, String::new(), false).turns, wanted)
-}
-
-/// Labels for fork points in this session, and whether its transcript shows each.
-pub(crate) fn branch_snippets(db_path: &Path, wanted: &HashSet<Uuid>) -> HashMap<Uuid, BranchSnippet> {
-    previews(db_path, wanted)
-        .into_iter()
-        .map(|(uuid, (p, on_path))| (uuid, BranchSnippet { snippet: p.snippet, on_path }))
-        .collect()
 }
 
 #[cfg(test)]
@@ -133,7 +125,7 @@ mod tests {
     use serde_json::json;
 
     fn files_of(s: &mut Fixture) -> SearchFile {
-        SearchFile { path: s.write().db, session_id: s.cid, only_uuids: None }
+        SearchFile { path: s.write().db, session_id: s.cid.to_string(), only_uuids: None }
     }
 
     fn search(sf: &SearchFile, f: MessageFilters) -> Vec<MessageHit> {
@@ -235,11 +227,8 @@ mod tests {
         s.user("go").planner("", &[("read_file", json!({ "Path": "/work/app/a.rs" }))]).result("contents");
         let db = s.write().db;
         let wanted: HashSet<Uuid> = [agy_step_uuid(s.cid, 2)].into();
-        let branch = crate::store::branch_snippets(&db, &wanted);
-        let snippet = &branch[&agy_step_uuid(s.cid, 2)];
-        assert!(snippet.snippet.starts_with("read_file"), "{:?}", snippet.snippet);
-        assert!(snippet.on_path);
         let preview = &crate::store::message_previews(&db, &wanted)[&agy_step_uuid(s.cid, 2)];
+        assert!(preview.snippet.starts_with("read_file"), "{:?}", preview.snippet);
         assert_eq!(preview.tool.as_ref().map(|t| t.name.as_str()), Some("read_file"));
         std::fs::remove_dir_all(&root).ok();
     }

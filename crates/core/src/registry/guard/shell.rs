@@ -1,4 +1,7 @@
-use super::lexer::{scan, Part};
+use super::{
+    agents,
+    lexer::{scan, Part},
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -138,10 +141,15 @@ fn basename(s: &str) -> &str {
     s.rsplit('/').next().unwrap_or(s)
 }
 
-pub(super) fn resolve(cwd: Option<&Path>, word: &str, home: &Path) -> Option<PathBuf> {
+/// The path a word names when it starts at the home folder.
+pub(super) fn from_home(word: &str, home: &Path) -> Option<PathBuf> {
     let (first, rest) = word.split_once('/').unwrap_or((word, ""));
-    let path = if matches!(first, "~" | "$HOME" | "${HOME}") {
-        home.join(rest)
+    matches!(first, "~" | "$HOME" | "${HOME}").then(|| home.join(rest.trim_start_matches('/')))
+}
+
+pub(super) fn resolve(cwd: Option<&Path>, word: &str, home: &Path) -> Option<PathBuf> {
+    let path = if let Some(path) = from_home(word, home) {
+        path
     } else {
         if word.is_empty() || word.starts_with('~') || word == "-" {
             return None;
@@ -161,7 +169,7 @@ pub(super) fn resolve(cwd: Option<&Path>, word: &str, home: &Path) -> Option<Pat
     }
 }
 
-fn option<'a>(args: &'a [String], names: &[&str]) -> Option<(&'a str, usize)> {
+pub(super) fn option<'a>(args: &'a [String], names: &[&str]) -> Option<(&'a str, usize)> {
     let word = args.first()?;
     for name in names {
         if word == name {
@@ -276,17 +284,10 @@ impl Shell<'_> {
             let mut here = cwd.clone();
             let args = unwrap(&words, &mut here, self.home);
             if let Some((word, rest)) = args.split_first() {
-                if matches!(basename(word), "claude" | "agy" | "codex")
-                    && !probe(basename(word), rest)
-                {
-                    self.actions.push(Action::Launch(
-                        if text.contains("cd ") || text.contains("-C") {
-                            None
-                        } else {
-                            here
-                        },
-                    ));
-                }
+                let launch = agents::launch(basename(word), rest, here.as_deref(), self.home);
+                let moved = text.contains("cd ") || text.contains("-C");
+                self.actions
+                    .extend(launch.map(|a| if moved { Action::Launch(None) } else { a }));
             }
         }
         cwd
@@ -380,20 +381,6 @@ impl Shell<'_> {
                             }
                         }
                     }
-                    "claude" | "codex" | "agy" if !probe(basename(word), rest) => {
-                        if cmd != "claude" {
-                            let mut args = rest;
-                            while !args.is_empty() && args[0] != "--" {
-                                if let Some((dir, n)) = option(args, &["-C", "--cd", "--cwd"]) {
-                                    here = resolve(here.as_deref(), dir, self.home);
-                                    args = args.get(n..).unwrap_or_default();
-                                } else {
-                                    args = &args[1..];
-                                }
-                            }
-                        }
-                        self.actions.push(Action::Launch(here));
-                    }
                     "echo" | "printf" if part.op == "|" => stdin.push(rest.join(" ")),
                     "apply_patch" => {
                         for patch in stdin.iter().chain(rest) {
@@ -402,7 +389,10 @@ impl Shell<'_> {
                             }
                         }
                     }
-                    _ => self.edits(cmd, rest, here.as_deref()),
+                    _ => match agents::launch(cmd, rest, here.as_deref(), self.home) {
+                        Some(launch) => self.actions.push(launch),
+                        None => self.edits(cmd, rest, here.as_deref()),
+                    },
                 }
             }
             if !in_pipe {
@@ -555,28 +545,4 @@ impl Shell<'_> {
             _ => (),
         }
     }
-}
-
-fn probe(name: &str, args: &[String]) -> bool {
-    if args
-        .iter()
-        .take_while(|v| *v != "--")
-        .any(|v| matches!(v.as_str(), "-h" | "--help" | "-V" | "--version"))
-    {
-        return true;
-    }
-    matches!(
-        (
-            name,
-            args.first().map(String::as_str),
-            args.get(1).map(String::as_str)
-        ),
-        ("agy", Some("usage" | "models"), _)
-            | ("codex", Some("debug"), Some("models" | "prompt-input"))
-            | (
-                "codex",
-                Some("app-server"),
-                Some("generate-json-schema" | "generate-ts")
-            )
-    )
 }

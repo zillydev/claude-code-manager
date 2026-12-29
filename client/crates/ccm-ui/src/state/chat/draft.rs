@@ -31,6 +31,9 @@ impl State {
 
     /// The box's `on_input_change`: the user edited it, and what it holds is theirs now.
     pub fn composer_changed(&mut self) {
+        if self.model_composed() {
+            return;
+        }
         self.chat.claimed.clear();
         self.chat.stash_hint = None;
         // Typing over a pop still waiting on its images calls it off: the entry stays stashed, the typing stays put.

@@ -5,7 +5,7 @@
 //! client, or on Codex's own queue), Steer joins the running turn (held like Queue where the CLI cannot steer), and
 //! Interrupt stops the turn and runs next, ahead of what is queued. Stop interrupts the running turn by name and keeps
 //! the draft and the queue; a steer the CLI has not read yet comes back to the box. While a cancel settles (always on
-//! Agy, and for an Interrupt) nothing is written until the stopped turn ends. Every prompt the CLI never took goes back
+//! Agy and OpenCode, and for an Interrupt) nothing is written until the stopped turn ends. Every prompt the CLI never took goes back
 //! into the draft exactly once, oldest first, when the host exits, is closed or the app quits, so a prompt is never
 //! lost and never both answered and returned.
 
@@ -30,27 +30,40 @@ pub const STOP_NAMES: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub provider: Provider,
-    /// The CLI takes a prompt into the running turn at its next model step: Claude, Codex, Agy >= 1.5.0. Without it a
+    /// The CLI takes a prompt into the running turn at its next model step: Claude, Codex, OpenCode, Agy >= 1.5.0. Without it a
     /// steer waits for the turn's end like a queued prompt.
     pub steers: bool,
     /// The CLI keeps a queue of its own that starts a prompt once the running turn ends (Codex's `thread/queue/*`);
     /// without one the client holds queued prompts until then.
     pub queues: bool,
+    /// A Stop settles only with the stopped turn's end (Agy's prompt RPC replies then; OpenCode's names no turn, so it
+    /// would stop a later one), so nothing is written before it.
+    pub settles_stop: bool,
+    /// The CLI keeps a steer the turn never read on its own queue, to run next (Claude). Any other lets go of it as the
+    /// turn ends.
+    pub requeues_steers: bool,
 }
 
 impl Capabilities {
     pub fn claude() -> Capabilities {
-        Capabilities { provider: Provider::Claude, steers: true, queues: false }
+        Capabilities { provider: Provider::Claude, steers: true, queues: false, settles_stop: false, requeues_steers: true }
     }
 
     /// Agy steers from 1.5.0 on; an unknown or unreadable version is held to the older, one-turn-at-a-time rule.
     pub fn agy(version: Option<&str>) -> Capabilities {
-        Capabilities { provider: Provider::Agy, steers: version.is_some_and(|v| at_least(v, (1, 5))), queues: false }
+        let steers = version.is_some_and(|v| at_least(v, (1, 5)));
+        Capabilities { provider: Provider::Agy, steers, queues: false, settles_stop: true, requeues_steers: false }
     }
 
     /// Codex steers the running turn (`turn/steer`) and queues on its thread (`thread/queue/add`).
     pub fn codex() -> Capabilities {
-        Capabilities { provider: Provider::Codex, steers: true, queues: true }
+        Capabilities { provider: Provider::Codex, steers: true, queues: true, settles_stop: false, requeues_steers: false }
+    }
+
+    /// OpenCode takes a prompt into the running turn. Its own queue starts by itself after a failed turn, so the client
+    /// holds queued prompts.
+    pub fn opencode() -> Capabilities {
+        Capabilities { provider: Provider::OpenCode, steers: true, queues: false, settles_stop: true, requeues_steers: false }
     }
 
     /// The capabilities of `provider` at `version`, before its CLI said more.
@@ -59,6 +72,7 @@ impl Capabilities {
             Provider::Claude => Capabilities::claude(),
             Provider::Agy => Capabilities::agy(version),
             Provider::Codex => Capabilities::codex(),
+            Provider::OpenCode => Capabilities::opencode(),
         }
     }
 
@@ -70,7 +84,7 @@ impl Capabilities {
 }
 
 /// Whether a dotted version (`1.5.21`, `agy 1.5.0-beta`) is at least `major.minor`.
-fn at_least(version: &str, (major, minor): (u64, u64)) -> bool {
+pub fn at_least(version: &str, (major, minor): (u64, u64)) -> bool {
     let token = version.split_whitespace().last().unwrap_or_default().trim_start_matches('v');
     let mut parts = token.split('.').map(|part| {
         let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
@@ -124,8 +138,8 @@ pub enum Stage {
     Queued,
     /// The CLI took it: started its turn, joined the running one, or steered it.
     Taken,
-    /// Agy let it go untaken as its turn ended (a steer it never took in): it returns to the box once the turn is idle,
-    /// with the turn's other such prompts in send order, as one hand-back.
+    /// The CLI let it go untaken: it returns to the box as soon as nothing let go with it is still to be named, in send
+    /// order, as one hand-back.
     Returning,
 }
 
@@ -144,6 +158,8 @@ pub struct Pending {
     pub taken_ms: Option<u64>,
     /// A steer took it into the running turn: it is the turn's for good, never put back.
     pub steered: bool,
+    /// A Stop, or the end of a turn on a CLI that keeps no steer past it, reached it, and the CLI is to say its fate.
+    pub settling: bool,
     /// A steer whose turn ended before Codex answered it: no turn is known to start for it.
     pub unanswered: bool,
     /// A withdraw is in flight, so a second one sends nothing.

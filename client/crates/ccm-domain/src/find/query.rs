@@ -127,11 +127,9 @@ impl SearchQuery {
             "session" => self.session = owned,
             "tool" => self.tool = owned,
             "tag" => self.tags.extend(owned),
-            "provider" => match lower.as_str() {
-                "claude" => self.provider = Some(Provider::Claude),
-                "agy" | "antigravity" => self.provider = Some(Provider::Agy),
-                "codex" => self.provider = Some(Provider::Codex),
-                _ => self.error(&key, "claude|agy|codex", value),
+            "provider" => match Provider::parse(if lower == "antigravity" { "agy" } else { &lower }) {
+                Some(provider) => self.provider = Some(provider),
+                None => self.error(&key, &Provider::ALL.map(Provider::as_str).join("|"), value),
             },
             "from" => match lower.as_str() {
                 "user" => self.role = Some(Role::User),

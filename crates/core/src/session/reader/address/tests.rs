@@ -45,6 +45,26 @@ fn a_scoped_address_names_a_child_of_a_session_by_id_name_or_prefix() {
     assert!(err(&roots, "ffff0000/board").starts_with("session 'ffff0000' not found"));
 }
 
+/// OpenCode's session ids open with `ses`, and `<database>/<id>` names one of its sessions.
+#[test]
+fn a_child_named_like_an_opencode_session_opens_under_its_own_sessions_path() {
+    let tmp = Tmp::new("addr-ses");
+    let roots = roots(&tmp);
+    let claude = project(&tmp).join(format!("{SID}.jsonl")).display().to_string();
+    let sub = project(&tmp).join(SID).join("subagents");
+    for name in ["session-auditor", "ses_auditor"] {
+        let id = format!("a{name}-0123456789abcdef");
+        put_json(&sub.join(format!("agent-{id}.meta.json")), json!({"agentType": "general-purpose", "name": name}));
+        agent(&sub.join(format!("agent-{id}.jsonl")), &["Audit"], "Audited.");
+        for parent in [claude.as_str(), "da50b299"] {
+            assert_eq!(named(&roots, &format!("{parent}/{name}")), (format!("da50b299/{name}"), DocKind::Subagent, id.clone()));
+        }
+    }
+    let agy = agy_root(&tmp).join("conversations").join(format!("{COORD}.db"));
+    let missing = err(&roots, &format!("{}/session-nope", agy.display()));
+    assert!(missing.starts_with("no child 'session-nope' in 0a572bd7; its children:"), "{missing}");
+}
+
 #[test]
 fn a_child_s_file_opens_under_its_scoped_address() {
     let tmp = Tmp::new("addr-path");
@@ -148,6 +168,28 @@ fn a_forks_address_for_an_inherited_worker_opens_it_as_its_owners() {
     let missing = err(&roots, "a9d23263/nope");
     assert!(missing.contains("its children: board") && !missing.contains("stage2-integrator"), "{missing}");
     assert_eq!(named(&roots, "a9d23263/board").0, "a9d23263/board", "the fork's copy of the board stays readable");
+}
+
+#[test]
+fn a_childs_or_an_orphaned_sessions_id_opens_it_in_capitals() {
+    let tmp = Tmp::new("addr-capitals");
+    let spawned = codex::testkit::Root::of(&["spawn"]);
+    let roots = Roots { codex: Some(spawned.dir.clone()), ..roots(&tmp) };
+    let runs = project(&tmp).join(SID).join("subagents").join("workflows");
+    agent(&runs.join("wf_0badcafe-111").join("agent-a7770000000000001.jsonl"), &["unrecorded"], "ok");
+    let orphan = project(&tmp).join("0be1d000-1111-4222-8333-444444444444").join("subagents");
+    agent(&orphan.join("agent-a5550000000000001.jsonl"), &["Look around"], "Looked.");
+    for (typed, name, kind) in [
+        ("A70CD75C", "da50b299/a70cd75c", DocKind::Subagent),
+        ("A6563289", "da50b299/a6563289", DocKind::WorkflowAgent),
+        ("WF_C9BA42B7", "da50b299/wf_c9ba42b7", DocKind::Workflow),
+        ("WF_0BADCAFE", "da50b299/wf_0badcafe", DocKind::Workflow),
+        ("01A24D63-69", "01a24d63/child", DocKind::Subagent),
+    ] {
+        let (opened, is, _) = named(&roots, typed);
+        assert_eq!((opened.as_str(), is), (name, kind), "{typed}");
+    }
+    assert_eq!(open_tree(&roots, "0BE1D000").unwrap().name, "0be1d000");
 }
 
 #[test]

@@ -1,5 +1,4 @@
-//! Questions across sessions, Claude Code's and the Antigravity CLI's: every session's rows in a SQLite store,
-//! kept current per session.
+//! Questions across the sessions of every CLI: their rows in a SQLite store, kept current per session.
 //! The transcripts stay the only source of truth: deleting the store loses nothing.
 
 pub mod analytics;

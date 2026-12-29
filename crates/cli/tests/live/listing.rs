@@ -108,6 +108,40 @@ fn offline_and_online_ls_prioritize_failures_then_longest_elapsed_before_limitin
 }
 
 #[test]
+fn a_listing_keeps_its_columns_whichever_cli_a_row_names() {
+    let env = Env::sandboxed();
+    let journal = Journal::new(&env.path("state"));
+    let now = SystemClock::new().now();
+    for provider in Provider::ALL {
+        // OpenCode's ids open with the vendor, which would leave no room for the model.
+        let vendor = if provider == Provider::OpenCode {
+            "some-long-vendor/"
+        } else {
+            ""
+        };
+        let spawned = Entry::Spawned {
+            automation: None,
+            provider,
+            cwd: env.work(),
+            model: Some(format!("{vendor}a-model")),
+            effort: None,
+            parent: None,
+        };
+        journal
+            .append(&format!("of-{}", provider.as_str()), now, spawned)
+            .unwrap();
+    }
+    let text = stdout(&env.run(&["session", "ls"]));
+    let head = text.lines().next().unwrap();
+    let column = |line: &str, word: &str| line.split_once(word).unwrap().0.chars().count();
+    for row in text.lines().filter(|line| line.contains("of-")) {
+        assert_eq!(column(row, "a-model"), column(head, "MODEL"), "{text}");
+        assert_eq!(column(row, "of-"), column(head, "SESSION"), "{text}");
+    }
+    assert_eq!(text.matches("of-").count(), 4, "{text}");
+}
+
+#[test]
 fn invalid_limits_are_usage_errors() {
     let env = Env::sandboxed();
     for value in ["-1", "many", "18446744073709551616"] {

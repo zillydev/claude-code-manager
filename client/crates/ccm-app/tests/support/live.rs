@@ -14,13 +14,16 @@ pub use ccm_core::real::live_log::{
     FORKED as LIVE_FORKED, GROUP as LIVE_GROUP, REKEYED as LIVE_REKEYED, SESSION as LIVE_SESSION, SHUT_DOWN as LIVE_SHUT_DOWN,
 };
 use ccm_core::timing::{HOST_END, poll_until};
+use ccm_domain::Provider;
 use ccm_domain::backend::composer::ComposerDoc;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::backend::status::StatusDoc;
 use ccm_domain::backend::transcript::{Block, Transcript, Turn, TurnKind};
 use ccm_domain::rows::row_keys;
+use serde_json::json;
 
 use super::live_sandbox::{self, Sandbox};
+use super::opencode_kit::model::{Say, script as scripted};
 use super::{APP_TESTS_ENV, BIN, Elements, bare, claim, gpu_slot, mark, parse_tree, script};
 
 /// Stands in a script for this run's token, which every prompt and the global find carry.
@@ -33,7 +36,13 @@ pub const SESSION: &str = "@SESSION@";
 pub const FIRST: &str = "@FIRST@";
 /// That session's last prompt or reply's row key, drawn once its transcript is in while the list sits at its bottom.
 pub const LAST: &str = "@LAST@";
-const TOKENS: [&str; 5] = [RUN, CWD, SESSION, FIRST, LAST];
+/// The provider whose tab a new session is put on.
+pub const TAB: &str = "@TAB@";
+/// The prompt whose command needs the user's word.
+pub const ASK: &str = "@ASK@";
+/// What the walk leaves in the box for the run after it.
+pub const DRAFT: &str = "@DRAFT@";
+const TOKENS: [&str; 8] = [RUN, CWD, SESSION, FIRST, LAST, TAB, ASK, DRAFT];
 /// The status file a run publishes with `integrations.publishStatus` on: a dev build's, which a test run is.
 pub const STATUS: &str = "session-status.dev.json";
 pub const COMPOSER: &str = "composer.json";
@@ -114,9 +123,12 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
             }
             command
                 .arg("--live")
+                .env("PATH", sandbox.path())
+                .env("HOME", sandbox.home())
                 .env("CLAUDE_CONFIG_DIR", &sandbox.claude)
                 .env("CCM_AGY_HOME", &sandbox.agy_home)
                 .env("CODEX_HOME", sandbox.codex_root())
+                .env("CCM_OPENCODE_HOME", sandbox.opencode_home())
                 .env_remove("CCM_AGY_ROOT");
             rune::dirs::AppDirs::rooted(&root, LIVE_ID).config().to_path_buf()
         }
@@ -320,23 +332,46 @@ pub fn run_token(seed: u32) -> String {
     format!("live{seed:08x}")
 }
 
-/// The Codex walk's `config.json`: Auto-approve off in Codex's sandbox, so a write outside the session's folder asks,
+/// The asking walk's `config.json`: Auto-approve off, and Codex in its sandbox, so a write outside the session's folder asks,
 /// and the status file published.
-pub fn codex_settings() -> (&'static str, String) {
+pub fn asking_settings() -> (&'static str, String) {
     let mut settings = Config::default();
     settings.sessions.codex.auto_approve = false;
     settings.sessions.codex.sandbox = true;
+    settings.sessions.opencode.auto_approve = false;
     settings.integrations.publish_status = true;
     ("config.json", serde_json::to_string(&settings).unwrap_or_else(|e| panic!("settings: {e}")))
 }
 
-/// The draft the Codex walk leaves in the box, which its reopening run sends.
-pub fn again(run: &str) -> String {
-    format!("Reply with exactly: again {run}")
+/// The file the asking walk's command makes, from the session's folder. Codex asks for one outside it, and OpenCode for any,
+/// where one outside would ask twice.
+pub fn asked_file(provider: Provider, run: &str) -> String {
+    let outside = if provider == Provider::OpenCode { "" } else { "../" };
+    format!("{outside}asked-{run}.txt")
 }
 
-/// The one rekey a new Codex session's first send makes, from the id the run made it under to the thread id Codex
-/// minted, `(provisional, minted)`; everything that names the session follows it: the sidebar lists the minted id
+/// The asking walk's prompt.
+pub fn ask(provider: Provider, run: &str) -> String {
+    let (command, ok) = (format!("touch {}", asked_file(provider, run)), format!("ok {run}"));
+    let call = Say::call("shell", json!({ "command": command, "description": "As told" }));
+    let prompt = format!("Run the shell command `{command}` (it needs approval), then reply with exactly: {ok}");
+    told(provider, prompt, &[&[call], &[Say::text(&ok)]])
+}
+
+/// The draft the asking walk leaves in the box, which its reopening run sends.
+pub fn again(provider: Provider, run: &str) -> String {
+    let again = format!("again {run}");
+    // Slow enough that a frame draws the turn running.
+    told(provider, format!("Reply with exactly: {again}"), &[&[Say::Slow { parts: 5, gap_ms: 100 }, Say::text(&again)]])
+}
+
+/// `prompt` for `provider`'s model. To OpenCode's, which is scripted, it says what to answer.
+fn told(provider: Provider, prompt: String, answers: &[&[Say]]) -> String {
+    if provider == Provider::OpenCode { format!("{prompt}{}", scripted(answers)) } else { prompt }
+}
+
+/// The one rekey a new Codex or OpenCode session's first send makes, from the id the run made it under to the one the CLI
+/// knows it by, `(provisional, minted)`; everything that names the session follows it: the sidebar lists the minted id
 /// alone, Details (opened by the walk) names it, and the published status and `composer.json`, holding `draft` under
 /// it, never name the provisional id.
 pub fn minted_once(run: &LiveRun, draft: &str) -> (String, String) {

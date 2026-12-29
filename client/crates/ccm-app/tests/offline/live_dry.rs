@@ -4,22 +4,25 @@
 //! plays, appending what the real CLI writes as its turns run (Claude's session lines, agy's conversation database rows,
 //! Codex's rollout), so the new session lists as a live one does, and the Codex one is held to `minted_once` as the live
 //! one is; the Codex reopening walk deep-links a fixture session holding a draft and sends it. A live run's stderr
-//! reader notes the groups and sessions its lines name as each arrives.
+//! reader notes the groups and sessions its lines name as each arrives, and a live test's folder outlives the test.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ccm_core::testkit::AgyStep;
+use ccm_domain::Provider;
 use ccm_domain::backend::composer::{ComposerDoc, Draft};
 use serde_json::{Value, json};
 
 use crate::support::agy::{Trace, Turn, answering};
 use crate::support::fixtures::{FIXTURES, iso};
 use crate::support::live::{
-    Action, Backend, COMPOSER, CWD, FIRST, LAST, LIVE_GROUP, LIVE_REKEYED, LiveJob, RUN, SESSION, STATUS, again, codex_settings,
-    find_count, hit_cards, hit_sessions, last_row, minted_once, read_stderr, reply_row, run_token, shut_down_once, spawn_live,
+    ASK, Action, Backend, COMPOSER, CWD, DRAFT, FIRST, LAST, LIVE_GROUP, LIVE_REKEYED, LiveJob, RUN, SESSION, STATUS, TAB, again, ask,
+    asking_settings, find_count, hit_cards, hit_sessions, last_row, minted_once, read_stderr, reply_row, run_token, shut_down_once,
+    spawn_live,
 };
+use crate::support::live_sandbox::Sandbox;
 use crate::support::{NEVER, Replay, Seed, Store, TALL, Who, claim, read_back};
 
 /// The session the fork-and-find walk forks: `claude-edit-diff`, whose replies say `sum_two`.
@@ -95,12 +98,14 @@ fn new_session_walk(name: &str, script: &str, play: (Who<'static>, fn(&Path) -> 
 
 #[test]
 fn the_live_codex_walk_rekeys_its_new_session_once_and_resolves_its_keys_on_a_replay() {
-    let tokens = [(RUN, run_token(0)), (CWD, format!("~/{WALK_DIR}"))];
+    let (run, codex) = (run_token(0), Provider::Codex);
+    let draft = again(codex, &run);
+    let tokens = [(CWD, format!("~/{WALK_DIR}")), (TAB, codex.as_str().to_owned()), (ASK, ask(codex, &run)), (DRAFT, draft.clone())];
     let actions = [("drafted", Action::Read(STATUS)), ("end", Action::Read(COMPOSER))];
-    let settings = codex_settings();
+    let settings = asking_settings();
     let job = LiveJob {
         name: "dry-new-codex",
-        script: "live-codex.json",
+        script: "live-ask.json",
         at: "end",
         backend: Backend::Fixtures(Seed::FIXTURES.plays(&[(Who::Codex, new_codex)])),
         size: None,
@@ -111,7 +116,7 @@ fn the_live_codex_walk_rekeys_its_new_session_once_and_resolves_its_keys_on_a_re
     };
     let run = spawn_live(&job);
     run.reached(&["start", "created", "asked", "approval", "replied", "drafted", "details", "end"]);
-    minted_once(&run, &again(&run_token(0)));
+    minted_once(&run, &draft);
     shut_down_once(&run);
 }
 
@@ -120,12 +125,12 @@ fn the_live_codex_reopen_walk_opens_its_link_beside_a_second_window_and_sends_th
     let [(id, transcript)] = read_back("dry-reopen-store", Store::Fixtures, [REOPENED]);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let mut left = ComposerDoc::default();
-    left.drafts.insert(id.clone(), Draft { text: again(&run_token(0)), at_ms: now });
+    left.drafts.insert(id.clone(), Draft { text: again(Provider::Codex, &run_token(0)), at_ms: now });
     let left = [(COMPOSER, serde_json::to_string(&left).unwrap())];
-    let tokens = [(RUN, run_token(0)), (SESSION, id), (LAST, last_row(&transcript))];
+    let tokens = [(SESSION, id), (LAST, last_row(&transcript))];
     let job = LiveJob {
         name: "dry-codex-reopen",
-        script: "live-codex-reopen.json",
+        script: "live-reopen.json",
         at: "end",
         backend: Backend::Fixtures(REOPEN),
         size: None,
@@ -300,4 +305,19 @@ fn a_live_run_notes_each_group_and_session_as_its_line_arrives() {
     assert!(seen, "noted only {groups:?} and {sessions:?} while the run went on: record each line as it arrives");
     assert_eq!(noted("sessions"), ["minted", "provisional", "provisional"], "each line's sessions");
     assert_eq!(said.len(), 2, "every line kept: {said:?}");
+}
+
+/// The runner finds what a live test left by the files it has open, once every test is over: with the folder gone it would
+/// find nothing.
+#[test]
+fn a_live_tests_folder_stays_for_the_runner_to_look_at() {
+    let (run, auth) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let auth = auth.path().canonicalize().unwrap();
+    std::fs::create_dir(auth.join("antigravity-cli")).unwrap();
+    std::fs::write(auth.join("antigravity-cli/antigravity-oauth-token"), "{}").unwrap();
+    let sandbox = Sandbox::within(run.path(), &auth);
+    let work = sandbox.workdir(Provider::OpenCode, "left");
+    assert!(work.starts_with(run.path().canonicalize().unwrap()));
+    drop(sandbox);
+    assert!(work.is_dir(), "{} went with its test", work.display());
 }

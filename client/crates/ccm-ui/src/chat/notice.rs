@@ -88,8 +88,17 @@ pub fn limit_name(limit: Option<&str>, provider: Provider) -> &'static str {
         (Some("seven_day_sonnet"), _) => "weekly Sonnet limit",
         (Some("overage"), _) => "extra usage",
         (_, Provider::Agy) => "Antigravity quota",
-        (_, Provider::Claude | Provider::Codex) => "usage limit",
+        (_, Provider::Claude | Provider::Codex | Provider::OpenCode) => "usage limit",
     }
+}
+
+/// Whose servers answer, as a sentence begins with them and names them later: OpenCode stands in front of many vendors'.
+pub(super) fn servers(provider: Provider) -> (String, String) {
+    if provider == Provider::OpenCode {
+        return ("The model provider".into(), "the model provider".into());
+    }
+    let theirs = format!("{}'s servers", provider.who());
+    (theirs.clone(), theirs)
 }
 
 const SIGNED_OUT: [&str; 3] = ["Not logged in", "Login expired", "Authentication required"];
@@ -101,9 +110,11 @@ const ACCOUNT: [&str; 6] =
 pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn Fn(i64) -> i32, ssh: Option<&str>) -> Notice {
     let w = provider.who();
     let kind = f.kind.as_str();
+    // Which vendor it is, and which of its limits, only the message says.
+    let vendor = |notice: Notice| if provider == Provider::OpenCode { notice.said(cli_said(&f.message)) } else { notice };
     match kind {
         "rate_limit" | TurnFailure::QUOTA_EXHAUSTED => {
-            return limit_notice(limit_name(f.limit.as_deref(), provider), f.resets_at, now_ms, zone);
+            return vendor(limit_notice(limit_name(f.limit.as_deref(), provider), f.resets_at, now_ms, zone));
         }
         "validation_required" => {
             let actions = f.action_url.iter().map(|u| Action::OpenUrl(u.clone())).collect();
@@ -112,23 +123,27 @@ pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn 
         _ => {}
     }
     let auth = kind == "authentication_failed";
-    if auth && (provider == Provider::Agy || SIGNED_OUT.iter().any(|s| f.message.trim_start().starts_with(s))) {
+    if auth && (matches!(provider, Provider::Agy | Provider::OpenCode) || SIGNED_OUT.iter().any(|s| f.message.trim_start().starts_with(s)))
+    {
         let how = match (provider, ssh) {
             (Provider::Claude, None) => "run claude in a terminal and type /login there".to_owned(),
             (Provider::Agy, None) => "run agy in a terminal and sign in there".to_owned(),
             (Provider::Codex, None) => "run codex login in a terminal".to_owned(),
+            (Provider::OpenCode, None) => "run opencode auth login in a terminal".to_owned(),
             (Provider::Claude, Some(to)) => format!("run ssh -t {to} claude and type /login there"),
             (Provider::Agy, Some(to)) => format!("run ssh -t {to} agy and sign in there"),
             (Provider::Codex, Some(to)) => format!("run ssh -t {to} codex login"),
+            (Provider::OpenCode, Some(to)) => format!("run ssh -t {to} opencode auth login"),
         };
-        return Notice::new(Tone::Danger, format!("{w} wasn't signed in. To sign in, {how}."), Vec::new());
+        let to = if provider == Provider::OpenCode { " to the model provider" } else { "" };
+        return vendor(Notice::new(Tone::Danger, format!("{w} wasn't signed in{to}. To sign in, {how}."), Vec::new()));
     }
     if auth || ACCOUNT.contains(&kind) {
         return Notice::new(Tone::Danger, format!("{w} can't use this account right now."), Vec::new()).said(cli_said(&f.message));
     }
     if matches!(kind, "server_error" | "overloaded") || f.status.is_some_and(|s| s >= 500) {
-        let text = format!("{w}'s servers had a problem, so this reply failed. Try again in a moment.");
-        return Notice::new(Tone::Danger, text, vec![Action::Retry]);
+        let text = format!("{} had a problem, so this reply failed. Try again in a moment.", servers(provider).0);
+        return vendor(Notice::new(Tone::Danger, text, vec![Action::Retry]));
     }
     if kind == "invalid_request" && f.message.trim_start().starts_with("Prompt is too long") {
         let text = format!(
@@ -138,7 +153,8 @@ pub fn turn_notice(f: &TurnFailure, provider: Provider, now_ms: i64, zone: &dyn 
     }
     if kind == "refusal" || f.stop_reason.as_deref() == Some("refusal") {
         let actions = if f.texts.is_empty() { Vec::new() } else { vec![Action::Edit] };
-        return Notice::new(Tone::Warning, format!("{w}'s safeguards ended this reply. Edit your message and send it again."), actions);
+        let whose = if provider == Provider::OpenCode { servers(provider).0 } else { w.to_owned() };
+        return Notice::new(Tone::Warning, format!("{whose}'s safeguards ended this reply. Edit your message and send it again."), actions);
     }
     Notice::new(Tone::Danger, "This reply failed.".into(), vec![Action::Retry]).said(cli_said(&f.message))
 }

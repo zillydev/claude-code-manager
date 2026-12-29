@@ -22,15 +22,16 @@ pub use line::{Media, StepLine, ToolCallLine};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 use self::payload::error_of;
 use self::proto::Message;
 use super::paths;
+use super::sqlite::{open_db_ro, sidecar};
 
 /// `steps.step_type` values of `agy` 1.5.15.
 pub const USER_INPUT: i64 = 14;
@@ -59,13 +60,6 @@ const AGY_STEP_NS: Uuid = Uuid::from_u128(0x6167_795f_7374_6570_5f6e_735f_6363_6
 /// bookmarks, search hits and fork points all name a message by uuid.
 pub fn agy_step_uuid(cid: Uuid, step_index: u64) -> Uuid {
     Uuid::new_v5(&AGY_STEP_NS, format!("{cid}:{step_index}").as_bytes())
-}
-
-/// `<path><suffix>`. SQLite names a database's WAL by appending to the whole file name.
-pub fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
 }
 
 /// One session's files, all derived from its `conversations/<uuid>.db`.
@@ -133,35 +127,6 @@ pub(crate) type Stat = Option<(SystemTime, u64)>;
 pub(crate) fn stat(path: &Path) -> Stat {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()))
-}
-
-/// Open one of `agy`'s databases read-only. SQLite would create an empty `-wal` beside one that has none, and fails
-/// where it can't, so such a database opens immutable, as does one whose WAL can't be read.
-pub fn open_db_ro(db: &Path) -> rusqlite::Result<Connection> {
-    if !sidecar(db, "-wal").exists() {
-        return open_with(db, true);
-    }
-    open_with(db, false).or_else(|wal_error| open_with(db, true).map_err(|_| wal_error))
-}
-
-fn open_with(db: &Path, immutable: bool) -> rusqlite::Result<Connection> {
-    let mut uri = String::from("file:");
-    for b in db.to_string_lossy().bytes() {
-        // The characters SQLite's URI parser treats as syntax.
-        if matches!(b, b'%' | b'?' | b'#') || !b.is_ascii() {
-            uri.push_str(&format!("%{b:02X}"));
-        } else {
-            uri.push(b as char);
-        }
-    }
-    uri.push_str(if immutable { "?immutable=1" } else { "?mode=ro" });
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
-    let conn = Connection::open_with_flags(uri, flags)?;
-    conn.busy_timeout(Duration::from_millis(2000))?;
-    conn.pragma_update(None, "query_only", true)?;
-    // A WAL that can't be read fails on the first read, not on open.
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
-    Ok(conn)
 }
 
 /// What kind of step a row or line is, for rendering and for whose move it leaves.
@@ -541,12 +506,6 @@ pub fn conversation_name_on_disk(root: &Path, rows: &HashMap<Uuid, SummaryRow>, 
     })
 }
 
-/// A session's title on one line, untruncated: its name (see [`conversation_name`]), else its latest prompt.
-pub fn pick_title(name: Option<&str>, latest_prompt: Option<&str>) -> String {
-    let title = [name, latest_prompt].into_iter().flatten().map(str::trim).find(|t| !t.is_empty());
-    crate::session::summary::one_line(title.unwrap_or("(untitled)"))
-}
-
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
@@ -648,15 +607,6 @@ mod tests {
         assert_eq!(annotation_title(&path), None);
         assert_eq!(annotation_title(&dir.join("missing.pbtxt")), None);
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_title_is_the_name_else_the_latest_prompt() {
-        assert_eq!(pick_title(Some("Named"), Some("prompt")), "Named");
-        assert_eq!(pick_title(Some("  "), Some("prompt")), "prompt");
-        assert_eq!(pick_title(None, Some("the\nprompt")), "the prompt");
-        assert_eq!(pick_title(None, None), "(untitled)");
-        assert_eq!(pick_title(None, Some(&"x".repeat(200))).chars().count(), 200, "the header shows it whole");
     }
 
     fn last(kind: StepKind, progress: Progress, tools: &[&str]) -> bool {

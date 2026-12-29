@@ -40,7 +40,7 @@ pub fn valid_target(target: &str) -> bool {
     !target.is_empty() && !target.starts_with('-') && !target.contains(|c: char| c.is_control() || c.is_whitespace())
 }
 
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

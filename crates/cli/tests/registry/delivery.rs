@@ -406,7 +406,10 @@ fn doctor_checks_the_platform_json_extractor_on_the_hook_path() {
     } else {
         assert!(!out.status.success(), "doctor must detect missing python3");
         let error = String::from_utf8(out.stderr).unwrap();
-        assert!(error.contains("python3") && error.contains("PATH"), "{error}");
+        assert!(
+            error.contains("python3") && error.contains("PATH"),
+            "{error}"
+        );
     }
 }
 
@@ -442,6 +445,41 @@ fn doctor_ignores_umask_but_checks_generated_content_and_executability() {
         message.contains(".ccm-space") && message.contains(".agents/skills"),
         "{message}"
     );
+}
+
+#[test]
+fn opencode_files_are_repaired_and_rewritten_only_when_they_change() {
+    let mut s = Sandbox::new();
+    s.add("dev", &s.harness("kit", "one"));
+    s.cwd = s.make_workspace("dev");
+    let own = [".opencode/ccm-guard.sh", ".opencode/plugins/ccm-guard.js"].map(|f| s.cwd.join(f));
+    // OpenCode reloads its plugins at any change under `plugins`, a staging folder's included.
+    let plugins = s.cwd.join(".opencode/plugins");
+    let stamp = || {
+        let meta = plugins.metadata().unwrap();
+        let inodes = own.each_ref().map(|f| f.metadata().unwrap().ino());
+        (meta.mtime(), meta.mtime_nsec(), inodes)
+    };
+    let before = stamp();
+    s.ok(&["space", "sync"]);
+    s.ok(&["repo", "add", "kit"]);
+    assert_eq!(stamp(), before);
+    for file in &own {
+        fs::remove_file(file).unwrap();
+        let err = s.error(&["space", "doctor"]);
+        assert!(err.contains(file.to_str().unwrap()), "{err}");
+        s.ok(&["space", "sync"]);
+        s.ok(&["space", "doctor"]);
+        fs::write(file, "mine").unwrap();
+        let err = s.error(&["space", "sync"]);
+        assert!(
+            err.contains(file.to_str().unwrap()) && err.contains("preserving"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "mine");
+        fs::remove_file(file).unwrap();
+        s.ok(&["space", "sync"]);
+    }
 }
 
 #[test]

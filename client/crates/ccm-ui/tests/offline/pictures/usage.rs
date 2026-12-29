@@ -6,14 +6,16 @@ use ccm_ui::state::usage::LEAVE_GRACE;
 
 use super::{Case, plain};
 use crate::support::{Seed, TestApp, click};
-use crate::usage::{claude_at, codex_signed_out, codex_then_offline, hover, pace_clock, peek, peek_then_fail, with_usage};
+use crate::usage::{
+    claude_at, codex_signed_out, codex_then_offline, hover, opencodes_limits, pace_clock, peek, peek_then_fail, with_usage,
+};
 
 pub const CASES: [Case; 5] = [
     Case {
         name: "usage-popover",
         seed: every,
-        setup: open,
-        shows: &["usage-popover", "usage-claude", "usage-agy", "usage-codex"],
+        setup: every_one,
+        shows: &["usage-popover", "usage-claude", "usage-agy", "usage-codex", "usage-opencode"],
         sidebar: true,
     },
     Case { name: "usage-pace", seed: paced, setup: open, shows: &["usage-popover", "usage-pace-tick", "usage-pace"], sidebar: true },
@@ -39,7 +41,7 @@ pub const CASES: [Case; 5] = [
 const AGAIN: &str = "claude-again";
 
 fn every() -> Seed {
-    with_usage(plain())
+    with_usage(plain().on_fleet())
 }
 
 fn paced() -> Seed {
@@ -57,6 +59,11 @@ fn failing() -> Seed {
 
 fn warning() -> Seed {
     with_usage(plain()).replay_hostless(claude_at(78, None))
+}
+
+fn every_one(app: &mut TestApp, size: (f32, f32)) {
+    open(app, size);
+    opencodes_limits(app);
 }
 
 fn open(app: &mut TestApp, _: (f32, f32)) {

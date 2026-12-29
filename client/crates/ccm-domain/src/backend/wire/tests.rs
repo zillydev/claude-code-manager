@@ -208,7 +208,19 @@ fn frames_and_machine_states() {
 fn an_older_desktops_attach_declares_no_capabilities() {
     let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(older.capabilities, Vec::<String>::new());
-    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, READ_AT_BOTTOM, AUTOMATIONS]);
+    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, READ_AT_BOTTOM, AUTOMATIONS, OPENCODE]);
+}
+
+#[test]
+fn opencodes_settings_are_left_out_until_they_are_changed() {
+    let default = serde_json::to_string(&Config::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!default.contains("opencode"), "an older desktop is sent these: {default}");
+    let mut config = Config::default();
+    config.sessions.opencode.auto_approve = false;
+    check(WireEvent(Event::Settings(config.clone())));
+    config.sessions.opencode.binary_path = "/opt/opencode".into();
+    assert_eq!(serde_json::json!(config)["sessions"]["opencode"], serde_json::json!({"autoApprove": false, "binaryPath": "/opt/opencode"}));
+    check(WireEvent(Event::Settings(config)));
 }
 
 #[test]

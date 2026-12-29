@@ -79,7 +79,7 @@ pub fn start_isolated(
 }
 
 fn start_inner(
-    cfg: OrchConfig,
+    mut cfg: OrchConfig,
     clock: Arc<dyn Clock>,
     factory: Option<Arc<dyn DriverFactory>>,
     sandbox: Option<crate::scheduler::Sandbox>,
@@ -91,11 +91,16 @@ fn start_inner(
     // The lock is ours, so a socket file left here is a dead daemon's.
     std::fs::remove_file(&socket).ok();
 
+    let login = Arc::new(login(&cfg));
+    if cfg.desktop {
+        cfg.use_login(login.vars(), |key| std::env::var_os(key))?;
+    }
     let (tx, rx) = channel::<Msg>();
     let wake = tx.clone();
     let time = clock.clone();
     let mut real = real(
         &cfg,
+        login.clone(),
         Arc::new(move || i64::try_from(time.epoch_ms()).unwrap_or(i64::MAX)),
     );
     real.local_offset = os_offset_at();
@@ -116,7 +121,6 @@ fn start_inner(
         ));
     }
     let scheduler_wake = tx.clone();
-    let login = real.login_env.clone();
     let engine = HostEngine::daemon(
         real,
         factory,
@@ -230,27 +234,35 @@ fn accept_thread(
         .map_err(|e| format!("could not start the daemon's accept thread: {e}"))
 }
 
-fn real(cfg: &OrchConfig, clock: ccm_core::hosts::Clock) -> RealConfig {
+/// Where the CLIs' environment comes from: the login shell for a daemon the desktop started, else this process's PATH.
+fn login(cfg: &OrchConfig) -> LoginEnv {
+    if !cfg.desktop {
+        return LoginEnv::with_path(cfg.path.clone());
+    }
+    let login = LoginEnv::login_shell();
+    if login.path().is_some() {
+        return login;
+    }
+    // Still the desktop's lookup, so a missing CLI gets the app's advice.
+    let path = cfg.path.clone();
+    LoginEnv::probing(move || {
+        Some(
+            path.iter()
+                .map(|p| ("PATH".to_owned(), p.clone()))
+                .collect(),
+        )
+    })
+}
+
+fn real(cfg: &OrchConfig, login: Arc<LoginEnv>, clock: ccm_core::hosts::Clock) -> RealConfig {
     let roots = EnvRoots {
         claude_root: cfg.claude_root.clone(),
         claude_config_dir: cfg.claude_config_dir.clone(),
         agy_root: cfg.agy_root.clone(),
         agy_home: cfg.agy_home.clone(),
         codex_root: cfg.codex_root.clone(),
+        opencode: cfg.opencode.clone(),
     };
     let config_dir = ConfigDir::new(&cfg.config_dir);
-    let login = if cfg.desktop {
-        let login = LoginEnv::login_shell();
-        if login.path().is_some() {
-            login
-        } else {
-            // Still the desktop's lookup, so a missing CLI gets the app's advice.
-            let path = cfg.path.clone();
-            LoginEnv::probing(move || Some(path.iter().map(|p| ("PATH".to_owned(), p.clone())).collect()))
-        }
-    } else {
-        LoginEnv::with_path(cfg.path.clone())
-    };
-    let login = Arc::new(login);
     RealConfig::headless(roots, config_dir, cfg.home.clone(), login, clock)
 }

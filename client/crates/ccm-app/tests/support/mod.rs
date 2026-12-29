@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use ccm_core::persist::{ConfigDir, MetaStore};
 use ccm_core::store::{DiscoverCache, SessionFile};
+/// What `live_sandbox` runs OpenCode with.
+use ccm_core::testkit::opencode as opencode_kit;
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::transcript::Transcript;
 use serde_json::Value;
@@ -134,8 +136,8 @@ pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
     let cli = dir.join("cli");
     replay::install(&cli, &plays);
     let path = std::env::var("PATH").unwrap_or_default();
-    let (agy_home, codex) = (dir.join("agy-home"), dir.join("codex"));
-    for folder in [&agy_home, &codex] {
+    let (agy_home, codex, opencode) = (dir.join("agy-home"), dir.join("codex"), dir.join("opencode"));
+    for folder in [&agy_home, &codex, &opencode] {
         std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
     }
     command
@@ -143,6 +145,7 @@ pub fn lay(seed: &Seed, dir: &Path, command: &mut Command) -> Ids {
         .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
         .env("CCM_AGY_HOME", &agy_home)
         .env("CODEX_HOME", &codex)
+        .env("CCM_OPENCODE_HOME", &opencode)
         .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", config.path());
     ids
 }
@@ -161,7 +164,7 @@ fn lay_store(store: Store, dir: &Path) -> Ids {
 pub fn read_back<const N: usize>(name: &str, store: Store, fixtures: [&str; N]) -> [(String, Transcript); N] {
     let dir = claim(name);
     let ids = lay_store(store, &dir);
-    let roots = ccm_core::store::Roots { claude: Some(dir.join("claude")), agy: None, codex: None };
+    let roots = ccm_core::store::Roots { claude: Some(dir.join("claude")), ..Default::default() };
     let store = ccm_core::store::Store::new(roots, DiscoverCache::in_memory());
     let rows = store.discover().unwrap_or_else(|e| panic!("{name}: discovering the fixtures: {e}")).rows;
     fixtures.map(|fixture| {
@@ -249,8 +252,8 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
         std::env::var(APP_TESTS_ENV).is_ok_and(|v| v == "1"),
         "run client/scripts/app-tests.sh: binary tests run only after its structure gates and tooling test"
     );
-    let (home, codex) = (dir.join("home"), dir.join("codex"));
-    for folder in [&home, &codex] {
+    let (home, codex, opencode) = (dir.join("home"), dir.join("codex"), dir.join("opencode"));
+    for folder in [&home, &codex, &opencode] {
         std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
     }
     let mut command = bare();
@@ -262,8 +265,9 @@ pub fn spawn(dir: &Path, set: impl FnOnce(&mut Command)) -> Output {
         .env("HOME", &home)
         .env("RUNE_DIRS_ROOT", dir.join("dirs"))
         .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
-        // Codex's store, read only: an empty one of the run's own, never `~/.codex`.
-        .env("CODEX_HOME", &codex);
+        // Codex's and OpenCode's stores, read only: empty ones of the run's own, never the user's.
+        .env("CODEX_HOME", &codex)
+        .env("CCM_OPENCODE_HOME", &opencode);
     set(&mut command);
     // After the test's own settings, so an env_clear() there cannot strip it.
     mark(&mut command);

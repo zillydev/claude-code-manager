@@ -29,7 +29,7 @@ use ccm_domain::backend::chat::{AgyStep, BlockKind, ChatEvent, PromptId, PromptS
 use ccm_domain::machines::host::{LiveBlock, LiveTurn, classify_agy_turn};
 use ccm_domain::session::{Provider, SessionId};
 use claude_code_manager_core::store::agy::agy_step_uuid;
-use claude_code_manager_core::store::watcher::DbStamp;
+use claude_code_manager_core::store::sqlite::DbStamp;
 
 use super::steps::{self, Said};
 use super::tasks::Inventory;

@@ -30,7 +30,7 @@ pub use answer::{card_view, resolve as resolve_answer};
 pub(crate) use record::Histories;
 pub use record::{Entry, Record, Recovered, fold};
 pub use report::listing;
-pub use session::{Fact, Outcome, Session};
+pub use session::{Fact, Outcome, Session, stoppable};
 pub use wait::Waiter;
 
 /// Milliseconds on the daemon's clock.
@@ -76,7 +76,7 @@ pub enum Input {
         session: String,
         fact: Fact,
     },
-    /// The CLI named the session `to` (Agy, Codex): it goes by `to` from now on.
+    /// The CLI named the session `to` (Agy, Codex, OpenCode): it goes by `to` from now on.
     Rekeyed {
         from: String,
         to: String,
@@ -157,6 +157,11 @@ pub enum HostCmd {
     },
     Stop {
         session: String,
+    },
+    /// Ends one of the session's background tasks, by the CLI's id.
+    StopTask {
+        session: String,
+        task: String,
     },
     Close {
         session: String,

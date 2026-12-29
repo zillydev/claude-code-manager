@@ -8,7 +8,7 @@ pub(crate) mod testkit;
 #[cfg(test)]
 mod tests;
 
-pub use keep::{is_answered_ask, is_ask_tool, is_diff_tool};
+pub use keep::{is_answered_ask, is_ask_tool, is_diff_tool, is_dismissed_ask};
 
 /// How tall an open body may grow. `Scroll` is that kind's fixed box (`SCROLL_PX`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

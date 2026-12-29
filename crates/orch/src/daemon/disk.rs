@@ -1,12 +1,13 @@
 //! What the daemon reads from disk itself: a session a verb names that it never hosted (its provider, folder and full
-//! id, from the CLIs' own files through crates/core), where a report's reader should start (the last prompt's turn),
-//! and the free space `ls` reports.
+//! id, from the CLIs' own files through crates/core), the session a subagent works for, where a report's reader should
+//! start (the last prompt's turn), and the free space `ls` reports.
 
 use std::path::Path;
 
 use ccm_domain::session::Provider;
 use claude_code_manager_core::session::reader::address;
-use claude_code_manager_core::store::{self, paths::Roots};
+use claude_code_manager_core::store::opencode;
+use claude_code_manager_core::store::paths::Roots;
 
 use crate::config::OrchConfig;
 
@@ -22,6 +23,7 @@ pub fn roots(cfg: &OrchConfig) -> Roots {
         claude: Some(cfg.claude_root.clone()),
         agy: Some(cfg.agy_root.clone()),
         codex: Some(cfg.codex_root.clone()),
+        opencode: cfg.opencode.clone(),
     }
 }
 
@@ -38,16 +40,19 @@ pub fn find(roots: &Roots, id: &str) -> Result<Found, String> {
         .cwd
         .filter(|c| !c.is_empty())
         .ok_or_else(|| format!("session {id} names no working folder to resume it in"))?;
-    let provider = match doc.provider {
-        store::Provider::Claude => Provider::Claude,
-        store::Provider::Agy => Provider::Agy,
-        store::Provider::Codex => Provider::Codex,
-    };
     Ok(Found {
         session: doc.session_id,
-        provider,
+        provider: ccm_core::store::provider(doc.provider),
         cwd,
     })
+}
+
+/// The session that the caller `id` works for: an OpenCode subagent's commands name the subagent itself, which nothing
+/// hosts or lists.
+pub fn caller(roots: &Roots, id: &str) -> String {
+    let home = roots.opencode.as_ref();
+    home.and_then(|home| opencode::Locator::parse(&home.db.join(id)))
+        .map_or_else(|| id.to_owned(), |session| opencode::top_of(&session).id)
 }
 
 /// The turn number of `session`'s last prompt, where `ccm session read <id> --from <turn>` shows its latest exchange.

@@ -1,18 +1,22 @@
 //! The model panel over its chip (⌥P or the chip), so it opens over the toolbar however tall the box: on a start screen
-//! the three provider tabs (Tab and ⇧Tab switch), then a numbered row per model (its name, what it is for, the
-//! session's ticked), "More models" past the first five; the session's model's efforts, Claude's ultracode where
-//! offered, and the footer naming what new sessions start on with "Save as default". A narrow panel drops the part
-//! names' column and the key hints. Every press applies at once. Like the `/` menu it never takes focus: the box routes
-//! its keys (`chat::model::menu`). A press outside it closes it and goes on to what it lands on.
+//! the providers' tabs, then a numbered row per model with "More models" past the first five, or a search line and the
+//! list by vendor (`vendors`); then the session's model's efforts, Claude's ultracode, and what new sessions start on. A
+//! narrow panel drops the part names' column and the key hints. Every press applies at once. Like the `/` menu it never
+//! takes focus: the box routes its keys (`chat::model::menu`). A press outside it closes it and goes on to what it lands
+//! on.
+
+mod vendors;
 
 use ccm_domain::Provider;
 use rune::{Cx, El, PointerButton, PointerEvent, Tx, col, el, row, text};
 
+use self::vendors::{List, search_line};
 use super::MODEL_CHIP;
 use super::slash::{foot, room, surface, surface_w};
+use crate::chat::model::vendors::Heights;
 use crate::chat::model::{
-    EFFORT, FAST, FAST_ABOUT, Menu, MenuAction, ModelRow, NEW_SESSIONS, SAVE_DEFAULT, SAVE_DEFAULT_TOOLTIP, Shown, TAB_HINT, ULTRACODE,
-    ULTRACODE_ABOUT, effort_glyph, fit, more_label, no_effort_line, no_models_line, shown_name, visible_count,
+    DEFAULT_LEVEL, DEFAULT_LEVEL_ABOUT, EFFORT, FAST, FAST_ABOUT, MenuAction, ModelRow, NEW_SESSIONS, SAVE_DEFAULT, SAVE_SHORT, Shown,
+    TAB_HINT, ULTRACODE, ULTRACODE_ABOUT, effort_glyph, fit, more_label, no_levels_line, no_models_line, save_about, searched, shown_name,
 };
 use crate::state::State;
 use crate::state::chat::reveal::{self, MODEL_MENU, MODEL_MORE};
@@ -26,29 +30,47 @@ use crate::views::parts::{glyph, padded_scrolling, provider_glyph};
 pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let menu = s.chat.model.clone()?;
     let provider = s.chat_provider()?;
-    let (rows, shown) = s.model_rows();
+    let (rows, ticked, shown) = s.model_panel();
     // Inset by the border, so a lit row's fill stays inside the outline.
     let surface = surface(MODEL_MENU, MODEL_CHIP, s, cx, t).role("menu").label("Model").padding(size::BORDER);
     let surface = surface.on_any_press(close_outside(cx.layout(MODEL_CHIP), State::close_model_menu));
-    let surface = match room(s, cx, MODEL_CHIP) {
-        Some(room) => surface.max_h(t.model_menu_h(room)),
-        None => surface,
-    };
-    let surface = surface.children(s.start_tab().map(|tab| tabs(tab, t)));
+    let w = surface_w(MODEL_CHIP, rune::Align::Start, s, cx, t);
+    let by_vendor = searched(&rows);
+    let max_h = room(s, cx, MODEL_CHIP).map(|room| if by_vendor { t.model_search_h(room) } else { t.model_menu_h(room) });
+    let surface = max_h.into_iter().fold(surface, El::max_h);
+    let surface = surface.children(s.start_tab().map(|tab| tabs(&s.start_tabs(), tab, w, t)));
     if rows.is_empty() {
         return Some(surface.child(foot("model-empty", no_models_line(provider), t)));
     }
-    let ticked = s.model_ticked(&rows, &shown);
-    let visible = visible_count(&rows, menu.more);
-    let mut list: Vec<El> = rows.iter().take(visible).enumerate().map(|(i, r)| model_row(&menu, ticked, i, r, t)).collect();
-    if visible < rows.len() {
-        list.push(more(menu.active == Some(visible), rows.len() - visible, t));
+    let listed = menu.listed(&rows, ticked);
+    let lit = menu.lit(&rows, ticked);
+    let surface = if by_vendor {
+        let heights = Heights { vendor: t.model_vendor_h(), row: t.model_vendor_row_h(w) };
+        let list = List { rows: &rows, listed: &listed, query: &menu.query, lit, ticked, heights, ids: !t.model_narrow(w) };
+        let composing = s.chat.draft.preedit().map(|(text, _)| text).unwrap_or_default();
+        surface.child(search_line(&menu, composing, listed.len(), rows.len(), t)).child(list.view(cx, t))
+    } else {
+        let hidden = rows.len() - listed.len();
+        let more = (hidden > 0).then(|| more(lit == Some(listed.len()), hidden, t));
+        let numbered = listed.iter().filter_map(|at| Some(model_row(lit, ticked, *at, rows.get(*at)?, t)));
+        let list = col().key("model-rows").w_full().children(numbered).children(more);
+        surface.child(padded_scrolling(list, t).w_full().shrink().min_h(size::ZERO))
+    };
+    // What a search hides is the ticked model's, and another row is lit; the tabs hold still as it goes.
+    if menu.narrows() {
+        let h = s.chat.model_h.into_iter().chain(max_h).reduce(f32::min).filter(|h| h.is_finite());
+        return Some(h.into_iter().fold(surface, El::h));
     }
-    let label = ticked.and_then(|at| rows.get(at)).map_or_else(|| shown_name(s.chat_models(), &shown), |r| r.label.clone());
-    let efforts = ticked.and_then(|at| rows.get(at)).map(|r| r.efforts.as_slice()).unwrap_or_default();
-    let fast_about = ticked.and_then(|at| rows.get(at)).and_then(|r| r.fast_description.as_deref()).unwrap_or(FAST_ABOUT);
-    let rows = padded_scrolling(col().key("model-rows").w_full().children(list), t).w_full().shrink().min_h(size::ZERO);
-    let compact = t.model_compact(surface_w(MODEL_CHIP, rune::Align::Start, s, cx, t), efforts.len());
+    let surface = surface.on_layout(move |s: &mut State, [_, _, _, h]| s.model_laid(h, max_h));
+    let current = ticked.and_then(|at| rows.get(at));
+    let label = current.map_or_else(|| shown_name(s.chat_models(), &shown), |r| r.label.clone());
+    let efforts = current.map(|r| r.efforts.as_slice()).unwrap_or_default();
+    let fast_about = current.and_then(|r| r.fast_description.as_deref()).unwrap_or(FAST_ABOUT);
+    let none = |short| no_levels_line(provider, &label, current.is_some_and(|r| r.custom), short);
+    if by_vendor && max_h.is_some_and(|h| t.model_folds(h)) {
+        return Some(surface.child(folded(efforts, none(true), &shown, t)));
+    }
+    let compact = t.model_compact(w, efforts.len());
     let toggle = match provider {
         Provider::Claude => shown.ultracode.map(|on| {
             toggle_row(
@@ -80,12 +102,12 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
                 t,
             )
         }),
-        Provider::Agy => None,
+        Provider::Agy | Provider::OpenCode => None,
     };
-    let strip = strip(efforts, &label, &shown, compact, t);
+    let strip = strip(efforts, none(false), &shown, compact, t);
     let settings = col().key("model-effort").w_full().border_sides(TOP_RULE, t.p.border).child(strip).children(toggle);
     let (default_provider, starts) = s.model_default();
-    Some(surface.child(rows).child(settings).child(footer(default_provider, starts, t)))
+    Some(surface.child(settings).child(footer(default_provider, starts, &shown, t)))
 }
 
 /// Closes a dock panel with `close` on a button going down outside it, watched passively so the press still reaches
@@ -104,8 +126,8 @@ pub(super) fn close_outside(
     }
 }
 
-/// A start screen's provider tabs, `on` marked, each pressable, and Tab's hint.
-fn tabs(on: Provider, t: &Theme) -> El {
+/// A start screen's provider tabs in a panel `w` wide, `on` marked, each pressable, and Tab's hint where it fits.
+fn tabs(offered: &[Provider], on: Provider, w: f32, t: &Theme) -> El {
     let p = t.p;
     let tab = |provider: Provider| {
         let chosen = provider == on;
@@ -136,32 +158,38 @@ fn tabs(on: Provider, t: &Theme) -> El {
         .gap(t.space.xs)
         .center_y()
         .border_sides(BOTTOM_RULE, p.border)
-        .children(Provider::ALL.map(tab))
+        .children(offered.iter().copied().map(tab))
         .child(el().grow(size::FILL))
-        .child(hint(TAB_HINT, t))
+        .children((!t.model_narrow(w)).then(|| hint(TAB_HINT, t)))
 }
 
-fn model_row(menu: &Menu, ticked: Option<usize>, i: usize, r: &ModelRow, t: &Theme) -> El {
+/// Row `i`, `h` high, up to its tick; a press picks it.
+fn line(i: usize, ticked: bool, active: bool, h: f32, t: &Theme) -> El {
     let p = t.p;
-    let active = menu.active == Some(i);
-    let digit = text(if i < 9 { (i + 1).to_string() } else { String::new() }).font(t.font.t.mono_chip).color(p.muted_on(active));
-    let about = text(r.description.clone().unwrap_or_default()).key("about").grow(size::FILL).min_w(size::ZERO).truncate();
-    let tick = row().key("tick").w(t.space.md).children((ticked == Some(i)).then(|| glyph(&CHECK, CARD_ICON).color(p.accent)));
+    let tick = row().key("tick").w(t.space.md).children(ticked.then(|| glyph(&CHECK, CARD_ICON).color(p.accent)));
     let line = row()
         .key(reveal::model_row(i))
         .role("menuitem")
-        .checked(ticked == Some(i))
+        .checked(ticked)
         .w_full()
-        .h(DOCK_MENU_ROW_H)
+        .h(h)
         .px(t.space.md)
         .gap(t.space.sm)
         .center_y()
         .on_press(move |s: &mut State| s.model_action(MenuAction::Pick(i)))
-        .child(tick)
+        .child(tick);
+    if active { line.fill(p.highlight) } else { line.hover_fill(p.hover) }
+}
+
+fn model_row(lit: Option<usize>, ticked: Option<usize>, i: usize, r: &ModelRow, t: &Theme) -> El {
+    let p = t.p;
+    let active = lit == Some(i);
+    let digit = text(if i < 9 { (i + 1).to_string() } else { String::new() }).font(t.font.t.mono_chip).color(p.muted_on(active));
+    let about = text(r.description.clone().unwrap_or_default()).key("about").grow(size::FILL).min_w(size::ZERO).truncate();
+    line(i, ticked == Some(i), active, DOCK_MENU_ROW_H, t)
         .child(row().key("digit").w(t.space.md).justify_end().child(digit))
         .child(text(r.label.clone()).key("label").font(t.font.detail).color(p.text))
-        .child(about.font(t.font.detail).color(p.muted_on(active)));
-    if active { line.fill(p.highlight) } else { line.hover_fill(p.hover) }
+        .child(about.font(t.font.detail).color(p.muted_on(active)))
 }
 
 fn more(active: bool, hidden: usize, t: &Theme) -> El {
@@ -189,12 +217,12 @@ fn part(name: &str, t: &Theme) -> El {
 }
 
 /// The session's model's efforts (the one it runs at a pill, its glyph in the accent; the rest dim, each pressable), or
-/// why there are none; `compact`, the levels alone.
-fn strip(efforts: &[String], label: &str, shown: &Shown, compact: bool, t: &Theme) -> El {
+/// `none` where it has none; `compact`, the levels alone.
+fn strip(efforts: &[String], none: String, shown: &Shown, compact: bool, t: &Theme) -> El {
     let p = t.p;
     let line = row().key("model-strip").w_full().min_h(DOCK_MENU_ROW_H).px(t.space.md).gap(t.space.xs).center_y();
     if efforts.is_empty() {
-        return line.child(text(no_effort_line(label)).key("strip-says").shrink().truncate().font(t.font.detail).color(p.muted));
+        return line.child(text(none).key("strip-says").shrink().truncate().font(t.font.detail).color(p.muted));
     }
     let on = fit(efforts, shown.level());
     let levels = efforts.iter().map(|l| {
@@ -218,6 +246,7 @@ fn strip(efforts: &[String], label: &str, shown: &Shown, compact: bool, t: &Them
             .on_press(move |s: &mut State| s.model_action(MenuAction::Effort(level.clone())))
             .children(mark)
             .child(text(l.clone()).key("level").font(t.font.detail).color(if chosen { p.text } else { p.muted }));
+        let chip = if l == DEFAULT_LEVEL { chip.help(DEFAULT_LEVEL_ABOUT) } else { chip };
         if chosen { chip.fill(p.highlight).border(size::BORDER, p.border) } else { chip }
     });
     if compact {
@@ -273,14 +302,14 @@ fn toggle_row(spec: ToggleRow<'_>, t: &Theme) -> El {
     }
 }
 
-/// What new sessions start on, and the button that makes this session's choice that.
-fn footer(provider: Provider, starts: String, t: &Theme) -> El {
+/// The button that makes this session's choice (`shown`) what new sessions start on, saying `says`.
+fn save(says: &'static str, shown: &Shown, t: &Theme) -> El {
     let p = t.p;
-    let save = row()
+    row()
         .key("model-save")
         .role("button")
         .label(SAVE_DEFAULT)
-        .help(SAVE_DEFAULT_TOOLTIP)
+        .help(save_about(shown))
         .h(size::MORE)
         .px(t.space.sm)
         .gap(t.space.xs)
@@ -290,8 +319,20 @@ fn footer(provider: Provider, starts: String, t: &Theme) -> El {
         .hover_border(p.accent)
         .preserve_focus_on_press(true)
         .on_press(|s: &mut State| s.model_action(MenuAction::SaveDefault))
-        .child(text(SAVE_DEFAULT).font(t.font.t.meta).color(p.text))
-        .child(hint("⌘↵", t));
+        .child(text(says).font(t.font.t.meta).color(p.text))
+        .child(hint("⌘↵", t))
+}
+
+/// The strip and the button on one line, for a panel too low for both and its rows.
+fn folded(efforts: &[String], none: String, shown: &Shown, t: &Theme) -> El {
+    let strip = strip(efforts, none, shown, true, t).grow(size::FILL).min_w(size::ZERO);
+    let foot = row().key("model-effort").w_full().pr(t.space.md).center_y().border_sides(TOP_RULE, t.p.border);
+    foot.child(strip).child(save(SAVE_SHORT, shown, t))
+}
+
+/// What new sessions start on, and the button that makes this session's choice that.
+fn footer(provider: Provider, starts: String, shown: &Shown, t: &Theme) -> El {
+    let p = t.p;
     row()
         .key("model-default")
         .w_full()
@@ -303,5 +344,5 @@ fn footer(provider: Provider, starts: String, t: &Theme) -> El {
         .child(text(NEW_SESSIONS).font(t.font.t.meta).color(p.muted))
         .child(provider_glyph(provider, t.font.t.meta.size, Tone::Muted, t))
         .child(text(starts).key("default-text").grow(size::FILL).min_w(size::ZERO).truncate().font(t.font.t.meta).color(p.muted))
-        .child(save)
+        .child(save(SAVE_DEFAULT, shown, t))
 }

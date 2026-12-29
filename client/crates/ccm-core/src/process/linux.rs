@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::proc_stat_field;
+use claude_code_manager_core::process::proc_stat_field;
 
 fn memory_bytes(contents: &str, field: &str) -> Option<u64> {
     let mut fields = contents.lines().find_map(|line| line.strip_prefix(field))?.split_ascii_whitespace();
@@ -39,17 +39,6 @@ pub(super) fn group_footprint(root: &Path, pgid: i32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::stat_field;
-
-    #[test]
-    fn stat_counts_from_the_end_of_the_command() {
-        let stat = b"123 (sh ) \xff (a b)\n) S 42 71 90 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 9876 0";
-        assert_eq!(stat_field(stat, 4), Some("42"));
-        assert_eq!(stat_field(stat, 5), Some("71"), "pgrp is neither ppid nor session id");
-        assert_eq!(stat_field(stat, 22), Some("9876"));
-        assert_eq!(stat_field(b"123 (gone) Z 1", 5), None);
-        assert_eq!(stat_field(b"123 (gone", 5), None);
-    }
 
     #[test]
     fn only_the_exact_kibibyte_field_counts() {

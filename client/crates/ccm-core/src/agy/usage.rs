@@ -56,7 +56,7 @@ pub fn usage(spec: &DriverSpec, within: Duration) -> Result<UsageSnapshot, Usage
                 out.push('\n');
                 None
             }
-            Heard::End { stderr } => Some(Ok(parse(&out).map_err(|why| signed_out(stderr).unwrap_or(why)))),
+            Heard::End { stderr, .. } => Some(Ok(parse(&out).map_err(|why| signed_out(stderr).unwrap_or(why)))),
         });
         let parallel_tier = tier_task.ok().and_then(|h| h.join().ok()).unwrap_or(ParallelTier::Deferred);
         (asked, parallel_tier)
@@ -80,7 +80,7 @@ fn auth_check(spec: &DriverSpec, within: Duration) -> AuthCheck {
             out.push('\n');
             None
         }
-        Heard::End { stderr } => Some(Ok(classify_auth(&out, stderr))),
+        Heard::End { stderr, .. } => Some(Ok(classify_auth(&out, stderr))),
     });
     asked.unwrap_or(AuthCheck::Unknown)
 }

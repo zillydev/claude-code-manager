@@ -5,10 +5,11 @@
 
 use ccm_core::driver::DriverError;
 use ccm_core::hosts::Cli;
+use ccm_core::opencode::Home;
 use ccm_core::persist::InfoStore;
-use ccm_domain::Event;
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, ChatInfo, ModelChoice};
 use ccm_domain::session::Provider;
+use ccm_domain::{Command, Event};
 
 use super::script::{Factory, next};
 use super::{Harness, claude_info, snapshot};
@@ -19,11 +20,7 @@ fn agy_models() -> ChatInfo {
         id: "gemini-4-neon-high".into(),
         label: "Gemini 4 Neon (High)".into(),
         efforts: Vec::new(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
+        ..ModelChoice::default()
     };
     ChatInfo { provider: Provider::Agy, models: vec![model], ..ChatInfo::default() }
 }
@@ -67,16 +64,7 @@ fn a_probe_fills_only_what_no_cli_reported() {
     h.send(&hosted, MAIN, "hi");
     next(&started).say(ChatEvent::Info { info: claude_info() });
     h.until("the host's info for the rest", |e| *e == Event::ProviderInfo { info: claude_info() });
-    let model = ModelChoice {
-        id: "probed".into(),
-        label: "Probed".into(),
-        efforts: Vec::new(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
-    };
+    let model = ModelChoice { id: "probed".into(), label: "Probed".into(), efforts: Vec::new(), ..ModelChoice::default() };
     factory.answer(Ok(ChatInfo { models: vec![model], ..claude_info() }));
     assert_eq!(snapshot(&mut h, &cold).info, Some(claude_info()), "the CLI's own list stays");
     assert_eq!(provider_infos(&mut h).len(), 1, "the late answer changed nothing");
@@ -152,27 +140,35 @@ fn the_probe_spec_is_scrubbed_and_runs_in_the_providers_own_folder() {
             env: vec![("A".into(), "1".into())],
             env_remove: vec!["CLAUDECODE".into()],
         };
-        (launch.claude, launch.agy, launch.codex) = (cli("claude"), cli("agy"), cli("codex"));
+        (launch.claude, launch.agy, launch.codex, launch.opencode) = (cli("claude"), cli("agy"), cli("codex"), cli("opencode"));
+        let folders = dir.join("opencode");
+        launch.opencode_home = Some(Home { db: folders.join("my.db"), data: folders.clone(), state: folders.clone(), config: folders });
         launch.codex_home = dir.join("codex");
+        launch.home = Some(dir.join("home"));
         launch.claude_config_dir = Some(dir.join("claude"));
         launch.claude_skip_permissions = true;
         (launch.agy_config.auto_approve, launch.agy_config.sandbox, launch.agy_config.execution_mode) = (true, true, "plan".into());
     });
     h.window(MAIN);
-    let (claude, agy, codex) = (h.session(Provider::Claude), h.session(Provider::Agy), h.session(Provider::Codex));
-    snapshot(&mut h, &claude);
-    snapshot(&mut h, &agy);
-    snapshot(&mut h, &codex);
+    for provider in [Provider::Claude, Provider::Agy, Provider::Codex, Provider::OpenCode] {
+        let session = h.session(provider);
+        snapshot(&mut h, &session);
+    }
     let dir = h.dir.path().to_path_buf();
     let specs = factory.probes();
-    let [(Provider::Claude, claude), (Provider::Agy, agy), (Provider::Codex, codex)] = specs.as_slice() else { panic!("{specs:?}") };
+    let [(Provider::Claude, claude), (Provider::Agy, agy), (Provider::Codex, codex), (Provider::OpenCode, opencode)] = specs.as_slice()
+    else {
+        panic!("{specs:?}")
+    };
     assert_eq!((&claude.cwd, &agy.cwd), (&dir.join("claude"), &dir.join("agy")), "never a session's folder");
     let config = ("CLAUDE_CONFIG_DIR".to_owned(), dir.join("claude").display().to_string());
     assert_eq!(claude.env, [("A".to_owned(), "1".to_owned()), config], "a probe runs no tools, so it takes no bypass");
     assert_eq!(agy.env, [("A".to_owned(), "1".to_owned()), ("HOME".to_owned(), dir.join("agy").display().to_string())]);
     assert_eq!(codex.cwd, dir.join("codex"), "Codex's own home");
     assert_eq!(codex.env, [("A".to_owned(), "1".to_owned()), ("CODEX_HOME".to_owned(), dir.join("codex").display().to_string())]);
-    for spec in [claude, agy, codex] {
+    assert_eq!(opencode.cwd, dir.join("home"), "OpenCode's own folders are missing until it first runs");
+    assert_eq!(opencode.env, [("A".to_owned(), "1".to_owned())]);
+    for spec in [claude, agy, codex, opencode] {
         assert_eq!((&spec.program_args, &spec.env_remove), (&vec!["--stand-in".to_owned()], &vec!["CLAUDECODE".to_owned()]));
         assert_eq!((spec.resume, &spec.model, &spec.effort, &spec.mode), (false, &None, &None, &None), "no host's flags");
     }
@@ -197,16 +193,7 @@ fn a_cached_default_model_outlives_a_report_that_names_none() {
 }
 
 fn model(id: &str) -> ModelChoice {
-    ModelChoice {
-        id: id.into(),
-        label: id.into(),
-        efforts: Vec::new(),
-        description: None,
-        resolved: Some(id.into()),
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
-    }
+    ModelChoice { id: id.into(), label: id.into(), efforts: Vec::new(), resolved: Some(id.into()), ..ModelChoice::default() }
 }
 
 fn codex_models(ids: &[&str]) -> ChatInfo {
@@ -369,4 +356,58 @@ fn a_report_that_lists_no_models_keeps_the_ones_known() {
     assert_eq!(info.models, claude_info().models, "the session's windows keep the models");
     assert_eq!(snapshot(&mut h, &second).info.map(|i| i.models), Some(claude_info().models));
     assert_eq!(snapshot(&mut h, &cold).info.map(|i| i.models), Some(claude_info().models), "the cache keeps them");
+}
+
+fn opencode_models() -> ChatInfo {
+    ChatInfo { provider: Provider::OpenCode, models: vec![model("stub/m")], ..ChatInfo::default() }
+}
+
+fn on_opencode(factory: &std::sync::Arc<Factory>) -> Harness {
+    let mut h = Harness::with(factory.clone(), |launch, dir| {
+        let folders = dir.join("opencode");
+        launch.opencode_home = Some(Home { db: folders.join("my.db"), data: folders.clone(), state: folders.clone(), config: folders });
+        launch.home = Some(dir.join("home"));
+    });
+    h.window(MAIN);
+    h
+}
+
+/// OpenCode's lists come from a background service of the user's, which runs old work as it starts: only their choice of
+/// OpenCode may start it, and one that did not run may run by the next showing.
+#[test]
+fn only_choosing_opencode_may_start_its_service_and_a_session_shown_asks_again() {
+    let (factory, _started) = Factory::new();
+    let mut h = on_opencode(&factory);
+    let asked = |factory: &Factory| factory.probes().into_iter().map(|(p, spec)| (p, spec.start_service)).collect::<Vec<_>>();
+    let listed = h.session(Provider::OpenCode);
+    for why in [DriverError::NotRunning, DriverError::Refused("OpenCode 2.6 or later is needed; its service runs 2.5.".into())] {
+        snapshot(&mut h, &listed);
+        snapshot(&mut h, &listed);
+        assert_eq!(asked(&factory), [(Provider::OpenCode, false)], "one ask while it is out");
+        factory.answer(Err(why));
+    }
+    snapshot(&mut h, &listed);
+    h.cmd(Command::ChooseProvider { provider: Provider::OpenCode });
+    assert_eq!(asked(&factory), [(Provider::OpenCode, false), (Provider::OpenCode, true)], "the ask that is out starts nothing");
+    factory.answer(Err(DriverError::NotRunning));
+    factory.answer(Ok(opencode_models()));
+    h.until("the models", |e| *e == Event::ProviderInfo { info: opencode_models() });
+    for provider in Provider::ALL {
+        h.cmd(Command::ChooseProvider { provider });
+    }
+    assert_eq!(asked(&factory), [], "a list known needs no service, and no other CLI has one");
+}
+
+#[test]
+fn a_list_saved_by_an_earlier_run_needs_no_service() {
+    let (factory, _started) = Factory::new();
+    let mut h = on_opencode(&factory);
+    let store = InfoStore::new(h.dir.path().join("chat-info.json"));
+    store.save(&[(Provider::OpenCode, opencode_models())].into()).unwrap();
+    h.hosts.load_infos();
+    let session = h.minted(Provider::OpenCode);
+    h.cmd(Command::ChooseProvider { provider: Provider::OpenCode });
+    assert!(factory.probes().is_empty());
+    assert_eq!(snapshot(&mut h, &session).info, Some(opencode_models()));
+    assert!(factory.probes().iter().all(|(_, spec)| !spec.start_service), "a running one is asked for a newer list");
 }

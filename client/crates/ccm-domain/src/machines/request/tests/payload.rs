@@ -1,5 +1,5 @@
 use super::*;
-use crate::backend::request::{Answer, RequestAnswer};
+use crate::backend::request::{Answer, Permission, PermissionKind, PermissionOption, RequestAnswer, RequestBody, RequestSource};
 
 fn ans(key: &str, chosen: &[&str], typed: Option<&str>) -> (String, Answer) {
     (key.into(), Answer { chosen: chosen.iter().map(|c| (*c).into()).collect(), typed: typed.map(Into::into) })
@@ -87,4 +87,75 @@ fn a_form_writes_choices_to_qn_and_typed_text_to_qn_other_in_question_order() {
     let got = payload(&multi, &answers(vec![ans("q1", &["z", "x"], None), ans("q2", &[], Some("free"))]));
     let want = vec![("q1".into(), FormValue::List(vec!["x".into(), "z".into()])), ("q2".into(), text("free"))];
     assert_eq!(got, Ok(AnswerPayload::AgyFormAccept { content: want }));
+}
+
+/// OpenCode ends the whole turn on a refusal that says nothing, so only an answer meant to stop it says nothing.
+#[test]
+fn an_opencode_refusal_carries_words_unless_it_is_to_end_the_turn() {
+    let options = [("once", PermissionKind::AllowOnce), ("always", PermissionKind::AllowAlways), ("reject", PermissionKind::RejectOnce)];
+    let options = options.map(|(id, kind)| PermissionOption { id: id.into(), label: id.into(), kind, warning: None }).to_vec();
+    let RequestBody::Permission(asked) = claude_perm("per_1", false).body else { panic!("a permission") };
+    let body = RequestBody::Permission(Permission { options, ..asked });
+    let card = RequestCard::new("per_1", RequestSource::OpenCodePermission, body, None);
+    let reply = |decision: &str, message: Option<&str>| {
+        Ok(AnswerPayload::OpenCodeReply { decision: decision.into(), message: message.map(Into::into) })
+    };
+    let dismiss = |interrupt, reason: Option<&str>| RequestAnswer::Dismiss { reason: reason.map(Into::into), interrupt };
+    for (answer, want) in [
+        (permit("once", None), reply("once", None)),
+        (permit("always", None), reply("always", None)),
+        (permit("reject", Some(" use rg ")), reply("reject", Some("use rg"))),
+        (permit("reject", Some(" ")), reply("reject", Some(PERMISSION_DENIED))),
+        (permit("reject", None), reply("reject", Some(PERMISSION_DENIED))),
+        (dismiss(false, None), reply("reject", Some(PERMISSION_DENIED))),
+        (dismiss(false, Some("not now")), reply("reject", Some("not now"))),
+        (dismiss(true, Some("not now")), reply("reject", None)),
+    ] {
+        assert_eq!(payload(&card, &answer), want, "{answer:?}");
+    }
+}
+
+/// `questions.jsonl`: `{"q0": "Green, my own", "q1": ["S", "XL"], "q2": "Bob"}`.
+#[test]
+fn an_opencode_form_writes_typed_text_under_the_fields_own_key() {
+    let form = claude_q("frm_1", &[("q0", &["Red", "Blue"], false), ("q1", &["S", "M"], true), ("q2", &[], false)]);
+    let card = RequestCard { source: RequestSource::OpenCodeForm, ..form };
+    let said = answers(vec![ans("q2", &[], Some("Bob")), ans("q0", &[], Some("Green, my own")), ans("q1", &["S"], Some("XL"))]);
+    let answer = vec![
+        ("q0".to_owned(), FormValue::Text("Green, my own".into())),
+        ("q1".to_owned(), FormValue::List(vec!["S".into(), "XL".into()])),
+        ("q2".to_owned(), FormValue::Text("Bob".into())),
+    ];
+    assert_eq!(payload(&card, &said), Ok(AnswerPayload::OpenCodeForm { answer }));
+    let one = |chosen: &[&str], typed| payload(&card, &answers(vec![ans("q0", chosen, typed)]));
+    let text = |text: &str| Ok(AnswerPayload::OpenCodeForm { answer: vec![("q0".to_owned(), FormValue::Text(text.into()))] });
+    assert_eq!(one(&["Red"], None), text("Red"));
+    assert_eq!(one(&["Red"], Some("dark")), text("Red, dark"), "a field takes one text");
+    let dismissed = |interrupt| payload(&card, &RequestAnswer::Dismiss { reason: None, interrupt });
+    assert_eq!(dismissed(false), Ok(AnswerPayload::OpenCodeFormCancel { message: Some(QUESTION_DISMISSED.into()) }));
+    assert_eq!(dismissed(true), Ok(AnswerPayload::OpenCodeFormCancel { message: None }), "without words the turn ends");
+}
+
+#[test]
+fn a_source_that_never_asks_its_card_is_refused_not_answered_as_another_cli() {
+    let dismiss = RequestAnswer::Dismiss { reason: None, interrupt: false };
+    let permissions =
+        [RequestSource::ClaudePermission, RequestSource::AgyPermission, RequestSource::CodexApproval, RequestSource::OpenCodePermission];
+    for source in permissions {
+        let card = RequestCard { source, ..claude_q("r", &[("Pick", &["A"], false)]) };
+        assert!(payload(&card, &answers(vec![ans("Pick", &["A"], None)])).is_err(), "{source:?}");
+        assert!(payload(&card, &dismiss).is_err(), "{source:?}");
+    }
+    let questions = [
+        RequestSource::ClaudeQuestion,
+        RequestSource::AgyInteraction,
+        RequestSource::AgyForm,
+        RequestSource::CodexQuestion,
+        RequestSource::OpenCodeForm,
+    ];
+    for source in questions {
+        let card = RequestCard { source, ..claude_perm("p", false) };
+        assert!(payload(&card, &permit(CLAUDE_ALLOW, None)).is_err(), "{source:?}");
+        assert!(payload(&card, &dismiss).is_err(), "{source:?}");
+    }
 }

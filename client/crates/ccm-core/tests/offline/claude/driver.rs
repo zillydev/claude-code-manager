@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
-use ccm_core::claude::{ClaudeDriver, ClaudeDriverFactory};
+use ccm_core::claude::ClaudeDriver;
 use ccm_core::driver::{ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Placement, TitleHint};
+use ccm_core::hosts::{Clis, wall_clock};
 use ccm_core::process::wait_group_gone;
 use ccm_core::timing::poll_until;
 use ccm_domain::backend::chat::{ChatEvent, HostExit, HostPhase, PromptId, PromptStage, RunState};
@@ -40,6 +41,7 @@ pub(super) fn sandbox_spec(dir: &Path) -> DriverSpec {
         fast: None,
         title: Some(TitleHint::default()),
         permissions: Default::default(),
+        start_service: false,
         returned: Vec::new(),
     }
 }
@@ -80,7 +82,8 @@ impl Host {
         edit(&mut spec);
         let session = spec.session.clone();
         let (tx, events) = mpsc::channel();
-        let driver = ClaudeDriver::start(spec, Arc::new(move |e: ChatEvent| drop(tx.send(e)))).unwrap_or_else(|e| panic!("start: {e}"));
+        let sink = Arc::new(move |e: ChatEvent| drop(tx.send(e)));
+        let driver = ClaudeDriver::start_on(spec, sink, wall_clock()).unwrap_or_else(|e| panic!("start: {e}"));
         Host { driver, events, seen: Vec::new(), session, config, _dir: dir }
     }
 
@@ -394,8 +397,8 @@ fn a_large_prompt_never_blocks_the_caller() {
 }
 
 #[test]
-fn the_factory_starts_claude_only() {
-    let factory = ClaudeDriverFactory;
+fn a_start_refuses_a_missing_program_and_an_id_that_reads_as_a_flag() {
+    let clis = Clis { clock: wall_clock() };
     let spec = DriverSpec {
         session: SessionId::new("s1").unwrap_or_else(|e| panic!("{e}")),
         cwd: PathBuf::from("/"),
@@ -412,14 +415,13 @@ fn the_factory_starts_claude_only() {
         fast: None,
         title: None,
         permissions: Default::default(),
+        start_service: false,
         returned: Vec::new(),
     };
     let sink: ccm_core::driver::Sink = Arc::new(|_: ChatEvent| {});
-    let agy = factory.start(Provider::Agy, spec.clone(), Arc::clone(&sink));
-    assert!(matches!(agy, Err(DriverError::Unsupported(_))));
-    let missing = factory.start(Provider::Claude, spec.clone(), Arc::clone(&sink));
+    let missing = clis.start(Provider::Claude, spec.clone(), Arc::clone(&sink));
     assert!(matches!(missing, Err(DriverError::Spawn(_))));
     let flag = DriverSpec { session: SessionId::new("-rf").unwrap_or_else(|e| panic!("{e}")), program: PathBuf::from("/bin/sh"), ..spec };
-    let refused = factory.start(Provider::Claude, flag, sink);
+    let refused = clis.start(Provider::Claude, flag, sink);
     assert!(matches!(&refused, Err(DriverError::Spawn(why)) if why.contains("flag")), "an id read as a flag never reaches argv");
 }

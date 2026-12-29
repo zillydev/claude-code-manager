@@ -79,9 +79,9 @@ pub enum For {
     Codex,
 }
 
-/// The wrapper programs under `dir`: `claude` (the backend's `claude_binary`), `agy` and `codex` (Settings' binaries),
-/// the per-session scripts they pick from, and a FIFO per hold. Returns each hold's FIFO by name. A `codex` no play
-/// names exits at once, so no test ever reaches the installed one.
+/// The wrapper programs under `dir`: `claude` (the backend's `claude_binary`), `agy`, `codex` and `opencode` (Settings'
+/// binaries), the per-session scripts they pick from, and a FIFO per hold. Returns each hold's FIFO by name. A `codex` no
+/// play names exits at once, as `opencode` does until a test says what it does, so none ever reaches the installed one.
 pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, PathBuf> {
     let scripts = dir.join("plays");
     std::fs::create_dir_all(&scripts).unwrap_or_else(|e| panic!("{}: {e}", scripts.display()));
@@ -125,7 +125,13 @@ pub fn install(dir: &Path, plays: &BTreeMap<For, Replay>) -> BTreeMap<String, Pa
     );
     executable(&dir.join("agy"), &agy);
     executable(&dir.join("codex"), &format!("#!/bin/sh\nd={plays_dir}\n[ -x \"$d/codex\" ] && exec \"$d/codex\" \"$@\"\nexit 1\n"));
+    opencode(dir, "echo 'the test starts no service' >&2; exit 1");
     fifos
+}
+
+/// `opencode` under `dir` does `what`: all that ccm runs it for is to start its service.
+pub fn opencode(dir: &Path, what: &str) {
+    executable(&dir.join("opencode"), &format!("#!/bin/sh\n{what}\n"));
 }
 
 /// `ccm-replay` and its arguments for `play` (its trace, edited under `dir` as `trace-<name>.jsonl`), each hold's FIFO

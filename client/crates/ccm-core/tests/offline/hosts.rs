@@ -1,6 +1,6 @@
 //! `ccm_core::hosts`: the host manager over a scripted `DriverFactory` (every event one the test sends), and end to end
-//! over the real `ClaudeDriverFactory` and `AgyDriverFactory` against `ccm-replay` playing recorded traces. Every wait is
-//! for the event itself, bounded by a deadline a passing run never reaches.
+//! over the real `Clis` against `ccm-replay` playing recorded traces. Every wait is for the event itself, bounded by a
+//! deadline a passing run never reaches.
 
 mod agy;
 mod agy_steer;
@@ -15,6 +15,7 @@ mod launch;
 mod lifecycle;
 mod locks;
 mod notes;
+mod opencode;
 mod probe;
 mod queue;
 mod script;
@@ -35,6 +36,7 @@ use ccm_domain::backend::chat::{
 };
 use ccm_domain::session::{LineageRefs, Provider, SessionId, SessionRow, SessionState};
 use ccm_domain::{Command, Event};
+use claude_code_manager_core::store::opencode::testkit::home as opencode_home;
 
 use crate::{MAIN, NEVER};
 
@@ -74,7 +76,13 @@ impl Harness {
         for sub in ["claude", "agy", "work"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap_or_else(|e| panic!("{sub}: {e}"));
         }
-        let mut launch = Launch { claude_root: dir.path().join("claude"), agy_home: dir.path().join("agy"), ..Launch::default() };
+        let mut launch = Launch {
+            claude_root: dir.path().join("claude"),
+            agy_home: dir.path().join("agy"),
+            home: Some(dir.path().join("home")),
+            opencode_home: Some(opencode_home(&dir.path().join("opencode"))),
+            ..Launch::default()
+        };
         if let Some(edit) = edit {
             edit(&mut launch, dir.path());
         }
@@ -248,15 +256,7 @@ pub fn snapshot(h: &mut Harness, s: &SessionId) -> ChatSnapshot {
 }
 
 pub fn claude_info() -> ChatInfo {
-    let model = ModelChoice {
-        id: "claude-opus-4-5".into(),
-        label: "Opus 4.5".into(),
-        efforts: vec!["high".into()],
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
-    };
+    let model =
+        ModelChoice { id: "claude-opus-4-5".into(), label: "Opus 4.5".into(), efforts: vec!["high".into()], ..ModelChoice::default() };
     ChatInfo { provider: Provider::Claude, version: Some("2.1.332".into()), models: vec![model], ..ChatInfo::default() }
 }

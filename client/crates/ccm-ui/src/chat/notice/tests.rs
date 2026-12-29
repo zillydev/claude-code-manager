@@ -236,3 +236,20 @@ fn a_remote_session_signs_in_over_ssh() {
     let n = turn_notice(&f, Provider::Codex, now(), &utc, Some("dev@box"));
     assert!(n.text.ends_with("run ssh -t dev@box codex login."), "{}", n.text);
 }
+
+/// OpenCode answers for any vendor, so its notices name none and add what the vendor said.
+#[test]
+fn an_opencode_failure_is_its_model_providers() {
+    let of = |kind: &str, status, says: &str| {
+        let n = turn_notice(&fail(kind, status, says), Provider::OpenCode, now(), &utc, None);
+        (n.text, n.detail.unwrap_or_default())
+    };
+    let boom = of("server_error", Some(500), "boom");
+    assert_eq!(boom, ("The model provider had a problem, so this reply failed. Try again in a moment.".into(), "boom".into()));
+    let key = of("authentication_failed", Some(401), "Incorrect API key provided");
+    let how = "OpenCode wasn't signed in to the model provider. To sign in, run opencode auth login in a terminal.";
+    assert_eq!(key, (how.into(), "Incorrect API key provided".into()));
+    let quota = of("rate_limit", Some(429), "You exceeded your current quota");
+    assert_eq!(quota, ("You've reached your usage limit.".into(), "You exceeded your current quota".into()));
+    assert_eq!(of("refusal", None, "").0, "The model provider's safeguards ended this reply. Edit your message and send it again.");
+}

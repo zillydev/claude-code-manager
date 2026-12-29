@@ -94,7 +94,7 @@ impl Shared {
 
     /// Sends `command` to `session`'s host for `window`. A `Send` is folded first, so every window draws the prompt at
     /// once. Ahead of a new session's first prompt goes the provider its start screen's tab chose (`SetProvider`), and
-    /// ahead of the run's first prompt the pick `ComposerDoc::pick_for` replays from what `ran` says; while that is
+    /// ahead of the run's first prompt the pick `ComposerDoc::replay_for` takes from what `ran` says; while that is
     /// still `Opening` and nothing stored decides it, the prompt is held (`release_held`). An `Answer` goes through
     /// the app-wide lock, which sets the flight before it leaves (or refuses a second one).
     pub(in crate::state) fn send_chat(&self, session: &SessionId, window: &WindowKey, command: ChatCommand, ran: Ran) {
@@ -109,6 +109,7 @@ impl Shared {
             out.extend(unborn.map(|provider| (window.clone(), ChatCommand::SetProvider { provider })));
             catalog.sent_to(session);
             let provider = catalog.provider_of(session);
+            let new = catalog.created.contains_key(session);
             let doc = Arc::clone(&catalog.composer);
             let chat = catalog.chat_mut(session);
             let behind = chat.busy() || chat.queued().next().is_some();
@@ -116,13 +117,13 @@ impl Shared {
             chat.turns += 1;
             chat.asked.insert(prompt.clone(), window.clone());
             match ran {
-                Ran::Opening if unborn.is_none() && (!chat.held.is_empty() || awaits_ran(chat, &doc, session)) => {
+                Ran::Opening if unborn.is_none() && (!chat.held.is_empty() || awaits_ran(chat, &doc, session, provider)) => {
                     chat.held.push((window.clone(), command));
                     drop(catalog);
                     return self.wake_all(None);
                 }
-                Ran::Opening => out.extend(release(chat, &doc, session, provider, None, window)),
-                Ran::Known(ran) => out.extend(release(chat, &doc, session, provider, ran.as_ref(), window)),
+                Ran::Opening => out.extend(release(chat, &doc, session, provider, None, new, window)),
+                Ran::Known(ran) => out.extend(release(chat, &doc, session, provider, ran.as_ref(), new, window)),
             }
         }
         out.push((window.clone(), command));
@@ -137,7 +138,7 @@ impl Shared {
             let Some(window) = catalog.chat_of(session).and_then(|c| c.held.first()).map(|(w, _)| w.clone()) else { return };
             let provider = catalog.provider_of(session);
             let doc = Arc::clone(&catalog.composer);
-            release(catalog.chat_mut(session), &doc, session, provider, ran, &window)
+            release(catalog.chat_mut(session), &doc, session, provider, ran, false, &window)
         };
         self.send_all(session, out);
     }
@@ -303,26 +304,28 @@ pub(in crate::state) enum Ran {
     Opening,
 }
 
-/// Whether the pick a send of `session` replays depends on its file: none was replayed, no host runs, none is stored.
-fn awaits_ran(chat: &SessionChat, doc: &ComposerDoc, session: &SessionId) -> bool {
-    !chat.replayed && !chat.hosted() && !doc.picks.contains_key(&session_key(session))
+/// Whether the pick a send of `session` replays depends on its file: none was replayed, no host runs, none is stored, and
+/// the session does not keep its settings itself.
+fn awaits_ran(chat: &SessionChat, doc: &ComposerDoc, session: &SessionId, provider: Option<Provider>) -> bool {
+    !chat.replayed && !chat.hosted() && !doc.picks.contains_key(&session_key(session)) && !provider.is_some_and(Provider::keeps_settings)
 }
 
 /// `chat`'s held prompts (to `window` when none is), behind the pick its run replays once: none once replayed or
-/// while a host runs.
+/// while a host runs. `new`: no list holds the session yet.
 fn release(
     chat: &mut SessionChat,
     doc: &ComposerDoc,
     session: &SessionId,
     provider: Option<Provider>,
     ran: Option<&Pick>,
+    new: bool,
     window: &WindowKey,
 ) -> Vec<(WindowKey, ChatCommand)> {
     let held = std::mem::take(&mut chat.held);
     let to = held.first().map_or(window, |(w, _)| w).clone();
     let mut out = Vec::new();
     if !chat.replayed && !chat.hosted() {
-        let pick = provider.and_then(|p| doc.pick_for(&session_key(session), p, ran));
+        let pick = provider.and_then(|p| doc.replay_for(&session_key(session), p, ran, new));
         let commands = pick.zip(provider).map(|(pick, provider)| replay(pick, provider)).unwrap_or_default();
         out.extend(commands.into_iter().map(|c| (to.clone(), c)));
     }

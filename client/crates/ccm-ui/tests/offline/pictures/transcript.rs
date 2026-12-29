@@ -385,6 +385,15 @@ pub(super) fn to_text(app: &mut TestApp, needle: &str) {
 
 /// Like `to_text`, landing `needle` at `land` of the viewport's height from its top.
 pub(super) fn to_text_at(app: &mut TestApp, needle: &str, land: f32) {
+    seek(app, needle, land, PAGE);
+}
+
+/// Like `to_text`, wheeling down from where it is and landing `needle` at the viewport's top.
+pub(super) fn down_to_text(app: &mut TestApp, needle: &str) {
+    seek(app, needle, 0.0, -PAGE);
+}
+
+fn seek(app: &mut TestApp, needle: &str, land: f32, page: f32) {
     let [_, top, _, h] = rect(&app.rt, "transcript-scroll");
     for _ in 0..TRIES {
         let found = app.rt.elements().into_iter().find(|e| {
@@ -394,7 +403,7 @@ pub(super) fn to_text_at(app: &mut TestApp, needle: &str, land: f32) {
             up(app, top + h * land - e.rect[1]);
             return;
         }
-        up(app, h * PAGE);
+        up(app, h * page);
     }
     panic!("{needle:?} never scrolled into view");
 }

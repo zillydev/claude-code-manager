@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use claude_code_manager_core::store::codex::index;
 use claude_code_manager_core::store::codex::testkit::Root;
+use claude_code_manager_core::store::opencode::testkit as opencode;
 use claude_code_manager_core::store::paths::Roots;
 use claude_code_manager_query::store::{self, Store};
 use claude_code_manager_query::{report, sql, Scope, Sessions};
@@ -168,23 +169,34 @@ fn the_provider_scope_keeps_codex_and_names_it_in_the_error() {
     let none = open(&root, Scope { provider: Some("claude".into()), ..Scope::default() });
     assert_eq!(one(&none, "select count(*) from sessions"), Sql::Integer(0));
     let bad = Sessions::open(&roots(&root), &root.dir.join("cache"), Scope { provider: Some("gpt".into()), ..Scope::default() });
-    assert!(bad.err().unwrap().to_string().contains("claude, agy or codex"));
+    assert!(bad.err().unwrap().to_string().contains("claude, agy, codex or opencode"));
 }
 
 #[test]
-fn the_store_is_keyed_by_all_three_roots_and_replaces_the_two_root_file() {
+fn the_store_is_keyed_by_every_root_and_replaces_the_files_of_fewer() {
     let root = all();
     let cache = root.dir.join("cache");
-    let with_codex = roots(&root);
-    let without = Roots { claude: with_codex.claude.clone(), agy: with_codex.agy.clone(), codex: None };
-    assert_ne!(store::db_path(&with_codex, &cache), store::db_path(&without, &cache));
-    // The file two roots were stored in, before Codex had one: what an older ccm wrote for these roots.
+    let path = |roots: &Roots| store::db_path(roots, &cache);
+    let codex = roots(&root);
+    let both = Roots { opencode: Some(opencode::home(&root.dir)), ..codex.clone() };
+    assert_ne!(path(&codex), path(&Roots::default()));
+    assert_ne!(path(&both), path(&codex));
+    // The names an older ccm gave the store of these roots: FNV-1a over each root it knew, closed by 0xff.
+    let named = |known: &[&str]| {
+        let bytes = known.iter().flat_map(|root| root.bytes().chain([0xff]));
+        let h = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+        cache.join(format!("sessions-{h:016x}.db"))
+    };
+    let dir = root.dir.canonicalize().unwrap();
+    let old = [named(&["", ""]), named(&["", "", dir.to_str().unwrap()])];
+    let another = named(&["/elsewhere", "", ""]);
     std::fs::create_dir_all(&cache).unwrap();
-    let old = store::two_root_path(&with_codex, &cache);
-    std::fs::write(&old, b"").unwrap();
-    let st = Store::open(&with_codex, &cache).unwrap();
-    assert!(!old.exists(), "the two-root file goes on first open");
-    assert!(st.path.exists());
+    for file in old.iter().chain([&another]) {
+        std::fs::write(file, b"").unwrap();
+    }
+    let st = Store::open(&both, &cache).unwrap();
+    assert!(!old.iter().any(|file| file.exists()), "the files of two and of three roots go on first open");
+    assert!(st.path.exists() && another.exists());
 }
 
 #[test]

@@ -4,11 +4,11 @@ use ccm_core::real::HostEngine;
 use ccm_domain::backend::chat::{
     BlockKind, ChatCommand, ChatEvent, PromptStage, RunState, SendMode,
 };
-use ccm_domain::session::SessionId;
+use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event, ansi};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::machine::{Fact, HostCmd, Input};
+use crate::machine::{Fact, HostCmd, Input, stoppable};
 
 /// CLI verbs share one routing key outside the UI nonce range.
 pub(crate) const WINDOW: &str = "ccm-session#1";
@@ -76,6 +76,11 @@ impl Host {
                     self.engine.hosts().know(id.clone(), provider, cwd);
                 }
                 self.engine.hosts().set_env(&id, env);
+                if provider == Provider::OpenCode {
+                    // What an earlier start asked for and was refused is still wanted, and nobody asks for it now.
+                    self.chat(&session, ChatCommand::SetModel { model: None });
+                    self.chat(&session, ChatCommand::SetEffort { effort: None });
+                }
                 self.settings(&id, model, effort);
                 self.send(&id, prompt, SendMode::Queue);
             }
@@ -98,6 +103,9 @@ impl Host {
                 answer,
             } => self.chat(&session, ChatCommand::Answer { request, answer }),
             HostCmd::Stop { session } => self.chat(&session, ChatCommand::Stop),
+            HostCmd::StopTask { session, task } => {
+                self.chat(&session, ChatCommand::StopTask { task })
+            }
             HostCmd::Close { session } => self.chat(&session, ChatCommand::Close { force: true }),
         }
     }
@@ -283,11 +291,16 @@ fn facts(event: ChatEvent) -> Vec<Fact> {
             Fact::Background(activity.background),
             Fact::Step(activity.label),
         ],
+        ChatEvent::BackgroundTasks { tasks } => vec![Fact::Tasks(stoppable(&tasks))],
         ChatEvent::BlockStart {
             block: BlockKind::ToolUse,
             tool_name: Some(name),
             ..
         } => vec![Fact::Tool { name }],
+        ChatEvent::Settings(on) => vec![Fact::Settings {
+            model: on.model,
+            effort: on.effort,
+        }],
         // A prompt the host would not take (its last host still closing) ends the turn the machine started for it.
         ChatEvent::Refused { what, reason } if what == "send" => {
             vec![
@@ -323,7 +336,9 @@ fn facts(event: ChatEvent) -> Vec<Fact> {
 
 #[cfg(test)]
 mod tests {
-    use ccm_domain::backend::chat::HostExit;
+    use ccm_domain::backend::chat::{
+        BackgroundTask, BackgroundTaskKind, BackgroundTaskRelation, HostExit,
+    };
 
     use super::*;
 
@@ -354,6 +369,38 @@ mod tests {
         let request = || "q".to_owned();
         assert_eq!(settled(true), [Fact::CardGone { request: request() }]);
         assert_eq!(settled(false), [Fact::AnswerFailed { request: request() }]);
+    }
+
+    #[test]
+    fn what_a_session_runs_on_and_which_of_its_work_can_be_stopped_are_told() {
+        let applied = ccm_domain::backend::chat::Applied {
+            model: Some("v/a".into()),
+            effort: Some("low".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            facts(ChatEvent::Settings(applied)),
+            [Fact::Settings {
+                model: Some("v/a".into()),
+                effort: Some("low".into())
+            }]
+        );
+        let task = |id: &str, can_stop| BackgroundTask {
+            id: id.into(),
+            kind: BackgroundTaskKind::Shell,
+            title: "work".into(),
+            detail: None,
+            started_at_ms: None,
+            relation: BackgroundTaskRelation::Running,
+            can_stop,
+            tool_use_id: None,
+        };
+        assert_eq!(
+            facts(ChatEvent::BackgroundTasks {
+                tasks: vec![task("a", true), task("b", false)]
+            }),
+            [Fact::Tasks(vec!["a".into()])]
+        );
     }
 
     #[test]

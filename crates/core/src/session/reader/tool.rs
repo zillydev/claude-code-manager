@@ -42,16 +42,17 @@ impl Op {
     }
 }
 
-/// What the tool `name` does: Claude Code's, Antigravity's and Codex's names, and `!`, the user's own shell command.
+/// What the tool `name` does, by each CLI's own names, and `!`, the user's own shell command.
 /// A call's own [`super::Call::op`] also reads its input.
 pub fn op(name: &str) -> Option<Op> {
     Some(match name {
-        "Bash" | "run_command" | "exec_command" | "!" => Op::Shell,
-        "Read" | "read_file" | "view_file" | "view_image" => Op::Read,
-        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" => Op::Edit,
-        "Write" | "write_file" | "write_to_file" => Op::Write,
-        "AskUserQuestion" | "ask_question" => Op::Ask,
-        "Agent" | "Task" | "invoke_subagent" | "spawn_agent" | WORKFLOW_AGENT => Op::Agent,
+        "Bash" | "run_command" | "exec_command" | "shell" | "!" => Op::Shell,
+        "Read" | "read_file" | "view_file" | "view_image" | "read" => Op::Read,
+        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" | "edit"
+        | "patch" => Op::Edit,
+        "Write" | "write_file" | "write_to_file" | "write" => Op::Write,
+        "AskUserQuestion" | "ask_question" | "question" => Op::Ask,
+        "Agent" | "Task" | "invoke_subagent" | "spawn_agent" | "subagent" | WORKFLOW_AGENT => Op::Agent,
         "Workflow" | "run_workflow" => Op::Workflow,
         "swarm" | "swarm_wait" | "manage_subagents" => Op::Swarm,
         "SendMessage" | "send_message" | "post_message" | "read_board" => Op::Message,
@@ -86,6 +87,15 @@ impl super::Call {
         self.result.as_ref().is_some_and(|r| r.is_error) || self.shell_exit().is_some_and(|code| code != 0)
     }
 
+    /// Each file a file tool's call read or changed, and how; an OpenCode `patch` can name several.
+    pub fn files(&self) -> Vec<(Op, &str)> {
+        let patched: Vec<_> = patched(&self.input).collect();
+        if !patched.is_empty() {
+            return patched;
+        }
+        let op = self.op().filter(|o| matches!(o, Op::Read | Op::Edit | Op::Write));
+        op.zip(call_path(&self.input)).into_iter().collect()
+    }
 
     /// What the call does: its tool's [`op`], except that Codex's `apply_patch` writes the file it adds.
     pub fn op(&self) -> Option<Op> {
@@ -97,11 +107,21 @@ impl super::Call {
 }
 
 /// The file or directory a call names: Claude Code's `file_path`, `notebook_path` or `path`, Antigravity's `Path`,
-/// `TargetFile` or `AbsolutePath`.
+/// `TargetFile` or `AbsolutePath`, or the first file of an OpenCode `patch`.
 pub fn call_path(input: &Value) -> Option<&str> {
     ["file_path", "notebook_path", "path", "Path", "TargetFile", "AbsolutePath"]
         .iter()
         .find_map(|k| input.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+        .or_else(|| patched(input).next().map(|(_, path)| path))
+}
+
+/// The files the text of an OpenCode `patch` names, in order.
+fn patched(input: &Value) -> impl Iterator<Item = (Op, &str)> {
+    let text = input.get("patchText").and_then(Value::as_str).unwrap_or_default();
+    text.lines().filter_map(|line| {
+        let (what, path) = line.strip_prefix("*** ")?.split_once(" File: ")?;
+        Some((if what == "Add" { Op::Write } else { Op::Edit }, path))
+    })
 }
 
 /// The text a tool call is searched and shown by: its command, its file and contents, or its arguments one per line.
@@ -110,13 +130,15 @@ pub fn input_text(name: &str, input: &Value) -> String {
     let edit = |path: &str, old: &str, new: &str| format!("{}\n--- old\n{}\n+++ new\n{}", s(path), s(old), s(new));
     let write = |path: &str, content: &str| format!("{}\n{}", s(path), s(content));
     match name {
-        "Bash" | "!" => s("command").to_string(),
+        "Bash" | "shell" | "!" => s("command").to_string(),
         "run_command" => s("CommandLine").to_string(),
         "exec_command" => s("cmd").to_string(),
         "apply_patch" => format!("{}\n{}", s("path"), s("unified_diff")),
+        "patch" => s("patchText").to_string(),
         "task" => s("summary").to_string(),
         WORKFLOW_AGENT => s("prompt").to_string(),
         "Edit" => edit("file_path", "old_string", "new_string"),
+        "edit" => edit("path", "oldString", "newString"),
         "edit_file" => edit("Path", "Target", "Replacement"),
         "replace_file_content" => edit("TargetFile", "TargetContent", "ReplacementContent"),
         "multi_replace_file_content" => {
@@ -128,6 +150,7 @@ pub fn input_text(name: &str, input: &Value) -> String {
             format!("{}{chunks}", s("TargetFile"))
         }
         "Write" => write("file_path", "content"),
+        "write" => write("path", "content"),
         "write_file" => write("Path", "Content"),
         "write_to_file" => write("TargetFile", "CodeContent"),
         _ => match input {
@@ -157,7 +180,7 @@ const CODEX_AGENT_CALLS: &[&str] = &["wait_agent", "list_agents", "interrupt_age
 /// One line naming what a call did.
 pub fn call_summary(name: &str, input: &Value) -> String {
     match name {
-        "Bash" | "!" | "task" | "run_command" | "exec_command" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
+        "Bash" | "!" | "task" | "run_command" | "exec_command" | "shell" => one_line(&input_text(name, input).replace('\n', " ⏎ "), 200),
         WORKFLOW_AGENT => workflow_agent_summary(input),
         "spawn_agent" => input.get("task_name").and_then(Value::as_str).unwrap_or_default().to_owned(),
         _ if CODEX_AGENT_CALLS.contains(&name) => match input {
@@ -337,6 +360,8 @@ mod tests {
             None,
             None
         ]);
+        let opencode = ["shell", "read", "edit", "patch", "write", "question", "subagent", "execute"].map(op);
+        assert_eq!(opencode, [Some(Op::Shell), Some(Op::Read), Some(Op::Edit), Some(Op::Edit), Some(Op::Write), Some(Op::Ask), Some(Op::Agent), None]);
         assert_eq!(op("Grep"), None);
         assert!(Op::ALL.iter().all(|o| Op::parse(o.as_str()) == Some(*o)));
     }
@@ -351,6 +376,28 @@ mod tests {
             result: None,
         };
         assert_eq!([patch("add").op(), patch("update").op(), patch("delete").op()], [Some(Op::Write), Some(Op::Edit), Some(Op::Edit)]);
+    }
+
+    #[test]
+    fn an_opencode_patch_touches_every_file_it_names() {
+        let call = |name: &str, input: Value| super::super::Call { k: 1, id: "c".into(), name: name.into(), input, result: None };
+        let text = "*** Begin Patch\n*** Add File: new.txt\n+*** Add File: quoted.txt\n*** Update File: a.txt\n@@\n-a\n+b\n*** Delete File: gone.txt\n*** End Patch";
+        let patch = call("patch", serde_json::json!({ "patchText": text }));
+        assert_eq!(patch.files(), [(Op::Write, "new.txt"), (Op::Edit, "a.txt"), (Op::Edit, "gone.txt")]);
+        assert_eq!(call_path(&patch.input), Some("new.txt"));
+        assert_eq!(input_text("patch", &patch.input), text);
+        assert_eq!(call("read", serde_json::json!({ "path": "a.txt" })).files(), [(Op::Read, "a.txt")]);
+        assert_eq!(call("grep", serde_json::json!({ "path": "src" })).files(), [], "naming a folder touches no file");
+        assert_eq!(call("patch", serde_json::json!({ "patchText": "?" })).files(), []);
+    }
+
+    #[test]
+    fn an_opencode_call_is_searched_by_what_it_ran_or_wrote() {
+        let text = |name: &str, input: Value| input_text(name, &input);
+        assert_eq!(text("shell", serde_json::json!({ "command": "ls", "description": "List" })), "ls");
+        assert_eq!(text("edit", serde_json::json!({ "path": "a", "oldString": "x", "newString": "y" })), "a\n--- old\nx\n+++ new\ny");
+        assert_eq!(text("write", serde_json::json!({ "path": "a", "content": "x" })), "a\nx");
+        assert_eq!(call_summary("shell", &serde_json::json!({ "command": "a\nb", "description": "Both" })), "a ⏎ b");
     }
 
     #[test]

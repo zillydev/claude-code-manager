@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::chat::ChatEvent;
 use ccm_domain::backend::transcript::{Transcript, TranscriptDelta};
-use ccm_domain::{Event, SessionId};
+use ccm_domain::{Event, Provider, SessionId};
 
 use crate::hosts::Hosts;
 use crate::outbox::Outbox;
@@ -41,8 +41,8 @@ struct Open {
 struct View {
     open: u64,
     follower: Option<Follower>,
-    /// The Agy session the follower reads, refreshed when its hosted turn ends.
-    agy: Option<SessionId>,
+    /// The session the follower reads out of a database (Agy's, OpenCode's), refreshed when its hosted turn ends.
+    database: Option<SessionId>,
     /// A minted session no list showed at the open: its file is followed once one does.
     unlisted: Option<SessionId>,
 }
@@ -74,7 +74,7 @@ impl Views {
         open.opened += 1;
         let number = open.opened;
         outbox.push([event]);
-        open.views.insert(view, View { open: number, follower: None, agy: None, unlisted });
+        open.views.insert(view, View { open: number, follower: None, database: None, unlisted });
         Some(number)
     }
 
@@ -95,21 +95,21 @@ impl Views {
     }
 
     /// Hands `follower` to `view` while open `number` is still its open; else it ends here.
-    fn attach(&self, view: u64, number: u64, follower: Follower, agy: Option<SessionId>) {
+    fn attach(&self, view: u64, number: u64, follower: Follower, database: Option<SessionId>) {
         let mut open = lock(&self.open);
         let Some(current) = open.views.get_mut(&view).filter(|v| v.open == number) else {
             drop(open);
             return drop(follower);
         };
         current.follower = Some(follower);
-        current.agy = agy;
+        current.database = database;
     }
 
-    /// `session`'s hosted Agy turn ended or stopped: every open of it reads the database again now, drawing the reply
-    /// it left out while it streamed (and a stop's marker) without waiting for a write the watcher may never report.
+    /// `session`'s hosted turn ended or stopped: every open of it that reads a database does so again now, drawing what
+    /// it left out while that streamed (and a stop's marker) without waiting for a write the watcher may never report.
     pub(super) fn refresh(&self, session: &SessionId) {
         let open = lock(&self.open);
-        for view in open.views.values().filter(|v| v.agy.as_ref() == Some(session)) {
+        for view in open.views.values().filter(|v| v.database.as_ref() == Some(session)) {
             view.follower.iter().for_each(|f| f.refresh(crate::timing::AGY_END_WRITES));
         }
     }
@@ -129,11 +129,17 @@ impl Shared {
     /// Renders `session` (or its rewound `branch`) as `view` and follows it; a branch is read-only, so not followed.
     pub(super) fn open_transcript(&self, view: u64, session: &SessionId, branch: Option<&str>) {
         self.views.close(view);
-        let Some(row) = self.row(session) else {
+        let row = self.row(session);
+        let provider = row.as_ref().map(|row| row.provider).or_else(|| self.hosts.provider(session));
+        if provider == Some(Provider::OpenCode) && !self.decodes_opencode() {
+            let error = format!("this app is too old to show session {session}: update it");
+            return self.push([Event::TranscriptFailed { view, error }]);
+        }
+        let Some(row) = row else {
             if (self.watch.created(session).is_none() && !self.hosts.is_minted(session)) || branch.is_some() {
                 return self.push([Event::TranscriptFailed { view, error: format!("no session {session} is listed") }]);
             }
-            let fresh = Event::Transcript { view, transcript: Transcript::fresh(session.clone(), self.hosts.provider(session)) };
+            let fresh = Event::Transcript { view, transcript: Transcript::fresh(session.clone(), provider) };
             self.views.show(&self.outbox, view, fresh, Some(session.clone()));
             return;
         };
@@ -174,7 +180,7 @@ impl Shared {
     /// Hands `tail`'s deltas of `session` to open `number` of `view` until that open ends.
     fn follow(&self, view: u64, number: u64, session: &SessionId, cwd: Option<String>, mut delta_keys: DeltaKeys, tail: Tail) {
         let (views, outbox) = (Arc::clone(&self.views), Arc::clone(&self.outbox));
-        let agy_session = matches!(tail, Tail::Agy(_)).then(|| session.clone());
+        let database = matches!(tail.provider(), Provider::Agy | Provider::OpenCode).then(|| session.clone());
         let (hosts, watched) = (self.hosts.clone(), session.clone());
         let (synced, delivered) = (self.hosts.clone(), session.clone());
         let media_jobs = self.media_jobs.clone();
@@ -187,16 +193,16 @@ impl Shared {
             views.deliver(&outbox, view, number, delta)
         };
         match Follower::start(tail, move || generating(&hosts, &watched), deliver) {
-            Ok(follower) => self.views.attach(view, number, follower, agy_session),
+            Ok(follower) => self.views.attach(view, number, follower, database),
             Err(error) => self.failed("follow transcript", error),
         }
     }
 }
 
-/// While this app's host of `session` streams a turn, the window's live fold draws the reply agy is still writing, so
-/// its transcript leaves that planner row out until agy finishes it, when its driver settles the live blocks on it
-/// before the delta goes (`Hosts::before_disk_delta`). Once the turn ends or stops (`Views::refresh`) the row draws
-/// however far agy wrote it.
+/// While this app's host of `session` streams a turn, the window's live fold draws the reply agy is still writing and the
+/// call OpenCode is still running, so the transcript leaves that row out until it is finished, when its driver settles
+/// the live blocks on it before the delta goes (`Hosts::before_disk_delta`). Once the turn ends or stops
+/// (`Views::refresh`) the row draws however far it was written.
 fn generating(hosts: &Hosts, session: &SessionId) -> Generating {
     if hosts.streams(session) { Generating::Leave } else { Generating::Draw }
 }

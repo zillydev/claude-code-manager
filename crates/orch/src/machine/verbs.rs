@@ -8,7 +8,7 @@ use super::{Closing, ConnId, Effect, HostCmd, Machine, Millis, Spawning, Watcher
 use crate::protocol::{AnswerSpec, Request, Response, State, WaitSpec};
 use ccm_domain::{
     Provider,
-    backend::chat::{ChatCommand, SendMode},
+    backend::chat::{ChatCommand, SendMode, unlisted},
 };
 
 impl Machine {
@@ -96,7 +96,7 @@ impl Machine {
                 request,
                 answer,
             } => self.answer(conn, &session, &request, answer, now, out),
-            Request::Stop { session } => self.stop(conn, &session, now, out),
+            Request::Stop { session } => self.stop(conn, &session, true, now, out),
             Request::Close { sessions, all } => self.close(conn, sessions, all, out),
             Request::Ls(_) => reply(out, conn, Response::error("ls is answered by the daemon")),
             Request::Watch {
@@ -136,6 +136,7 @@ impl Machine {
                 retiring: false,
                 duplex: true,
                 protocol: ccm_domain::backend::wire::PROTOCOL,
+                line: crate::protocol::LINE_MAX,
                 busy: self.busy(),
             },
         );
@@ -150,7 +151,8 @@ impl Machine {
     ) {
         let id = self.current(chat.session.as_str()).to_owned();
         if let Some(s) = self.sessions.get_mut(&id) {
-            if let Some(picks) = picks {
+            let takes = s.takes_settings();
+            if let Some(picks) = picks.filter(|_| takes) {
                 s.model = picks.model;
                 s.effort = picks.effort;
             }
@@ -183,11 +185,12 @@ impl Machine {
                     }
                 }
                 ChatCommand::Stop => {
-                    self.stop(chat.conn, &id, now, out);
+                    // The app stops each task by itself: this one meant a turn that has just ended.
+                    self.stop(chat.conn, &id, false, now, out);
                     return;
                 }
-                ChatCommand::SetModel { model } => s.model.clone_from(model),
-                ChatCommand::SetEffort { effort } => s.effort.clone_from(effort),
+                ChatCommand::SetModel { model } if takes => s.model.clone_from(model),
+                ChatCommand::SetEffort { effort } if takes => s.effort.clone_from(effort),
                 ChatCommand::Close { force } if *force || !s.holds_card() => {
                     s.closing = s.warm()
                 }
@@ -213,16 +216,29 @@ impl Machine {
         let Some(s) = self.sessions.get_mut(&id) else {
             return reply(out, conn, unknown(session));
         };
-        // Held to what the CLI listed; a session whose CLI never listed any (cold since the daemon started) is not.
-        if let Some(why) =
-            super::lifecycle::unlisted(model.as_deref(), effort.as_deref(), &s.models)
-        {
+        // OpenCode keeps a session's settings itself, and a terminal may change them while no host hears of it.
+        let (cold, own) = (!s.warm(), s.provider == Provider::OpenCode);
+        let on = s
+            .model
+            .as_deref()
+            .filter(|_| own && !cold && effort.is_some());
+        let on = model.as_deref().or(on);
+        // OpenCode takes any model and then runs the prompt on the one before, so an unchecked one is not passed on.
+        let named = model.is_some() || effort.is_some();
+        if own && named && s.state == State::Starting && s.models.is_empty() {
+            let why = format!(
+                "session {id} is still starting, and the models it can run on are not known yet: send again in a moment"
+            );
             return reply(out, conn, Response::error(why));
         }
-        let cold = !s.warm();
+        // Held to what the CLI listed; a session whose CLI never listed any (cold since the daemon started) is not.
+        if let Some(why) = unlisted(s.provider, on, effort.as_deref(), &s.models) {
+            return reply(out, conn, Response::error(why));
+        }
+        let takes = s.takes_settings();
         let mut said = Vec::new();
         let mode = match (s.provider, now_flag) {
-            (Provider::Agy, _) | (Provider::Codex, true) => SendMode::Steer,
+            (Provider::Agy, _) | (Provider::Codex | Provider::OpenCode, true) => SendMode::Steer,
             (Provider::Claude, true) => SendMode::Interrupt,
             (_, false) => SendMode::Queue,
         };
@@ -233,19 +249,24 @@ impl Machine {
             model: model.clone(),
             effort: effort.clone(),
         };
-        if model.is_some() {
+        if takes && model.is_some() {
             s.model.clone_from(&model);
         }
-        if effort.is_some() {
+        if takes && effort.is_some() {
             s.effort.clone_from(&effort);
         }
         let cmd = if cold {
+            let (model, effort) = if own {
+                (model, effort)
+            } else {
+                (s.model.clone(), s.effort.clone())
+            };
             HostCmd::Resume {
                 session: id.clone(),
                 provider: s.provider,
                 cwd: s.cwd.clone(),
-                model: s.model.clone(),
-                effort: s.effort.clone(),
+                model,
+                effort,
                 env: session_env(&id, s.parent.as_deref(), s.automation.as_ref()),
                 prompt: prompt.clone(),
             }
@@ -347,28 +368,50 @@ impl Machine {
         }
     }
 
-    /// Interrupts the turn and keeps the session; ends the host if the turn still runs after the grace. Background work
-    /// with no turn is stopped too, and the host may then be reaped.
-    fn stop(&mut self, conn: ConnId, session: &str, now: Millis, out: &mut Vec<Effect>) {
+    /// Interrupts the turn, or between turns, if `work` is meant too, ends what ran on past the last; the session stays.
+    /// Its host is ended if that still runs after the grace.
+    fn stop(
+        &mut self,
+        conn: ConnId,
+        session: &str,
+        work: bool,
+        now: Millis,
+        out: &mut Vec<Effect>,
+    ) {
         let id = self.current(session).to_owned();
         let grace = self.timers.stop_grace_ms;
         let Some(s) = self.sessions.get_mut(&id) else {
             return reply(out, conn, unknown(session));
         };
         let interrupted = s.state.busy();
-        if interrupted {
-            out.push(Effect::Host(HostCmd::Stop {
-                session: id.clone(),
-            }));
-        }
+        let deadline = now.saturating_add(grace);
+        let work = if work && interrupted {
+            s.stop_work(deadline)
+        } else {
+            Vec::new()
+        };
         let mut said = Vec::new();
-        match s.state {
-            State::Running | State::AwaitingInput | State::Starting => {
-                s.stop_deadline = Some(now.saturating_add(grace))
+        if work.is_empty() {
+            if interrupted {
+                out.push(Effect::Host(HostCmd::Stop {
+                    session: id.clone(),
+                }));
             }
-            State::BackgroundWork => s.set_background(0, now, &mut said),
-            State::Idle | State::Failed | State::Cold => {}
+            match s.state {
+                State::Running | State::AwaitingInput | State::Starting => {
+                    s.stop_deadline = Some(deadline)
+                }
+                // Agy cancels all its work at once, and may leave it counted.
+                State::BackgroundWork if s.tasks.is_empty() => s.set_background(0, now, &mut said),
+                State::BackgroundWork | State::Idle | State::Failed | State::Cold => {}
+            }
         }
+        out.extend(work.into_iter().map(|task| {
+            Effect::Host(HostCmd::StopTask {
+                session: id.clone(),
+                task,
+            })
+        }));
         self.said(&id, said, out);
         reply(
             out,

@@ -81,6 +81,17 @@ const MODEL_PART_EMS: f32 = 6.0;
 /// Room for the part column and key hints depends on both panel width and the number of buttons.
 const MODEL_PARTS_MIN_EMS: f32 = 30.0;
 const MODEL_PARTS_MAX_LEVELS: usize = 6;
+/// Under this width the panel has no room beside its tabs or its models' names: no Tab hint, no ids, closer rows.
+const MODEL_NARROW_EMS: f32 = 28.0;
+/// The panel under a search line: its tallest, the height under which its foot folds into one line, a vendor's header, a
+/// narrow panel's row, and the caret with its gap to the text.
+const MODEL_SEARCH_MAX_EMS: f32 = 32.0;
+const MODEL_FOLD_EMS: f32 = 16.0;
+const MODEL_VENDOR_EMS: f32 = 1.7;
+const MODEL_ROW_NARROW_EMS: f32 = 1.6;
+pub const SEARCH_CARET_W: f32 = 1.5;
+pub const SEARCH_CARET_GAP: f32 = 1.0;
+const SEARCH_CARET_EM: f32 = 1.2;
 
 /// A key hint after a button's label.
 pub const KEY_HINT_OPACITY: f32 = 0.6;
@@ -241,6 +252,33 @@ impl Theme {
     /// Whether the effort buttons need the space of the part column and key hints.
     pub fn model_compact(&self, w: f32, levels: usize) -> bool {
         w < self.em(MODEL_PARTS_MIN_EMS) || levels > MODEL_PARTS_MAX_LEVELS
+    }
+
+    pub fn model_narrow(&self, w: f32) -> bool {
+        w < self.em(MODEL_NARROW_EMS)
+    }
+
+    /// `model_menu_h` for a list under a search line, which is long enough to fill any window.
+    pub fn model_search_h(&self, room: f32) -> f32 {
+        self.model_menu_h(room).min(self.em(MODEL_SEARCH_MAX_EMS))
+    }
+
+    /// Whether a panel `h` high under a search line keeps its rows by putting the levels and the button on one line.
+    pub fn model_folds(&self, h: f32) -> bool {
+        h < self.em(MODEL_FOLD_EMS)
+    }
+
+    pub fn model_vendor_h(&self) -> f32 {
+        self.em(MODEL_VENDOR_EMS)
+    }
+
+    /// A row of a list by vendor in a panel `w` wide.
+    pub fn model_vendor_row_h(&self, w: f32) -> f32 {
+        if self.model_narrow(w) { self.em(MODEL_ROW_NARROW_EMS) } else { DOCK_MENU_ROW_H }
+    }
+
+    pub fn search_caret_h(&self) -> f32 {
+        SEARCH_CARET_EM * self.font.detail.size
     }
 
     /// A card option's glyph, centred on its label's first line (`items-baseline` with `translate-y-px`).

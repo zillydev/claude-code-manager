@@ -1,4 +1,4 @@
-//! The unified host & turn lifecycle, for both CLIs:
+//! The unified host & turn lifecycle, for every CLI:
 //!
 //! - [`HostRegistry`]: one host per session app-wide. Any window claims a session's host (spawn lazily on the first send,
 //!   reuse the running one, wait while the old one is torn down), every spawn gets a new generation, and the registry

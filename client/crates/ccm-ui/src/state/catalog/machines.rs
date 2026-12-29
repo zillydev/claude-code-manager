@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ccm_core::Command;
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::backend::wire::{CLAIM_HOSTS, PROMPT_STASH, USAGE};
+use ccm_domain::backend::wire::{AUTOMATIONS, CLAIM_HOSTS, OPENCODE, PROMPT_STASH, USAGE};
 use ccm_domain::backend::{ComposerDoc, MetaDoc, SessionActivity};
 use ccm_domain::machines::host::Floors;
 use ccm_domain::{MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionRow};
@@ -157,32 +157,47 @@ impl Data {
         }
     }
 
-    /// `id` answers this moment, so an action (a send, an answer, a start, a delete) may go to it; unlike `link_of`, no
-    /// grace hides a dropped connection.
-    /// Whether `id`'s daemon stores stashed prompts, as it last said on connecting. Before then a remote's is unknown
+    /// Whether `id`'s daemon offers `capability`, as it last said on connecting. Before then a remote's is unknown
     /// (`None`) and This Mac's is taken as yes, since an in-process backend never says.
-    pub fn takes_stashes(&self, id: &MachineId) -> Option<bool> {
+    fn offers(&self, id: &MachineId, capability: &str) -> Option<bool> {
         match self.machine(id).and_then(|m| m.capabilities.as_ref()) {
-            Some(capabilities) => Some(capabilities.iter().any(|c| c == PROMPT_STASH)),
+            Some(capabilities) => Some(capabilities.iter().any(|c| c == capability)),
             None => (*id == MachineId::Local).then_some(true),
         }
     }
 
-    /// Whether This Mac's daemon fetches account limits, as it said on connecting; an in-process backend never says, and
-    /// does.
+    /// Whether `id`'s daemon stores stashed prompts.
+    pub fn takes_stashes(&self, id: &MachineId) -> Option<bool> {
+        self.offers(id, PROMPT_STASH)
+    }
+
+    /// Whether This Mac's daemon fetches account limits.
     pub fn takes_usage(&self) -> bool {
-        let said = self.machine(&MachineId::Local).and_then(|m| m.capabilities.as_ref());
-        said.is_none_or(|capabilities| capabilities.iter().any(|c| c == USAGE))
+        self.offers(&MachineId::Local, USAGE) == Some(true)
+    }
+
+    /// Whether automations can be worked here, which takes This Mac's daemon.
+    pub fn works_automations(&self) -> bool {
+        self.offers(&MachineId::Local, AUTOMATIONS) == Some(true)
     }
 
     /// Whether `id`'s daemon decodes `Command::ClaimHosts` to re-home live hosts to restored windows.
     pub fn claims_hosts(&self, id: &MachineId) -> Option<bool> {
-        match self.machine(id).and_then(|m| m.capabilities.as_ref()) {
-            Some(capabilities) => Some(capabilities.iter().any(|c| c == CLAIM_HOSTS)),
-            None => (*id == MachineId::Local).then_some(true),
-        }
+        self.offers(id, CLAIM_HOSTS)
     }
 
+    /// Whether `id`'s daemon starts sessions of `provider`: OpenCode's only where it offers that.
+    pub fn runs(&self, id: &MachineId, provider: Provider) -> bool {
+        provider != Provider::OpenCode || self.offers(id, OPENCODE) == Some(true)
+    }
+
+    /// The providers whose account limits This Mac's daemon fetches.
+    pub fn metered(&self) -> Vec<Provider> {
+        Provider::ALL.into_iter().filter(|p| self.takes_usage() && self.runs(&MachineId::Local, *p)).collect()
+    }
+
+    /// `id` answers this moment, so an action (a send, an answer, a start, a delete) may go to it; unlike `link_of`, no
+    /// grace hides a dropped connection.
     pub fn connected(&self, id: &MachineId) -> bool {
         *id == MachineId::Local || self.machine(id).is_some_and(|m| m.rtt_ms().is_some())
     }

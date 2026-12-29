@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use claude_code_manager_orch::client;
-use claude_code_manager_orch::protocol::{Request, Response};
+use claude_code_manager_orch::protocol::{LINE_MAX, Request, Response};
 
 use crate::{NEVER, OrchConfig, Rig};
 
@@ -76,6 +76,7 @@ fn compatible_builds_share_an_idle_daemon() {
             retiring: false,
             duplex: true,
             protocol: 2,
+            line: LINE_MAX,
             busy: false
         }
     );

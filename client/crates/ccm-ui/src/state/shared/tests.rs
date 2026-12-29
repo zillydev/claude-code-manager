@@ -21,6 +21,7 @@ fn real_with_clock(dir: &Path, clock: ccm_core::hosts::Clock) -> Arc<RealBackend
         claude_config_dir: Some(fixtures.join("claude")),
         agy_root: agy_store(&dir.join("agy-home")),
         codex_root: dir.join("codex"),
+        opencode: Some(ccm_core::testkit::opencode::home(&dir.join("opencode"))),
         agy_home: Err(AGY_HOME_REFUSAL.to_owned()),
         config_dir: ConfigDir::new(dir.join("config")),
         cache_dir: None,

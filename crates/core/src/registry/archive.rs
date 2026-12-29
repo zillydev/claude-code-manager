@@ -12,7 +12,11 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
-use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize)]
@@ -167,7 +171,10 @@ impl RegistryStore {
             if w.archived_at.is_some() {
                 for repo in left {
                     let left = finish_removals(&s.repo_path(repo)).into_iter();
-                    files.extend(left.filter(|l| l.origin.starts_with(&w.path)).map(|l| l.why));
+                    files.extend(
+                        left.filter(|l| l.origin.starts_with(&w.path))
+                            .map(|l| l.why),
+                    );
                 }
                 for link in &w.repos {
                     if !w.path.join("worktrees").join(&link.dir).try_exists()? {

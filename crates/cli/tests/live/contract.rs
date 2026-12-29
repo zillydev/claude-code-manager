@@ -16,6 +16,7 @@ fn a_live_verbs_usage_error_exits_64_and_a_readers_keeps_clap_s_2() {
         &["session", "spawn", "hi"],
         &["session", "send", "x", "--now", "--bogus"],
         &["session", "answer", "x"],
+        &["--root", "a", "--agy-root", "b", "--codex-root", "c", "--cache-dir", "d", "session", "wait"],
     ] {
         let out = env.run(args);
         assert_eq!(out.status.code(), Some(64), "{args:?}: {}", stderr(&out));
@@ -88,6 +89,29 @@ fn handshake_refuses_a_sandbox_on_the_same_socket() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(stderr(&out).contains("CCM_ORCH_RUNTIME_DIR"), "{out:?}");
     assert!(env.run(&close).status.success());
+}
+
+/// People set `XDG_DATA_HOME` for every program, so it costs nobody the verbs that have nothing to do with OpenCode.
+#[test]
+fn another_opencode_database_refuses_only_a_verb_about_opencode() {
+    let env = Env::sandboxed();
+    let asked = |args: &[&str], moved: Option<&str>| {
+        let mut ccm = env.ccm(args);
+        // It would stand over the user's own two.
+        ccm.env_remove("CCM_OPENCODE_HOME");
+        ccm.envs(moved.map(|key| (key, env.path("elsewhere"))));
+        ccm.output().unwrap()
+    };
+    let close = ["session", "close", "--all"];
+    let send = ["session", "send", "ses_d43e4c2d", "go"];
+    assert!(asked(&close, None).status.success());
+    for key in ["XDG_DATA_HOME", "OPENCODE_DB", "CCM_OPENCODE_HOME"] {
+        assert!(asked(&close, Some(key)).status.success(), "{key}");
+        let refused = stderr(&asked(&send, Some(key)));
+        assert!(refused.contains("different session roots"), "{key}: {refused}");
+    }
+    let missing = stderr(&asked(&send, None));
+    assert!(missing.contains("home/.local/share/opencode/opencode.db"), "the reader looked there: {missing}");
 }
 
 #[test]
@@ -551,8 +575,11 @@ fn a_live_verb_refuses_the_readers_root_flags_and_starts_no_daemon() {
         alt.as_str(),
         "--codex-root",
         alt.as_str(),
+        "--opencode-root",
+        alt.as_str(),
     ];
-    let all_vars = "Set CLAUDE_CONFIG_DIR, CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli), CODEX_HOME instead";
+    let all_vars =
+        "Set CLAUDE_CONFIG_DIR, CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli), CODEX_HOME, OPENCODE_DB instead";
     for (flags, named, vars) in [
         (&every[..2], "no --root (", "Set CLAUDE_CONFIG_DIR instead"),
         (
@@ -560,8 +587,13 @@ fn a_live_verb_refuses_the_readers_root_flags_and_starts_no_daemon() {
             "no --agy-root (",
             "Set CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli) instead",
         ),
-        (&every[4..], "no --codex-root (", "Set CODEX_HOME instead"),
-        (&every[..], "no --root or --agy-root or --codex-root (", all_vars),
+        (&every[4..6], "no --codex-root (", "Set CODEX_HOME instead"),
+        (&every[6..], "no --opencode-root (", "Set OPENCODE_DB instead"),
+        (
+            &every[..],
+            "no --root or --agy-root or --codex-root or --opencode-root (",
+            all_vars,
+        ),
     ] {
         for verb in [
             &["session", "stop", "x"][..],

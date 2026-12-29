@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Args, Subcommand, ValueEnum};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{Args, Subcommand};
+use claude_code_manager_core::store;
 use claude_code_manager_orch::protocol::{code, line, LsSpec, Request, Response, WaitSpec};
 use claude_code_manager_orch::{client, daemon, OrchConfig, Provider};
 
@@ -26,32 +28,17 @@ const VERBS: [&str; 8] = [
     "spawn", "send", "wait", "answer", "stop", "close", "ls", "watch",
 ];
 
-/// Whether `args` run a live verb (`ccm session <verb>`), whatever flags come before it.
-pub fn is_live_verb(args: impl Iterator<Item = String>) -> bool {
-    let mut args = args.skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--root" | "--agy-root" | "--codex-root" | "--cache-dir" => {
-                args.next();
-            }
-            "session" => {
-                return args
-                    .next()
-                    .is_some_and(|verb| VERBS.contains(&verb.as_str()))
-            }
-            _ if arg.starts_with('-') => continue,
-            _ => return false,
-        }
-    }
-    false
+/// Whether a command line, from its command on, runs a live verb (`session <verb>`).
+pub fn is_live_verb(words: &[String]) -> bool {
+    matches!(words, [command, verb, ..] if command == "session" && VERBS.contains(&verb.as_str()))
 }
 
 #[derive(Subcommand, Debug)]
 pub enum LiveOp {
     /// Start a session and print its ID after the CLI handshake.
     Spawn {
-        #[arg(long, value_enum)]
-        provider: ProviderArg,
+        #[arg(long, value_parser = provider())]
+        provider: Provider,
         /// Model alias or resolved ID. With a nonempty model list, `spawn` rejects unlisted models (exit 1).
         /// Claude can list a typo as a custom model, so the first turn may still fail (`wait` exits 3).
         #[arg(long)]
@@ -70,15 +57,16 @@ pub enum LiveOp {
         allow_unregistered: bool,
         #[command(flatten)]
         prompt: PromptArgs,
-        /// The session this one works for (default: the session this command runs in, from `CCM_SESSION_ID`,
-        /// `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID`, first set wins).
+        /// The session this one works for (default: the session this command runs in, from `OPENCODE_SESSION_ID`,
+        /// `CCM_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID`, first set
+        /// wins).
         #[arg(long, value_name = "SESSION")]
         parent: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// Send a prompt; a cold session resumes. Mid-turn it queues (Claude, Codex) or steers (agy); --now interrupts
-    /// Claude's turn or steers Codex's.
+    /// Send a prompt; a cold session resumes. Mid-turn it queues (Claude, Codex, OpenCode) or steers (agy); --now
+    /// interrupts Claude's turn or steers Codex's and OpenCode's.
     Send {
         session: String,
         #[command(flatten)]
@@ -104,8 +92,8 @@ pub enum LiveOp {
         /// Wait for every session. A failure or any other eligible alert still wakes at once.
         #[arg(long)]
         all: bool,
-        /// Also wait for background commands the turn left running. Claude may start a follow-up turn when a background
-        /// command ends; a later `wait` reports it.
+        /// Also wait for background commands the turn left running and, on OpenCode, for the turn their results start.
+        /// Claude may start a follow-up turn when a background command ends; a later `wait` reports it.
         #[arg(long)]
         idle: bool,
         /// Wait for a settled turn, leaving questions and notes for another waiter.
@@ -143,7 +131,8 @@ pub enum LiveOp {
         #[arg(long)]
         json: bool,
     },
-    /// Interrupt the running turn; the session stays resumable. Its host ends if the CLI ignores the interrupt.
+    /// Interrupt the running turn or, between turns, end the background work it left; the session stays resumable.
+    /// Its host ends if the CLI ignores that.
     Stop {
         session: String,
         #[arg(long)]
@@ -184,21 +173,13 @@ pub enum LiveOp {
     },
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum ProviderArg {
-    Claude,
-    Agy,
-    Codex,
-}
-
-impl From<ProviderArg> for Provider {
-    fn from(p: ProviderArg) -> Provider {
-        match p {
-            ProviderArg::Claude => Provider::Claude,
-            ProviderArg::Agy => Provider::Agy,
-            ProviderArg::Codex => Provider::Codex,
-        }
-    }
+/// Every provider by the name the readers show its sessions under.
+fn provider() -> impl TypedValueParser<Value = Provider> {
+    PossibleValuesParser::new(store::Provider::ALL.map(store::Provider::as_str)).try_map(|name| {
+        store::Provider::parse(&name)
+            .map(claude_code_manager_orch::provider)
+            .ok_or_else(store::Provider::one_of)
+    })
 }
 
 pub fn config() -> Result<OrchConfig> {
@@ -437,7 +418,7 @@ fn request(
             let request = Request::Spawn {
                 automation: claude_code_manager_orch::protocol::Attempt::from_vars(var)
                     .map_err(|e| anyhow!(e))?,
-                provider: (*provider).into(),
+                provider: *provider,
                 cwd: cwd.display().to_string(),
                 prompt: prompt.read()?,
                 model: model.clone(),

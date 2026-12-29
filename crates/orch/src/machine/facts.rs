@@ -1,9 +1,9 @@
 //! What a host reports: each fact moves its session (`Session::apply`), may answer a spawn waiting on the handshake or
 //! a close waiting on the exit, is journaled and shown to every `watch` following the session, and a CLI that named
-//! the session anew (Agy, Codex) moves it, its waiters and its journal to that id.
+//! the session anew (Agy, Codex, OpenCode) moves it, its waiters and its journal to that id.
 
 use super::record::Entry;
-use super::{Effect, Fact, Machine, Millis, Outcome};
+use super::{Effect, Fact, HostCmd, Machine, Millis, Outcome};
 use crate::protocol::{Response, WatchKind};
 
 impl Machine {
@@ -36,6 +36,12 @@ impl Machine {
             s.models.clone_from(&models);
         }
         let before = s.outcome.clone();
+        let settings = matches!(fact, Fact::Settings { .. }) && s.says_settings();
+        if fact == Fact::Running && s.woken_by_stop() {
+            out.push(Effect::Host(HostCmd::Stop {
+                session: id.clone(),
+            }));
+        }
         let interrupted = matches!(
             fact,
             Fact::TurnEnded {
@@ -44,6 +50,12 @@ impl Machine {
             }
         );
         s.apply(fact, now, &mut said);
+        if settings {
+            out.push(Effect::Journal {
+                session: id.clone(),
+                entry: Entry::settings(s),
+            });
+        }
         if interrupted {
             out.push(Effect::Journal {
                 session: id.clone(),

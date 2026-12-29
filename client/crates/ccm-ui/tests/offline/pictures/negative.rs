@@ -103,6 +103,23 @@ fn an_icon_or_a_painted_dot_on_a_text_overlaps() {
 }
 
 #[test]
+fn a_row_scrolls_under_a_stuck_header_only_where_the_headers_fill_hides_it() {
+    let list = |stuck: bool, paints: bool| {
+        let mut nodes = clean();
+        nodes.push(node("app-root/list/section", [0.0, 100.0, 300.0, 200.0]));
+        nodes.push(Node { stuck, paints, ..node("app-root/list/section/head", [0.0, 100.0, 300.0, 24.0]) });
+        nodes.push(text("app-root/list/section/head/name", [8.0, 104.0, 90.0, 16.0], "OpenCode Zen"));
+        nodes.push(text("app-root/list/section/row/label", [8.0, 110.0, 90.0, 16.0], "Big Pickle"));
+        violations(&nodes, WINDOW, IDS)
+    };
+    assert_eq!(list(true, true), Vec::<String>::new());
+    for (stuck, paints) in [(false, true), (true, false)] {
+        let found = list(stuck, paints);
+        assert!(found.iter().any(|v| v.starts_with("overlap: under app-root/list/section, name")), "{found:?}");
+    }
+}
+
+#[test]
 fn a_descendant_past_its_rows_edge_overflows() {
     broken(|n| at(n, "app-root/session:a/updated").rect[0] = 290.0, "overflow: updated");
 }

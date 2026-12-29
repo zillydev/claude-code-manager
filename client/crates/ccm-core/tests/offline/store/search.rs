@@ -63,6 +63,18 @@ fn text_matches_both_providers_with_the_match_located_in_the_snippet() {
 }
 
 #[test]
+fn a_session_whose_id_is_no_uuid_is_searched_under_its_own_id() {
+    let (_tmp, rows, _) = fixture();
+    let id = "ses_0d43eb1c2ffeAbCdEfGhIjKlMn";
+    let rows: Vec<SessionRow> = rows.into_iter().filter(|r| r.id.as_str() == RICH_ID).map(|r| SessionRow { id: sid(id), ..r }).collect();
+    for newest_first in [false, true] {
+        let session = Some("SES_0d43EB".to_owned());
+        let page = find(&rows, SearchRequest { newest_first, select: Selection { session, ..Default::default() }, ..text("tests pass") });
+        assert_eq!(sessions(&page), HashSet::from([id.to_owned()]), "newest first: {newest_first}");
+    }
+}
+
+#[test]
 fn role_time_and_selection_filters_narrow_the_hits() {
     let (_tmp, rows, _) = fixture();
     let users = find(&rows, SearchRequest { role: Some("user".to_owned()), ..text("tests") });

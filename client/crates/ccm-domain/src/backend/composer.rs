@@ -197,10 +197,18 @@ impl ComposerDoc {
         self.stashes.values().flat_map(|entries| entries.iter()).flat_map(|e| e.attachments.iter()).map(|a| a.blob.as_str()).collect()
     }
 
-    /// The pick a send under `key` replays: its own, else `ran` (what the session's file says it last ran on), else
-    /// `provider`'s default, so a session started elsewhere keeps its model and effort.
-    pub fn pick_for<'a>(&'a self, key: &str, provider: Provider, ran: Option<&'a Pick>) -> Option<&'a Pick> {
-        self.picks.get(key).or(ran).or_else(|| self.picks.get(&default_key(provider)))
+    /// The pick that answers a send under `key`: its own, else `ran` (what the session's file says it last ran on), else
+    /// `provider`'s default, so a session started elsewhere keeps its model and effort. One that keeps its settings
+    /// itself takes the default only while it is `new`.
+    pub fn pick_for<'a>(&'a self, key: &str, provider: Provider, ran: Option<&'a Pick>, new: bool) -> Option<&'a Pick> {
+        let default = || self.picks.get(&default_key(provider)).filter(|_| new || !provider.keeps_settings());
+        self.picks.get(key).or(ran).or_else(default)
+    }
+
+    /// `pick_for` as a send replays it: a session that keeps its settings is told only what was picked for it, as another
+    /// client may have switched it since `ran`.
+    pub fn replay_for<'a>(&'a self, key: &str, provider: Provider, ran: Option<&'a Pick>, new: bool) -> Option<&'a Pick> {
+        self.pick_for(key, provider, ran.filter(|_| !provider.keeps_settings()), new)
     }
 
     /// The provider whose start pick in `cwd` changed last, which a start screen there opens on.

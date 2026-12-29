@@ -1,11 +1,13 @@
 //! What an open transcript gained on disk since the last look, as one `TranscriptDelta` that leaves the view equal to a
 //! fresh render. Claude's tail parses only the bytes appended since (from `Session.bytes_read`, so a half-written line
 //! is read once whole), and renders the file whole again when those no longer carry the view on: a rewind past its
-//! newest turn, or a file shorter than what was read. Agy settles steps in place and a Codex fork's history is read
-//! from its parent, so their tails re-render the session and compare turn by turn.
+//! newest turn, or a file shorter than what was read. The others change what they stored: Agy settles steps in place, a
+//! Codex fork's history is read from its parent, and OpenCode writes a call's result into its row and takes turns back.
+//! Their tails re-render the session and compare turn by turn.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use ccm_domain::Provider;
 use ccm_domain::backend::transcript::{Block, ToolResult, TranscriptDelta, Turn, TurnKind, TurnStats};
 use claude_code_manager_core::session::Session;
 use claude_code_manager_core::session::parse::parse_tail;
@@ -13,35 +15,42 @@ use claude_code_manager_core::session::render::{
     RenderedSession, RenderedTurn, StepMeta, TailSeam, render_appended, render_session, tail_seam, tool_result_updates,
 };
 use claude_code_manager_core::session::summary::Naming;
+use claude_code_manager_core::store::opencode::call::Media;
+use claude_code_manager_core::store::opencode::{self, Home, Locator};
 use claude_code_manager_core::store::{agy, codex, open_session};
 
-use super::{Generating, turns};
+use super::{Generating, SessionFile, turns};
 
 /// The tail of one open transcript. `step` reads what changed and answers the delta for it, or `None` when nothing the
 /// view shows did.
 #[derive(Debug, Clone)]
 pub enum Tail {
     Claude(Box<ClaudeTail>),
-    Agy(RenderTail),
-    Codex(RenderTail),
+    Whole(Box<RenderTail>),
 }
 
 impl Tail {
     /// Reads what changed on disk since the last step; `None` when nothing the view shows did. `generating` is what an
-    /// Agy tail does with the reply agy is still writing.
+    /// Agy or OpenCode tail does with what its CLI is still writing.
     pub fn step(&mut self, generating: Generating) -> Result<Option<TranscriptDelta>, String> {
         match self {
             Tail::Claude(t) => t.step(),
-            Tail::Agy(t) => t.step(|path, project| agy::transcript::open_with(path, project, generating).map_err(|e| format!("{e:#}"))),
-            Tail::Codex(t) => t.step(|path, project| codex::transcript::open(path, project, true).map_err(|e| format!("{e:#}"))),
+            Tail::Whole(t) => t.step(generating),
         }
     }
 
-    /// The file whose changes wake this tail: the `.jsonl`, the Agy `conversations/<id>.db` or the Codex rollout.
-    pub fn path(&self) -> &std::path::Path {
+    /// Where the session is, as its row says (`SessionFile::path`).
+    pub fn path(&self) -> &Path {
         match self {
             Tail::Claude(t) => &t.path,
-            Tail::Agy(t) | Tail::Codex(t) => &t.path,
+            Tail::Whole(t) => &t.file.path,
+        }
+    }
+
+    pub fn provider(&self) -> Provider {
+        match self {
+            Tail::Claude(_) => Provider::Claude,
+            Tail::Whole(t) => t.file.provider,
         }
     }
 }
@@ -159,27 +168,56 @@ impl ClaudeTail {
     }
 }
 
-/// The tail of a session rendered whole each time (Agy's, Codex's): the turns the view shows, to compare the next
-/// render against.
+/// `file`'s session rendered whole. `opencode`: the folders OpenCode's pictures are in.
+pub(super) fn render(file: &SessionFile, generating: Generating, opencode: Option<&Home>) -> Result<RenderedSession, String> {
+    let (path, project) = (&file.path, file.project.clone());
+    let rendered = match file.provider {
+        Provider::Claude => open_session(path.clone(), project).map(|session| render_session(&session)),
+        Provider::Agy => agy::transcript::open(path, project, generating),
+        Provider::Codex => codex::transcript::open(path, project, true),
+        Provider::OpenCode => {
+            let home = opencode.ok_or("no OpenCode root is configured")?;
+            opencode::transcript::open(path, project, generating, &Media::of(home))
+        }
+    };
+    rendered.map_err(|e| format!("{e:#}"))
+}
+
+/// What an OpenCode render came from: the session's newest stored change, and what became of its running calls.
+pub(super) type Mark = (i64, Generating);
+
+/// The [`Mark`] a render of `file` started now would have; `None` for another provider's, which tells no change but by
+/// its files. Take it before the render, so that a change meanwhile is read again.
+pub(super) fn mark(file: &SessionFile, generating: Generating) -> Option<Mark> {
+    Some((Locator::parse(&file.path)?.stamp()?, generating))
+}
+
+/// The tail of a session rendered whole each time (Agy's, Codex's, OpenCode's): the turns the view shows, to compare the
+/// next render against.
 #[derive(Debug, Clone)]
 pub struct RenderTail {
-    pub(super) path: PathBuf,
-    pub(super) project: String,
+    pub(super) file: SessionFile,
+    pub(super) opencode: Option<Home>,
+    /// What `shown` was rendered from: every session's commit is a write to OpenCode's one database.
+    pub(super) mark: Option<Mark>,
     pub(super) shown: Vec<Turn>,
     pub(super) heading: (String, Option<String>),
     pub(super) stats: TurnStats,
 }
 
 impl RenderTail {
-    fn step(
-        &mut self,
-        render: impl FnOnce(&std::path::Path, String) -> Result<RenderedSession, String>,
-    ) -> Result<Option<TranscriptDelta>, String> {
-        let next = render(&self.path, self.project.clone())?;
+    fn step(&mut self, generating: Generating) -> Result<Option<TranscriptDelta>, String> {
+        let mark = mark(&self.file, generating);
+        if mark.is_some() && mark == self.mark {
+            return Ok(None);
+        }
+        let next = render(&self.file, generating, self.opencode.as_ref())?;
+        self.mark = mark;
         let turns = turns::map_all(&next.turns, &Default::default());
         let heading = (next.title.clone(), next.latest_prompt.clone());
         let stats = turns::stats(&next.stats, next.event_count);
         let (from, results) = diff(&self.shown, &turns);
+        let same = from == self.shown.len() && from == turns.len() && results.is_empty();
         let delta = TranscriptDelta {
             from: index(from),
             turns: turns[from..].to_vec(),
@@ -191,13 +229,13 @@ impl RenderTail {
         self.shown = turns;
         self.heading = heading;
         self.stats = stats;
-        let quiet = delta.turns.is_empty() && delta.results.is_empty() && delta.title.is_none() && delta.stats.is_none();
+        let quiet = same && delta.title.is_none() && delta.stats.is_none();
         Ok((!quiet).then_some(delta))
     }
 }
 
-/// Where `next` stops matching `shown`, and the results that settled on calls before that. Steps only append, so a turn
-/// keeps its place and head; one whose only change is a call's result stays, and its result is reported instead.
+/// Where `next` stops matching `shown`, and the results that settled on calls before that. A turn whose only change is a
+/// call's result stays, and its result is reported instead.
 fn diff(shown: &[Turn], next: &[Turn]) -> (usize, Vec<ToolResult>) {
     let mut results = Vec::new();
     for (i, (was, now)) in shown.iter().zip(next).enumerate() {

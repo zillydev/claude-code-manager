@@ -64,6 +64,7 @@ impl Sandbox {
             ("CLAUDE_CONFIG_DIR", "claude"),
             ("CCM_AGY_HOME", "agy-home"),
             ("CODEX_HOME", "codex"),
+            ("CCM_OPENCODE_HOME", "opencode"),
         ] {
             cmd.env(key, root.join(folder));
         }

@@ -22,7 +22,7 @@ struct History {
 }
 
 fn history(cli: &Cli, index: &SessionIndex<'_>) -> Result<HashMap<Uuid, History>> {
-    let roots = cli.session_roots()?;
+    let roots = cli.roots.resolve()?;
     let cache = cli
         .cache_dir
         .clone()
@@ -234,7 +234,7 @@ impl Workspaces {
             anyhow::bail!("expected a workspace listing")
         };
         let mut past = history(cli, &index).ok();
-        let mut live = if cli.root_flags().is_empty() {
+        let mut live = if cli.roots.given().is_empty() {
             running(&index, Duration::from_millis(150)).ok()
         } else {
             Some(HashMap::new())

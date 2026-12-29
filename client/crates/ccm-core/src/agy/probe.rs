@@ -19,7 +19,7 @@ pub fn probe(spec: &DriverSpec, within: Duration) -> Result<ChatInfo, DriverErro
             out.push('\n');
             None
         }
-        Heard::End { stderr } => Some(parse_models(&out).map_err(|why| say_signed_out(why, stderr))),
+        Heard::End { stderr, .. } => Some(parse_models(&out).map_err(|why| say_signed_out(why, stderr))),
     });
     let models = asked.map_err(|why| DriverError::Spawn(format!("{}: {why}", spec.program.display())))?;
     Ok(ChatInfo { provider: Provider::Agy, models, ..ChatInfo::default() })
@@ -38,11 +38,7 @@ pub fn parse_models(out: &str) -> Result<Vec<ModelChoice>, String> {
                 id: id.to_owned(),
                 label: Some(label.trim()).filter(|l| !l.is_empty()).unwrap_or(id).to_owned(),
                 efforts: Vec::new(),
-                description: None,
-                resolved: None,
-                default_effort: None,
-                fast_description: None,
-                default_fast: None,
+                ..ModelChoice::default()
             })
         })
         .collect();

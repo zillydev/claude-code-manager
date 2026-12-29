@@ -114,6 +114,10 @@ impl Session {
                 {
                     self.wants.fast = Some(on);
                 }
+                if self.provider.keeps_settings() {
+                    let Applied { model, effort, mode, .. } = applied.clone();
+                    (self.wants.model, self.wants.effort, self.wants.mode) = (model, effort, mode);
+                }
                 self.settings = applied.clone();
                 None
             }
@@ -156,6 +160,10 @@ impl Session {
     /// Generation `host` is gone: what only that host knew goes with it.
     pub(super) fn host_ended(&mut self, host: u64) {
         self.closing = self.closing.take().filter(|(generation, _)| *generation != host);
+        if self.provider.keeps_settings() && self.exit.as_ref().is_some_and(|exit| !exit.at_start) {
+            // The session keeps them itself, so its next start leaves what a terminal switched meanwhile.
+            (self.wants.model, self.wants.effort, self.wants.mode) = (None, None, None);
+        }
         self.end_turn();
         self.run = RunState::Idle;
         self.waiting_since_ms = None;

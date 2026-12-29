@@ -23,6 +23,12 @@ fn command_positions_ignore_comments_literals_heredoc_data_and_probes() {
     "cd /tmp; agy usage --json; agy models; codex debug prompt-input; codex app-server generate-json-schema --out dir",
     "jq '.[] | select(.name | test(\"codex|other\"))' file; echo \"unfinished",
     "python - <<'PY'\n# docs: $(claude)\nPY",
+    "opencode -v; opencode --version; opencode run --help; opencode models","opencode --log-level info --server http://h session list",
+    "opencode service status; opencode auth list; opencode api GET /api/info; opencode debug paths",
+    "opencode-cli --version; /Applications/OpenCode.app/Contents/Resources/opencode-cli service restart; opencode2 -v",
+    "open -a OpenCode; opencode-desktop",
+    "opencode --completions zsh; opencode run --completions=fish; opencode api",
+    "opencode api -d post head /api/info; opencode --server http://h api --param limit=1 session.list; opencode api session.get",
     &format!("{}echo codex{}","$(".repeat(65),")".repeat(65)),
  ]{assert!(launches(command).is_empty(),"{command}");}
 }
@@ -55,11 +61,32 @@ fn nested_commands_are_checked_in_their_own_directory() {
         ("cd /x && echo yes & agy", "/w"),
         ("true && \\\n codex --cd 'with space'", "/w/with space"),
         ("cd ~/projects; agy", "/home/test/projects"),
+        ("cd ~//projects; agy", "/home/test/projects"),
         ("claude -- --version", "/w"),
         ("codex exec -- --help", "/w"),
         ("claude -p \"unfinished", "/w"),
         ("git status # mention\nagy", "/w"),
         ("sh -c 'cd /x && codex app-server'", "/x"),
+        ("opencode", "/w"),
+        ("opencode /x", "/x"),
+        ("cd /y && opencode --auto -c sub", "/y/sub"),
+        (
+            "opencode --server http://h -s ses_1 --prompt 'go on' /x",
+            "/x",
+        ),
+        ("opencode --session=ses_1 -- models", "/w/models"),
+        ("opencode -- --version", "/w/--version"),
+        ("opencode run 'fix it' /x", "/w"),
+        ("opencode --standalone mini", "/w"),
+        ("cd /x; opencode acp", "/x"),
+        ("opencode serve --port 0", "/w"),
+        (
+            "/Applications/OpenCode.app/Contents/Resources/opencode-cli /x",
+            "/x",
+        ),
+        ("cd /x; opencode-cli run hi", "/x"),
+        ("opencode2 /x", "/x"),
+        ("opencode /x \"unfinished", "/x"),
     ] {
         assert_eq!(
             launches(command),
@@ -72,8 +99,25 @@ fn nested_commands_are_checked_in_their_own_directory() {
         "cd $DIR; claude",
         "codex -C \"$dir\"",
         "cd $(mktemp -d); agy",
+        "opencode \"$DIR\"",
+        "opencode api post /api/session --data '{}'",
+        "opencode api --data get -H a:b POST /api/session",
+        "opencode --server=http://h api session.create -d'{}'",
+        "opencode api -- patch /api/session/ses_1",
     ] {
         assert_eq!(launches(cmd), [None], "{cmd}");
+    }
+}
+
+#[test]
+fn a_launch_nested_too_deep_to_parse_is_still_found() {
+    for (command, dir) in [
+        ("codex", Some("/w")),
+        ("opencode /x", Some("/x")),
+        ("cd /x; codex", None),
+    ] {
+        let deep = format!("{}{command}{}", "$(".repeat(65), ")".repeat(65));
+        assert_eq!(launches(&deep), [dir.map(PathBuf::from)], "{command}");
     }
 }
 
@@ -140,6 +184,31 @@ fn writes_are_distinct_from_path_mentions() {
 }
 
 #[test]
+fn a_patch_names_files_only_in_its_headers() {
+    for (patch, files) in [
+        (
+            "*** Update File: a\n*** Move to: b\n@@\n *** Add File: x\n*** Delete File: c",
+            vec!["a", "b", "c"],
+        ),
+        // Both readers trim a header, but inside an update a leading space makes it a line of the file.
+        (
+            "  *** Add File:   a \n+*** Add File: x\n\t*** Delete File: b\n *** Update File: c",
+            vec!["a", "b", "c"],
+        ),
+        (
+            "*** Update File: a\n@@\n *** Add File: x\n *** Move to: y\n-b\n+B\n*** Add File: c",
+            vec!["a", "c"],
+        ),
+    ] {
+        assert_eq!(
+            super::patch_paths(patch).collect::<Vec<_>>(),
+            files,
+            "{patch}"
+        );
+    }
+}
+
+#[test]
 fn removals_name_what_a_glob_a_brace_or_find_reaches() {
     let removed = |cmd: &str| {
         actions(cmd, Path::new("/w"), Path::new("/home/test"))
@@ -183,7 +252,11 @@ fn removals_name_what_a_glob_a_brace_or_find_reaches() {
         ("[!r]*", "repos", false),
         ("[!0-9]*", "repos", true),
         ("[]r]epos", "repos", true),
-        ("*[0-9a-f-]*z", "019b3f2a-7c41-7000-8000-000000000001", false),
+        (
+            "*[0-9a-f-]*z",
+            "019b3f2a-7c41-7000-8000-000000000001",
+            false,
+        ),
         (&"*".repeat(40), "repos", true),
         (
             &format!("{}z", "*[0-9a-f-]".repeat(12)),
@@ -216,8 +289,9 @@ fn tool_overrides_are_relative_to_the_event_regardless_of_launch_scope() {
         (Client::Claude, None, &event_dir),
         (Client::Codex, Some(launch.as_path()), &launch),
         (Client::Agy, Some(launch.as_path()), &event_dir),
+        (Client::OpenCode, Some(launch.as_path()), &event_dir),
     ] {
-        let call = Call::parse(client, &event, scope).unwrap();
+        let call = Call::parse(client, &event, scope, &root).unwrap();
         assert_eq!(&call.session, expected);
         assert_eq!(call.cwd, event_dir.join("sub"));
     }

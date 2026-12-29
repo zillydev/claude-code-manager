@@ -20,7 +20,7 @@ pub const OPERATORS: [(&str, &str); 10] = [
     ("is", "bookmarked messages"),
     ("tool", "a tool the message called"),
     ("has", "a link"),
-    ("provider", "claude, agy or codex"),
+    ("provider", "claude, agy, codex or opencode"),
     ("session", "a session's id or name"),
 ];
 

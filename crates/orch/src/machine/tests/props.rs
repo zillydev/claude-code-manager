@@ -14,7 +14,7 @@ use crate::protocol::{Request, Response, State, WaitSpec, Wake};
 
 #[derive(Clone, Debug)]
 enum Op {
-    Spawn(u8),
+    Spawn(Provider),
     Handshake(u8),
     Send(u8, bool),
     Wait(Vec<u8>, bool, bool, Option<u64>),
@@ -26,9 +26,17 @@ enum Op {
     Gone(u8),
 }
 
+/// Every provider a request can name, offered or not.
+const PROVIDERS: [Provider; 4] = [
+    Provider::Claude,
+    Provider::Agy,
+    Provider::Codex,
+    Provider::OpenCode,
+];
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        (0u8..3).prop_map(Op::Spawn),
+        prop::sample::select(PROVIDERS.as_slice()).prop_map(Op::Spawn),
         (0u8..4).prop_map(Op::Handshake),
         (0u8..4, any::<bool>()).prop_map(|(s, n)| Op::Send(s, n)),
         (
@@ -48,7 +56,7 @@ fn op() -> impl Strategy<Value = Op> {
 }
 
 fn host_fact() -> impl Strategy<Value = (u8, u8)> {
-    (0u8..4, 0u8..=14)
+    (0u8..4, 0u8..=18)
 }
 
 /// Answers the session's head card, when one is open, and names it.
@@ -103,8 +111,18 @@ fn fact(kind: u8) -> Fact {
         12 => Fact::CardGone {
             request: "detached".into(),
         },
-        _ => Fact::AnswerFailed {
+        13 | 14 => Fact::AnswerFailed {
             request: if kind == 13 { "q" } else { "detached" }.into(),
+        },
+        15 => Fact::Tasks(vec!["task".into()]),
+        16 => Fact::Exit {
+            closed: false,
+            at_start: true,
+            why: Some("refused".into()),
+        },
+        _ => Fact::Settings {
+            model: Some("m3".into()),
+            effort: (kind == 17).then(|| "low".into()),
         },
     }
 }
@@ -115,7 +133,6 @@ proptest! {
     #[test]
     fn the_machine_keeps_its_invariants(ops in prop::collection::vec(op(), 1..60)) {
         let mut r = Rig::new();
-        let providers = [Provider::Claude, Provider::Agy, Provider::Codex];
         let mut ids: Vec<String> = Vec::new();
         let mut quiet_at: BTreeMap<String, u64> = BTreeMap::new();
         for op in ops {
@@ -124,8 +141,8 @@ proptest! {
             let pick = |i: u8, ids: &[String]| ids.get(usize::from(i) % ids.len().max(1)).cloned();
             let before: BTreeMap<String, State> = r.m.sessions().map(|s| (s.id.clone(), s.state)).collect();
             let effects = match op {
-                Op::Spawn(p) => {
-                    let request = Request::Spawn { automation: None, provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model: None, effort: None, parent: None };
+                Op::Spawn(provider) => {
+                    let request = Request::Spawn { automation: None, provider, cwd: "/w".into(), prompt: "go".into(), model: None, effort: None, parent: None };
                     r.request(request);
                     ids.extend(r.started());
                     Vec::new()
@@ -161,6 +178,7 @@ proptest! {
                 if s.state == State::Running {
                     prop_assert_eq!(&s.outcome, &Outcome::None, "only an open turn can be running");
                 }
+                prop_assert!(s.stop_deadline.is_none() || s.state.busy(), "a Stop of a session that is quiet");
                 if s.background > 0 && matches!(s.outcome, Outcome::Done | Outcome::Failed(_)) {
                     prop_assert!(matches!(s.state, State::BackgroundWork | State::AwaitingInput), "keep a settled turn's host while background work runs");
                     prop_assert!(s.reap_at(r.m.timers.idle_ttl_ms).is_none());
@@ -207,7 +225,7 @@ proptest! {
 /// One step of a run whose journal a restarted daemon then reads.
 #[derive(Clone, Debug)]
 enum Journaled {
-    Spawn(u8),
+    Spawn(Provider),
     Handshake(u8),
     /// A send, mid-turn with `--now` or not, overriding the model and effort or not.
     Send(u8, bool, bool),
@@ -220,7 +238,7 @@ enum Journaled {
 
 fn journaled() -> impl Strategy<Value = Journaled> {
     prop_oneof![
-        (0u8..3).prop_map(Journaled::Spawn),
+        prop::sample::select(PROVIDERS.as_slice()).prop_map(Journaled::Spawn),
         (0u8..4).prop_map(Journaled::Handshake),
         (0u8..4, any::<bool>(), any::<bool>()).prop_map(|(s, n, o)| Journaled::Send(s, n, o)),
         host_fact().prop_map(|(s, f)| Journaled::Fact(s, f)),
@@ -242,14 +260,13 @@ proptest! {
         use super::super::Machine;
         use crate::config::Timers;
         let mut r = Rig::new();
-        let providers = [Provider::Claude, Provider::Agy, Provider::Codex];
         let mut ids: Vec<String> = Vec::new();
         for op in ops {
             let pick = |i: u8, ids: &[String]| ids.get(usize::from(i) % ids.len().max(1)).cloned();
             match op {
-                Journaled::Spawn(p) => {
-                    let model = (p == 0).then(|| "m1".to_owned());
-                    r.request(Request::Spawn { automation: None, provider: providers[usize::from(p)], cwd: "/w".into(), prompt: "go".into(), model, effort: None, parent: None });
+                Journaled::Spawn(provider) => {
+                    let model = (provider == Provider::Claude).then(|| "m1".to_owned());
+                    r.request(Request::Spawn { automation: None, provider, cwd: "/w".into(), prompt: "go".into(), model, effort: None, parent: None });
                     ids.extend(r.started());
                 }
                 Journaled::Handshake(i) => { if let Some(s) = pick(i, &ids) { r.fact(&s, Fact::Info { native: None, models: Vec::new() }); } }

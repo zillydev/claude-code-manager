@@ -35,7 +35,7 @@ pub use crate::hosts::wall_clock;
 pub use automations::{AutomationReply, AutomationRunner};
 pub use config::{AGY_HOME_REFUSAL, EnvRoots, RealConfig, agy_store};
 pub use delete::BUSY;
-pub use executable::{FALLBACK_DIRS, Found, find_program, is_runnable};
+pub use executable::{installed, is_runnable};
 pub use programs::{LoginEnv, scrubbed};
 pub use shared::{APP_OWNER, HostKit, host_kit};
 pub use zone::{OffsetAt, offset_at, os_offset_at};

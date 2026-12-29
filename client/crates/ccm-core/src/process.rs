@@ -25,6 +25,7 @@ mod ask;
 #[cfg(any(target_os = "linux", test))]
 mod linux;
 pub use ask::{AskError, Heard, ask_once, converse};
+pub use claude_code_manager_core::process::{parent_pid, process_alive, process_started};
 
 /// The watchdog's script: ignore the catchable signals a group gets (only a SIGKILL ends it early, so `terminate`'s
 /// SIGTERM leaves it on guard), say so, wait for the lifeline to close, then SIGTERM the process group it shares with the
@@ -216,39 +217,6 @@ fn wait_no_reap(pid: u32) {
     }
 }
 
-/// Whether process `pid` exists (one owned by another user included).
-pub fn process_alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists and may be signalled.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-/// When process `pid` started, in microseconds since the epoch, so a pid reused by a later process reads as another
-/// process; `None` where the system will not say.
-#[cfg(target_os = "macos")]
-pub fn process_started(pid: i32) -> Option<u64> {
-    let info = bsd_info(pid)?;
-    Some(info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
-}
-
-/// When process `pid` started, in clock ticks since boot (`/proc/<pid>/stat`'s 22nd field).
-#[cfg(not(target_os = "macos"))]
-pub fn process_started(pid: i32) -> Option<u64> {
-    proc_stat_field(&proc_dir(pid), 22)
-}
-
-/// The parent of process `pid`; `None` once it is gone or where the system will not say.
-#[cfg(target_os = "macos")]
-pub fn parent_pid(pid: i32) -> Option<i32> {
-    i32::try_from(bsd_info(pid)?.pbi_ppid).ok()
-}
-
-/// The parent of process `pid` (`/proc/<pid>/stat`'s 4th field).
-#[cfg(not(target_os = "macos"))]
-pub fn parent_pid(pid: i32) -> Option<i32> {
-    proc_stat_field(&proc_dir(pid), 4)
-}
-
 /// The live process's footprint in bytes, including compressed and swapped pages.
 /// Returns `None` once it exits or the system cannot report its usage.
 #[cfg(target_os = "macos")]
@@ -264,42 +232,12 @@ pub fn phys_footprint(pid: i32) -> Option<u64> {
 /// Proportional resident bytes, falling back to RSS when the kernel restricts smaps.
 #[cfg(target_os = "linux")]
 pub fn phys_footprint(pid: i32) -> Option<u64> {
-    linux::footprint(&proc_dir(pid))
+    linux::footprint(&std::path::Path::new("/proc").join(pid.to_string()))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn phys_footprint(_pid: i32) -> Option<u64> {
     None
-}
-
-#[cfg(target_os = "macos")]
-fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
-    // SAFETY: proc_pidinfo(2) writes at most `size` bytes into `info`, which lives for the call.
-    let wrote = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
-    if wrote != size {
-        return None;
-    }
-    // SAFETY: the call filled the whole struct, and all-zero is a valid proc_bsdinfo besides.
-    Some(unsafe { info.assume_init() })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn proc_dir(pid: i32) -> std::path::PathBuf {
-    std::path::Path::new("/proc").join(pid.to_string())
-}
-
-#[cfg(any(not(target_os = "macos"), test))]
-fn proc_stat_field<T: std::str::FromStr>(dir: &std::path::Path, n: usize) -> Option<T> {
-    stat_field(&std::fs::read(dir.join("stat")).ok()?, n)?.parse().ok()
-}
-
-#[cfg(any(not(target_os = "macos"), test))]
-fn stat_field(stat: &[u8], n: usize) -> Option<&str> {
-    // The command (field 2) can contain spaces, parentheses and non-UTF-8 bytes.
-    let end = stat.iter().rposition(|&b| b == b')')?;
-    std::str::from_utf8(&stat[end + 1..]).ok()?.split_ascii_whitespace().nth(n.checked_sub(3)?)
 }
 
 /// `<libproc.h>`'s `PROC_PGRP_ONLY`, which the libc crate does not name: list the members of one process group.
@@ -390,25 +328,6 @@ pub(crate) fn keep_tail(stderr: impl Read, tail: &Mutex<VecDeque<String>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::parent_pid;
-
-    fn own_pid() -> i32 {
-        i32::try_from(std::process::id()).unwrap_or_else(|e| panic!("own pid: {e}"))
-    }
-
-    #[test]
-    fn parent_pid_names_this_process_parent() {
-        // SAFETY: getppid(2) takes no arguments and cannot fail.
-        let ppid = unsafe { libc::getppid() };
-        assert!(ppid > 0);
-        assert_eq!(parent_pid(own_pid()), Some(ppid));
-    }
-
-    #[test]
-    fn parent_pid_of_no_process_is_none() {
-        assert_eq!(parent_pid(-1), None);
-    }
-
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn an_unreaped_group_member_has_no_live_footprint() {
@@ -434,14 +353,14 @@ mod tests {
     fn proc_reports_this_process_and_its_group() {
         // SAFETY: getpgrp(2) takes no arguments and cannot fail.
         let pgid = unsafe { libc::getpgrp() };
-        assert!(super::phys_footprint(own_pid()).is_some_and(|bytes| bytes > 0));
+        assert!(super::phys_footprint(std::process::id().cast_signed()).is_some_and(|bytes| bytes > 0));
         assert!(super::group_footprint(pgid).is_some_and(|bytes| bytes > 0));
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn phys_footprint_of_this_process_is_over_a_mebibyte() {
-        let bytes = super::phys_footprint(own_pid()).unwrap_or_else(|| panic!("no footprint for this process"));
+        let bytes = super::phys_footprint(std::process::id().cast_signed()).unwrap_or_else(|| panic!("no footprint for this process"));
         assert!(bytes > 1 << 20, "footprint {bytes} bytes");
     }
 }

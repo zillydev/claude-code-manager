@@ -1,8 +1,9 @@
-//! The card model against `ccm-core/tests/fixtures/transcripts/cards-{claude,agy}.json`: a Claude and an Agy transcript
-//! that between them call every tool the transcript draws a card for.
+//! The card model against `ccm-core/tests/fixtures/transcripts/cards-{claude,agy}.json`, a Claude and an Agy transcript,
+//! and against sessions OpenCode recorded: between them they call every tool the transcript draws a card for.
 
 mod agy;
 mod claude;
+mod opencode;
 
 use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
 
@@ -23,7 +24,11 @@ fn cards_of(of: Of) -> Vec<(String, Card)> {
     };
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../ccm-core/tests/fixtures/transcripts/{name}.json"));
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    let t: Transcript = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    cards_in(&serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", file.display())))
+}
+
+/// `cards_of` for a transcript at hand.
+fn cards_in(t: &Transcript) -> Vec<(String, Card)> {
     let names = Names::of(&t.turns);
     t.turns
         .iter()

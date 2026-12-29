@@ -1,6 +1,6 @@
 //! A child conversation's size and outcome without rendering it, as `tree` and `ccm sessions`' `children` view both
 //! report it: one pass over a Claude Code agent's lines that deserializes only types, usage, models and result flags,
-//! or an Antigravity or Codex child's counts from its own reader.
+//! or another CLI's child's counts from its own reader.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -21,6 +21,7 @@ use super::{Call, Doc, Kind, Turn};
 use crate::session::usage::UsageOnce;
 use crate::store::agy::transcript::{self, Loaded, Pairing};
 use crate::store::agy::{Progress, StepLine};
+use crate::store::recorded::{read_recorded, Recorded};
 use crate::store::Provider;
 
 /// What `agy` writes when the user declines a call at the permission prompt; the reason they type is their next prompt.
@@ -113,8 +114,8 @@ impl Totals {
     }
 }
 
-/// The stats of the conversation at `path`: a Claude Code agent's `.jsonl`, an Antigravity child's `.db` or a Codex
-/// agent's rollout.
+/// The stats of the conversation at `path`: a Claude Code agent's `.jsonl`, an Antigravity child's `.db`, a Codex
+/// agent's rollout or an OpenCode session.
 pub fn of(path: &Path) -> Result<Stats> {
     match Provider::from_path(path) {
         Provider::Claude => claude(path),
@@ -122,14 +123,13 @@ pub fn of(path: &Path) -> Result<Stats> {
             let (doc, loaded, _) = Doc::from_reading(transcript::read(path)?);
             Ok(agy(&doc, &loaded))
         }
-        Provider::Codex => Ok(codex(&crate::store::codex::read(path)?)),
+        Provider::Codex | Provider::OpenCode => read_recorded(path).map(|(doc, r)| recorded(&doc, &r)),
     }
 }
 
-/// A Codex agent's counts and the tokens its responses report.
-pub fn codex(r: &crate::store::codex::Reading) -> Stats {
-    let doc = &r.doc;
-    let mut tokens = [0u64; 4];
+/// An agent's counts and tokens, for a CLI that records each turn's.
+pub fn recorded(doc: &Doc, r: &Recorded) -> Stats {
+    let mut tokens = r.loose.columns();
     for usage in r.turns.iter().filter_map(|t| t.usage) {
         for (sum, n) in tokens.iter_mut().zip(usage.columns()) {
             *sum += n;
@@ -138,7 +138,7 @@ pub fn codex(r: &crate::store::codex::Reading) -> Stats {
     let mut s = Stats {
         turns: turns(doc.turns.iter().map(|t| t.kind)),
         calls: doc.model_calls().count(),
-        failed: doc.model_calls().filter(|c| c.failed()).count(),
+        failed: doc.model_calls().filter(|c| c.failed() && !r.calls.get(&c.id).is_some_and(|info| info.declined)).count(),
         models: doc.models.clone(),
         tokens: tokens.map(Some),
         ended: r.ended,

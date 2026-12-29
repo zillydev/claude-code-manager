@@ -72,6 +72,28 @@ fn a_hidden_mark_attaches_to_the_nearest_earlier_drawn_turn() {
     assert!(marks_of(&all, Some(&[1]), &[], &["tool"], None).marks.is_empty(), "nothing drawn before it");
 }
 
+/// An OpenCode reply that was stopped names the stop, a turn of its own, as its fork point; and a `/compact` comes with
+/// a divider that has no id.
+#[test]
+fn a_forks_origin_comes_below_everything_it_copied() {
+    let origin_at = |all: &[Turn], visible: Option<&[usize]>, boundary: &str| {
+        let lineage = LineageRefs { fork_boundary: Some(boundary.to_owned()), ..forked("p", "pm") };
+        let m = marks_of(all, visible, &[], &[], Some(&lineage));
+        let rows: Vec<usize> = m.rows.iter().filter(|(_, r)| r.origin.is_some()).map(|(&at, _)| at).collect();
+        (rows, m.marks.into_iter().map(|m| (m.at, m.target)).collect::<Vec<_>>())
+    };
+    let mut cut = assistant(&["a1"], vec![text("Half a")]);
+    cut.fork_uuid = Some("end".into());
+    let stopped = [user("u1", "hi"), cut, turn(&["end"], TurnKind::Interrupted), user("u2", "own")];
+    assert_eq!(origin_at(&stopped, None, "end"), (vec![2], vec![(2, "end".to_owned())]));
+
+    let compact = turn(&["c1"], TurnKind::Command { command: "/compact".into(), output: None });
+    let divider = turn(&[], TurnKind::Compaction { messages_before: 2, summary: Some("Talk".into()) });
+    let compacted = [user("u1", "hi"), compact, divider, user("u2", "own")];
+    assert_eq!(origin_at(&compacted, None, "c1"), (vec![2], vec![(1, "c1".to_owned())]), "the jump stays on the message");
+    assert_eq!(origin_at(&compacted, Some(&[0, 1, 3]), "c1").0, [1], "below the last one drawn");
+}
+
 #[test]
 fn unknown_ids_and_plain_sessions_mark_nothing() {
     assert_eq!(marks_of(&turns(), None, &[fork("f", "elsewhere")], &["gone"], None), Marks::default());

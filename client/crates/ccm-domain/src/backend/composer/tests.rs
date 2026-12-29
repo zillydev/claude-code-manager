@@ -91,11 +91,30 @@ fn a_sessions_pick_wins_over_what_it_ran_on_which_wins_over_its_providers_defaul
         .edited(ComposerCommand::SetPick { key: default_key(Provider::Claude), pick: Some(pick("opus", 1)) }, 1)
         .edited(ComposerCommand::SetPick { key: "s1".into(), pick: Some(pick("haiku", 2)) }, 2);
     let ran = pick("fable", 0);
-    let model = |key: &str, provider, ran| doc.pick_for(key, provider, ran).and_then(|p| p.model.clone());
+    let model = |key: &str, provider, ran| doc.pick_for(key, provider, ran, false).and_then(|p| p.model.clone());
     assert_eq!(model("s1", Provider::Claude, Some(&ran)).as_deref(), Some("haiku"), "the session's own pick");
     assert_eq!(model("s2", Provider::Claude, Some(&ran)).as_deref(), Some("fable"), "what its file says it ran on");
     assert_eq!(model("s2", Provider::Claude, None).as_deref(), Some("opus"), "the provider's default");
     assert_eq!(model("s2", Provider::Agy, None), None);
+}
+
+/// A terminal may have switched an OpenCode session since its last reply, which the session itself keeps.
+#[test]
+fn an_opencode_session_is_told_only_what_was_picked_for_it_and_a_new_one_its_default() {
+    let doc = ComposerDoc::default()
+        .edited(ComposerCommand::SetPick { key: default_key(Provider::OpenCode), pick: Some(pick("v/default", 1)) }, 1)
+        .edited(ComposerCommand::SetPick { key: "picked".into(), pick: Some(pick("v/picked", 2)) }, 2);
+    let ran = pick("v/ran", 0);
+    let model = |pick: Option<&Pick>| pick.and_then(|p| p.model.clone()).unwrap_or_default();
+    let of = |key: &str, ran, new| {
+        [doc.pick_for(key, Provider::OpenCode, ran, new), doc.replay_for(key, Provider::OpenCode, ran, new)].map(model)
+    };
+    assert_eq!(of("picked", Some(&ran), false), ["v/picked", "v/picked"]);
+    assert_eq!(of("listed", Some(&ran), false), ["v/ran", ""], "shown, and left to the session");
+    assert_eq!(of("listed", None, false), ["", ""], "the default is a new session's");
+    assert_eq!(of("new", None, true), ["v/default", "v/default"]);
+    let claude = doc.replay_for("listed", Provider::Claude, Some(&ran), false);
+    assert_eq!(model(claude), "v/ran", "another CLI is told what the session ran on");
 }
 
 #[test]
@@ -109,7 +128,7 @@ fn a_start_screen_opens_on_the_tab_whose_pick_changed_last_and_each_tab_falls_ba
     assert_eq!(doc.start_provider("/elsewhere"), None, "per folder");
     let doc = doc.edited(at(start_key("/w", Provider::Claude), "fable", 9), 9);
     assert_eq!(doc.start_provider("/w"), Some(Provider::Claude));
-    let agy = doc.pick_for(&start_key("/elsewhere", Provider::Agy), Provider::Agy, None).and_then(|p| p.model.as_deref());
+    let agy = doc.pick_for(&start_key("/elsewhere", Provider::Agy), Provider::Agy, None, true).and_then(|p| p.model.as_deref());
     assert_eq!(agy, Some("gemini-4-neon"), "an untouched tab reads its provider's default");
 }
 

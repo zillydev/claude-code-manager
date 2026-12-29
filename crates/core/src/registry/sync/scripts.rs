@@ -59,7 +59,7 @@ fn roots_with(client: Client, reg: &Registry, extractor: Extractor) -> String {
             "scope=$CLAUDE_PROJECT_DIR\nif [ -z \"$scope\" ]; then {event}; fi"
         )),
         Client::Agy => script.push_str(&event),
-        Client::Codex => script.push_str(r#"scope=$(pwd -P) || exit 1"#),
+        Client::Codex | Client::OpenCode => script.push_str(r#"scope=$(pwd -P) || exit 1"#),
     }
     script.push_str("\ncase \"$scope\" in /*) ;; *) exit 1 ;; esac\ncd -P \"$scope\" || exit 1\n");
     if !reg.spaces.is_empty() {
@@ -93,6 +93,7 @@ fn hook_with(client: Client, extractor: Extractor) -> Value {
         Client::Claude => r#"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"#,
         Client::Agy => r#"${CCM_AGY_HOME:-$HOME}/.gemini/config"#,
         Client::Codex => return super::codex::guard(),
+        Client::OpenCode => return json!({}),
     };
     let deny = client.response(Some(OUTAGE));
     // Agy fails open on an empty or invalid reply, including a broken fallback.

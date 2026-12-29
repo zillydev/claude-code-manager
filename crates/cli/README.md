@@ -1,6 +1,6 @@
 # ccm
 
-`ccm` manages spaces, workspaces, repos, knowledge-base notes, todos, and pre-tool agent hooks, reads [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) (`agy`) and Codex CLI sessions without loading their files, queries across all of them, and spawns and steers live ones. It runs on macOS and Linux and needs neither the Claude Code Manager app nor its UI toolkit.
+`ccm` manages spaces, workspaces, repos, knowledge-base notes, todos, and pre-tool agent hooks, reads [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google) (`agy`), Codex CLI and OpenCode sessions without loading their files, queries across all of them, and spawns and steers live ones. It runs on macOS and Linux and needs neither the Claude Code Manager app nor its UI toolkit.
 
 ## Install
 
@@ -39,7 +39,7 @@ Once a space exists, use an active workspace's own folder for `ccm session spawn
 
 Run `ccm space sync [space]` to refresh one space or all registered spaces. Sync installs the global hooks for Claude Code, Codex and Antigravity before updating active workspaces. Sync preserves unrelated settings and reports conflicts with edited files. Landing the harness refreshes the whole space. Creating or restoring a workspace populates its skills.
 
-Each client reads the workspace’s `AGENTS.md`. Keep workspace notes there so Claude can also discover the parent space’s `AGENTS.md`. That file combines CCM’s built-in instructions with the harness’s `rules.md`. Codex discovers it through the space’s empty `.ccm-space` marker when `project_root_markers = [".git", ".ccm-space"]` is set in `~/.codex/config.toml`. Codex receives space rules at startup when discovery is blocked. Antigravity receives them at startup in every workspace.
+Each client reads the workspace’s `AGENTS.md`. Keep workspace notes there so Claude can also discover the parent space’s `AGENTS.md`. That file combines CCM’s built-in instructions with the harness’s `rules.md`. Codex discovers it through the space’s empty `.ccm-space` marker when `project_root_markers = [".git", ".ccm-space"]` is set in `~/.codex/config.toml`. Codex receives space rules at startup when discovery is blocked. Antigravity receives them at startup in every workspace. OpenCode reads each `AGENTS.md` itself, an open repo’s once it reads a file there, and takes the space and type rules from the generated `.opencode/opencode.json`. Keep your own OpenCode settings for a workspace in an `opencode.json` at its root, where `opencode mcp add` also writes once that file exists.
 
 Startup hooks supply the current workspace type’s optional `rules.md` (up to 6,000 characters) and list the instruction files for open checkouts. Read the file named by `ccm repo add` before changing a checkout. The notice goes to stderr, including with `--json`. Each checkout supplies the first safe file among `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md`. Read-only snapshots supply no rules.
 
@@ -51,11 +51,20 @@ To approve Codex’s hooks, start Codex, choose “Review hooks” or enter `/ho
 
 ### Guards and recovery
 
-Sync installs pre-tool hooks for Claude Code, Codex and Antigravity. Edit the worktree named in a refusal or use `ccm repo add` with the current repo name. Manage registry and todo files with the CLI. Sessions launched inside a registered space must start other agents at an active workspace root. File protections apply everywhere. If a protected file is needed, ask the user. Protected names come from the harness’s committed `space.toml`, and the harness pre-commit hook validates the staged version.
+Sync installs pre-tool hooks for Claude Code, Codex, Antigravity and OpenCode. Edit the worktree named in a refusal or use `ccm repo add` with the current repo name. Manage registry and todo files with the CLI. Sessions launched inside a registered space must start other agents at an active workspace root. File protections apply everywhere. If a protected file is needed, ask the user. Protected names come from the harness’s committed `space.toml`, and the harness pre-commit hook validates the staged version.
 
 `ccm hook log [--days <n>]` lists refusals and counts them by guard over the last seven days by default. It stores the time, client, rule and reason. A `guard-error` entry names the input to repair when the hook cannot reach a decision. It omits tool input, including command text.
 
-If a global guard cannot reach a decision, the client checks the session folder against the last installed space roots. It blocks calls inside a space or when the folder cannot be verified, and allows calls outside spaces. From a terminal, make sure `ccm` is on the client’s PATH. Run `ccm space doctor [space]` to check the committed config, registered folders, delivered guidance, hooks and KB, followed by the harness’s optional `doctor`. Doctor reports problems without repairing them. Follow its instructions and run `ccm space sync [space]` before starting another session.
+If a global guard cannot reach a decision, the client checks the session folder against the last installed space roots. It blocks calls inside a space or when the folder cannot be verified, and allows calls outside spaces. From a terminal, make sure `ccm` is on the client’s PATH. Run `ccm space doctor [space]` to check the committed config, registered folders, delivered guidance, hooks, KB and, while OpenCode’s service runs, the guard in each workspace it has open, followed by the harness’s optional `doctor`. Doctor reports problems without repairing them. Follow its instructions and run `ccm space sync [space]` before starting another session.
+
+OpenCode runs the guard as a plugin, `.opencode/plugins/ccm-guard.js` in each workspace, and asks for no approval. An agent can move its session only inside a workspace. These leave its tools unguarded without a word:
+
+- a plugin that OpenCode cannot load
+- `"plugins": ["-ccm.guard"]` in your own OpenCode config
+- with OpenCode’s `full_codemode` flag on, files a script reads or writes through `Bun`
+- with its `machines` flag on, a path on another machine or relative to a folder the agent moved to
+
+OpenCode’s background service keeps the PATH it started with, so after putting `ccm` on your PATH run `opencode service restart`. With only OpenCode’s desktop app installed, that is `/Applications/OpenCode.app/Contents/Resources/opencode-cli service restart`, or on Linux `/usr/share/opencode/opencode-cli service restart`.
 
 ## Repos
 
@@ -110,8 +119,9 @@ env: local
 | Claude Code | `~/.claude` (`$CLAUDE_CONFIG_DIR`) | `--root` |
 | Antigravity CLI | `~/.gemini/antigravity-cli` (`$CCM_AGY_ROOT`, `$CCM_AGY_HOME`) | `--agy-root` |
 | Codex CLI | `~/.codex` (`$CODEX_HOME`) | `--codex-root` |
+| OpenCode | `~/.local/share/opencode/opencode.db` (`$OPENCODE_DB`, `$XDG_DATA_HOME/opencode/opencode.db`, `$CCM_OPENCODE_HOME`) | `--opencode-root` |
 
-A root flag (`--root`, `--agy-root`, `--codex-root`, before the subcommand) leaves out every other CLI unless that CLI's environment variable is set. With no flag, all three are read from their defaults. The `session` reading commands and `sessions` never write to a session file.
+A root flag (`--root`, `--agy-root`, `--codex-root`, `--opencode-root`, before the subcommand) leaves out every other CLI unless that CLI's environment variable is set. With no flag, all four are read from their defaults. The `session` reading commands and `sessions` never write to a session file.
 
 ## Read one session: `ccm session`
 
@@ -159,7 +169,7 @@ ccm session wait "$ID"          # 0 turn ended, 2 it asks, 3 it failed, 124 quie
 ccm session answer "$ID" "$REQUEST" 1   # $REQUEST: the request id wait printed
 ccm session send "$ID" 'Now add a regression test'
 ccm session watch "$ID"         # follow its tool calls and replies
-ccm session stop "$ID"          # interrupt the running turn
+ccm session stop "$ID"          # interrupt the running turn; between turns, end its background work
 ccm session ls                  # workspace labels or folders for sessions the daemon knows
 ccm session close "$ID"         # end its host; files are never deleted
 ```

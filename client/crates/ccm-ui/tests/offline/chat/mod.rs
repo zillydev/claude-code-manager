@@ -21,6 +21,8 @@ pub mod images;
 mod keys;
 pub mod model_chip;
 mod model_panel;
+mod model_search;
+pub mod opencode;
 mod queue;
 mod races;
 mod restart;

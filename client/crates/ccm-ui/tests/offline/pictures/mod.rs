@@ -1,7 +1,7 @@
 //! The picture matrix: each case (`cases.rs` and the files beside it) a `TestApp` on the captured sessions at its window
 //! sizes (a sidebar case once more with the sidebar at its narrowest; `chat::SHORT` at the smallest window and the
 //! narrow one; `chat::NARROW_PANE` and `tasks::NARROW_PANE` at the smallest window in large type; `chat_menus::EVERY_SIZE`
-//! at all three), brought to its state through Rune's real input and the hosts `ccm-replay` plays, settled, checked for
+//! and `vendors::EVERY_SIZE` at all three), brought to its state through Rune's real input and the hosts `ccm-replay` plays, settled, checked for
 //! the keys it must show and for every layout invariant (`invariants.rs`). Every runtime runs with `support::strict`'s
 //! `set_paint_keep_strict(true)`, the in-process equal of `RUNE_PAINT_KEEP_STRICT=1`. Plain runs verify dark mode
 //! across every case (reusing one `TestApp` across window sizes via `set_viewport` unless the setup depends on initial
@@ -23,6 +23,7 @@ mod marks;
 mod negative;
 mod negative_transcript;
 mod notices;
+mod opencode;
 mod projects;
 mod remote;
 mod retitle;
@@ -32,6 +33,7 @@ mod tasks;
 mod transcript;
 mod update;
 mod usage;
+mod vendors;
 mod workers;
 
 use std::collections::BTreeMap;
@@ -94,7 +96,10 @@ const GROUP_CHAT: &[Spec] = &[
     spec(&chat_cards::CASES, &SIZES),
 ];
 const GROUP_CHAT_MENUS: &[Spec] = &[spec(&chat_menus::CASES, &SIZES), fresh_spec(&chat_menus::EVERY_SIZE, &EVERY_SIZES)];
+const GROUP_VENDORS: &[Spec] =
+    &[fresh_spec(&vendors::EVERY_SIZE, &EVERY_SIZES), spec(&vendors::CASES, &SIZES), spec(&vendors::NARROW_PANE, &NARROW_PANE_SIZES)];
 const GROUP_CODEX: &[Spec] = &[spec(&codex::CASES, &SIZES)];
+const GROUP_OPENCODE: &[Spec] = &[spec(&opencode::CASES, &SIZES), fresh_spec(&opencode::CARDS, &SIZES)];
 const GROUP_DIALOGS: &[Spec] = &[spec(&dialogs::CASES, &SIZES)];
 const GROUP_FIND_NOTICES: &[Spec] = &[spec(&find::CASES, &SIZES), spec(&notices::CASES, &SIZES)];
 const GROUP_MARKS_SELECT: &[Spec] = &[spec(&marks::CASES, &SIZES), spec(&select::CASES, &SIZES)];
@@ -123,7 +128,9 @@ const ALL_GROUPS: &[&[Spec]] = &[
     GROUP_CARDS_DEFAULT,
     GROUP_CHAT,
     GROUP_CHAT_MENUS,
+    GROUP_VENDORS,
     GROUP_CODEX,
+    GROUP_OPENCODE,
     GROUP_DIALOGS,
     GROUP_FIND_NOTICES,
     GROUP_MARKS_SELECT,
@@ -153,7 +160,7 @@ const HOVERS: [&str; 10] = [
 
 /// Cases whose `setup` depends on initial viewport geometry (scroll offset, pointer coordinates, drag clamp, or
 /// setup-time layout assertions) and therefore start fresh at each window size instead of resizing via `set_viewport`.
-const FRESH_PER_SIZE: [&str; 40] = [
+const FRESH_PER_SIZE: [&str; 42] = [
     "row-menu-bottom",
     "sidebar-max",
     "menu-new-folder",
@@ -191,6 +198,8 @@ const FRESH_PER_SIZE: [&str; 40] = [
     "menu-default-mode",
     "menu-font",
     "codex-fork",
+    "opencode-fork",
+    "chat-opencode-stopped",
     "row-menu-regenerate",
     "row-retitle-asking",
     "usage-pace",
@@ -474,8 +483,18 @@ fn chat_menus_render_and_keep_their_layout() {
 }
 
 #[test]
+fn the_list_by_vendor_renders_and_keeps_its_layout() {
+    run_group(GROUP_VENDORS, false, None);
+}
+
+#[test]
 fn codex_renders_and_keeps_its_layout() {
     run_group(GROUP_CODEX, false, None);
+}
+
+#[test]
+fn opencode_renders_and_keeps_its_layout() {
+    run_group(GROUP_OPENCODE, false, None);
 }
 
 #[test]

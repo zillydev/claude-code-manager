@@ -2,17 +2,19 @@
 //! while it runs, a live run's scratch folders), who may send, and the snapshot a window attaching mid-turn gets.
 
 use ccm_core::claude::SKIP_PERMISSIONS_ENV;
-use ccm_core::driver::DriverInput;
+use ccm_core::driver::{DriverInput, Permissions};
+use ccm_core::opencode::GONE;
 use ccm_core::real::scratch::Scratch;
 use ccm_domain::backend::chat::{
-    Applied, BlockKind, ChatCommand, ChatEvent, ChatInfo, HeldPrompt, ImageAttachment, ModelChoice, PromptId, PromptStage, RunState,
-    SendMode,
+    Applied, BlockKind, ChatCommand, ChatEvent, ChatInfo, HeldPrompt, HostExit, ImageAttachment, ModelChoice, PromptId, PromptStage,
+    RunState, SendMode,
 };
 use ccm_domain::backend::settings::AgyConfig;
 use ccm_domain::session::{Provider, SessionId};
 use ccm_domain::{Command, Event};
+use claude_code_manager_core::store::opencode::testkit::Store;
 
-use super::script::{Factory, next};
+use super::script::{Factory, exit, next};
 use super::{Harness, OTHER, row};
 use crate::MAIN;
 
@@ -47,6 +49,79 @@ fn each_provider_starts_with_its_own_environment_and_resumes_only_a_file_it_has(
     assert_eq!(agy.spec.program_args, ["--dangerously-skip-permissions", "--sandbox"]);
     assert_eq!(agy.spec.mode.as_deref(), Some("plan"), "Settings' execution mode");
     assert!(fresh.spec.program_args.is_empty() && fresh.spec.mode.is_none());
+}
+
+#[test]
+fn an_opencode_session_resumes_only_while_its_database_holds_it() {
+    const KEPT: &str = "ses_d43dd33bcffeL1SgWUQFwQRoOU";
+    let (factory, started) = Factory::new();
+    let store = Store::of(&["multi"]);
+    let home = store.home.clone();
+    let mut h = Harness::with(factory, |launch, _| {
+        launch.opencode_home = Some(home);
+        launch.opencode_config.auto_approve = false;
+    });
+    h.window(MAIN);
+    let id = |raw: &str| SessionId::new(raw).unwrap();
+    let (kept, gone) = (id(KEPT), id("ses_d43dd33bcffeArchivedSinceXX"));
+    h.hosts.learn(&[row(&kept, Provider::OpenCode, &h.work()), row(&gone, Provider::OpenCode, &h.work())]);
+    let fresh = h.minted(Provider::OpenCode);
+    for (session, text) in [(&kept, "a"), (&gone, "b"), (&fresh, "c")] {
+        h.send(session, MAIN, text);
+    }
+    let (kept, fresh) = (next(&started), next(&started));
+    assert!(started.try_recv().is_err(), "a listed session whose row went would carry on as another");
+    assert_eq!(h.returned_texts(&gone), ["b"]);
+    let exits = h.chats(&gone);
+    assert!(exits.iter().any(|e| matches!(e, ChatEvent::Exit { exit } if exit.stderr_tail == [GONE])), "{exits:?}");
+    assert_eq!((kept.spec.resume, fresh.spec.resume), (true, false));
+    for spec in [&kept.spec, &fresh.spec] {
+        assert_eq!((spec.permissions, &spec.title), (Permissions::default(), &None), "it titles itself, and asks as Settings say");
+    }
+}
+
+/// The session's own record says what it runs on, which a terminal may change between two hosts of ours.
+#[test]
+fn an_opencode_session_that_opened_starts_next_on_what_it_keeps_itself() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.minted(Provider::OpenCode);
+    let picks = |host: &super::script::Scripted| (host.spec.model.clone(), host.spec.effort.clone(), host.spec.mode.clone());
+    let some = |text: &str| Some(text.to_owned());
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: some("stub/m") });
+    h.chat(&s, MAIN, ChatCommand::SetEffort { effort: some("high") });
+    h.chat(&s, MAIN, ChatCommand::SetMode { mode: "plan".into() });
+    h.send(&s, MAIN, "one");
+    let refused = next(&started);
+    assert_eq!(picks(&refused), (some("stub/m"), some("high"), some("plan")));
+    refused.say(ChatEvent::Exit { exit: HostExit { at_start: true, ..exit(false) } });
+    h.send(&s, MAIN, "two");
+    let again = next(&started);
+    assert_eq!(picks(&again), picks(&refused), "the session was never made, so nothing else keeps them");
+
+    // What the refused start said the folder lists, of which the user picks another.
+    let listed = |id: &str, efforts: &[&str]| {
+        let efforts = efforts.iter().map(|e| (*e).to_owned()).collect();
+        ModelChoice { id: id.into(), efforts, ..ModelChoice::default() }
+    };
+    let models = vec![listed("stub/wide", &["default", "high", "max"]), listed("stub/plain", &["default", "low"])];
+    again.say(ChatEvent::Info { info: ChatInfo { provider: Provider::OpenCode, models, ..ChatInfo::default() } });
+    again.say(ChatEvent::Exit { exit: HostExit { at_start: true, ..exit(false) } });
+    let wants = |h: &Harness| h.hosts.admission(&s).map(|(_, _, wants)| (wants.model, wants.effort)).unwrap();
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: some("stub/wide") });
+    assert_eq!(wants(&h), (some("stub/wide"), some("high")), "a level it has is kept");
+    h.chat(&s, MAIN, ChatCommand::SetModel { model: some("stub/plain") });
+    assert_eq!(wants(&h), (some("stub/plain"), None), "the start would be refused on a level the model lacks");
+    h.send(&s, MAIN, "three");
+    let host = next(&started);
+    assert_eq!(picks(&host), (some("stub/plain"), None, some("plan")));
+    host.say(ChatEvent::Settings(Applied { model: some("stub/wide"), effort: some("max"), mode: some("build"), ..Applied::default() }));
+    let (_, _, wants) = h.hosts.admission(&s).unwrap();
+    assert_eq!((wants.model, wants.effort, wants.mode), (some("stub/wide"), some("max"), some("build")), "as a terminal set it");
+    host.crash();
+    h.send(&s, MAIN, "four");
+    assert_eq!(picks(&next(&started)), (None, None, None));
 }
 
 #[test]
@@ -205,11 +280,7 @@ fn agy_rows() -> ChatInfo {
         id: id.into(),
         label: label.into(),
         efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
+        ..ModelChoice::default()
     };
     let models = vec![
         row("gemini-4-neon", "Gemini 4 Neon", &["low", "high"]),
@@ -251,16 +322,7 @@ fn a_claude_model_without_levels_drops_the_effort() {
     let s = h.session(Provider::Claude);
     h.send(&s, MAIN, "go");
     let first = next(&started);
-    let haiku = ModelChoice {
-        id: "haiku".into(),
-        label: "Haiku".into(),
-        efforts: Vec::new(),
-        description: None,
-        resolved: None,
-        default_effort: None,
-        fast_description: None,
-        default_fast: None,
-    };
+    let haiku = ModelChoice { id: "haiku".into(), label: "Haiku".into(), efforts: Vec::new(), ..ModelChoice::default() };
     first.say(ChatEvent::Info { info: ChatInfo { models: vec![haiku], ..super::claude_info() } });
     h.chat(&s, MAIN, ChatCommand::SetEffort { effort: Some("max".into()) });
     h.chat(&s, MAIN, ChatCommand::SetModel { model: Some("haiku".into()) });

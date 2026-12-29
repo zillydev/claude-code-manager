@@ -33,6 +33,47 @@ pub struct Hunk {
     pub lines: Vec<String>,
 }
 
+/// The hunks of a unified diff of one file. Each runs for the lines its header counts, so a changed line that looks like
+/// a header stays a line.
+pub fn hunks(patch: &str) -> Vec<Hunk> {
+    let mut out: Vec<Hunk> = Vec::new();
+    let (mut old, mut new) = (0, 0);
+    for line in patch.lines() {
+        if old == 0 && new == 0 {
+            if let Some(hunk) = hunk_header(line) {
+                (old, new) = (hunk.old_lines, hunk.new_lines);
+                out.push(hunk);
+            }
+            continue;
+        }
+        let (from_old, from_new) = match line.as_bytes().first() {
+            Some(b'-') => (1, 0),
+            Some(b'+') => (0, 1),
+            // `\ No newline at end of file` is a remark, not a line.
+            Some(b'\\') => continue,
+            _ => (1, 1),
+        };
+        (old, new) = (old.saturating_sub(from_old), new.saturating_sub(from_new));
+        if let Some(hunk) = out.last_mut() {
+            // An empty line of context, its space trimmed off.
+            hunk.lines.push(if line.is_empty() { " " } else { line }.to_owned());
+        }
+    }
+    out
+}
+
+/// `@@ -<start>[,<lines>] +<start>[,<lines>] @@`, its lines still to come.
+fn hunk_header(line: &str) -> Option<Hunk> {
+    let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new, _) = rest.split_once(" @@")?;
+    let range = |s: &str| match s.split_once(',') {
+        Some((start, lines)) => Some((start.parse().ok()?, lines.parse().ok()?)),
+        None => Some((s.parse().ok()?, 1)),
+    };
+    let ((old_start, old_lines), (new_start, new_lines)) = (range(old)?, range(new)?);
+    Some(Hunk { old_start, old_lines, new_start, new_lines, lines: Vec::new() })
+}
+
 /// The file changes a tool result line records, or `None` when it records none.
 pub fn from_tool_use_result(value: Option<&serde_json::Value>) -> Option<FileChanges> {
     let diff = value?.get("bashEditDiff")?;
@@ -114,6 +155,20 @@ mod tests {
     fn a_malformed_bash_diff_is_none() {
         let v = result_with(json!({ "files": "nope" }));
         assert_eq!(from_tool_use_result(Some(&v)), None);
+    }
+
+    #[test]
+    fn a_unified_diff_splits_into_the_hunks_its_headers_count() {
+        let patch = "Index: a.sql\n===\n--- a.sql\n+++ a.sql\n@@ -1,3 +1,2 @@\n one\n--- a comment\n-two\n\\ No newline at end of file\n+++ b\n@@ -9,2 +8 @@ fn x\n-gone\n\n";
+        let hunk = |old_start, old_lines, new_start, new_lines, lines: &[&str]| Hunk {
+            old_start,
+            old_lines,
+            new_start,
+            new_lines,
+            lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+        };
+        assert_eq!(hunks(patch), [hunk(1, 3, 1, 2, &[" one", "--- a comment", "-two", "+++ b"]), hunk(9, 2, 8, 1, &["-gone", " "])]);
+        assert_eq!(hunks("--- a\n+++ b\nBinary files differ\n"), []);
     }
 
     #[test]

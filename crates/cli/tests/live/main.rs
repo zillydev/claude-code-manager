@@ -75,6 +75,7 @@ impl Env {
             .env("CLAUDE_CONFIG_DIR", p("claude"));
         command
             .env("CODEX_HOME", p("codex"))
+            .env("CCM_OPENCODE_HOME", p("opencode"))
             .env("CCM_AGY_HOME", p("agyhome"));
         command
     }

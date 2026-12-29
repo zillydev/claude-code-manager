@@ -14,8 +14,7 @@ mod registry;
 mod roots;
 mod sessions;
 mod todo;
-#[cfg(test)]
-use roots::roots_from;
+use roots::RootArgs;
 use term::deliver;
 
 use std::num::NonZeroUsize;
@@ -35,21 +34,11 @@ use claude_code_manager_core::store::paths::{self, Roots};
 #[command(
     name = "ccm",
     version,
-    about = "Manage spaces, workspaces, repos, todos, kb notes and hooks; read Claude Code, Antigravity CLI and Codex CLI sessions, and run live ones (ccm session spawn, send, wait, answer, stop, close, ls, watch)"
+    about = "Manage spaces, workspaces, repos, todos, kb notes and hooks; read Claude Code, Antigravity CLI, Codex CLI and OpenCode sessions, and run live ones (ccm session spawn, send, wait, answer, stop, close, ls, watch)"
 )]
 struct Cli {
-    /// Read Claude Code sessions from here instead of ~/.claude. Naming any root reads only the providers whose root
-    /// is named, by flag or environment variable.
-    #[arg(long, value_name = "PATH")]
-    root: Option<PathBuf>,
-
-    /// Read Antigravity CLI sessions from here instead of ~/.gemini/antigravity-cli.
-    #[arg(long, value_name = "PATH")]
-    agy_root: Option<PathBuf>,
-
-    /// Read Codex CLI sessions from here instead of $CODEX_HOME or ~/.codex.
-    #[arg(long, value_name = "PATH")]
-    codex_root: Option<PathBuf>,
+    #[command(flatten)]
+    roots: RootArgs,
 
     /// Keep the `sessions` store here instead of $CLAUDE_CODE_MANAGER_CACHE_DIR or the OS cache directory.
     #[arg(long, value_name = "PATH")]
@@ -556,12 +545,16 @@ pub fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(err) if err.use_stderr() && automation::wants_json() => {
-            return output::print(Err(anyhow!(err.to_string())), true);
-        }
-        Err(err) if err.use_stderr() && live::is_live_verb(std::env::args()) => {
-            err.print().ok();
-            return Ok(ExitCode::from(64));
+        Err(err) if err.use_stderr() => {
+            let words = roots::command_words(std::env::args_os());
+            if automation::wants_json(&words) {
+                return output::print(Err(anyhow!(err.to_string())), true);
+            }
+            if live::is_live_verb(&words) {
+                err.print().ok();
+                return Ok(ExitCode::from(64));
+            }
+            err.exit()
         }
         Err(err) => err.exit(),
     };
@@ -576,13 +569,13 @@ fn run() -> Result<ExitCode> {
         Some(Command::Daemon { op }) => return daemon::run(op),
         Some(Command::Serve(args)) => return live::daemon(args),
         Some(Command::Bridge) => return live::bridge(),
-        Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op, &cli.root_flags()),
+        Some(Command::Session { op: SessionOp::Live(op) }) => return live::run(op, &cli.roots.given()),
         _ => {}
     }
-    let roots = cli.session_roots()
+    let roots = cli.roots.resolve()
         .context("cannot resolve session roots against the current directory")?;
     if roots.is_empty() {
-        bail!("could not locate ~/.claude, ~/.gemini/antigravity-cli or ~/.codex (HOME unset?)");
+        bail!("could not locate ~/.claude, ~/.gemini/antigravity-cli, ~/.codex or ~/.local/share/opencode (HOME unset?)");
     }
 
     match &cli.command {
@@ -617,17 +610,18 @@ mod tests {
             (&["--root", "/c"][..], "no --root (", "CLAUDE_CONFIG_DIR"),
             (&["--agy-root", "/a"], "no --agy-root (", "CCM_AGY_HOME (its store is <home>/.gemini/antigravity-cli)"),
             (&["--codex-root", "/x"], "no --codex-root (", "CODEX_HOME"),
+            (&["--opencode-root", "/o"], "no --opencode-root (", "OPENCODE_DB"),
             (&["--codex-root", "/x", "--root", "/c"], "no --root or --codex-root (", "CLAUDE_CONFIG_DIR, CODEX_HOME"),
         ] {
             let line = ["ccm"].iter().chain(args).chain(&["session", "stop", "s"]).copied();
             let cli = Cli::try_parse_from(line).unwrap();
             let Some(Command::Session { op: SessionOp::Live(op) }) = &cli.command else { panic!("expected a live verb") };
-            let err = live::run(op, &cli.root_flags()).unwrap_err().to_string();
+            let err = live::run(op, &cli.roots.given()).unwrap_err().to_string();
             let named = err.contains(flags) && err.contains(&format!("Set {vars} instead"));
             assert!(named && err.contains("CCM_ORCH_RUNTIME_DIR"), "{args:?}: {err}");
         }
         let cli = Cli::try_parse_from(["ccm", "session", "stop", "s"]).unwrap();
-        assert!(cli.root_flags().is_empty());
+        assert!(cli.roots.given().is_empty());
     }
 
     #[test]
@@ -681,47 +675,6 @@ mod tests {
         for bad in ["nan", "inf", "-inf", "infk"] {
             assert!(parse_tokens(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn relative_env_roots_alongside_a_flag_use_the_callers_directory() -> Result<()> {
-        let cwd = std::env::current_dir()?;
-        let env = |key: &str| match key {
-            "CLAUDE_CONFIG_DIR" => Some("claude".into()),
-            "CCM_AGY_HOME" => Some("sandbox".into()),
-            "CODEX_HOME" => Some("codex".into()),
-            _ => None,
-        };
-        let flag = Roots { claude: Some("/fx".into()), ..Roots::default() };
-        let roots = roots_from(flag, env)?;
-        assert_eq!(roots.claude, Some("/fx".into()));
-        assert_eq!(roots.agy, Some(paths::agy_store(&cwd.join("sandbox"))));
-        assert_eq!(roots.codex, Some(cwd.join("codex")));
-        let flag = Roots { codex: Some("/fx".into()), ..Roots::default() };
-        assert_eq!(roots_from(flag, env)?.claude, Some(cwd.join("claude")));
-        Ok(())
-    }
-
-    #[test]
-    fn naming_one_root_leaves_the_other_providers_out() -> Result<()> {
-        let none = |_: &str| None;
-        let all_set = |var: &str| match var {
-            "CLAUDE_CONFIG_DIR" => Some("/env/claude".into()),
-            "CCM_AGY_ROOT" => Some("/env/agy".into()),
-            "CODEX_HOME" => Some("/env/codex".into()),
-            _ => None,
-        };
-        let r = |c: Option<&str>, a: Option<&str>, x: Option<&str>| Roots { claude: c.map(PathBuf::from), agy: a.map(PathBuf::from), codex: x.map(PathBuf::from) };
-        assert_eq!(roots_from(r(Some("/fx"), None, None), none)?, r(Some("/fx"), None, None));
-        assert_eq!(roots_from(r(None, Some("/fx"), None), none)?, r(None, Some("/fx"), None));
-        assert_eq!(roots_from(r(None, None, Some("/fx")), none)?, r(None, None, Some("/fx")));
-        assert_eq!(roots_from(r(Some("/c"), Some("/a"), Some("/x")), all_set)?, r(Some("/c"), Some("/a"), Some("/x")), "a flag outranks the variable");
-        // Another root named by its variable is a root someone chose, so it is read.
-        assert_eq!(roots_from(r(Some("/fx"), None, None), all_set)?, r(Some("/fx"), Some("/env/agy"), Some("/env/codex")));
-        assert_eq!(roots_from(r(None, None, Some("/fx")), all_set)?, r(Some("/env/claude"), Some("/env/agy"), Some("/fx")));
-        let empty = |_: &str| Some("".into());
-        assert_eq!(roots_from(r(None, None, Some("/fx")), empty)?, r(None, None, Some("/fx")));
-        Ok(())
     }
 
     #[test]

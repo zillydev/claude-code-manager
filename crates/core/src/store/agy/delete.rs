@@ -9,7 +9,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 
 use super::proto::{self, Message, Value};
-use super::{presence, sidecar, SessionFiles};
+use super::{presence, SessionFiles};
+use crate::store::sqlite::sidecar;
 
 /// Delete the session at `db`. The session is gone once this returns `Ok`; the strings are the cross-session
 /// indexes that could not be cleared of it, which `agy` rebuilds from `conversations/` on its next start.
@@ -222,7 +223,7 @@ mod tests {
         assert_eq!(fs::read(root.join("history.jsonl")).unwrap(), history, "history.jsonl is never edited");
 
         let found = super::super::discover::discover(&root).unwrap();
-        assert_eq!(found.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![b.id]);
+        assert_eq!(found.sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), vec![b.id.to_string()]);
         fs::remove_dir_all(&root).ok();
     }
 

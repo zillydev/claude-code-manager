@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use ccm_domain::Provider;
-use ccm_domain::backend::composer::{ComposerCommand, Pick as ModelPick, folder_key};
+use ccm_domain::backend::composer::{ComposerCommand, Pick as ModelPick, folder_key, start_key};
 use ccm_ui::State;
 use ccm_ui::list::ProjectPick;
 use ccm_ui::list::registry::{PickerRow, RowKind};
@@ -56,6 +56,11 @@ fn draft(rt: &Runtime<State>) -> &str {
 /// The box's text and how many images it holds.
 fn held(app: &TestApp) -> (&str, usize) {
     (draft(&app.rt), app.rt.state.chat.attachments.len())
+}
+
+/// The folder the shown start screen's session starts in.
+fn there(app: &TestApp) -> String {
+    app.rt.state.fresh_session().unwrap().to_owned()
 }
 
 fn stored(app: &TestApp, key: &str) -> String {
@@ -297,6 +302,10 @@ fn without_a_registry_the_title_lists_the_sidebars_folders_and_a_remote_one_take
     let here = app.root.join("work").join("claude-manager").display().to_string();
     app.rt.update(move |s, _| s.new_session(&here));
     app.pump_until("a start screen", |rt| elements(rt).has("start-place"));
+    app.rt.update(|s, _| s.show_start_tab(Provider::OpenCode));
+    let chosen = ModelPick { model: Some("anthropic/claude-opus-5-5".into()), ..ModelPick::default() };
+    let key = start_key(&there(&app), Provider::OpenCode);
+    app.rt.update(move |s, _| s.shared().compose_for_test(ComposerCommand::SetPick { key, pick: Some(chosen) }));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Over there");
     click(&mut app.rt, "start-place");
@@ -311,4 +320,7 @@ fn without_a_registry_the_title_lists_the_sidebars_folders_and_a_remote_one_take
     press(&mut app.rt, Key::Enter, Mods::default());
     app.pump_until("the remote start screen", |rt| elements(rt).has("start-machine"));
     assert_eq!(draft(&app.rt), "Over there");
+    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude), "its ccm predates OpenCode");
+    let key = start_key(&there(&app), Provider::Claude);
+    assert_eq!(app.rt.state.shared().composer_doc().picks.get(&key), None, "and Claude runs no model of OpenCode's");
 }

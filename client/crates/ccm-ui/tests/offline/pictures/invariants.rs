@@ -4,8 +4,8 @@
 //! - overlap: no two elements that draw content (a text's ink, a control, an icon, or a leaf that paints such as a
 //!   status dot, clipped as drawn) cross unless one holds the other, they sit in different surfaces of the overlay
 //!   stack under `app-root`, one floats over a pane on purpose (`FLOATS`: the transcript's jump buttons and find's
-//!   ruler over the scroll bar; a hovered session row's ⋯ over its lines), or both are inline runs of one text and one
-//!   wraps (Rune reports a wrapped link as its lines' union);
+//!   ruler over the scroll bar; a hovered session row's ⋯ over its lines), one is on a painted header stuck over what
+//!   scrolls under it, or both are inline runs of one text and one wraps (Rune reports a wrapped link as its lines' union);
 //! - collapse: every text where it would draw is at least one glyph wide and has height, and a truncated one keeps
 //!   room for a glyph and its ellipsis, so a name squeezed to nothing (whose box draws nothing) still counts; a name
 //!   as short as `SHORT_TEXT_CHARS` is never cut (`core` read as `c…`);
@@ -57,6 +57,8 @@ pub struct Node {
     pub role: &'static str,
     /// Fills its box with a visible colour.
     pub paints: bool,
+    /// A sticky header held at its viewport's top while its section scrolls under it.
+    pub stuck: bool,
     /// A text field, whose text scrolls inside its box rather than inking past it.
     pub field: bool,
     /// x, y, w, h in window points.
@@ -95,6 +97,7 @@ impl Node {
             focusable: e.focusable,
             role: e.role,
             paints: e.fill.a > 0.0,
+            stuck: e.stuck_xy[1] > 0.0,
             field: e.role == "textbox",
             rect: e.rect,
             visible: e.visible,
@@ -257,7 +260,7 @@ fn overlap(tree: &Tree, out: &mut Vec<String>) {
     for (at, (a, ra)) in content.iter().enumerate() {
         for (b, rb) in &content[at + 1..] {
             let cross = intersect(*ra, *rb);
-            if cross[2] <= TOL || cross[3] <= TOL || may_cross(a, b) {
+            if cross[2] <= TOL || cross[3] <= TOL || may_cross(a, b) || covered(tree, a, b) || covered(tree, b, a) {
                 continue;
             }
             let common = common_path(&a.path, &b.path);
@@ -279,6 +282,16 @@ fn may_cross(a: &Node, b: &Node) -> bool {
         || pace_tick_on_fill(a, b)
         || count_on_its_rim(a, b)
         || wrapped_in_one_text(a, b)
+}
+
+/// Whether `under` scrolls under the stuck header `on` is on, whose fill hides it.
+fn covered(tree: &Tree, on: &Node, under: &Node) -> bool {
+    let holds = |path: &str, n: &Node| n.path.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'));
+    let headers = tree.nodes.iter().filter(|n| n.stuck && n.paints);
+    headers.filter(|h| holds(&h.path, on)).any(|h| {
+        let section = h.path.rsplit_once('/').map_or("", |(section, _)| section);
+        holds(section, under) && !holds(&h.path, under)
+    })
 }
 
 /// The weekly pace tick sits pinned across its usage bar's fill when usage outpaces the week.

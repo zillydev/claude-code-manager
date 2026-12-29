@@ -8,13 +8,15 @@
 use ccm_ui::State;
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 use rune::{Key, Runtime};
+use serde_json::{Value, json};
 
 use ccm_ui::state::chat::reveal::{CARD_OWN, card_option};
 
 use super::{ANSWER, HOSTED, PROMPT, enter, on_wire, past_dwell, queue_key, show};
 use crate::support::{
-    Replay, SCALE, Seed, TestApp, click, focused, frames, gpu_slot, rect, rect_in, settle, settle_with, snap_path, type_text,
+    Replay, SCALE, Seed, TestApp, click, elements, focused, frames, gpu_slot, rect, rect_in, settle, settle_with, snap_path, type_text,
 };
+use crate::test_app::fixtures::FIXTURES;
 use crate::test_app::screenshots::{MOCKS, with_question_images};
 use ccm_ui::tokens::transcript::INLINE_THUMB_MAX_H;
 
@@ -32,6 +34,30 @@ fn playing_to_card(seed: Seed, play: Replay) -> TestApp {
     app.until_host(HOSTED, ccm_domain::SessionState::AwaitingInput);
     app.pump_until("the card", |rt| rt.find("card-option-0").is_some());
     app
+}
+
+/// `claude-wire/perm-edit` asking for `tool` with `input` instead.
+fn asking_for(tool: &str, input: Value) -> Replay {
+    let trace = "claude-wire/perm-edit";
+    let wire = std::fs::read_to_string(format!("{FIXTURES}/{trace}.jsonl")).unwrap();
+    let line = wire.lines().find(|l| l.contains("can_use_tool")).unwrap();
+    let mut record: Value = serde_json::from_str(line).unwrap();
+    let mut asked: Value = serde_json::from_str(record["stdout"].as_str().unwrap()).unwrap();
+    (asked["request"]["tool_name"], asked["request"]["input"]) = (json!(tool), input);
+    record["stdout"] = json!(asked.to_string());
+    Replay::new(trace).edit(line, &record.to_string())
+}
+
+#[test]
+fn a_permission_names_its_file_over_a_diff_which_does_not_and_never_a_second_time_over_its_input() {
+    let app = at_card(Seed::new(), "claude-wire/perm-edit");
+    let tree = elements(&app.rt);
+    assert_eq!((tree.text("card-path"), tree.text("card-diff")), (Some("/work/notes.txt"), Some("- beta\n+ delta")));
+
+    let search = asking_for("mcp__fs__search", json!({ "path": "/work/src", "pattern": "beta" }));
+    let app = playing_to_card(Seed::new(), search);
+    let texts = elements(&app.rt).texts_under("chat-card").join("\n");
+    assert_eq!(texts.matches("/work/src").count(), 1, "{texts}");
 }
 
 fn two_enters_in_one_frame(trace: &str) {

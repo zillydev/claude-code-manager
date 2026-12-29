@@ -115,7 +115,7 @@ fn empty(s: &State, t: &Theme) -> El {
     let (title, hint) = if s.sidebar.tab == Tab::Automations {
         ("No automation open", "Pick an automation in the sidebar, or start one with + New.")
     } else if s.rows().is_empty() {
-        ("No sessions yet", "Sessions appear here as Claude Code and Antigravity write them.")
+        ("No sessions yet", "Sessions appear here as your coding agents write them.")
     } else {
         ("No session open", "Pick a session in the sidebar (⌘1).")
     };

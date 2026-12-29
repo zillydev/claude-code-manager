@@ -269,10 +269,8 @@ impl State {
         }
     }
 
-    /// The confirm's Delete: Claude's sessions go to the app's trash under Claude's root, Codex's to its archive, Agy's for good; a refusal or
-    /// warning in the answer is reported here.
     /// The confirm's Delete: each machine's part goes to it, and an unreachable machine's sessions are reported, not
-    /// sent, whatever the dialog showed when it opened.
+    /// sent, whatever the dialog showed when it opened. A refusal or warning in the answer is reported here.
     pub fn confirm_delete(&mut self, sessions: Vec<SessionId>) {
         self.overlays.close_where(|s| matches!(s, Surface::ConfirmDelete(_)));
         self.selection.retain(|id| !sessions.contains(id));

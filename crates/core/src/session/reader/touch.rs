@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::paging::emit_lines;
 use super::view::Opts;
-use super::{call_path, call_summary, Doc, Op, Part, Slice};
+use super::{call_summary, Doc, Op, Part, Slice};
 
 fn relative<'a>(doc: &Doc, path: &'a str) -> &'a str {
     doc.cwd
@@ -56,20 +56,19 @@ pub(super) fn file_rows(doc: &Doc, slices: &[Slice]) -> Vec<Row> {
         let turn = &doc.turns[s.turn];
         for part in &turn.parts[s.lo..s.hi] {
             let Part::Call(c) = part else { continue };
-            // Classified first: a tool that only names a file has not touched it.
-            let Some(kind) = c.op().filter(|o| matches!(o, Op::Read | Op::Edit | Op::Write)) else { continue };
-            let Some(path) = call_path(&c.input) else { continue };
-            let touch = by_path.entry(path.to_string()).or_insert_with(|| {
-                order.push(path.to_string());
-                Touch::default()
-            });
-            match kind {
-                Op::Read => touch.read += 1,
-                Op::Write => touch.write += 1,
-                _ => touch.edit += 1,
-            }
-            if touch.turns.last() != Some(&turn.n) {
-                touch.turns.push(turn.n);
+            for (kind, path) in c.files() {
+                let touch = by_path.entry(path.to_string()).or_insert_with(|| {
+                    order.push(path.to_string());
+                    Touch::default()
+                });
+                match kind {
+                    Op::Read => touch.read += 1,
+                    Op::Write => touch.write += 1,
+                    _ => touch.edit += 1,
+                }
+                if touch.turns.last() != Some(&turn.n) {
+                    touch.turns.push(turn.n);
+                }
             }
         }
     }
@@ -162,5 +161,14 @@ mod tests {
         let c = commands(&doc, &doc.slices(None, None).unwrap(), false, &o);
         assert!(c.contains("#2 b1b1b1b1.2 ERROR cargo test\n"), "{c}");
         assert_eq!(commands(&doc, &doc.slices(None, None).unwrap(), true, &o).lines().count(), 2);
+    }
+
+    #[test]
+    fn each_file_of_an_opencode_patch_is_listed() {
+        let patch = "*** Begin Patch\n*** Add File: new.txt\n+a\n*** Update File: old.txt\n@@\n-a\n+b\n*** End Patch";
+        let mut lines = super::super::testkit::Lines::new();
+        let doc = lines.user("a1", "go").assistant("b1", "", &[("t1", "patch", serde_json::json!({ "patchText": patch }))]).doc();
+        let rows: Vec<String> = file_rows(&doc, &doc.slices(None, None).unwrap()).into_iter().map(|r| r.text).collect();
+        assert_eq!(rows, ["W1         new.txt  #2", "E1         old.txt  #2"]);
     }
 }

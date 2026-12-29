@@ -2,7 +2,7 @@
 //! inputs it reads. Nothing runs on its own: every event is one the test sends, so every step is deterministic. An Agy
 //! host is wrapped in `Reconciled` as a real one is, so the test speaks agy's wire and the hosts hear it reconciled.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use ccm_core::agy::Reconciled;
@@ -26,6 +26,7 @@ pub struct Scripted {
     sink: Sink,
     inputs: Arc<Mutex<Vec<DriverInput>>>,
     closed: Arc<AtomicBool>,
+    woken: Arc<AtomicUsize>,
     /// Inputs of this kind fail with `Unsupported`, as a CLI that cannot take them.
     pub refuse_answers: Arc<AtomicBool>,
     on_close: OnClose,
@@ -69,6 +70,11 @@ impl Scripted {
 
     pub fn closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// How many times it was told of a prompt that waits for the turn's end.
+    pub fn woken(&self) -> usize {
+        self.woken.load(Ordering::SeqCst)
     }
 }
 
@@ -127,13 +133,14 @@ impl Factory {
             sink: Arc::clone(&sink),
             inputs: Arc::clone(&inputs),
             closed: Arc::clone(&closed),
+            woken: Arc::default(),
             refuse_answers,
             on_close: Arc::clone(&on_close),
             on_sync: Arc::clone(&on_sync),
         };
-        let refuse_answers = Arc::clone(&host.refuse_answers);
+        let (refuse_answers, woken) = (Arc::clone(&host.refuse_answers), Arc::clone(&host.woken));
         self.started.lock().unwrap_or_else(PoisonError::into_inner).send(host).ok();
-        Box::new(Driver { provider, sink, inputs, closed, refuse_answers, on_close, on_sync })
+        Box::new(Driver { provider, sink, inputs, closed, woken, refuse_answers, on_close, on_sync })
     }
 }
 
@@ -144,7 +151,7 @@ impl DriverFactory for Factory {
         }
         match provider {
             Provider::Agy => Ok(Box::new(Reconciled::wrap(spec, sink, |spec, sink| Ok(self.scripted(provider, spec, sink)))?)),
-            Provider::Claude | Provider::Codex => Ok(self.scripted(provider, spec, sink)),
+            Provider::Claude | Provider::Codex | Provider::OpenCode => Ok(self.scripted(provider, spec, sink)),
         }
     }
 
@@ -158,6 +165,7 @@ struct Driver {
     sink: Sink,
     inputs: Arc<Mutex<Vec<DriverInput>>>,
     closed: Arc<AtomicBool>,
+    woken: Arc<AtomicUsize>,
     refuse_answers: Arc<AtomicBool>,
     on_close: OnClose,
     on_sync: OnSync,
@@ -192,6 +200,10 @@ impl ChatDriver for Driver {
 
     fn pgid(&self) -> Option<i32> {
         None
+    }
+
+    fn wake(&self) {
+        self.woken.fetch_add(1, Ordering::SeqCst);
     }
 
     fn sync_before_disk_delta(&self) {

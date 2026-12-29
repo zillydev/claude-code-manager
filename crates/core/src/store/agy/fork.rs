@@ -15,10 +15,10 @@ use uuid::Uuid;
 use super::proto::{self, Field, Message, Value};
 use super::transcript::read_manifests;
 use super::{
-    agy_step_uuid, open_db_ro, read_steps, tool_name, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK,
-    SPAWN_TOOL,
+    agy_step_uuid, read_steps, tool_name, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK, SPAWN_TOOL,
 };
 use crate::session::clone::CommitResult;
+use crate::store::sqlite::open_db_ro;
 use crate::store::Provider;
 
 /// Fork the session at `src_db` after the step whose id is `cut`. Returns the new session.
@@ -470,9 +470,10 @@ fn export_prefix(buf: &[u8], k: u64, swaps: &Swaps) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::super::testkit::*;
-    use super::super::{discover, read_meta, sidecar, transcript};
+    use super::super::{discover, read_meta, transcript};
     use super::*;
     use crate::session::render::RenderedTurn;
+    use crate::store::sqlite::sidecar;
     use rusqlite::Connection;
     use serde_json::json;
 
@@ -579,7 +580,7 @@ mod tests {
         assert_eq!(read_meta(&conn).unwrap().cwd.as_deref(), Some("/work/app"));
 
         let found = discover::discover(&root).unwrap();
-        let labels: Vec<_> = found.sessions.iter().map(|s| (s.id, s.project_label.as_str())).collect();
+        let labels: Vec<(Uuid, &str)> = found.sessions.iter().map(|s| (s.id.parse().unwrap(), s.project_label.as_str())).collect();
         assert!(labels.contains(&(src.id, "app")) && labels.contains(&(new.id, "app")), "{labels:?}");
     }
 
@@ -642,9 +643,9 @@ mod tests {
 
         // Discovery and the reader see it as a fork of the source.
         let found = discover::discover(&root).unwrap();
-        let s = found.sessions.iter().find(|s| s.id == new.id).unwrap();
+        let s = found.sessions.iter().find(|s| s.id == new.id.to_string()).unwrap();
         assert_eq!(s.forked_from, Some(src.id.to_string()));
-        let rendered = transcript::open(&new.db, String::new()).unwrap();
+        let rendered = transcript::open(&new.db, String::new(), crate::store::Generating::Draw).unwrap();
         assert_eq!(rendered.turns.len(), 4);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -659,7 +660,7 @@ mod tests {
         let r = fork(&src.db, agy_step_uuid(cid, 2)).unwrap();
         let new = SessionFiles::from_db(Path::new(&r.new_path)).unwrap();
         assert_eq!(step_ids(&new.db), vec![0, 1, 2]);
-        let rendered = transcript::open(&new.db, String::new()).unwrap();
+        let rendered = transcript::open(&new.db, String::new(), crate::store::Generating::Draw).unwrap();
         let last = rendered.turns.last().unwrap();
         assert!(matches!(last, RenderedTurn::Command { command, .. } if command == "/rename better name"), "{last:?}");
         std::fs::remove_dir_all(&root).ok();
@@ -795,7 +796,7 @@ mod tests {
         assert!(!new.subagents_dir().exists());
         assert_eq!(children.iter().map(whole_tree).collect::<Vec<_>>(), before);
         let found = discover::discover(&root).unwrap();
-        let mut listed: Vec<Uuid> = found.sessions.iter().map(|s| s.id).collect();
+        let mut listed: Vec<Uuid> = found.sessions.iter().map(|s| s.id.parse().unwrap()).collect();
         listed.sort();
         let mut want = vec![src.id, new.id];
         want.sort();

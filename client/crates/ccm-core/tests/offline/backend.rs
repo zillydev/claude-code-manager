@@ -11,6 +11,7 @@ mod commands;
 mod composer;
 mod list;
 mod live;
+mod opencode;
 mod probe;
 mod projects;
 mod retitle;
@@ -25,6 +26,7 @@ use ccm_core::real::{LoginEnv, RealBackend, RealConfig, agy_store};
 use ccm_domain::backend::chat::{ChatCommand, ChatEnvelope, ChatEvent, PromptId, SendMode};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{Command, Event, Provider, SessionId, SessionRow, SessionState};
+use claude_code_manager_core::store::opencode::testkit::home as opencode_home;
 
 use crate::cli::{agy_models, agy_trace, claude_trace, replay, replay_script, script};
 use crate::store::{line, text_reply, user};
@@ -105,6 +107,8 @@ impl Rig {
         settings.sessions.agy.binary_path = script(&dirs.bin.join("agy"), &agy).display().to_string();
         let codex = crate::cli::codex_replay(&dirs.bin.join("codex"), &crate::cli::codex_trace("model-list-0.175.0"), &[Vec::new()]);
         settings.sessions.codex.binary_path = codex.display().to_string();
+        let opencode = script(&dirs.bin.join("opencode"), "echo 'the test starts no service' >&2; exit 1");
+        settings.sessions.opencode.binary_path = opencode.display().to_string();
         ConfigStore::new(dirs.config.join("config.json")).save(settings).unwrap_or_else(|e| panic!("settings: {e}"));
         let opener = Arc::new(RecordingOpener::new());
         let mut config = RealConfig {
@@ -112,6 +116,7 @@ impl Rig {
             claude_config_dir: Some(dirs.claude.clone()),
             agy_root: agy_store(&dirs.agy_home),
             codex_root: dirs.codex_root.clone(),
+            opencode: Some(opencode_home(&dir.join("opencode"))),
             agy_home: Ok(dirs.agy_home.clone()),
             config_dir: ConfigDir::new(&dirs.config),
             cache_dir: None,

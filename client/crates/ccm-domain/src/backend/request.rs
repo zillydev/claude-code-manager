@@ -1,7 +1,7 @@
 //! One card model for everything a CLI asks the user: Claude's `AskUserQuestion` and permission `can_use_tool`
 //! requests, Agy's `interaction_*` single-choice questions and permissions on `session/request_permission`, and Agy's
-//! `elicitation` forms (`qN` / `qN_other`), and Codex's approvals and `requestUserInput` questions. `machines::request`
-//! turns raw asks into these and locks their answers.
+//! `elicitation` forms (`qN` / `qN_other`), Codex's approvals and `requestUserInput` questions, and OpenCode's permission
+//! requests and forms. `machines::request` turns raw asks into these and locks their answers.
 
 use serde::{Deserialize, Serialize};
 
@@ -23,19 +23,32 @@ pub enum RequestSource {
     CodexApproval,
     /// `item/tool/requestUserInput`.
     CodexQuestion,
+    /// `permission.asked`; the option ids are its replies (`once`, `always`, `reject`).
+    OpenCodePermission,
+    /// `form.created`.
+    OpenCodeForm,
 }
 
 impl RequestSource {
-    /// A deny can carry the user's words to the CLI: Claude's `{behavior: "deny", message}`. Codex's decisions and ACP's
-    /// `optionId` carry none, so their cards never ask for any.
+    /// A deny can carry the user's words to the CLI: Claude's `{behavior: "deny", message}`, OpenCode's `reject` with a
+    /// `message`. Codex's decisions and ACP's `optionId` carry none, so their cards never ask for any.
     pub fn supports_deny_reason(self) -> bool {
-        self == RequestSource::ClaudePermission
+        match self {
+            RequestSource::ClaudePermission | RequestSource::OpenCodePermission => true,
+            RequestSource::ClaudeQuestion
+            | RequestSource::AgyInteraction
+            | RequestSource::AgyPermission
+            | RequestSource::AgyForm
+            | RequestSource::CodexApproval
+            | RequestSource::CodexQuestion
+            | RequestSource::OpenCodeForm => false,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestCard {
-    /// The wire id: Claude's `request_id`, Agy's JSON-RPC id (as text).
+    /// The wire id: Claude's `request_id`, Agy's JSON-RPC id (as text), OpenCode's `per_…` or `frm_…`.
     pub id: String,
     pub source: RequestSource,
     pub body: RequestBody,
