@@ -117,6 +117,7 @@ pub(super) fn cancel(ask: &OpenAsk) -> Value {
         | RequestSource::ClaudePermission
         | RequestSource::CodexApproval
         | RequestSource::CodexQuestion
+        | RequestSource::CodexAsk
         | RequestSource::OpenCodePermission
         | RequestSource::OpenCodeForm => cancelled(),
     }

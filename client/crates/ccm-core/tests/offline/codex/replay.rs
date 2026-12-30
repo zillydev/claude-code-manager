@@ -23,7 +23,7 @@ pub(super) const PROMPT: &str = "11111111-1111-4111-8111-111111111111";
 
 /// Each recorded turn and the thread Codex minted for it. The asks were recorded under the policies that make Codex
 /// ask (`on-request` with a read-only or workspace sandbox, plan mode for the question).
-pub(super) const TRACES: [(&str, &str); 10] = [
+pub(super) const TRACES: [(&str, &str); 11] = [
     ("turn-text-0.175.0", "01a25f66-7921-77a2-bc1b-9cc772d6338d"),
     ("turn-tools-0.175.0", "01a25f66-8f8f-7f93-bc33-db7fbe069b26"),
     ("turn-interrupt-0.175.0", "01a25f66-c190-7d70-a5e9-83798f6e4ecd"),
@@ -34,6 +34,7 @@ pub(super) const TRACES: [(&str, &str); 10] = [
     ("ask-question-0.175.0", "01a25f72-5376-7562-b17f-584aebacf73f"),
     ("turn-agent-0.175.0", "01a25f75-d227-7af2-926b-beb744399f6e"),
     ("ask-mcp-0.175.0", "01a25f75-32be-7711-876b-9482da13a829"),
+    ("ask-async-0.180.0", "01a2c807-56ca-74f1-9aa1-2cac025da388"),
 ];
 
 /// Each recorded queue and steer trace and its thread: prompts sent mid-turn (`ui` records name the user's inputs).
@@ -151,6 +152,11 @@ pub(super) fn replay(name: &str) -> Replayed {
                 Some("turn/start") => {
                     let text = msg["params"]["input"][0]["text"].as_str().unwrap_or_default().to_owned();
                     Some(DriverInput::Prompt { prompt: PromptId(PROMPT.into()), text, images: Vec::new(), place: Placement::Turn })
+                }
+                Some("turn/steer") => {
+                    let text = msg["params"]["input"][0]["text"].as_str().unwrap_or_default().to_owned();
+                    let prompt = PromptId(msg["params"]["clientUserMessageId"].as_str().unwrap_or_default().to_owned());
+                    Some(DriverInput::Prompt { prompt, text, images: Vec::new(), place: Placement::Steer })
                 }
                 Some("turn/interrupt") => Some(DriverInput::Interrupt { for_prompts: Vec::new(), cancel_steers: false, hold_queue: false }),
                 _ => None,
@@ -446,6 +452,32 @@ fn each_recorded_ask_is_a_card_whose_answer_the_translator_writes_as_the_recorde
         assert_eq!(ours, recorded, "{name}: the reply Codex heard");
         assert_eq!(run.events.iter().filter(|e| matches!(e, ChatEvent::Failure { .. })).count(), 0, "{name}");
     }
+}
+
+/// Codex asks and works on: the question is one call under the id its rollout settles it on, never also its text, no
+/// card parks the turn, and the answer steers it.
+#[test]
+fn an_async_question_is_one_call_beside_the_work_and_its_answer_steers_the_turn() {
+    let run = replay("ask-async-0.180.0");
+    let blocks: Vec<&str> = run
+        .events
+        .iter()
+        .filter_map(|e| if let ChatEvent::BlockStart { tool_name, .. } = e { Some(tool_name.as_deref().unwrap_or("text")) } else { None })
+        .collect();
+    assert_eq!(blocks, ["text", "request_user_input_async", "exec_command", "text"]);
+    let input = run.events.windows(2).find_map(|w| match w {
+        [ChatEvent::BlockStart { tool_name: Some(name), .. }, ChatEvent::Delta { text, .. }] if name == "request_user_input_async" => {
+            serde_json::from_str::<Value>(text).ok()
+        }
+        _ => None,
+    });
+    assert_eq!(input, Some(json!({"questions": [{"title": "Which color should the badge be?", "options": ["Blue", "Green"]}]})));
+    assert!(!run.events.iter().any(|e| matches!(e, ChatEvent::Request { .. })), "nothing parks the turn");
+    assert_eq!(run.events.iter().filter(|e| matches!(e, ChatEvent::AsyncNote { .. })).count(), 1, "`ccm session` still hears of it");
+    let steer = run.written("turn/steer");
+    assert_eq!(steer.iter().map(|s| &s["params"]["input"][0]["text"]).collect::<Vec<_>>(), [&json!("Green")]);
+    let ended = run.events.iter().find_map(|e| if let ChatEvent::TurnEnded { text, .. } = e { text.clone() } else { None });
+    assert_eq!(ended.as_deref(), Some("You chose Green."));
 }
 
 #[test]

@@ -163,7 +163,7 @@ fn link(key: &str, label: &str, says: &str, lit: bool, t: &Theme) -> El {
 fn named(s: &State, id: &str) -> Option<Named> {
     let id = ccm_domain::SessionId::new(id).ok()?;
     let row = s.data().row(&id)?;
-    Some(Named { name: s.data().name_of(&id), state: Some(s.data().activity_of(&id).map_or(row.state, |a| a.state)) })
+    Some(Named { name: s.data().name_of(&id), state: Some(s.data().shown_state(row)) })
 }
 
 /// Who works on `item`, then where it came from. Everything on a board is this workspace's, so its own name says

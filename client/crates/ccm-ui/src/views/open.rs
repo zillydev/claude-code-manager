@@ -97,7 +97,8 @@ fn card(s: &State, h: &OpenHost, by_machine: bool, t: &Theme) -> El {
     let listed = s.data().row(&h.session);
     let name = s.worker_name(&h.session);
     let settling = h.host.is_none_or(|host| matches!(host.phase, HostPhase::Starting | HostPhase::Closing));
-    let state = h.host.map(|host| host.state);
+    let asks = listed.is_some_and(|r| s.asks(r));
+    let state = h.host.map(|host| if asks { SessionState::AwaitingInput } else { host.state });
     let gutter = row().w(size::OPEN_GUTTER).h_full().center();
     let gutter = match state {
         Some(SessionState::Running) => gutter.child(dot(Status::Running, size::ROW_DOT, t)),

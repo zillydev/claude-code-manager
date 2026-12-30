@@ -44,11 +44,16 @@ CLIENT = {"name": "claude-code-manager", "version": "0.0.1"}
 ZERO_UUID = "00000000-0000-4000-8000-000000000000"
 # An IANA time zone names a place.
 ZONE = re.compile(r"\b(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_+-]+(?:/[A-Za-z_]+)?")
+# The id the app's replay tests send a trace's first prompt as.
+PROMPT = "11111111-1111-4111-8111-111111111111"
 # The prompt ids the app's tests hand back after a crash, and another client's row beside them.
 OURS = "5e55a000-0000-4000-8000-00000000c0de"
 ELSEWHERE = "7e1e0000-0000-4000-8000-00000000e15e"
 SLOW = "Run the shell command `sleep 8` first, then reply in one short line listing every message I sent you."
 QUICK = "Without using any tool, reply with just: ok"
+ASKS = ("Call request_user_input_async once with one question titled `Which color should the badge be?` and the options "
+        "`Blue` and `Green`. Then, without waiting for me, run the shell command `sleep 8`. After it, reply in one short "
+        "line naming the color I chose.")
 
 
 def die(msg, code=1):
@@ -244,6 +249,22 @@ def turn_done(p, thread):
     return p.event("turn/completed", lambda q: q.get("threadId") == thread)
 
 
+def ask_async(rec):
+    """A turn asks an async question and works on; the user's answer steers it (`turn/steer`) while its command runs."""
+    p = rec.codex("c")
+    opened, listed = codex_open(p, "thread/start", {"cwd": rec.work})
+    thread = opened["thread"]["id"]
+    p.answer(listed)
+    turn = p.answer(turn_start(p, opened, ASKS, PROMPT))["turn"]["id"]
+    p.event("item/completed", lambda q: q["item"].get("delivery") == "async")
+    p.event("item/started", lambda q: q["item"]["type"] == "commandExecution")
+    p.answer(p.request("turn/steer", {"threadId": thread, "expectedTurnId": turn,
+                                      "input": [{"type": "text", "text": "Green"}], "clientUserMessageId": OURS}))
+    turn_done(p, thread)
+    p.close()
+    rec.rollout(thread)
+
+
 def resume_queued(ours, resent):
     """Process a starts a thread and queues `ours` and another client's row behind a running turn, then its stdin
     closes; process b resumes the thread as the app's next host does after a crash: it lists the queue to its last
@@ -345,6 +366,7 @@ def acp_resume(rec):
 
 # name: (CLI, recipe)
 RECIPES = {
+    "ask-async-0.180.0": ("codex", ask_async),
     "model-list-0.177.1": ("codex", model_list),
     "rate-limits-0.177.4": ("codex", rate_limits),
     # The box got the one prompt back and Enter sends it again.
@@ -396,7 +418,7 @@ class Recording:
         text = ZONE.sub("UTC", text)
         host = socket.gethostname()
         text = re.sub(r'"(serverName)": "[^"]*"', r'"\1": "sandbox-host"', text)
-        text = re.sub(r'"(installationId|accountId)": "[^"]*"', rf'"\1": "{ZERO_UUID}"', text)
+        text = re.sub(r'"(installationId|accountId|creator_account_id|creator_user_id)":( ?)"[^"]*"', rf'"\1":\2"{ZERO_UUID}"', text)
         for name, value in (("home folder", os.path.expanduser("~")), ("host name", host.split(".")[0]),
                             ("login", os.environ.get("USER", ""))):
             if value and len(value) > 3 and value in text:

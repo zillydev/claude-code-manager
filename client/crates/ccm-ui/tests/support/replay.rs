@@ -20,6 +20,8 @@ pub struct Replay {
     flags: Vec<String>,
     holds: Vec<String>,
     edits: Vec<(String, String)>,
+    /// Lines of a companion file appended to the session file before an output line, as the CLI writes it mid-turn.
+    parts: Vec<(String, std::ops::Range<usize>, String)>,
     then: Option<Box<Replay>>,
 }
 
@@ -27,7 +29,7 @@ impl Replay {
     /// `trace` under the fixture root, without `.jsonl` (`claude-wire/turn-reply`, `agy-wire/acp-session`), or an
     /// absolute path to a trace a test wrote.
     pub fn new(trace: &str) -> Replay {
-        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new(), edits: Vec::new(), then: None }
+        Replay { trace: trace.to_owned(), flags: Vec::new(), holds: Vec::new(), edits: Vec::new(), parts: Vec::new(), then: None }
     }
 
     /// Plays the trace with every `from` made `to`, a copy written beside the scripts: a field the CLI sends but no
@@ -50,9 +52,15 @@ impl Replay {
         self
     }
 
+    /// Appends `lines` of `file` (under the fixture root) to the session file before the output line containing `before`.
+    pub fn part(mut self, file: &str, lines: std::ops::Range<usize>, before: &str) -> Replay {
+        self.parts.push((file.to_owned(), lines, before.to_owned()));
+        self
+    }
+
     /// Whether it writes to the session file (`--append`).
     pub(super) fn appends(&self) -> bool {
-        self.flags.iter().any(|f| f == "--append") || self.then.as_ref().is_some_and(|t| t.appends())
+        !self.parts.is_empty() || self.flags.iter().any(|f| f == "--append") || self.then.as_ref().is_some_and(|t| t.appends())
     }
 
     /// `ccm-replay`'s other flags, as its usage names them (`--exit-code 1 --after result`).
@@ -152,6 +160,13 @@ fn replay_args(play: &Replay, dir: &Path, name: &str, log: &Path, fifos: &mut BT
             None => flag.clone(),
         };
         args.push(quote(&arg));
+    }
+    for (i, (file, lines, before)) in play.parts.iter().enumerate() {
+        let whole = std::fs::read_to_string(format!("{FIXTURES}/{file}")).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let part: String = whole.lines().skip(lines.start).take(lines.len()).map(|l| format!("{l}\n")).collect();
+        let to = dir.join(format!("part-{name}-{i}.jsonl"));
+        std::fs::write(&to, part).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+        args.extend(["--append".to_owned(), quote(&to.display().to_string()), "--before".to_owned(), quote(before)]);
     }
     args.extend(["--log".to_owned(), quote(&log.display().to_string())]);
     args.join(" ")

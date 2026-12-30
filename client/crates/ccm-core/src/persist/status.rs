@@ -44,6 +44,8 @@ pub struct StatusInputs<'a> {
     /// Discovery's rows.
     pub rows: &'a [SessionRow],
     pub workers: &'a WorkerGraph,
+    /// The sessions with an open question their CLI does not wait on (`SessionMeta::open_asks`).
+    pub asking: &'a BTreeSet<SessionId>,
     /// Every session with a live host.
     pub hosted: &'a [HostedSession],
     /// What the activity probe and this app's host exits say of every other session.
@@ -61,10 +63,15 @@ impl StatusInputs<'_> {
     fn viewed_ms(&self, id: &SessionId) -> Option<i64> {
         self.last_viewed.get(id).copied().filter(|_| !self.workers.is_attached(id))
     }
+
+    /// An attached worker's question is its supervisor's to answer.
+    fn asks(&self, id: &SessionId) -> bool {
+        self.asking.contains(id) && !self.workers.is_attached(id)
+    }
 }
 
-/// The snapshot to publish: sessions that run, have a reply newer than the user's last look, or are hosted. A session
-/// never viewed is never unread, so a fresh install does not publish every old session. A hosted session discovery has
+/// The snapshot to publish: sessions that run, ask something, have a reply newer than the user's last look, or are
+/// hosted. A session never viewed is never unread, so a fresh install does not publish every old session. A hosted session discovery has
 /// not listed yet (no turn written) is published from its host alone; one no host here runs, by core's verdict.
 pub fn status_doc(inputs: &StatusInputs<'_>) -> StatusDoc {
     let hosted: BTreeMap<&SessionId, &HostedSession> = inputs.hosted.iter().map(|h| (&h.session, h)).collect();
@@ -115,7 +122,9 @@ struct Fact<'a> {
 fn entry(fact: Fact<'_>, host: &HostedSession, inputs: &StatusInputs<'_>) -> (String, SessionStatus) {
     let unread = inputs.viewed_ms(fact.id).is_some_and(|viewed| fact.last_event_ms > viewed);
     let background = fact.state == SessionState::Background;
+    let asks = inputs.asks(fact.id);
     let state = match fact.state {
+        _ if asks => Indicator::Waiting,
         SessionState::AwaitingInput => Indicator::Waiting,
         SessionState::Running => Indicator::Running,
         SessionState::Background => Indicator::Background,
@@ -125,7 +134,7 @@ fn entry(fact: Fact<'_>, host: &HostedSession, inputs: &StatusInputs<'_>) -> (St
     let status = SessionStatus {
         state,
         background,
-        awaiting_input: fact.awaiting_input || fact.state == SessionState::AwaitingInput,
+        awaiting_input: asks || fact.awaiting_input || fact.state == SessionState::AwaitingInput,
         last_event_at: fact.last_event_ms.div_euclid(1000),
         cwd: fact.cwd,
         title: fact.title,
@@ -136,10 +145,12 @@ fn entry(fact: Fact<'_>, host: &HostedSession, inputs: &StatusInputs<'_>) -> (St
     (fact.id.to_string(), status)
 }
 
-/// A session no host here runs, published while core's verdict says it runs or is unread.
+/// A session no host here runs, published while it asks something or core's verdict says it runs or is unread.
 fn unhosted(row: &SessionRow, inputs: &StatusInputs<'_>) -> Option<(String, SessionStatus)> {
     let v = inputs.outside.verdict(row, inputs.viewed_ms(&row.id), inputs.now_ms);
+    let asks = inputs.asks(&row.id);
     let state = match v.indicator {
+        _ if asks => Indicator::Waiting,
         machine::Indicator::Running => Indicator::Running,
         machine::Indicator::Unread => Indicator::Unread,
         machine::Indicator::Idle => return None,
@@ -147,7 +158,7 @@ fn unhosted(row: &SessionRow, inputs: &StatusInputs<'_>) -> Option<(String, Sess
     let status = SessionStatus {
         state,
         background: false,
-        awaiting_input: v.awaiting_input,
+        awaiting_input: asks || v.awaiting_input,
         last_event_at: v.last_event_at?,
         cwd: row.cwd.clone(),
         title: row.title.clone(),

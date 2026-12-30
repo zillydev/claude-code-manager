@@ -161,9 +161,20 @@ impl State {
         self.workers.tally(&row.id).map_or(own, |workers| tier::roll_up(own, workers))
     }
 
-    /// What `row`'s session does itself: an offline machine's last-known Running or Waiting session is a ring in the rest,
-    /// an unread reply still unread. An attached worker's reply is its supervisor's to read, so it never reads as unread.
+    /// Whether `row`'s session has a question open that its CLI does not wait on. An attached worker's is its supervisor's.
+    pub fn asks(&self, row: &SessionRow) -> bool {
+        self.data.asks(row) && !self.workers.graph().is_attached(&row.id)
+    }
+
+    /// A row's own dot: what its session does, or that it waits for the user while it asks something, though it works on
+    /// or has ended its turn.
     pub fn own_status(&self, row: &SessionRow) -> Status {
+        if self.asks(row) && !self.offline(&row.machine) { Status::Waiting } else { self.work_status(row) }
+    }
+
+    /// What `row`'s session does itself, whatever it asks without waiting: an offline machine's last-known Running or
+    /// Waiting session is a ring in the rest, an unread reply still unread. An attached worker's reply is its supervisor's to read, so it never reads as unread.
+    pub fn work_status(&self, row: &SessionRow) -> Status {
         let unread = self.data.unread(row) && !self.workers.graph().is_attached(&row.id);
         match status(row, self.data.activity_of(&row.id), unread) {
             Status::Running | Status::Background | Status::Waiting if self.offline(&row.machine) => {

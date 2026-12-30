@@ -82,22 +82,17 @@ pub fn running(phase: HostPhase, run: RunState) -> bool {
 /// The primary button's role.
 pub fn role(running: bool, has_text: bool, steers: bool, answering: Option<&Answering>) -> Role {
     match (answering, running, has_text) {
-        (Some(a), _, _) => {
-            if a.ready {
-                Role::Answer
-            } else {
-                Role::Stop
-            }
-        }
-        (None, true, true) => {
+        (Some(a), _, _) if a.ready => Role::Answer,
+        (Some(a), _, _) if a.parked => Role::Stop,
+        (_, true, true) => {
             if steers {
                 Role::Steer
             } else {
                 Role::Queue
             }
         }
-        (None, true, false) => Role::Stop,
-        (None, false, _) => Role::Send,
+        (_, true, false) => Role::Stop,
+        (_, false, _) => Role::Send,
     }
 }
 

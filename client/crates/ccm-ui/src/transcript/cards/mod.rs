@@ -15,7 +15,7 @@ mod tasks;
 mod tests;
 
 use ccm_domain::ansi;
-use ccm_domain::appearance::{is_ask_tool, line_count};
+use ccm_domain::appearance::{is_ask_tool, is_posted_ask, line_count};
 use ccm_domain::backend::transcript::{ToolResult, ToolTokens};
 use ccm_domain::details::estimate_tool_tokens;
 use serde_json::Value;
@@ -132,7 +132,13 @@ pub fn card(
     {
         chips.push(format!("→ {}", names.background(to).as_deref().unwrap_or(to)));
     }
-    let answer = if is_ask_tool(name) { ask::reply(&input, text) } else { None };
+    let answer = if is_posted_ask(name) {
+        ask::posted(&input)
+    } else if is_ask_tool(name) {
+        ask::reply(&input, text)
+    } else {
+        None
+    };
     let body = input_view(name, &input, input_json, text);
     let output = result.map(|r| output_view(name, r));
     // OpenCode says of an edit too what it changed, which its input already shows.

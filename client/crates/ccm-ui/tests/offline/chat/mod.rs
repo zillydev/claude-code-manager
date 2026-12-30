@@ -10,6 +10,7 @@ mod agy_steer;
 mod agy_waiting;
 pub(crate) mod cards;
 pub mod codex;
+pub mod codex_ask;
 pub mod codex_queue;
 pub mod codex_secret;
 mod deny_words;

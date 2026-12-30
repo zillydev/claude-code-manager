@@ -58,7 +58,7 @@ impl State {
 
     /// The waiting card's words for the box, while one waits.
     pub fn chat_answering(&self) -> Option<Answering> {
-        let (card, state) = self.chat()?.lock.head()?;
+        let (card, state) = self.chat()?.card()?;
         Some(answering(card, state, &self.chat.draft.text))
     }
 

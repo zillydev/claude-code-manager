@@ -1,5 +1,6 @@
 //! The request lock's tests: builders and payloads, the card's moves, the lock's flight, and proptest invariants.
 
+mod asks;
 mod build;
 mod card;
 mod codex;

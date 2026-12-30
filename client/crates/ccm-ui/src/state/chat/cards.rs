@@ -2,10 +2,11 @@
 //! with the box's text, its keys once Shift+Tab focused it) and the queue tray's rows (Edit, Withdraw, Send now and
 //! their keys). Every card input goes through the app-wide request lock, so a second one meets the answer in flight.
 
-use ccm_domain::backend::chat::{ChatCommand, PromptId};
+use ccm_domain::backend::chat::{ChatCommand, PromptId, SendMode};
+use ccm_domain::backend::request::{RequestAnswer, RequestCard};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::machines::queue::ComposerTurn;
-use ccm_domain::machines::request::{CardKey, LockInput};
+use ccm_domain::machines::request::{CardKey, LockInput, ask_prompt};
 use rune::{KeyEvent, Tx};
 
 use super::keys::queue_row;
@@ -44,6 +45,35 @@ impl State {
     pub fn card_submit(&mut self) -> bool {
         let (text, at_ms) = (self.chat.draft.text.clone(), self.now_at());
         self.card_input(LockInput::Submit { text, at_ms })
+    }
+
+    /// The card's answer to the questions Codex left open, as the prompt it takes for one: it steers the running turn or
+    /// starts the next. Words from the box leave as any prompt does, their images with them; one that cannot go leaves the
+    /// card and the box as they were.
+    pub(super) fn answer_ask(&mut self, card: &RequestCard, answer: &RequestAnswer) {
+        let Some(session) = self.active.clone() else { return };
+        let boxed = self.chat.draft.text.trim().to_owned();
+        let sent = ask_prompt(card, answer).and_then(|says| {
+            if says == boxed {
+                return self.submit_as(SendMode::Steer, false);
+            }
+            if !self.reaches_active() || self.starts_in_archived(SendMode::Steer) {
+                return None;
+            }
+            let RequestAnswer::Answers { answers } = answer else { return None };
+            let from_box = !boxed.is_empty() && answers.iter().any(|(_, a)| a.typed.as_ref() == Some(&boxed));
+            Some(if from_box { self.send_box(says, SendMode::Steer) } else { self.send_prompt(says, Vec::new(), SendMode::Steer) })
+        });
+        if sent.is_none() {
+            self.shared.ask_unsent(&session);
+        }
+    }
+
+    /// The card's ✕: the question on screen goes unanswered, and Codex hears nothing.
+    pub fn dismiss_ask(&mut self) {
+        if let Some(session) = self.active.clone() {
+            self.shared.dismiss_ask(&session);
+        }
     }
 
     /// A key on the card once Shift+Tab focused it; `on_control`: focus sits on a control inside it. A row it

@@ -134,6 +134,8 @@ pub(super) fn encode(path: &Path, f: &CachedFile) -> Option<[Value; COLUMN_COUNT
         mtime: _,
         last_event_at,
         awaiting_input,
+        // Codex's alone, and only Claude's files are cached here.
+        open_asks: _,
         total_tokens,
         model,
         effort,
@@ -217,6 +219,7 @@ fn entry(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<Option<Cached
         mtime,
         last_event_at: row.get::<_, Option<i64>>(9)?.map(from_ns),
         awaiting_input: row.get::<_, i64>(10)? != 0,
+        open_asks: Vec::new(),
         total_tokens: row.get::<_, i64>(11)? as u64,
         model: row.get(20)?,
         effort: row.get(21)?,

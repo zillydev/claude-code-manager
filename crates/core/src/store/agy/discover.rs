@@ -250,6 +250,7 @@ fn summary_of(
         mtime,
         last_event_at: facts.last_event_at,
         awaiting_input: facts.awaiting_input,
+        open_asks: Vec::new(),
         total_tokens: facts.total_tokens,
         model: facts.model.clone(),
         effort: facts.effort.clone(),

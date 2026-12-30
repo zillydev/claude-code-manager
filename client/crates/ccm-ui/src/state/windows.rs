@@ -115,6 +115,10 @@ impl State {
         if let Some(config) = &seeded {
             self.seed(&config.ui);
         }
+        // A question closed before this run is known only once the meta is read, which may follow the transcript.
+        if now.meta != was.meta {
+            self.hand_over_live();
+        }
         let remoded = (now.settings != was.settings || now.meta != was.meta) && self.follow_mode();
         if now.settings != was.settings {
             self.sync_drafts();

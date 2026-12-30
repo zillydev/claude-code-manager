@@ -110,6 +110,7 @@ mod tests {
             last_event_ms,
             latest_prompt: None,
             awaiting_input: false,
+            open_asks: Vec::new(),
             total_tokens: 0,
             model: None,
             effort: None,

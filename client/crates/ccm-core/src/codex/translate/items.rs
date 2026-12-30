@@ -1,7 +1,7 @@
 //! The turn's items as one live message (`codex-<turn id>`) of numbered blocks: an agent message's text, a reasoning
 //! summary as thinking, and a block per call, named and shaped as the rollout's transcript draws them (`exec_command`,
 //! one `apply_patch` per path of a file change in path order, `view_image`, `web__run`, `mcp__<server>__<tool>`, an
-//! agent call). Deltas stream text; `item/completed`'s snapshot finishes what the deltas missed rather than repeating
+//! agent call, and the question an async agent message asks). Deltas stream text; `item/completed`'s snapshot finishes what the deltas missed rather than repeating
 //! it.
 //!
 //! An item's blocks settle on its `item/completed` under its `item.id`, which its rollout line carries
@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use ccm_domain::backend::chat::{AsyncQuestion, BlockKind, ChatEvent, ImageAttachment};
 use ccm_domain::backend::transcript::ToolResult;
-use claude_code_manager_core::store::codex::{results, spawn_input, web_input};
+use claude_code_manager_core::store::codex::{ASK_ASYNC, ask_input, results, spawn_input, web_input};
 use serde_json::{Value, json};
 
 use super::{Output, Translator};
@@ -106,7 +106,18 @@ impl Translator {
 
     fn item_completed(&mut self, out: &mut Output, turn: &str, item: &Value, now_ms: i64) {
         let Some(id) = str_at(item, "id").map(str::to_owned) else { return };
-        let settles = match str_at(item, "type").unwrap_or_default() {
+        let kind = str_at(item, "type").unwrap_or_default();
+        if kind == "agentMessage" {
+            let text = str_at(item, "text").unwrap_or_default();
+            if str_at(item, "phase") != Some("commentary")
+                && !text.trim().is_empty()
+                && let Some(t) = self.turn.as_mut()
+            {
+                t.answer = Some(text.to_owned());
+            }
+            out.events.extend(async_note(item, text));
+        }
+        let settles = match kind {
             "userMessage" => {
                 let client = str_at(item, "clientId");
                 if let Some(client) = client {
@@ -118,18 +129,9 @@ impl Translator {
                 }
                 return;
             }
-            "agentMessage" => {
+            "agentMessage" if ask_input(item).is_none() => {
                 let text = str_at(item, "text").unwrap_or_default();
                 self.finish_text(out, turn, &id, BlockKind::Text, text, now_ms);
-                if str_at(item, "phase") != Some("commentary")
-                    && !text.trim().is_empty()
-                    && let Some(t) = self.turn.as_mut()
-                {
-                    t.answer = Some(text.to_owned());
-                }
-                if let Some(note) = async_note(item, text) {
-                    out.events.push(note);
-                }
                 !text.trim().is_empty()
             }
             "reasoning" => {
@@ -284,7 +286,8 @@ impl Translator {
             }
             item.blocks.push(index);
             item.tools.push(tool_id);
-            label = format!("tool:{name}");
+            // Codex has already moved on from a question it does not wait on.
+            label = if name == ASK_ASYNC { "responding".to_owned() } else { format!("tool:{name}") };
         }
         self.stream.items.insert(id.to_owned(), item);
         self.stream.label = Some(label.clone());
@@ -356,6 +359,7 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
     let s = |k: &str| str_at(item, k).unwrap_or_default().to_owned();
     let id = s("id");
     match s("type").as_str() {
+        "agentMessage" => ask_input(item).map(|input| (id, ASK_ASYNC.into(), input)).into_iter().collect(),
         "commandExecution" => vec![(id, "exec_command".into(), json!({"cmd": script(&s("command")), "cwd": file_path(&s("cwd"))}))],
         "fileChange" => {
             let mut changes: Vec<&Value> = item.get("changes").and_then(Value::as_array).into_iter().flatten().collect();

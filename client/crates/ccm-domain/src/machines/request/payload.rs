@@ -76,6 +76,7 @@ pub fn deny_message(text: &str) -> String {
 
 const ASKS_PERMISSION: &str = "this source asks permissions, never questions";
 const ASKS_QUESTIONS: &str = "this source asks questions, never permissions";
+const TAKES_A_PROMPT: &str = "this source is answered by a prompt, never on its request";
 
 fn err<T>(why: impl Into<String>) -> Result<T, PayloadError> {
     Err(PayloadError(why.into()))
@@ -97,6 +98,7 @@ pub fn payload(card: &RequestCard, answer: &RequestAnswer) -> Result<AnswerPaylo
             RequestSource::OpenCodeForm => {
                 Ok(AnswerPayload::OpenCodeFormCancel { message: (!interrupt).then(|| QUESTION_DISMISSED.to_owned()) })
             }
+            RequestSource::CodexAsk => err(TAKES_A_PROMPT),
             RequestSource::ClaudePermission
             | RequestSource::AgyPermission
             | RequestSource::CodexApproval
@@ -119,6 +121,7 @@ pub fn payload(card: &RequestCard, answer: &RequestAnswer) -> Result<AnswerPaylo
                 | RequestSource::AgyInteraction
                 | RequestSource::AgyForm
                 | RequestSource::CodexQuestion
+                | RequestSource::CodexAsk
                 | RequestSource::OpenCodeForm => err(ASKS_QUESTIONS),
             }
         }
@@ -151,6 +154,7 @@ fn permit(source: RequestSource, p: &Permission, option: &str, reason: Option<&s
         | RequestSource::AgyInteraction
         | RequestSource::AgyForm
         | RequestSource::CodexQuestion
+        | RequestSource::CodexAsk
         | RequestSource::OpenCodeForm => err(ASKS_QUESTIONS),
     }
 }
@@ -228,6 +232,7 @@ fn questions_payload(source: RequestSource, ordered: Vec<(&Question, &Answer)>) 
         RequestSource::OpenCodeForm => {
             Ok(AnswerPayload::OpenCodeForm { answer: ordered.into_iter().map(|(q, a)| (q.key.clone(), field_value(q, a))).collect() })
         }
+        RequestSource::CodexAsk => err(TAKES_A_PROMPT),
         RequestSource::ClaudePermission
         | RequestSource::AgyPermission
         | RequestSource::CodexApproval

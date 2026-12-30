@@ -4,12 +4,12 @@
 
 use ccm_domain::MachineId;
 use ccm_domain::backend::chat::{
-    Activity, Applied, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, ImageAttachment, ModelChoice,
-    PromptId, PromptStage, ReturnedPrompt, RunState,
+    Activity, Applied, AsyncQuestion, ChatEnvelope, ChatEvent, ChatInfo, ChatSnapshot, HeldPrompt, HostExit, HostPhase, ImageAttachment,
+    ModelChoice, PromptId, PromptStage, ReturnedPrompt, RunState,
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, session_key, start_key};
 use ccm_domain::machines::host::LivePrompt;
-use ccm_domain::machines::request::{ANSWER_UNKNOWN, LockEffect, LockInput, RawQuestion, claude_question};
+use ccm_domain::machines::request::{ANSWER_UNKNOWN, LockEffect, LockInput, OpenAsk, RawQuestion, claude_question};
 use ccm_domain::{Event, Provider, SessionId, WindowKey};
 
 use crate::chat::activity::row_line;
@@ -404,4 +404,25 @@ fn reconnect_accepts_authoritative_documents_and_only_a_new_epoch_resets_floors(
         data.absorb(at(1, 1, ChatEvent::Snapshot { snapshot: Default::default() }));
         assert_eq!(data.chat_of(&sid("s")).map(|c| c.run), Some(if changed { RunState::Idle } else { RunState::Running }));
     }
+}
+
+#[test]
+fn a_card_the_cli_is_parked_on_goes_ahead_of_codex_s_open_question_which_a_returned_prompt_reopens() {
+    let mut data = Data::default();
+    let ask = OpenAsk { id: "call".into(), questions: vec![AsyncQuestion { title: "Which?".into(), options: vec!["A".into()] }] };
+    let chat = data.chat_mut(&sid("s"));
+    chat.asks.follow(vec![ask]);
+    let shown = |data: &Data| data.chat_of(&sid("s")).and_then(|c| c.card()).map(|(card, _)| card.id.clone());
+    assert_eq!(shown(&data).as_deref(), Some("call"));
+    assert!(data.chat_of(&sid("s")).is_some_and(|c| c.lock.may_close_idle()), "Codex waits on nothing");
+
+    data.absorb(at(1, 1, question("approval")));
+    assert_eq!(shown(&data).as_deref(), Some("approval"));
+    data.absorb(at(1, 2, ChatEvent::RequestCancelled { request: "approval".into() }));
+    assert_eq!(shown(&data).as_deref(), Some("call"), "it comes back once nothing is ahead of it");
+
+    data.chat_mut(&sid("s")).asks.sent(&pid("p"));
+    assert_eq!(shown(&data), None);
+    data.absorb(at(1, 3, ChatEvent::Prompt { prompt: pid("p"), stage: PromptStage::Cancelled }));
+    assert_eq!(shown(&data).as_deref(), Some("call"), "a Stop handed the answer back");
 }

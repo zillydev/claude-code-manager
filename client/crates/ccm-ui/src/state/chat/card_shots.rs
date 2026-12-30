@@ -22,7 +22,7 @@ pub(super) struct CardShots {
 impl State {
     /// Asks for the head card's files when it is first shown, and decodes each as it is read.
     pub(in crate::state) fn follow_card_shots(&mut self) {
-        let head = self.chat().and_then(|c| c.lock.head()).map(|(card, _)| card);
+        let head = self.chat().and_then(|c| c.card()).map(|(card, _)| card);
         let Some((id, questions)) = head.and_then(|card| match &card.body {
             RequestBody::Questions { questions } => Some((card.id.clone(), questions)),
             RequestBody::Permission(_) => None,

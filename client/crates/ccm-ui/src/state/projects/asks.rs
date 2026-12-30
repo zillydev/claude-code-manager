@@ -119,7 +119,7 @@ impl State {
     /// The names of the sessions working in the workspace `project`; a repo's archive removes no folder.
     fn working_in(&self, project: &str) -> Vec<String> {
         let here = |row: &&SessionRow| matches!(self.place_of(row), Place::Workspace(w) if w.id == project);
-        let busy = |row: &&SessionRow| matches!(self.own_status(row), Status::Running | Status::Background | Status::Waiting);
+        let busy = |row: &&SessionRow| matches!(self.work_status(row), Status::Running | Status::Background | Status::Waiting);
         let listed = self.data.rows.iter().filter(here).filter(busy).map(|row| self.data.name_of(&row.id));
         // One whose first prompt just went runs before the list holds it.
         let unlisted = self.data.created.iter().filter(|(id, made)| {

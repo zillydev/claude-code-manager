@@ -116,8 +116,8 @@ impl State {
     }
 
     /// The fold lets go of what the shown file holds.
-    fn hand_over_live(&self) {
-        if let Some(id) = self.live_session() {
+    pub(in crate::state) fn hand_over_live(&self) {
+        if let Some(id) = self.live_session().filter(|_| !self.transcript.turns().is_empty()) {
             self.shared.hand_over(id, self.transcript.turns());
         }
     }

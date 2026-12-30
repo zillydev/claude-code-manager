@@ -387,11 +387,11 @@ impl State {
         }
     }
 
-    /// The lock's head card is drawn in this window: its dwell starts now, and the box's text says whether it is an
+    /// The waiting card is drawn in this window: its dwell starts now, and the box's text says whether it is an
     /// early draft.
     fn show_card(&mut self, session: &SessionId, chat: &SessionChat) {
-        let head = chat.lock.head().map(|(card, _)| card.id.clone());
-        let unshown = chat.lock.head().is_some_and(|(_, state)| state.shown_at.is_none());
+        let head = chat.card().map(|(card, _)| card.id.clone());
+        let unshown = chat.card().is_some_and(|(_, state)| state.shown_at.is_none());
         if head == self.chat.shown_card && !unshown {
             return;
         }

@@ -39,8 +39,8 @@ impl State {
         (ranked.into_iter().map(|r| (r.row.clone(), r.alias.map(str::to_owned))).collect(), active)
     }
 
-    /// The user edited the box: the `/` menu opens while the caret is in a leading command word and no card waits (a
-    /// typed `/co` is then the card's write-in), and closes otherwise.
+    /// The user edited the box: the `/` menu opens while the caret is in a leading command word and the CLI is parked on
+    /// no card (a typed `/co` is then the card's write-in), and closes otherwise.
     pub fn slash_follow(&mut self) {
         let card = self.chat().is_some_and(|c| c.lock.head().is_some());
         let open = !card && menu_query(&self.chat.draft.text, self.chat.draft.range().1).is_some();

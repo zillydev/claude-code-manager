@@ -36,7 +36,8 @@ pub fn display_name(row: &SessionRow, meta: Option<&SessionMeta>) -> (String, Op
     (name, beneath)
 }
 
-/// A row's dot: its live host's state when one runs, else the row's; an idle session is `unread` (`list::unread`).
+/// What a row's session is doing: its live host's state when one runs, else the row's; an idle session is `unread`
+/// (`list::unread`).
 pub fn status(row: &SessionRow, host: Option<&SessionActivity>, unread: bool) -> Status {
     match host.map_or(row.state, |h| h.state) {
         SessionState::Idle if unread => Status::Unread,

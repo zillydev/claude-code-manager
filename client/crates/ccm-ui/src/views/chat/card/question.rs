@@ -1,5 +1,5 @@
 //! A question card: Claude's `AskUserQuestion` part by part, Agy's `interaction_*` choice and its elicitation form
-//! (`qN`, its `qN_other` the write-in), or OpenCode's form. The head is the part's header chip, `‹ n of N ›` when there are several, and
+//! (`qN`, its `qN_other` the write-in), or OpenCode's form, or what Codex asked without waiting. The head is the part's header chip, `‹ n of N ›` when there are several, and
 //! the question; the rows thumbnails of the images it names, its options (a circle, or a square to tick, a check once picked, each with its description),
 //! then the own answer the box types; under them the highlighted option's preview.
 
@@ -16,7 +16,7 @@ use crate::state::chat::reveal::{CARD_OWN, card_option};
 use crate::state::transcript::Thumb;
 use crate::tokens::chat::CARD_ICON;
 use crate::tokens::glyphs::chat::PEN_LINE_THIN;
-use crate::tokens::glyphs::{CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CIRCLE, SQUARE};
+use crate::tokens::glyphs::{CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, CIRCLE, CLOSE, SQUARE};
 use crate::tokens::transcript::{INLINE_THUMB_MAX_H, LEFT_RULE};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, opacity, radii, size};
@@ -25,11 +25,12 @@ use crate::views::transcript::cards::images::picture;
 use crate::views::transcript::cards::preview;
 use crate::views::transcript::ctx::RowCtx;
 
-/// The card's head and its rows, for the part on screen.
+/// The card's head and its rows, for the part on screen. `asks` heads a question Codex does not wait on, which ✕ closes.
 pub(super) fn parts(
     card: &RequestCard,
     s: &CardState,
     questions: &[Question],
+    asks: Option<&str>,
     thumbs: &dyn Fn(&Question) -> Vec<Thumb>,
     t: &Theme,
     cx: &dyn Fn() -> Rc<RowCtx>,
@@ -41,9 +42,14 @@ pub(super) fn parts(
         let chip = text(header.clone()).key("card-header").px(t.chip_pad()).py(crate::tokens::chat::CHIP_PY);
         top = top.child(chip.radius(radii::CONTROL).border(size::BORDER, p.border).font(t.font.t.meta).color(p.muted));
     }
-    if questions.len() > 1 {
-        top = top.child(el().grow(size::FILL)).child(pager(s.part, questions.len(), t));
+    top = top.children(asks.map(|says| text(says.to_owned()).key("card-asks").font(t.font.t.meta).color(p.muted)));
+    if questions.len() > 1 || asks.is_some() {
+        top = top.child(el().grow(size::FILL));
     }
+    if questions.len() > 1 {
+        top = top.child(pager(s.part, questions.len(), t));
+    }
+    top = top.children(asks.map(|_| close(t)));
     let says = text(q.text.clone()).key("card-question").w_full().pb(t.space.sm).wrap_anywhere();
     let says = says.font(t.font.dialog_title.lh(t.font.t.bubble.line_height)).color(p.text);
     let head = col().key("card-head").w_full().child(top).child(says);
@@ -59,8 +65,7 @@ pub(super) fn parts(
 /// `‹ 2 of 3 ›`: the arrows step as ← and → do, each dimmed at its end.
 fn pager(part: usize, of: usize, t: &Theme) -> El {
     let step = |key: &str, tip: &str, icon: &'static Icon, by: CardKey, off: bool| {
-        let b = row().key(key).role("button").label(tip).help(tip).h(size::MORE).px(t.space.xxs).center().radius(radii::CONTROL);
-        let b = b.preserve_focus_on_press(true).child(glyph(icon, CARD_ICON).color(t.p.muted));
+        let b = tool(key, tip, icon, t);
         if off {
             b.opacity(opacity::DISABLED).disabled(true)
         } else {
@@ -77,6 +82,18 @@ fn pager(part: usize, of: usize, t: &Theme) -> El {
         .child(step("card-previous", "Previous question (←)", &CHEVRON_LEFT, CardKey::Left, part == 0))
         .child(text(format!("{} of {of}", part + 1)).font(t.font.t.tabular).color(t.p.muted))
         .child(step("card-next", "Next question (→)", &CHEVRON_RIGHT, CardKey::Right, part + 1 == of))
+}
+
+/// ✕: the question on screen goes unanswered.
+fn close(t: &Theme) -> El {
+    let b = tool("card-close", "Close without answering", &CLOSE, t).hover_fill(t.p.hover);
+    b.on_press(|s: &mut WindowShell| s.session_mut().dismiss_ask())
+}
+
+/// A small icon button at the head's right end.
+fn tool(key: &str, tip: &str, icon: &'static Icon, t: &Theme) -> El {
+    let b = row().key(key).role("button").label(tip).help(tip).h(size::MORE).px(t.space.xxs).center().radius(radii::CONTROL);
+    b.preserve_focus_on_press(true).child(glyph(icon, CARD_ICON).color(t.p.muted))
 }
 
 fn option(

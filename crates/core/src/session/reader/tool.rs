@@ -51,7 +51,7 @@ pub fn op(name: &str) -> Option<Op> {
         "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" | "edit"
         | "patch" => Op::Edit,
         "Write" | "write_file" | "write_to_file" | "write" => Op::Write,
-        "AskUserQuestion" | "ask_question" | "question" => Op::Ask,
+        "AskUserQuestion" | "ask_question" | "question" | "request_user_input_async" => Op::Ask,
         "Agent" | "Task" | "invoke_subagent" | "spawn_agent" | "subagent" | WORKFLOW_AGENT => Op::Agent,
         "Workflow" | "run_workflow" => Op::Workflow,
         "swarm" | "swarm_wait" | "manage_subagents" => Op::Swarm,
@@ -259,11 +259,16 @@ pub fn answers(result: &str, questions: &[&str]) -> Answers {
     Answers { values, skipped: !numbered.is_empty() && numbered.iter().all(|(_, v)| v == SKIPPED) }
 }
 
+/// What one entry of a question call's `questions` asks: its `question`, or Codex's `title` where the turn does not wait.
+pub fn question_text(q: &Value) -> &str {
+    ["question", "title"].iter().find_map(|k| q.get(*k)?.as_str()).unwrap_or_default()
+}
+
 /// A question call's answers, read against its input's questions; `None` for any other call or one with no result.
 pub fn call_answers(c: &super::Call) -> Option<Answers> {
     let result = c.result.as_ref().filter(|_| c.op() == Some(Op::Ask))?;
     let questions: Vec<&str> =
-        c.input.get("questions").and_then(Value::as_array).into_iter().flatten().map(|q| q.get("question").and_then(Value::as_str).unwrap_or_default()).collect();
+        c.input.get("questions").and_then(Value::as_array).into_iter().flatten().map(question_text).collect();
     Some(answers(&result.text, &questions))
 }
 

@@ -369,7 +369,19 @@ impl Builder {
                 self.prompt(turn, Some(id.clone()).filter(|i| !i.is_empty()), at, parts);
                 self.carry(self.turns.len() - 1, &id);
             }
+            // The question draws as its call: the raw one, or one a script made, which is on disk only as this item.
+            "AgentMessage" if let Some(input) = super::ask_input(item) => {
+                if !self.pending.contains_key(&id) && !self.placed.contains_key(&id) {
+                    let info = CallRecord { started, completed: done, ..CallRecord::default() };
+                    let (i, _) = self.call(turn, at, call(id.clone(), super::ASK_ASYNC, input, String::new(), 0), info);
+                    self.carry(i, &id);
+                }
+            }
             "AgentMessage" => {
+                // The message is what the user reads of the call that sent it.
+                if self.pending.get(&id).is_some_and(|c| c.name == super::MESSAGE_ASYNC) {
+                    self.pending.remove(&id);
+                }
                 let text = texts(item.get("content"), "Text");
                 if !text.trim().is_empty() {
                     self.step_usage.add_prose(text.len());
@@ -466,7 +478,8 @@ impl Builder {
             Some(v) => v.to_string(),
             None => String::new(),
         };
-        let text = redact(&c.input, text);
+        // Its result is a receipt (`{"accepted":true}`): the user's answer is a prompt of its own.
+        let text = if c.name == super::ASK_ASYNC { String::new() } else { redact(&c.input, text) };
         if c.name == "spawn_agent" {
             let task = serde_json::from_str::<Value>(&text).ok().and_then(|v| v.get("task_name")?.as_str().map(str::to_string));
             if let Some(task) = task {

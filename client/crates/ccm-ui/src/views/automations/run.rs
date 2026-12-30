@@ -151,7 +151,7 @@ fn attempts(run: &RunView, shown: u32, t: &Theme) -> El {
 
 /// What the session asks the user, in a line.
 pub(super) fn question(s: &State, id: &SessionId) -> Option<String> {
-    let (card, _) = s.data().chat_of(id)?.lock.head()?;
+    let (card, _) = s.data().chat_of(id)?.card()?;
     Some(match &card.body {
         RequestBody::Questions { questions } => questions.first()?.text.clone(),
         RequestBody::Permission(ask) if ask.summary.is_empty() => format!("Allow {}?", ask.tool),

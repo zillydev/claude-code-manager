@@ -170,7 +170,7 @@ impl State {
         EscSnapshot {
             overlays: selection.into_iter().chain(popup).chain(usage).chain(dock).chain(layers).chain(sheet).collect(),
             find_open: self.find_bar.is_open(),
-            card_shown: live && self.chat().is_some_and(|c| c.lock.head().is_some()),
+            card_shown: live && self.chat().is_some_and(|c| c.card().is_some()),
             focus: self.focus,
             composer_has_text: !self.chat.draft.text.trim().is_empty(),
             ime_composing: self.chat.draft.is_composing(),

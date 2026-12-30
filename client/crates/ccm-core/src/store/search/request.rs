@@ -79,6 +79,7 @@ mod tests {
             note: None,
             bookmarks: marks.iter().map(|m| (*m).to_owned()).collect(),
             mode: None,
+            closed_asks: Vec::new(),
         };
         doc.sessions.insert(A.to_owned(), meta(Some("Login fix"), &["Infra", "urgent"], &["m1"]));
         doc.sessions.insert(B.to_owned(), meta(None, &["infra"], &[]));

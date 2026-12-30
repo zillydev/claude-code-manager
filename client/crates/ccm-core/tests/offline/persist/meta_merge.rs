@@ -205,3 +205,17 @@ fn promotion_merges_independently_and_follows_either_side_of_a_rekey() {
     assert_eq!(returned.sessions["native"].alias.as_deref(), Some("name"));
     assert_eq!(returned.sessions["native"].note.as_deref(), Some("kept"));
 }
+
+#[test]
+fn a_closed_question_stays_closed_beside_another_window_s_edit_and_after_a_rekey() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let close = |id, ask: &str| MetaCommand::CloseAsk { session: sid(id), ask: ask.into() };
+    apply(&store, close("a", "q1"));
+    let empty = MetaDoc::default();
+    save(&store, &empty, alias(&empty, "a", "name"));
+    apply(&store, close("a", "q1"));
+    apply(&store, close("b", "q2"));
+    let doc = apply(&store, MetaCommand::Rekey { from: sid("a"), to: sid("b") });
+    assert_eq!(doc.sessions["b"].closed_asks, ["q2", "q1"]);
+}

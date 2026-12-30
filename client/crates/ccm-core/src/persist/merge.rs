@@ -28,6 +28,7 @@ pub fn merged(current: MetaDoc, base: &MetaDoc, next: MetaDoc) -> MetaDoc {
                 note: picked(c.note, &b.note, n.note),
                 bookmarks: merged_list(c.bookmarks, &b.bookmarks, n.bookmarks),
                 mode: picked(c.mode, &b.mode, n.mode),
+                closed_asks: merged_list(c.closed_asks, &b.closed_asks, n.closed_asks),
             };
             (id, entry)
         })

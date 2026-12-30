@@ -187,6 +187,9 @@ pub struct SessionRow {
     pub latest_prompt: Option<String>,
     /// The file's last turn hands the turn to the user (a finished reply or a parked question).
     pub awaiting_input: bool,
+    /// The questions its CLI asked without waiting, by call id, that no prompt has followed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_asks: Vec<String>,
     /// The current context size in tokens.
     pub total_tokens: u64,
     /// The model the last reply ran on, as its CLI names it, and that reply's reasoning effort; or what a session that

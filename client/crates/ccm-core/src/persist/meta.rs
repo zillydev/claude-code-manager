@@ -149,6 +149,11 @@ pub fn edited(current: &MetaDoc, command: MetaCommand) -> MetaDoc {
                 None => e.bookmarks.push(message),
             })
         }
+        MetaCommand::CloseAsk { session, ask } => with_entry(current, session.as_str(), |e| {
+            if !e.closed_asks.contains(&ask) {
+                e.closed_asks.push(ask);
+            }
+        }),
         MetaCommand::SetPromoted { session, promoted } => with_entry(current, session.as_str(), |e| e.promoted = promoted),
         MetaCommand::SetMode { session, mode } => with_entry(current, session.as_str(), |e| e.mode = mode),
         MetaCommand::Rekey { from, to } => rekeyed(current, from.as_str(), to.as_str()),
@@ -167,7 +172,8 @@ fn with_entry(doc: &MetaDoc, session: &str, edit: impl FnOnce(&mut ccm_domain::b
     doc
 }
 
-/// `from`'s entry moved under `to`: `to`'s own alias, note and mode win, and tags and bookmarks join, `to`'s first.
+/// `from`'s entry moved under `to`: `to`'s own alias, note and mode win, and tags, bookmarks and closed questions
+/// join, `to`'s first.
 fn rekeyed(doc: &MetaDoc, from: &str, to: &str) -> MetaDoc {
     let mut doc = doc.clone();
     let Some(moved) = doc.sessions.remove(from) else { return doc };
@@ -176,14 +182,11 @@ fn rekeyed(doc: &MetaDoc, from: &str, to: &str) -> MetaDoc {
     e.alias = e.alias.take().or(moved.alias);
     e.note = e.note.take().or(moved.note);
     e.mode = e.mode.take().or(moved.mode);
-    for tag in moved.tags {
-        if !e.tags.contains(&tag) {
-            e.tags.push(tag);
-        }
-    }
-    for mark in moved.bookmarks {
-        if !e.bookmarks.contains(&mark) {
-            e.bookmarks.push(mark);
+    for (list, joins) in [(&mut e.tags, moved.tags), (&mut e.bookmarks, moved.bookmarks), (&mut e.closed_asks, moved.closed_asks)] {
+        for item in joins {
+            if !list.contains(&item) {
+                list.push(item);
+            }
         }
     }
     doc

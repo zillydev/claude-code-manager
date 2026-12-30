@@ -46,6 +46,7 @@ fn a_missing_file_is_created_and_a_save_round_trips() {
         note: Some("blocked on X".to_owned()),
         bookmarks: vec!["00000000-0000-0000-0000-0000000000b1".to_owned()],
         mode: Some("inputs".to_owned()),
+        closed_asks: vec!["call_1".into()],
     };
     doc.sessions.insert("abc".to_owned(), entry);
     assert_eq!(save(&store, &MetaDoc::default(), doc.clone()).doc, doc);

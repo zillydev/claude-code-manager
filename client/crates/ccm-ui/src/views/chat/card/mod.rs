@@ -9,7 +9,9 @@ mod question;
 use crate::WindowShell;
 use std::rc::Rc;
 
-use ccm_domain::backend::request::RequestBody;
+use ccm_domain::backend::request::{RequestBody, RequestSource};
+use ccm_domain::machines::queue::ComposerTurn;
+use ccm_domain::machines::request::ask_line;
 use rune::{El, KeyEvent, Tx, col, row, text};
 
 use super::laid;
@@ -21,15 +23,19 @@ use crate::tokens::{Theme, opacity, radii, size};
 use crate::views::parts::hard_scrolling;
 use crate::views::transcript::ctx::RowCtx;
 
-/// The card at the head of the shown session's lock; `max_h`: half the pane below the header, once laid out.
+/// The shown session's waiting card; `max_h`: half the pane below the header, once laid out.
 /// `max_h` caps the card; `room` (what the dock leaves it beside the activity row and a one-line box) caps its floor
 /// too, so the box stays on screen.
 pub(super) fn card(root: &crate::WindowShell, max_h: Option<f32>, room: Option<f32>, raised: bool, t: &Theme) -> Option<El> {
     let s = root.session();
-    let (card, state) = s.chat()?.lock.head()?;
+    let chat = s.chat()?;
+    let (card, state) = chat.card()?;
     let p = t.p;
+    let asks = (card.source == RequestSource::CodexAsk).then(|| ask_line(card, chat.composer_turn() == ComposerTurn::Foreground));
     let (head, rows) = match &card.body {
-        RequestBody::Questions { questions } => question::parts(card, state, questions, &|q| s.question_thumbs(q), t, &|| row_ctx(s, t)),
+        RequestBody::Questions { questions } => {
+            question::parts(card, state, questions, asks.as_deref(), &|q| s.question_thumbs(q), t, &|| row_ctx(s, t))
+        }
         RequestBody::Permission(perm) => permission::parts(root, card, state, perm, t),
     };
     let keys = keys_line(card, state, &s.chat.draft.text, s.chat.card_focused);
@@ -40,7 +46,7 @@ pub(super) fn card(root: &crate::WindowShell, max_h: Option<f32>, room: Option<f
     let frame = col()
         .key(CARD)
         .role("group")
-        .label("Waiting for your answer")
+        .label(asks.unwrap_or_else(|| "Waiting for your answer".to_owned()))
         .w_full()
         .px(t.space.md)
         .py(t.pill_pad())

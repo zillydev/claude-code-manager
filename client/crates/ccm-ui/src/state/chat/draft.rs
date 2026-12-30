@@ -48,7 +48,7 @@ impl State {
         self.lazy_edited();
         if let Some(session) = self.active.clone() {
             let text = self.chat.draft.text.clone();
-            if self.chat().is_some_and(|c| c.lock.head().is_some()) {
+            if self.chat().is_some_and(|c| c.card().is_some()) {
                 self.shared.lock_input(&session, &self.key, LockInput::BoxEdited { text });
             }
         }

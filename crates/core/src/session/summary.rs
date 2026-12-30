@@ -33,6 +33,9 @@ pub struct SessionSummary {
     /// the session is mid-turn (claude working/thinking). Distinguishes "running"
     /// from "unread" so a thinking pause doesn't flip a live session to unread.
     pub awaiting_input: bool,
+    /// The calls that asked the user something their CLI does not wait on (Codex's `request_user_input_async`), with no
+    /// prompt after them.
+    pub open_asks: Vec<String>,
     /// Current context-window size — the last real assistant turn's full
     /// request input (input + cache_creation + cache_read). Matches the token
     /// count Claude Code's TUI shows, not a cumulative lifetime sum.
@@ -154,6 +157,7 @@ pub fn summarize(
         mtime,
         last_event_at,
         awaiting_input,
+        open_asks: Vec::new(),
         total_tokens,
         model,
         effort,

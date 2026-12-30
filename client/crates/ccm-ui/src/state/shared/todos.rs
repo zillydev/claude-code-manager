@@ -66,13 +66,13 @@ impl TodoCatalog {
         let mut names: BTreeMap<String, Named> = listed
             .map(|r| {
                 // What a session does is shown on claims alone, so any other's turn redraws no Todos window.
-                let state = claiming.contains(r.id.as_str()).then_some(r.state);
+                let state = claiming.contains(r.id.as_str()).then(|| data.shown_state(r));
                 (r.id.to_string(), Named { name: display_name(r, local.meta.sessions.get(r.id.as_str())).0, state })
             })
             .collect();
+        // One the list does not hold yet.
         for active in local.activity.iter().filter(|a| claiming.contains(a.session.as_str())) {
-            names.entry(active.session.to_string()).or_insert_with(|| Named { name: "New session".to_owned(), state: None }).state =
-                Some(active.state);
+            names.entry(active.session.to_string()).or_insert_with(|| Named { name: "New session".to_owned(), state: Some(active.state) });
         }
         names
     }

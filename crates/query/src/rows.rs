@@ -7,6 +7,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
 use claude_code_manager_core::session::reader::family::Family;
+use claude_code_manager_core::session::reader::tool::question_text;
 use claude_code_manager_core::session::reader::view::{self, Detail, Opts, Zone};
 use claude_code_manager_core::session::reader::{call_path, call_summary, input_text, Call, Doc, Kind, Op, Part, Turn};
 use claude_code_manager_core::session::Session;
@@ -253,7 +254,7 @@ fn question_rows(call: &CallRow, input: &Value, answers: Option<&[Option<String>
                 q: i + 1,
                 ts: call.ts.clone(),
                 header: q.get("header").and_then(Value::as_str).map(str::to_string),
-                question: q.get("question").and_then(Value::as_str).unwrap_or_default().to_string(),
+                question: question_text(q).to_string(),
                 options: json!(labels).to_string(),
                 answer: answers.and_then(|a| a.get(i).cloned().flatten()),
                 rejected: call.rejected,

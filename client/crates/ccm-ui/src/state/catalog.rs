@@ -9,11 +9,12 @@ use ccm_core::Command;
 use ccm_core::persist::edited;
 use ccm_domain::backend::automations::{AutomationOutcome, AutomationsDoc};
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
+use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::backend::projects::Place;
 use ccm_domain::backend::{ComposerDoc, Config, MessagePreview, MetaCommand, MetaDoc, ProjectActionOutcome, ProjectsDoc, SessionActivity};
 use ccm_domain::lineage::LineageNode;
 use ccm_domain::usage::UsageBoard;
-use ccm_domain::{DirListing, Event, MachineId, Provider, SessionId, SessionRow};
+use ccm_domain::{DirListing, Event, MachineId, Provider, SessionId, SessionRow, SessionState};
 
 use super::ZED_FAILURE;
 use super::names::display_name;
@@ -661,6 +662,7 @@ impl Data {
             | MetaCommand::ToggleBookmark { session, .. }
             | MetaCommand::SetPromoted { session, .. }
             | MetaCommand::SetMode { session, .. }
+            | MetaCommand::CloseAsk { session, .. }
             | MetaCommand::Rekey { to: session, .. } => self.machine_of(session),
             MetaCommand::Save { base, next } => {
                 let moved = next.sessions.iter().find(|(id, m)| base.sessions.get(*id) != Some(*m)).map(|(id, _)| id);
@@ -723,6 +725,18 @@ impl Data {
     /// The writes to send, each with its machine.
     pub(super) fn take_writes(&mut self) -> Vec<(MachineId, Command)> {
         std::mem::take(&mut self.writes)
+    }
+
+    /// Whether `row`'s session has a question open that its CLI does not wait on: a prompt sent here has answered it
+    /// before its file says so.
+    pub fn asks(&self, row: &SessionRow) -> bool {
+        let here = self.chat_of(&row.id);
+        SessionMeta::open_asks(self.meta.sessions.get(row.id.as_str()), row).any(|ask| !here.is_some_and(|c| c.asks.is_closed(ask)))
+    }
+
+    /// What a list outside the sidebar shows `row`'s session doing: waiting for the user while it asks something.
+    pub fn shown_state(&self, row: &SessionRow) -> SessionState {
+        if self.asks(row) { SessionState::AwaitingInput } else { self.activity_of(&row.id).map_or(row.state, |a| a.state) }
     }
 
     /// The host activity of `session`, if one runs.

@@ -12,6 +12,7 @@ use anyhow::Result;
 use super::read::read;
 use super::transcript::{find_rollout, fork_base, ForkBase};
 use super::{home_of, index, titles, HistoryBase, Rollout};
+use crate::session::reader::tool::question_text;
 use crate::session::reader::{Kind, Part, Turn};
 use crate::session::summary::{truncate_title, SessionSummary};
 use crate::store::{par, paths, ActivitySample, Found, Provider};
@@ -37,6 +38,7 @@ struct Facts {
     latest_prompt: Option<String>,
     last_event_at: Option<SystemTime>,
     awaiting_input: bool,
+    open_asks: Vec<String>,
     context: u64,
     /// The last reply's model and effort, from its Codex turn's `turn_context`.
     model: Option<String>,
@@ -68,6 +70,7 @@ fn load_facts(path: &Path) -> Facts {
         last_event_at: r.last_at.map(SystemTime::from),
         // A stopped turn hands the session back as surely as a finished one.
         awaiting_input: !r.running && r.ended.is_some(),
+        open_asks: open_asks(&r.doc.turns),
         context: r.context,
         model,
         effort,
@@ -76,6 +79,18 @@ fn load_facts(path: &Path) -> Facts {
         tools,
         warning: None,
     }
+}
+
+/// The questions asked without waiting since the last prompt, which would have answered them; one that says nothing
+/// opens no card to answer or close.
+fn open_asks(turns: &[Turn]) -> Vec<String> {
+    let since = turns.iter().rev().take_while(|t| t.kind != Kind::User);
+    since.flat_map(|t| t.calls()).filter(|c| c.name == super::ASK_ASYNC && says_something(&c.input)).map(|c| c.id.clone()).collect()
+}
+
+fn says_something(ask: &serde_json::Value) -> bool {
+    let questions = ask.get("questions").and_then(|q| q.as_array());
+    questions.into_iter().flatten().any(|q| !question_text(q).trim().is_empty())
 }
 
 /// A prompt's text, unless it has none.
@@ -139,6 +154,7 @@ fn summary_of(rollout: &Rollout, facts: &Facts, name: Option<&String>, mtime: Sy
         mtime,
         last_event_at: facts.last_event_at,
         awaiting_input: facts.awaiting_input,
+        open_asks: facts.open_asks.clone(),
         total_tokens: facts.context,
         model,
         effort,

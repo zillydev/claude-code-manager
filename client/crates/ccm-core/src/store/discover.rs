@@ -71,6 +71,7 @@ fn row(s: &SessionSummary) -> Result<SessionRow, String> {
         last_event_ms: s.last_event_at.map(epoch_ms),
         latest_prompt: s.latest_prompt.clone(),
         awaiting_input: s.awaiting_input,
+        open_asks: s.open_asks.clone(),
         total_tokens: s.total_tokens,
         model: s.model.clone(),
         effort: s.effort.clone(),

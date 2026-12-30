@@ -54,7 +54,7 @@ impl State {
         let mut out = Highlights::new();
         // The live fold, not this frame's copy: a card key steps the app-wide lock at once.
         let live = self.active.as_ref().and_then(|id| self.shared.chat_now(id));
-        if let Some((card, s)) = live.as_ref().and_then(|c| c.lock.head()) {
+        if let Some((card, s)) = live.as_ref().and_then(|c| c.card()) {
             let own = match &card.body {
                 RequestBody::Questions { questions } => questions.get(s.part).is_some_and(|q| s.highlight >= q.options.len()),
                 RequestBody::Permission(_) => false,

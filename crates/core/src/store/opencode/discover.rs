@@ -181,6 +181,7 @@ fn summary_of(home: &Home, row: Row, facts: &Facts) -> SessionSummary {
         mtime: time(row.touched()),
         last_event_at: facts.last_event.map(time),
         awaiting_input: !row.running(),
+        open_asks: Vec::new(),
         total_tokens: facts.context,
         model,
         effort,

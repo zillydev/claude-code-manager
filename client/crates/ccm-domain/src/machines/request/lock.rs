@@ -139,6 +139,11 @@ impl RequestLock {
         self.queue.front().map(|e| (&e.card, &e.state))
     }
 
+    /// Puts `card` last with the state it already had elsewhere.
+    pub(super) fn open(&mut self, card: RequestCard, state: CardState) {
+        self.queue.push_back(Entry { card, state });
+    }
+
     /// Every pending card, head first.
     pub fn cards(&self) -> impl Iterator<Item = (&RequestCard, &CardState)> {
         self.queue.iter().map(|e| (&e.card, &e.state))

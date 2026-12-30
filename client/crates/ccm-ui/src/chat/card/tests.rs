@@ -63,13 +63,17 @@ fn state(card: &RequestCard) -> CardState {
 fn answering_names_the_button_and_placeholder_and_when_enter_answers() {
     let c = color();
     let s = state(&c);
-    assert_eq!(answering(&c, &s, ""), Answering { label: "Answer".into(), placeholder: "Type your own answer…".into(), ready: false });
+    assert_eq!(
+        answering(&c, &s, ""),
+        Answering { label: "Answer".into(), placeholder: "Type your own answer…".into(), ready: false, parked: true }
+    );
     for typed in ["2", "7", "teal"] {
         assert!(answering(&c, &s, typed).ready, "{typed}");
     }
     let p = claude_perm(false);
     let ps = state(&p);
-    let deny = Answering { label: "Deny".into(), placeholder: "Or say what Claude should do instead…".into(), ready: false };
+    let deny =
+        Answering { label: "Deny".into(), placeholder: "Or say what Claude should do instead…".into(), ready: false, parked: true };
     assert_eq!(answering(&p, &ps, ""), deny);
     for typed in ["1", "2", "3", "use a temp dir"] {
         assert!(answering(&p, &ps, typed).ready, "{typed}");

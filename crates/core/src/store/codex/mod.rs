@@ -25,6 +25,18 @@ pub use meta::{head_meta, AgentMeta, HistoryBase, Meta};
 pub use read::{read, read_until, spawn_input, Reading, TurnInfo};
 pub use secret::REDACTED;
 
+/// Codex's question its turn does not wait on. The app-server and the rollout repeat the call as an agent message of the
+/// same id, whose text lists the options.
+pub const ASK_ASYNC: &str = "request_user_input_async";
+/// A message to the user mid-turn, likewise repeated as an agent message of the call's id.
+const MESSAGE_ASYNC: &str = "send_message_to_user_async";
+
+/// The questions an agent message item repeats from an `ASK_ASYNC` call, as that call's input; none for a plain message.
+pub fn ask_input(item: &Value) -> Option<Value> {
+    let questions = item.get("questions").filter(|q| q.as_array().is_some_and(|q| !q.is_empty()))?;
+    (item.get("delivery").and_then(Value::as_str) == Some("async")).then(|| json!({ "questions": questions }))
+}
+
 /// The request fields shared by a rollout's web.search extension and the app-server's webSearch item.
 pub fn web_input(item: &Value) -> Value {
     let present = |v: &Value| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty());

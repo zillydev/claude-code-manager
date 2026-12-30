@@ -2,7 +2,7 @@
 //! it waits, the refusal for ⌃Enter, and the keys line under it. The card's moves and the early draft and send-failure
 //! lines are `machines::request`'s; who asks is its `asker`.
 
-use ccm_domain::backend::request::{Permission, PermissionKind, Question, RequestBody, RequestCard};
+use ccm_domain::backend::request::{Permission, PermissionKind, Question, RequestBody, RequestCard, RequestSource};
 use ccm_domain::machines::request::{CardState, asker, no_words_line, takes_box_text};
 
 use crate::transcript::cards::pretty_name;
@@ -19,6 +19,8 @@ pub struct Answering {
     pub placeholder: String,
     /// Enter would answer: the box holds text, or a multi-select has a tick.
     pub ready: bool,
+    /// The CLI does nothing until the card is answered; otherwise it works on, or is idle, and the box still sends.
+    pub parked: bool,
 }
 
 fn question<'a>(card: &'a RequestCard, s: &CardState) -> Option<&'a Question> {
@@ -38,12 +40,13 @@ fn permission(card: &RequestCard) -> Option<&Permission> {
 /// The card's answering words with `box_text` in the box.
 pub fn answering(card: &RequestCard, s: &CardState, box_text: &str) -> Answering {
     let typed = !box_text.trim().is_empty();
+    let parked = parks(card);
     match (permission(card), question(card, s)) {
         (Some(_), _) if card.source.supports_deny_reason() => {
             let placeholder = format!("Or say what {} should do instead…", asker(card));
-            Answering { label: "Deny".into(), placeholder, ready: typed }
+            Answering { label: "Deny".into(), placeholder, ready: typed, parked }
         }
-        (Some(_), _) => Answering { label: "Answer".into(), placeholder: CHOOSE.into(), ready: false },
+        (Some(_), _) => Answering { label: "Answer".into(), placeholder: CHOOSE.into(), ready: false, parked },
         (None, q) => {
             let takes_text = q.is_some_and(|q| q.other.is_some());
             let ticked = q.is_some_and(|q| q.multi_select) && s.picks.get(s.part).is_some_and(|p| !p.is_empty());
@@ -52,9 +55,14 @@ pub fn answering(card: &RequestCard, s: &CardState, box_text: &str) -> Answering
                 (true, false) => "Type your own answer…",
                 (false, _) => CHOOSE,
             };
-            Answering { label: "Answer".into(), placeholder: placeholder.into(), ready: (typed && takes_text) || ticked }
+            Answering { label: "Answer".into(), placeholder: placeholder.into(), ready: (typed && takes_text) || ticked, parked }
         }
     }
+}
+
+/// Whether the CLI waits on the card, so Esc's stop is among its keys.
+fn parks(card: &RequestCard) -> bool {
+    card.source != RequestSource::CodexAsk
 }
 
 /// The placeholder of a card that takes no words: a question part of options only, or a permission whose no carries none.
@@ -84,7 +92,7 @@ pub fn keys_line(card: &RequestCard, s: &CardState, box_text: &str, focused: boo
         (Some(_), _) if typed => return format!("{} takes no words here: empty the box to choose · {ESC}", asker(card)),
         (None, Some(_)) if typed && words => return "Enter answers with your text".into(),
         (Some(p), _) => permission_line(p, focused),
-        (None, q) => question_line(q.is_some_and(|q| q.multi_select), words, focused),
+        (None, q) => question_line(q.is_some_and(|q| q.multi_select), words, focused, parks(card)),
     };
     let parts = matches!(&card.body, RequestBody::Questions { questions } if questions.len() > 1);
     let keys = if parts { format!("{PARTS}{keys}") } else { keys };
@@ -102,14 +110,15 @@ fn permission_line(p: &Permission, focused: bool) -> String {
     }
 }
 
-fn question_line(multi: bool, takes_text: bool, focused: bool) -> String {
+fn question_line(multi: bool, takes_text: bool, focused: bool, parked: bool) -> String {
     let own = if takes_text { " · type to add your own" } else { "" };
-    match (multi, focused) {
-        (true, false) => format!("↑ / ↓ and Space to tick, then Enter{own} · {NUMBERS} · {ESC}"),
-        (true, true) => format!("↑ / ↓ and Space, or a number, to tick, then Enter{own} · {ESC}"),
-        (false, false) => format!("↑ / ↓ and Enter to choose · {NUMBERS} · {ESC}"),
-        (false, true) => format!("↑ / ↓ and Enter, or a number, to choose · {ESC}"),
-    }
+    let keys = match (multi, focused) {
+        (true, false) => format!("↑ / ↓ and Space to tick, then Enter{own} · {NUMBERS}"),
+        (true, true) => format!("↑ / ↓ and Space, or a number, to tick, then Enter{own}"),
+        (false, false) => format!("↑ / ↓ and Enter to choose · {NUMBERS}"),
+        (false, true) => "↑ / ↓ and Enter, or a number, to choose".to_owned(),
+    };
+    if parked { format!("{keys} · {ESC}") } else { keys }
 }
 
 /// A permission card's heading: `Allow <tool>?`, an MCP tool as `server · tool`.

@@ -23,6 +23,8 @@ pub enum RequestSource {
     CodexApproval,
     /// `item/tool/requestUserInput`.
     CodexQuestion,
+    /// `request_user_input_async`: Codex works on and takes the next prompt as the answer. Only a window makes this card.
+    CodexAsk,
     /// `permission.asked`; the option ids are its replies (`once`, `always`, `reject`).
     OpenCodePermission,
     /// `form.created`.
@@ -41,6 +43,7 @@ impl RequestSource {
             | RequestSource::AgyForm
             | RequestSource::CodexApproval
             | RequestSource::CodexQuestion
+            | RequestSource::CodexAsk
             | RequestSource::OpenCodeForm => false,
         }
     }

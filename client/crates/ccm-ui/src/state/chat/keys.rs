@@ -1,9 +1,10 @@
 //! Keys in the box (`on_input_key`), first match wins: an open menu (model, then `/`, then the held key that closed
-//! one), the waiting card and its flight (the request lock's `composer_enter`), the queue, the box's own keys. The pane's
+//! one), the waiting card and its flight (`Shared::composer_enter`), the queue, the box's own keys. The pane's
 //! keys (Esc and the stop chords, ⌥P, ⌘/, paging, Shift+Tab, typing or ↑ from the transcript) go through the window's
 //! router (`state::keys`), which sees every key first; a ⌘V no field took reaches the root's paste handler here.
 
 use ccm_domain::backend::chat::PromptId;
+use ccm_domain::backend::request::RequestSource;
 use ccm_domain::machines::focus::escape::{EscAction, KeyFocus, StopChord, stop_chord};
 use ccm_domain::machines::queue::{ComposerTurn, Direction};
 use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockStep};
@@ -99,11 +100,14 @@ impl State {
     fn request_press(&mut self, p: &Press) -> Option<bool> {
         let session = self.active.clone()?;
         let chat = self.shared.chat_now(&session);
-        let waiting = chat.as_ref().is_some_and(|c| !c.lock.may_close_idle());
+        let parked = chat.as_ref().is_some_and(|c| !c.lock.may_close_idle());
+        let waiting = parked || chat.as_ref().is_some_and(|c| c.card().is_some());
         let menu = self.chat.slash.is_some() || self.chat.model.is_some() || self.chat.stash.is_some();
         match request_key(p, &self.chat.draft.text, menu)? {
             // A card's answer cannot reach an unreachable machine; Enter waits rather than strand it in flight.
             RequestKey::Enter if waiting && !self.reaches_active() => Some(true),
+            // An image alone is a prompt, and a prompt answers a question Codex left open.
+            RequestKey::Enter if !parked && self.chat.draft.text.trim().is_empty() && self.box_has_content() => None,
             RequestKey::Enter => match self.shared.composer_enter(&session, &self.key, &self.chat.draft.text, p.repeat) {
                 ComposerEnter::Prompt => None,
                 ComposerEnter::Swallowed => Some(true),
@@ -113,7 +117,7 @@ impl State {
                 }
             },
             RequestKey::Card(key) if waiting => Some(self.card_input(LockInput::Key { key, repeat: p.repeat, at_ms: self.now_at() })),
-            RequestKey::Waiting if waiting => {
+            RequestKey::Waiting if parked => {
                 let card = chat.as_ref().and_then(|c| c.lock.head().map(|(card, s)| waiting_line(card, s)));
                 self.chat.line = card.map(|text| Line { text, send_anyway: false });
                 Some(true)
@@ -131,6 +135,7 @@ impl State {
     pub(super) fn lock_effects(&mut self, step: LockStep) {
         for effect in step.effects {
             match effect {
+                LockEffect::Answer { card, answer } if card.source == RequestSource::CodexAsk => self.answer_ask(&card, &answer),
                 LockEffect::Refuse(text) => self.chat.line = Some(Line { text, send_anyway: false }),
                 LockEffect::ClearBox => {
                     self.set_box(String::new());
@@ -210,7 +215,7 @@ impl State {
         let cx = PaneCtx {
             focus: self.key_focus(tx),
             control: tx.focused().is_some() && self.focus != KeyFocus::Composer,
-            request: chat.is_some_and(|c| c.lock.head().is_some()),
+            request: chat.is_some_and(|c| c.card().is_some()),
             queued: chat.is_some_and(|c| c.queued().next().is_some()),
             menu: self.chat.model.is_some() || self.chat.slash.is_some() || self.chat.tasks.is_some() || self.chat.stash.is_some(),
         };

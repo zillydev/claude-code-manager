@@ -348,6 +348,7 @@ pub fn tool_input_summary(name: &str, input: &serde_json::Value) -> String {
     };
     let listed = match name {
         "AskUserQuestion" | "ask_question" | "question" => first_of("questions", "question"),
+        "request_user_input_async" => first_of("questions", "title"),
         "TodoWrite" | "todowrite" => first_of("todos", "content"),
         "update_steps" => first_of("steps", "title"),
         "invoke_subagent" => first_of("Subagents", "Role").or_else(|| first_of("Subagents", "Prompt")),

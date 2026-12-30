@@ -85,7 +85,7 @@ fn take_row(questions: &[Question], s: &mut CardState, row: usize) -> CardStep {
 }
 
 /// Where the highlight lands on arriving at a part: its own answer, its chosen option, or the first row.
-fn arrive(questions: &[Question], s: &mut CardState, part: usize) {
+pub(super) fn arrive(questions: &[Question], s: &mut CardState, part: usize) {
     s.part = part;
     let q = &questions[part];
     let chosen = s.answers[part].as_ref().and_then(|a| a.chosen.first()).and_then(|v| q.options.iter().position(|o| &o.value == v));

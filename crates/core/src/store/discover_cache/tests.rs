@@ -537,6 +537,7 @@ proptest! {
             mtime,
             last_event_at: last_event,
             awaiting_input,
+            open_asks: Vec::new(),
             total_tokens,
             model: texts[8].clone(),
             effort: texts[9].clone(),

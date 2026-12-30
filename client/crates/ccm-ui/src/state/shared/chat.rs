@@ -6,11 +6,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ccm_core::Command;
-use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, ReturnedPrompt};
+use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, ReturnedPrompt, SendMode};
 use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, Pick, session_key};
+use ccm_domain::backend::meta::MetaCommand;
+use ccm_domain::backend::request::RequestSource;
 use ccm_domain::backend::transcript::Turn;
 use ccm_domain::machines::queue::return_to_box;
-use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockStep, RequestLock};
+use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockStep};
 use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 
 use super::{Shared, lock};
@@ -99,11 +101,11 @@ impl Shared {
     /// the app-wide lock, which sets the flight before it leaves (or refuses a second one).
     pub(in crate::state) fn send_chat(&self, session: &SessionId, window: &WindowKey, command: ChatCommand, ran: Ran) {
         if let ChatCommand::Answer { request, answer } = command {
-            let step = self.on_lock(session, |lock| lock.step(LockInput::Answer { request, answer }));
+            let step = self.on_chat(session, |chat| chat.lock.step(LockInput::Answer { request, answer }));
             return self.answer(session, window, &step);
         }
         let mut out = Vec::new();
-        if let ChatCommand::Send { prompt, text, images, .. } = &command {
+        if let ChatCommand::Send { prompt, text, images, mode } = &command {
             let mut catalog = lock(&self.catalog);
             let unborn = catalog.created.get(session).filter(|c| !c.sent).and_then(|c| c.provider);
             out.extend(unborn.map(|provider| (window.clone(), ChatCommand::SetProvider { provider })));
@@ -114,6 +116,11 @@ impl Shared {
             let chat = catalog.chat_mut(session);
             let behind = chat.busy() || chat.queued().next().is_some();
             chat.live.sent(prompt.clone(), text.clone(), images.clone(), behind);
+            // One queued behind the turn answers nothing until it runs, when the transcript holds it.
+            if !(behind && *mode == SendMode::Queue) {
+                let step = chat.asks.sent(prompt);
+                chat.effects(step);
+            }
             chat.turns += 1;
             chat.asked.insert(prompt.clone(), window.clone());
             match ran {
@@ -172,36 +179,63 @@ impl Shared {
         true
     }
 
-    /// One input on `session`'s cards, stepped on the app-wide lock; an answer it makes leaves at once, the flight
-    /// already set, so a second input in the same frame meets it. The step's lines and box changes are the window's.
+    /// One input on `session`'s card, stepped app-wide; an answer it makes leaves at once, the flight already set, so a
+    /// second input in the same frame meets it. The step's lines and box changes are the window's, and so is the prompt
+    /// that answers a question Codex left open.
     pub(in crate::state) fn lock_input(&self, session: &SessionId, window: &WindowKey, input: LockInput) -> LockStep {
-        let step = self.on_lock(session, |lock| lock.step(input));
+        let step = self.on_chat(session, |chat| chat.card_step(input));
         self.answer(session, window, &step);
         step
     }
 
-    /// The box's Enter on `session`, through the app-wide lock: a prompt, swallowed, or the card's.
+    /// The box's Enter on `session`, app-wide: a prompt, swallowed, or the card's.
     pub(in crate::state) fn composer_enter(&self, session: &SessionId, window: &WindowKey, text: &str, repeat: bool) -> ComposerEnter {
-        if lock(&self.catalog).chat_of(session).is_none_or(|c| c.lock.may_close_idle()) {
+        if lock(&self.catalog).chat_of(session).is_none_or(|c| c.lock.may_close_idle() && c.asks.head().is_none()) {
             return ComposerEnter::Prompt;
         }
         let at_ms = self.now_ms().max(0).unsigned_abs();
-        let enter = self.on_lock(session, |lock| lock.composer_enter(text, repeat, at_ms));
+        let enter = self.on_chat(session, |chat| {
+            if chat.lock.may_close_idle() {
+                chat.asks.composer_enter(text, repeat, at_ms)
+            } else {
+                chat.lock.composer_enter(text, repeat, at_ms)
+            }
+        });
         if let ComposerEnter::Card(step) = &enter {
             self.answer(session, window, step);
         }
         enter
     }
 
-    fn on_lock<R>(&self, session: &SessionId, step: impl FnOnce(&mut RequestLock) -> R) -> R {
-        let out = step(&mut lock(&self.catalog).chat_mut(session).lock);
+    /// The user closed the question Codex left open that the card shows, for good: the session's meta keeps it closed.
+    pub(in crate::state) fn dismiss_ask(&self, session: &SessionId) {
+        let closed = self.on_chat(session, |chat| {
+            let ask = chat.asks.on_screen()?.to_owned();
+            let step = chat.asks.dismiss(&ask);
+            chat.effects(step);
+            Some(ask)
+        });
+        if let Some(ask) = closed {
+            self.edit_meta(MetaCommand::CloseAsk { session: session.clone(), ask });
+        }
+    }
+
+    /// The prompt that would have answered Codex's open questions was not sent.
+    pub(in crate::state) fn ask_unsent(&self, session: &SessionId) {
+        self.on_chat(session, |chat| chat.asks.unsent());
+    }
+
+    fn on_chat<R>(&self, session: &SessionId, step: impl FnOnce(&mut SessionChat) -> R) -> R {
+        let out = step(lock(&self.catalog).chat_mut(session));
         self.wake_all(None);
         out
     }
 
     fn answer(&self, session: &SessionId, window: &WindowKey, step: &LockStep) {
         for effect in &step.effects {
-            if let LockEffect::Answer { card, answer } = effect {
+            if let LockEffect::Answer { card, answer } = effect
+                && card.source != RequestSource::CodexAsk
+            {
                 let command = ChatCommand::Answer { request: card.id.clone(), answer: answer.clone() };
                 self.send(Command::Chat { session: session.clone(), window: window.to_string(), command });
             }
@@ -246,13 +280,27 @@ impl Shared {
     }
 
     /// The transcript holds what the fold drew live: it lets go, so the fold stays small (a queued prompt the file
-    /// already shows leaves the queue).
+    /// already shows leaves the queue). The questions Codex left open are the ones the transcript now ends on.
     pub(in crate::state) fn hand_over(&self, session: &SessionId, turns: &[Turn]) {
+        let mut asked = crate::chat::asks::open(turns);
         let mut catalog = lock(&self.catalog);
-        let Some(mut live) = catalog.chat_of(session).map(|c| c.live.clone()) else { return };
-        if live.hand_over(turns) {
+        if let Some(meta) = catalog.meta.sessions.get(session.as_str()) {
+            asked.retain(|a| !meta.closed_asks.contains(&a.id));
+        }
+        let live = catalog.chat_of(session).map(|c| c.live.clone());
+        if let Some(mut live) = live
+            && live.hand_over(turns)
+        {
             catalog.chat_mut(session).live = live;
         }
+        if catalog.chat_of(session).map_or(asked.is_empty(), |c| c.asks.holds(&asked)) {
+            return;
+        }
+        let chat = catalog.chat_mut(session);
+        let step = chat.asks.follow(asked);
+        chat.effects(step);
+        drop(catalog);
+        self.wake_all(None);
     }
 
     /// After a drain, a window's close or the quit: the composer writes the fold made go out, texts handed back to a

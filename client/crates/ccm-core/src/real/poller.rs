@@ -5,11 +5,12 @@
 //! `RealConfig::poll_interval` and at once when a host's state changes or a window shows another session, takes
 //! focus or reaches or leaves its transcript's bottom; it never sleeps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::workers::WorkerGraph;
 use ccm_domain::{Provider, SessionId, SessionRow};
 
@@ -183,14 +184,15 @@ impl Shared {
     /// Writes the status file when publishing is on and what it says changed; removes this process's file when off.
     pub(super) fn publish(&self, rows: &[SessionRow]) {
         let publish = self.config().integrations.publish_status;
-        let workers = if publish && rows.iter().any(|r| r.spawned_by.is_some()) {
+        let (workers, asking) = if publish && rows.iter().any(|r| r.spawned_by.is_some() || !r.open_asks.is_empty()) {
             let meta = self.meta.load().map(|stored| stored.doc).unwrap_or_else(|err| {
-                eprintln!("ccm-core: reading worker promotions: {err}");
+                eprintln!("ccm-core: reading worker promotions and closed questions: {err}");
                 Default::default()
             });
-            WorkerGraph::new(rows, &meta)
+            let asks = |r: &&SessionRow| SessionMeta::open_asks(meta.sessions.get(r.id.as_str()), r).next().is_some();
+            (WorkerGraph::new(rows, &meta), rows.iter().filter(asks).map(|r| r.id.clone()).collect())
         } else {
-            WorkerGraph::default()
+            (WorkerGraph::default(), BTreeSet::new())
         };
         let snapshot = self.hosts.status_snapshot();
         let (activity, numbers): (Vec<_>, Vec<_>) = snapshot.hosted.into_iter().unzip();
@@ -252,6 +254,7 @@ impl Shared {
             publish,
             rows,
             workers: &workers,
+            asking: &asking,
             hosted: &hosted,
             outside: &outside,
             windows: &windows,

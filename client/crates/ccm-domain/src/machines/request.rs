@@ -4,8 +4,10 @@
 //!
 //! The lock holds three promises: no answer is sent within `ARRIVAL_DWELL_MS` of a card being shown; one answer is in
 //! flight at a time and nothing else is sent until it settles; and while a card pends or an answer is in flight the
-//! composer's Enter never becomes a prompt and Close-idle never ends the host (`may_close_idle`).
+//! composer's Enter never becomes a prompt and Close-idle never ends the host (`may_close_idle`). A question the CLI does not
+//! wait on is no part of that: `OpenAsks` keeps it on a card of its own, answered by a prompt.
 
+mod asks;
 mod build;
 mod card;
 mod codex;
@@ -14,6 +16,7 @@ mod payload;
 mod question;
 mod secret_box;
 
+pub use asks::{OpenAsk, OpenAsks, ask_line, ask_prompt};
 pub use build::{
     CLAUDE_ALLOW, CLAUDE_DENY, RawAgyOption, RawAgyOptionMeta, RawAgyToolCall, RawClaudePermission, RawFormChoice, RawFormField, RawOption,
     RawQuestion, RawToolInput, agy_form, agy_request_permission, claude_permission, claude_question, strip_ansi,

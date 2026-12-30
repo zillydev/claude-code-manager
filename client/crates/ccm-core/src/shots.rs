@@ -272,7 +272,7 @@ fn asked(input_json: &str) -> Vec<String> {
     for q in list(&input, "questions") {
         let options = list(&q, "options");
         let descriptions = options.iter().filter_map(|o| o.get("description")?.as_str());
-        let text = q.get("question").and_then(Value::as_str).unwrap_or_default();
+        let text = ["question", "title"].iter().find_map(|k| q.get(*k)?.as_str()).unwrap_or_default();
         ask_paths(text, descriptions).iter().for_each(|p| push(&mut out, p));
     }
     out

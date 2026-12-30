@@ -5,7 +5,12 @@ use crate::backend::transcript::{Block, ToolResult, Turn, TurnKind};
 
 /// The tool that asks the user a question, as each CLI names it.
 pub fn is_ask_tool(name: &str) -> bool {
-    matches!(name, "AskUserQuestion" | "ask_question" | "question")
+    matches!(name, "AskUserQuestion" | "ask_question" | "question") || is_posted_ask(name)
+}
+
+/// Codex's question that its turn does not wait on: its result says only that it was shown, and a later prompt answers it.
+pub fn is_posted_ask(name: &str) -> bool {
+    name == "request_user_input_async"
 }
 
 /// Tools whose input draws as a diff, so `Mode::diffs` governs it instead of `Mode::tool_input`.
@@ -85,9 +90,9 @@ impl Mode {
         }
     }
 
-    /// A tool row draws when tool calls are shown, and an answered question always does.
+    /// A tool row draws when tool calls are shown; an answered question and one Codex posted always do.
     pub fn tool_call_shown(&self, name: &str, result: Option<&ToolResult>) -> bool {
-        self.tool_calls == Visibility::Shown || is_answered_ask(name, result)
+        self.tool_calls == Visibility::Shown || is_posted_ask(name) || is_answered_ask(name, result)
     }
 
     /// Whether `turn` stays in the list. An interrupt line always does; an assistant turn stays when the mode hides

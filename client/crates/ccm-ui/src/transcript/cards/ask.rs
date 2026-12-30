@@ -54,6 +54,8 @@ pub struct AskItem {
 pub struct AskReply {
     pub items: Vec<AskItem>,
     pub outcome: Option<AskLine>,
+    /// Codex's question as it posted it, on its own side: the user's answer is a prompt further down.
+    pub posted: bool,
 }
 
 /// A row of the answer bubble: question `i`'s header, question, option `j` and its preview, typed answer; or the
@@ -148,7 +150,7 @@ fn questions(input: &Value) -> Option<Vec<Question<'_>>> {
     Some(
         list.iter()
             .map(|q| Question {
-                text: s(q, "question"),
+                text: ["question", "title"].into_iter().map(|k| s(q, k)).find(|t| !t.is_empty()).unwrap_or_default(),
                 header: s(q, "header"),
                 multi: ["multiSelect", "is_multi_select", "multiple"].iter().any(|k| is_true(q, k)),
                 options: q
@@ -236,7 +238,25 @@ pub fn reply(input: &Value, result: Option<&str>) -> Option<AskReply> {
             AskItem { header: q.header.into(), question: q.text.into(), multi: q.multi, options, typed }
         })
         .collect();
-    Some(AskReply { items, outcome })
+    Some(AskReply { items, outcome, posted: false })
+}
+
+/// A question Codex asks without waiting (`is_posted_ask`), answered or not; `None` for a malformed input.
+pub fn posted(input: &Value) -> Option<AskReply> {
+    let items: Vec<AskItem> = questions(input)?
+        .iter()
+        .map(|q| {
+            let option = |&(label, description, _): &(&str, &str, &str)| AskOption {
+                label: label.into(),
+                description: description.into(),
+                preview: String::new(),
+                picked: false,
+            };
+            let options = q.options.iter().map(option).collect();
+            AskItem { header: q.header.into(), question: q.text.into(), multi: q.multi, options, typed: String::new() }
+        })
+        .collect();
+    items.iter().all(|i| !i.question.is_empty()).then_some(AskReply { items, outcome: None, posted: true })
 }
 
 /// The labels an answer picked, and what was typed instead. A single pick is written raw, commas and all; several are

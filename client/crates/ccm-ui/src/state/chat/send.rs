@@ -72,13 +72,18 @@ impl State {
             self.lazy_send();
             return None;
         }
+        Some(self.send_box(text, mode))
+    }
+
+    /// `text`, made of what the box holds, sent with its images; the box empties.
+    pub(super) fn send_box(&mut self, text: String, mode: SendMode) -> PromptId {
         let images = std::mem::take(&mut self.chat.attachments).into_iter().map(|a| a.image).collect();
         // A pop still waiting on its blobs is called off: its entry stays stashed rather than land behind a send.
         self.chat.pending_stash = None;
         self.chat.recall = None;
         self.set_box(String::new());
         self.store_draft();
-        Some(self.send_prompt(text, images, mode))
+        self.send_prompt(text, images, mode)
     }
 
     /// The line's Send anyway: the box goes as typed.
@@ -89,7 +94,7 @@ impl State {
 
     /// `text` to the shown session as a new prompt in `mode`; the start screen is done with, though the session's texts
     /// stay its folder's until its CLI takes a prompt.
-    fn send_prompt(&mut self, text: String, images: Vec<ImageAttachment>, mode: SendMode) -> PromptId {
+    pub(super) fn send_prompt(&mut self, text: String, images: Vec<ImageAttachment>, mode: SendMode) -> PromptId {
         let mode = self.composer_turn().send_mode(mode);
         let prompt = new_prompt_id();
         if let Some(fresh) = self.chat.fresh.as_mut().filter(|f| !f.sent) {

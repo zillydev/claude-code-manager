@@ -119,6 +119,7 @@ fn a_settled_rekey_marks_the_canonical_session_in_another_workspace() -> Result<
         last_event_ms: None,
         latest_prompt: None,
         awaiting_input: false,
+        open_asks: Vec::new(),
         total_tokens: 0,
         model: None,
         effort: None,

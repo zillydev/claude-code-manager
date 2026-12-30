@@ -8,9 +8,10 @@ use ccm_domain::backend::chat::{
     PromptStage, ReturnedPrompt, RunState, STOP_TASK, TurnFailure,
 };
 use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key, start_key};
+use ccm_domain::backend::request::RequestCard;
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
 use ccm_domain::machines::queue::{ComposerTurn, Timed, return_to_box};
-use ccm_domain::machines::request::{LockEffect, LockInput, LockStep, RequestLock};
+use ccm_domain::machines::request::{CardState, LockEffect, LockInput, LockStep, OpenAsks, RequestLock};
 use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -45,6 +46,8 @@ pub struct SessionChat {
     /// The cards the CLI is parked on and the one answer in flight: one per session app-wide, so a second Enter in any
     /// window meets the flight.
     pub lock: RequestLock,
+    /// The questions Codex asked without waiting that no prompt has answered yet.
+    pub asks: OpenAsks,
     pub phase: HostPhase,
     pub run: RunState,
     pub activity: Option<Activity>,
@@ -142,6 +145,10 @@ impl SessionChat {
                 }
                 if stage == PromptStage::Completed {
                     self.asked.remove(prompt);
+                }
+                if stage == PromptStage::Cancelled {
+                    let step = self.asks.returned(prompt);
+                    self.effects(step);
                 }
                 // A steer is never given back on request, whatever the host listed before it said so.
                 if !waiting || stage == PromptStage::Steering {
@@ -294,6 +301,16 @@ impl SessionChat {
                 LockEffect::Answer { .. } | LockEffect::ClearBox => {}
             }
         }
+    }
+
+    /// The card the dock shows: the one the CLI is parked on, else the questions Codex left open.
+    pub fn card(&self) -> Option<(&RequestCard, &CardState)> {
+        if self.lock.may_close_idle() { self.asks.head() } else { self.lock.head() }
+    }
+
+    /// One input on the card `card` shows.
+    pub(in crate::state) fn card_step(&mut self, input: LockInput) -> LockStep {
+        if self.lock.may_close_idle() { self.asks.step(input) } else { self.lock.step(input) }
     }
 
     pub(in crate::state) fn say(&mut self, line: String) {

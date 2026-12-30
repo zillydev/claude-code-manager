@@ -112,6 +112,7 @@ fn an_answered_question_stays_when_tool_calls_are_hidden() {
     let errored = assistant(&["e"], vec![call("AskUserQuestion", Some("Error: bad input"))]);
     assert!(conv.keep_turn(&answered) && conv.keep_turn(&agy) && conv.keep_turn(&dismissed));
     assert!(!conv.keep_turn(&pending) && !conv.keep_turn(&errored));
+    assert!(conv.keep_turn(&assistant(&["p"], vec![call("request_user_input_async", None)])), "one Codex posted reads as its words");
     let agy_result = |r: &str| is_answered_ask("ask_question", Some(&crate::backend::transcript::ToolResult::text("x", r, false)));
     assert!(agy_result("A1: User Skipped\nA2: User Skipped"), "a dismissal");
     assert!(agy_result("A1:\nsmall\nA2:"), "an answer may start on the next line");

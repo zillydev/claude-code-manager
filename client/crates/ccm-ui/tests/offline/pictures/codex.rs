@@ -2,7 +2,7 @@
 //! with its tool cards under its composer, a new session's first Codex turn streaming its calls, a fork's parent turns
 //! above its marker, a fork whose parent is gone, the delete confirm saying where a Codex session goes beside a
 //! Claude one, Codex's permission cards (a patch to approve, and a command with words typed in the box, which Codex's
-//! answer cannot carry), its question card and a secret one typed into, a prompt on Codex's queue in the tray while a
+//! answer cannot carry), its question card and a secret one typed into, a question it does not wait on (asked mid-turn, answered, and in a session opened again), a prompt on Codex's queue in the tray while a
 //! turn runs, and the model panel of a session another client ran, at the effort its rollout records.
 
 use base64::Engine;
@@ -13,7 +13,7 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 20] = [
+pub const CASES: [Case; 24] = [
     Case { name: "codex-web-collapsed", seed: web, setup: web_calls, shows: &["tool-summary"], sidebar: false },
     Case {
         name: "codex-web-expanded",
@@ -77,6 +77,34 @@ pub const CASES: [Case; 20] = [
         seed: || crate::chat::codex::seed(Replay::new("codex-wire/ask-question-0.175.0")),
         setup: |app, _| asked(app, crate::chat::codex::QUESTION_PROMPT),
         shows: &["chat-card", "card-header", "card-option-1", "card-keys"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-ask-codex",
+        seed: crate::chat::codex_ask::asking,
+        setup: |app, _| crate::chat::codex_ask::asked(app),
+        shows: &["chat-card", "card-asks", "card-close", "card-option-1", "ask-posted"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-ask-codex-answered",
+        seed: crate::chat::codex_ask::asking,
+        setup: ask_answered,
+        shows: &["ask-posted", "composer"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-ask-codex-reopened",
+        seed: || crate::chat::codex_ask::left_open().0,
+        setup: |app, _| crate::chat::codex_ask::open_left(app, &crate::chat::codex_ask::left_open().1),
+        shows: &["chat-card", "card-asks", "card-close", "ask-posted"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-ask-codex-several",
+        seed: || crate::chat::codex_ask::left_open_two().0,
+        setup: |app, _| crate::chat::codex_ask::open_left(app, &crate::chat::codex_ask::left_open_two().1),
+        shows: &["chat-card", "card-asks", "card-pager", "card-close"],
         sidebar: false,
     },
     Case {
@@ -194,6 +222,15 @@ fn secret_typed(app: &mut TestApp, _: (f32, f32)) {
 fn asked(app: &mut TestApp, prompt: &str) {
     crate::chat::codex::first_send(app, prompt);
     app.pump_until("Codex's card", |rt| rt.find("card-option-0").is_some());
+    settle(&mut app.rt);
+}
+
+/// An open question answered from its card, its turn over.
+fn ask_answered(app: &mut TestApp, _: (f32, f32)) {
+    crate::chat::codex_ask::asked(app);
+    crate::chat::past_dwell(app);
+    click(&mut app.rt, "card-option-1");
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| !c.busy() && c.live.blocks().is_empty()));
     settle(&mut app.rt);
 }
 

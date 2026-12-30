@@ -1,4 +1,4 @@
-//! An answered question on the user's side: a bubble at the right, a section per question (its header in small
+//! An answered question on the user's side, or one Codex posted on its own: a bubble at the right (left for Codex's), a section per question (its header in small
 //! capitals, the question, thumbnails of the images it names, every option with the picked ones filled in the accent, a picked option's preview under it,
 //! a typed answer), or the outcome when none was answered. Find's matches paint on each row.
 
@@ -65,8 +65,11 @@ pub fn answer(reply: &AskReply, found: Option<&Found>, shots: Option<&Shots>, cx
         let says = text(outcome_text(o).to_owned()).key("outcome").font(cx.t.font.t.bubble.italic()).color(p.muted);
         bubble = bubble.child(divided(selectable(rows.paint(says, AskRow::Outcome, cx), cx), reply.items.len(), count, cx));
     }
-    let side = col().key("side").w_frac(BUBBLE_MAX).items_end().child(bubble);
-    row().key("ask-answer").w_full().justify_end().py(cx.c.bubble_x).child(side)
+    let side = col().key("side").w_frac(BUBBLE_MAX);
+    if reply.posted {
+        return row().key("ask-posted").w_full().py(cx.c.bubble_x).child(side.items_start().child(bubble));
+    }
+    row().key("ask-answer").w_full().justify_end().py(cx.c.bubble_x).child(side.items_end().child(bubble))
 }
 
 /// Section `i` of `count`, a rule over every one but the first (`divide-y`), padded but at the bubble's edges.

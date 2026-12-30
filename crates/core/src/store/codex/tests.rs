@@ -508,3 +508,86 @@ fn only_a_thread_named_in_the_index_lists_a_generated_title() {
     std::fs::write(root.dir.join("session_index.jsonl"), "").unwrap();
     assert!(!generated().contains(&true), "a first prompt is no title");
 }
+
+/// Codex repeats what it posts to the user mid-turn as an agent message of the call's id: each is read once, the
+/// question as its call (a script's too, which has no raw call) and the message as its text.
+#[test]
+fn a_posted_question_is_one_call_and_a_posted_message_is_its_text() {
+    let root = Root::of(&[]);
+    let path = root.dir.join("rollout-2026-12-30T00-00-00-01a2c802-b472-7223-a324-f2a611973418.jsonl");
+    let ask = |title: &str| serde_json::json!({ "questions": [{ "title": title, "options": ["Blue", "Green"] }] });
+    let raw = |id: &str, name: &str, args: Value| serde_json::json!({ "type": "function_call", "name": name, "arguments": args.to_string(), "call_id": id });
+    let output = |id: &str| serde_json::json!({ "type": "function_call_output", "call_id": id, "output": "{\"accepted\":true}" });
+    let item = |id: &str, text: &str, questions: Value| {
+        let item = serde_json::json!({ "type": "AgentMessage", "id": id, "content": [{ "type": "Text", "text": text }], "delivery": "async", "questions": questions });
+        serde_json::json!({ "type": "item_completed", "turn_id": "t1", "item": item })
+    };
+    let user = |id: &str, text: &str| {
+        serde_json::json!({ "type": "item_completed", "turn_id": "t1", "item": { "type": "UserMessage", "id": id, "content": [{ "type": "text", "text": text }] } })
+    };
+    let lines = [
+        ("session_meta", serde_json::json!({ "id": "01a2c802-b472-7223-a324-f2a611973418", "cwd": "/w", "cli_version": "0.180.0", "originator": "t" })),
+        ("event_msg", serde_json::json!({ "type": "task_started", "turn_id": "t1" })),
+        ("event_msg", user("u1", "go")),
+        ("response_item", raw("call_1", ASK_ASYNC, ask("Which color?"))),
+        ("event_msg", item("call_1", "Which color?\n- Blue\n- Green", ask("Which color?")["questions"].clone())),
+        ("response_item", output("call_1")),
+        ("response_item", raw("call_2", MESSAGE_ASYNC, serde_json::json!({ "message": "Half way" }))),
+        ("event_msg", item("call_2", "Half way", Value::Null)),
+        ("response_item", output("call_2")),
+        ("event_msg", item("call_3", "Which size?\n- Blue\n- Green", ask("Which size?")["questions"].clone())),
+        ("event_msg", user("u2", "Green")),
+        ("event_msg", serde_json::json!({ "type": "task_complete", "turn_id": "t1" })),
+    ];
+    let lines: Vec<String> = lines.into_iter().enumerate().map(|(n, (kind, p))| super::testkit::codex_line(&serde_json::json!("2026-12-30T00:00:00Z"), n as u64, kind, p)).collect();
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let reading = read(&path).unwrap();
+    let parts: Vec<String> = reading.doc.turns[1]
+        .parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(t) => t.clone(),
+            Part::Call(c) => format!("{}: {} -> {:?}", c.name, crate::session::reader::call_summary(&c.name, &c.input), c.result.as_ref().map(|r| r.text.as_str())),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(parts, ["request_user_input_async: Which color? -> Some(\"\")", "Half way", "request_user_input_async: Which size? -> Some(\"\")"]);
+    assert_eq!(reading.doc.turns[1].calls().map(|c| c.op()).collect::<Vec<_>>(), [Some(Op::Ask), Some(Op::Ask)]);
+    let items = &reading.turns[1].items;
+    assert!(["call_1", "call_2", "call_3"].iter().all(|id| items.iter().any(|i| i == id)), "the live blocks hand over by these: {items:?}");
+}
+
+/// The list's row names the questions no prompt has followed, whether or not the turn that asked them ended.
+#[test]
+fn a_row_carries_the_questions_asked_since_the_last_prompt() {
+    let root = Root::of(&[]);
+    let id = "01a2c802-b472-7223-a324-f2a611973418";
+    let day = root.dir.join("sessions/2026/12/30");
+    std::fs::create_dir_all(&day).unwrap();
+    let path = day.join(format!("rollout-2026-12-30T00-00-00-{id}.jsonl"));
+    let ask = |call: &str| {
+        let title = if call == "blank" { " " } else { "Which?" };
+        let args = serde_json::json!({ "questions": [{ "title": title }] }).to_string();
+        let receipt = serde_json::json!({ "type": "function_call_output", "call_id": call, "output": "{\"accepted\":true}" });
+        [("response_item", serde_json::json!({ "type": "function_call", "name": ASK_ASYNC, "arguments": args, "call_id": call })), ("response_item", receipt)]
+    };
+    let user = |id: &str| {
+        let item = serde_json::json!({ "type": "UserMessage", "id": id, "content": [{ "type": "text", "text": "go" }] });
+        [("event_msg", serde_json::json!({ "type": "item_completed", "turn_id": "t1", "item": item }))]
+    };
+    let start = [
+        ("session_meta", serde_json::json!({ "id": id, "cwd": "/w", "cli_version": "0.180.0", "originator": "t", "source": "vscode" })),
+        ("event_msg", serde_json::json!({ "type": "task_started", "turn_id": "t1" })),
+    ];
+    let done = [("event_msg", serde_json::json!({ "type": "task_complete", "turn_id": "t1" }))];
+    let open = |lines: Vec<(&str, Value)>| {
+        let all = start.iter().cloned().chain(lines).enumerate();
+        let text: Vec<String> = all.map(|(n, (kind, p))| super::testkit::codex_line(&serde_json::json!("2026-12-30T00:00:00Z"), n as u64, kind, p)).collect();
+        std::fs::write(&path, text.join("\n") + "\n").unwrap();
+        let found = discover::discover(&root.dir).unwrap();
+        found.sessions.into_iter().find(|s| s.id == id).unwrap_or_else(|| panic!("listed: {:?}", found.warnings)).open_asks
+    };
+    assert_eq!(open([&user("u1")[..], &ask("old"), &user("u2"), &ask("a"), &ask("blank"), &ask("b")].concat()), ["a", "b"], "mid-turn; a blank one asks nothing");
+    assert_eq!(open([&user("u1")[..], &ask("a"), &done].concat()), ["a"], "the turn ended on it");
+    assert!(open([&user("u1")[..], &ask("a"), &user("u2"), &done].concat()).is_empty(), "a prompt answered it");
+}

@@ -8,7 +8,7 @@ use super::*;
 use crate::chat::card::Answering;
 
 fn answering(ready: bool, label: &str) -> Answering {
-    Answering { label: label.into(), placeholder: "Type your own answer…".into(), ready }
+    Answering { label: label.into(), placeholder: "Type your own answer…".into(), ready, parked: true }
 }
 
 #[test]

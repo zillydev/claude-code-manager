@@ -48,6 +48,16 @@ pub struct SessionMeta {
     /// The appearance mode's id this session shows in; none follows Settings' `default_mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The questions the user closed unanswered (`SessionRow::open_asks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_asks: Vec<String>,
+}
+
+impl SessionMeta {
+    /// The questions `row`'s session still asks that its CLI does not wait on: those `meta` holds no ✕ for.
+    pub fn open_asks<'a>(meta: Option<&'a SessionMeta>, row: &'a crate::SessionRow) -> impl Iterator<Item = &'a String> {
+        row.open_asks.iter().filter(move |ask| !meta.is_some_and(|m| m.closed_asks.contains(ask)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +90,11 @@ pub enum MetaCommand {
     SetMode {
         session: SessionId,
         mode: Option<String>,
+    },
+    /// The user closed question `ask` unanswered.
+    CloseAsk {
+        session: SessionId,
+        ask: String,
     },
     SetPromoted {
         session: SessionId,

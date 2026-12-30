@@ -2,7 +2,7 @@
 //! discovered still shows; a session no host here runs as core's verdict reads its file and any outside process), writes
 //! only when what consumers see changed, and removal only of what this process wrote.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ccm_core::persist::{Holder, HostedSession, Outside, Probed, Published, StatusInputs, StatusPublisher, status_doc};
 use ccm_domain::backend::MetaDoc;
@@ -31,6 +31,7 @@ fn row(id: &str, last_event_ms: Option<i64>, awaiting_input: bool) -> SessionRow
         last_event_ms,
         latest_prompt: None,
         awaiting_input,
+        open_asks: Vec::new(),
         total_tokens: 0,
         model: None,
         effort: None,
@@ -52,6 +53,7 @@ fn host(id: &str, state: SessionState, window_number: Option<i64>) -> HostedSess
 }
 
 static NO_WORKERS: std::sync::LazyLock<WorkerGraph> = std::sync::LazyLock::new(WorkerGraph::default);
+static NO_ASKS: BTreeSet<SessionId> = BTreeSet::new();
 static NOTHING_OUTSIDE: std::sync::LazyLock<Outside> = std::sync::LazyLock::new(Outside::default);
 static NO_WINDOWS: std::sync::LazyLock<BTreeMap<SessionId, i64>> = std::sync::LazyLock::new(BTreeMap::new);
 
@@ -60,6 +62,7 @@ fn inputs<'a>(rows: &'a [SessionRow], hosted: &'a [HostedSession], viewed: &'a B
         publish: true,
         rows,
         workers: &NO_WORKERS,
+        asking: &NO_ASKS,
         hosted,
         outside: &NOTHING_OUTSIDE,
         windows: &NO_WINDOWS,
@@ -325,4 +328,18 @@ fn attached_workers_publish_live_activity_but_only_promoted_workers_can_be_unrea
             ("warm", Indicator::Idle, true),
         ]
     );
+}
+
+#[test]
+fn a_question_the_cli_does_not_wait_on_reads_waiting_running_or_read_and_a_worker_s_is_its_supervisor_s() {
+    let t = NOW_MS - 60_000;
+    let worker = SessionRow { spawned_by: Some(sid("hosted")), ..row("worker", Some(t), true) };
+    let rows = [row("hosted", Some(t), false), row("read", Some(t), true), worker, row("quiet", Some(t), true)];
+    let hosted = [host("hosted", SessionState::Running, None)];
+    let viewed: BTreeMap<SessionId, i64> = ["hosted", "read", "worker", "quiet"].map(|id| (sid(id), t)).into();
+    let asking = BTreeSet::from(["hosted", "read", "worker"].map(sid));
+    let workers = WorkerGraph::new(&rows, &MetaDoc::default());
+    let doc = status_doc(&StatusInputs { asking: &asking, workers: &workers, ..inputs(&rows, &hosted, &viewed) });
+    assert_eq!(states(&doc), [("hosted", Indicator::Waiting, true), ("read", Indicator::Waiting, false)]);
+    assert!(doc.sessions.values().all(|s| s.awaiting_input));
 }
