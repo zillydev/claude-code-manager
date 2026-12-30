@@ -121,6 +121,14 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Antigravity transcripts leave out what hooks inject.** The workspace rules a `SessionStart` hook hands the model no longer fill the top of the chat, as in Claude Code sessions. The model still reads them, and `ccm sessions` still lists each hook run.
 
+- **The commands `ccm sessions` prints work as they are.** A command to continue a page, open a match or expand a section repeats the `--root`, `--agy-root`, `--codex-root`, `--opencode-root` and `--cache-dir` you gave, quoted for the shell, so it reads the same sessions.
+
+- **`ccm sessions` counts forked workers once.** An owner's delegated calls, failures, tokens and time leave out the turns a worker copied when it was forked. Add `--copies` to include them.
+
+- **`ccm sessions find --tree` searches every worker it can read.** Workers whose owner failed to load are searched too, after the other sessions. `report failures --tree` names that owner beside the failures of the agents they started, and its header says which workers it did not reach.
+
+- **`ccm sessions list` is easier to read.** Titles line up under their heading however long a workspace's name is, and one session, prompt or document is counted in the singular.
+
 - **Landed worktrees no longer linger in a workspace.** `ccm repo land` takes the worktree it deleted off the workspace's list, and archiving and unarchiving keep only worktrees that can be opened, so Open in Zed offers none that are gone. Searching or filtering by a landed repo still finds the workspace and its sessions. A worktree deleted by hand leaves the menu too. Run `ccm space sync` once to clean up older entries, which `ccm space doctor` reports.
 
 - **A branch that unarchive could not reopen comes back with one command.** The warning names a `ccm repo add <repo> --as <dir> --branch <branch>` command to run once the way is clear, and the worktree is then listed in the workspace. Use `--branch` to open any existing branch.

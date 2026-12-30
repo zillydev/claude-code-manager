@@ -10,7 +10,7 @@ use serde_json::json;
 use claude_code_manager_core::session::reader::{chars_for, find as reader_find, fmt_tok};
 use claude_code_manager_core::store::paths::{self, Roots};
 use claude_code_manager_core::store::spawn_parents;
-use claude_code_manager_query::out::{self, commas, Entry, Zone};
+use claude_code_manager_query::out::{self, commas, plural, Commands, Entry, Zone};
 use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Scope, Sessions, Store};
 
 use crate::{deliver, parse_tokens, OutArgs};
@@ -133,7 +133,7 @@ impl ScopeArgs {
     }
 }
 
-fn shell_word(s: &str) -> String {
+pub(crate) fn shell_word(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:,=@".contains(c)) {
         s.to_string()
     } else {
@@ -286,13 +286,14 @@ pub struct PromptArgs {
 }
 
 impl PromptArgs {
-    fn options(&self) -> Result<prompts::Options> {
+    fn options(&self, commands: &Commands) -> Result<prompts::Options> {
         Ok(prompts::Options {
             context: self.context,
             full: self.full,
             grep: self.grep.as_deref().map(|p| reader_find::pattern(p, false, false)).transpose()?,
             after_interrupt: self.after_interrupt,
             zone: Zone::Local,
+            commands: commands.clone(),
         })
     }
 
@@ -344,7 +345,7 @@ fn lines(rows: &serde_json::Value) -> String {
     rows.as_array().into_iter().flatten().map(|row| format!("{row}\n")).collect()
 }
 
-/// `head`, then the entries that fit the budget, then the command that continues.
+/// `head`, then the entries that fit the budget, then the command that continues. `what` names one entry.
 fn paged(head: &str, entries: &[Entry], page: &Page, out: &OutArgs, what: &str, command: &str) -> Result<String> {
     let rest = out::resume(entries, page.after.as_deref())?;
     let slice = page.take(rest);
@@ -364,16 +365,16 @@ fn paged(head: &str, entries: &[Entry], page: &Page, out: &OutArgs, what: &str, 
         let cursor = shell_word(cursor);
         let all = if page.limit.is_some() { "remove --limit and add" } else { "add" };
         text.push_str(&format!(
-            "── {reason} reached: {} more {what} · continue: {command}{limit}{size} --after {cursor} · or {all} -o <file> to write it all\n",
-            commas(left)
+            "── {reason} reached: {} · continue: {command}{limit}{size} --after {cursor} · or {all} -o <file> to write it all\n",
+            plural(left, &format!("more {what}"), &format!("more {what}s"))
         ));
     }
     Ok(text)
 }
 
-fn table(s: &Sessions, query: &str, t: &TableArgs, out: &OutArgs) -> Result<()> {
+/// `query`'s rows under `head`, which goes to stderr when the rows are for a machine.
+fn table(s: &Sessions, head: &str, query: &str, t: &TableArgs, out: &OutArgs) -> Result<()> {
     let result = sql::query_rows(s.conn(), query, sql::TIME_LIMIT, t.limit.map_or(usize::MAX, |n| n.get()))?;
-    let head = s.header.text(s.scope.copies);
     if t.json || t.csv || t.jsonl {
         eprint!("{head}");
         let text = if t.jsonl { lines(&result.json()?) } else if t.json { serde_json::to_string_pretty(&result.json()?)? + "\n" } else { result.csv() };
@@ -382,12 +383,14 @@ fn table(s: &Sessions, query: &str, t: &TableArgs, out: &OutArgs) -> Result<()> 
     deliver(&format!("{head}{}", result.text(t.width, budget(out)?)), out)
 }
 
-pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
+pub fn run(roots: &Roots, cache: Option<&Path>, commands: Commands, op: &SessionsOp) -> Result<()> {
     let open = |args: &ScopeArgs| {
         let scope = args.scope()?;
         let registry = crate::registry::session_registry(scope.work != Default::default())?;
         let parents = spawn_parents::load(&paths::spawn_parents_json(&paths::default_config_dir()));
-        Sessions::open_with(roots, &cache_dir(cache)?, scope, &registry, &parents)
+        let mut s = Sessions::open_with(roots, &cache_dir(cache)?, scope, &registry, &parents)?;
+        s.header.commands = commands.clone();
+        Ok(s)
     };
     match op {
         SessionsOp::List { scope, out, sort, json, ids, page } => {
@@ -407,31 +410,36 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
             }
             let (columns, entries) = list::entries(&rows, Zone::Local);
             let sorted = if sort == "recent" { String::new() } else { format!(" --sort {sort}") };
-            let command = format!("ccm sessions list{}{sorted}", scope.flags());
+            let command = format!("{} list{}{sorted}", s.header.commands.sessions, scope.flags());
             let head = format!("{}{columns}", s.header.text(s.scope.copies));
-            deliver(&paged(&head, &entries, page, out, "sessions", &command)?, out)
+            deliver(&paged(&head, &entries, page, out, "session", &command)?, out)
         }
         SessionsOp::Find(args) => args.run(&open(&args.scope)?),
         SessionsOp::Prompts { scope, out, show, page } => {
             let s = open(scope)?;
-            let (entries, counts) = prompts::listing(s.conn(), &show.options()?, page.jsonl)?;
-            let plural = |n: usize, one: &str| format!("{} {one}{}", commas(n), if n == 1 { "" } else { "s" });
-            let mut head = plural(counts.prompts, "prompt");
+            let (entries, counts) = prompts::listing(s.conn(), &show.options(&s.header.commands)?, page.jsonl)?;
+            let mut head = plural(counts.prompts, "prompt", "prompts");
             if counts.answers > 0 {
-                head.push_str(&format!(" · {}", plural(counts.answers, "answer")));
+                head.push_str(&format!(" · {}", plural(counts.answers, "answer", "answers")));
             }
-            head.push_str(&format!(" in {}, oldest first\n{}\n", plural(counts.sessions, "session"), s.header.left_out()));
-            let command = format!("ccm sessions prompts{}{}", scope.flags(), show.flags());
-            deliver(&paged(&head, &entries, page, out, "prompts", &command)?, out)
+            head.push_str(&format!(" in {}, oldest first\n{}\n", plural(counts.sessions, "session", "sessions"), s.header.left_out()));
+            let command = format!("{} prompts{}{}", s.header.commands.sessions, scope.flags(), show.flags());
+            deliver(&paged(&head, &entries, page, out, "prompt", &command)?, out)
         }
-        SessionsOp::Sql { query, scope, out, table: t } => table(&open(scope)?, query, t, out),
+        SessionsOp::Sql { query, scope, out, table: t } => {
+            let s = open(scope)?;
+            table(&s, &s.header.text(s.scope.copies), query, t, out)
+        }
         SessionsOp::Schema { views } => {
             print!("{}", report::schema(views)?);
             Ok(())
         }
-        SessionsOp::Report(args) => args.run(open),
+        SessionsOp::Report(args) => args.run(open, &commands),
         SessionsOp::Retro(args) => args.run(open),
-        SessionsOp::Compare { scope, out, table: t } => table(&open(scope)?, claude_code_manager_query::analytics::COMPARE, t, out),
+        SessionsOp::Compare { scope, out, table: t } => {
+            let s = open(scope)?;
+            table(&s, &s.header.text(s.scope.copies), claude_code_manager_query::analytics::COMPARE, t, out)
+        }
         SessionsOp::Cache { rebuild, drop, errors } => {
             let dir = cache_dir(cache)?;
             let path = store::db_path(roots, &dir);
@@ -480,8 +488,8 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
             let target = parse_tokens(target)?.context("--target needs a token count, e.g. 50k")?;
             let s = open(scope)?;
             let (blocks, unread) = match view {
-                pack::View::Prompts => (pack::prompt_blocks(prompts::entries(s.conn(), &show.options()?)?.0), 0),
-                _ => pack::rendered_blocks(s.conn(), view, s.scope.copies, Zone::Local)?,
+                pack::View::Prompts => (pack::prompt_blocks(prompts::entries(s.conn(), &show.options(&s.header.commands)?)?.0), 0),
+                _ => pack::rendered_blocks(s.conn(), view, s.scope.copies, Zone::Local, &s.header.commands.session)?,
             };
             let chunks = pack::plan(&blocks, target);
             let files = pack::write(&chunks, dir)?;
@@ -499,7 +507,7 @@ pub fn run(roots: &Roots, cache: Option<&Path>, op: &SessionsOp) -> Result<()> {
             Ok(())
         }
         SessionsOp::Check(args) => args.run(roots, cache),
-        SessionsOp::Show(args) => args.run(roots),
+        SessionsOp::Show(args) => args.run(roots, &commands),
     }
 }
 
@@ -521,14 +529,24 @@ mod tests {
         assert_eq!(command, "ccm sessions list --repo 'my app' --since 7d --session 59a0dc6a --copies --workers");
 
         let out = OutArgs { budget: Some("8".into()), out: None };
-        let first = paged("head\n", &entries(5), &Page::default(), &out, "sessions", &command).unwrap();
+        let first = paged("head\n", &entries(5), &Page::default(), &out, "session", &command).unwrap();
         assert_eq!(
             first,
             format!("head\nentry number 1\nentry number 2\n── budget reached: 3 more sessions · continue: {command} --budget 8 --after s2 · or add -o <file> to write it all\n")
         );
-        let rest = paged("head\n", &entries(5), &Page { after: Some("s2".into()), ..Page::default() }, &OutArgs { budget: None, out: Some("f".into()) }, "sessions", &command).unwrap();
+        let rest = paged("head\n", &entries(5), &Page { after: Some("s2".into()), ..Page::default() }, &OutArgs { budget: None, out: Some("f".into()) }, "session", &command).unwrap();
         assert_eq!(rest, "head\nentry number 3\nentry number 4\nentry number 5\n");
-        assert!(paged("", &entries(2), &Page { after: Some("s9".into()), ..Page::default() }, &out, "sessions", &command).is_err());
+        assert!(paged("", &entries(2), &Page { after: Some("s9".into()), ..Page::default() }, &out, "session", &command).is_err());
+    }
+
+    #[test]
+    fn a_page_that_leaves_one_entry_counts_it_in_the_singular() {
+        let page = Page { limit: std::num::NonZeroUsize::new(1), ..Page::default() };
+        let left = |n: usize, what: &str| {
+            let text = paged("", &entries(n), &page, &OutArgs { budget: None, out: None }, what, "ccm sessions list").unwrap();
+            text.split_once("reached: ").unwrap().1.split_once(" · ").unwrap().0.to_string()
+        };
+        assert_eq!([left(2, "session"), left(3, "session"), left(2, "document")], ["1 more session", "2 more sessions", "1 more document"]);
     }
 
     #[test]

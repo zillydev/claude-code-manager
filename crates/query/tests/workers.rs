@@ -7,7 +7,7 @@ mod kit;
 use claude_code_manager_core::session::reader::find::{pattern, Fields, Query};
 use claude_code_manager_core::store::agy::testkit::Fixture;
 use claude_code_manager_query::store::Store;
-use claude_code_manager_query::{family, find, list, out::Zone, report, rows, Scope, Sessions};
+use claude_code_manager_query::{family, find, list, out, out::Zone, report, rows, Scope, Sessions};
 use kit::*;
 use serde_json::json;
 
@@ -126,18 +126,22 @@ fn the_header_counts_only_the_workers_every_other_filter_would_keep() {
     assert!(s.header.coverage(true).contains("not searched: 1 spawned worker whose owner is outside the scope"), "{}", s.header.coverage(true));
 }
 
-#[test]
-fn a_worker_that_failed_to_load_is_reported_and_adds_to_nothing() {
-    let root = fleet();
+/// Sync the store with session `id` failing to load.
+fn sync_without(root: &Root, id: &'static str) {
     let mut st = Store::open(&root.roots(), &root.cache()).unwrap();
-    st.sync_with(&|source: rows::Source<'_>| {
-        if matches!(&source, rows::Source::Claude { session, .. } if session.id.to_string() == DEEP) {
+    st.sync_with(&move |source: rows::Source<'_>| {
+        if matches!(&source, rows::Source::Claude { session, .. } if session.id.to_string() == id) {
             panic!("unreadable");
         }
         rows::of(source)
     })
     .unwrap();
-    drop(st);
+}
+
+#[test]
+fn a_worker_that_failed_to_load_is_reported_and_adds_to_nothing() {
+    let root = fleet();
+    sync_without(&root, DEEP);
     let s = root.open_spawned(Scope::default(), SPAWNED);
     assert_eq!((s.header.excluded_workers, s.header.spawned_workers, s.header.unreadable), (3, 2, 1));
     assert_eq!(one(&s, "select workers from sessions where sid = 'aaaaaaaa'"), 2);
@@ -166,6 +170,41 @@ aaaaaaaa  22222222  claude    app        22222222  11111111                     
         let children = one(&all, &format!("select sum({sum}) from children"));
         assert_eq!(one(&all, &format!("select sum(child_{sum}) from sessions")), children, "{sum}");
     }
+}
+
+#[test]
+fn a_forked_worker_adds_only_the_work_it_did_not_copy_unless_copies_are_asked_for() {
+    let root = Root::new();
+    root.write(A, &session_a());
+    root.write(B, &session_b(&session_a()));
+    let counted = |copies: bool| {
+        let s = root.open_spawned(Scope { copies, ..Scope::default() }, &[(B, A)]);
+        let columns = "turns, calls, failed, in_tok, out_tok, cache_write, cache_read, duration_ms";
+        let children = q(&s, &format!("select {columns} from children"));
+        assert_eq!(
+            q(&s, "select child_calls calls, child_failed failed, child_in_tok in_tok, child_out_tok out_tok from sessions"),
+            q(&s, "select calls, failed, in_tok, out_tok from children"),
+            "the owner's rollup is its one child"
+        );
+        assert_eq!(q(&s, "select sum(calls) calls, sum(failed) failed, sum(out_tok) out_tok from children"), {
+            let delegation = report::find("delegation").unwrap().sql;
+            q(&s, &format!("select calls, failed, out_tok from ({delegation})"))
+        });
+        assert_eq!(family::failures(s.conn()).unwrap(), 0);
+        assert_eq!(one(&s, "select count(*) from child_errors"), one(&s, "select failed from children"), "as report failures --tree counts them");
+        let own = root.open_spawned(Scope { copies, ..named(&[B]) }, &[]);
+        let sums = "count(*) turns, sum(calls) calls, sum(failed) failed, sum(in_tok) in_tok, sum(out_tok) out_tok, sum(cache_write) cache_write, sum(cache_read) cache_read";
+        assert_eq!(q(&own, &format!("select {sums}, (select sum(duration_ms) from replies) duration_ms from turns")), children, "as its own turns count");
+        children
+    };
+    insta::assert_snapshot!(counted(false), @r"
+        turns  calls  failed  in_tok  out_tok  cache_write  cache_read  duration_ms
+        2      2      0       30      300      15           3000
+        ");
+    insta::assert_snapshot!(counted(true), @r"
+        turns  calls  failed  in_tok  out_tok  cache_write  cache_read  duration_ms
+        4      5      1       60      600      30           6000        425000
+        ");
 }
 
 #[test]
@@ -207,16 +246,34 @@ fn the_list_counts_an_owner_s_workers_and_names_who_spawned_a_worker() {
     let (text, json) = listed(Scope::default());
     insta::assert_snapshot!(text, @r"
         sid       provider  last active  prompts  calls  failed  workers  read        workspace  title
-        aaaaaaaa  claude    03-01 10:16        3      6       2        3  ~288 tok    app  run the whole suite first, then ask me how to commit
+        aaaaaaaa  claude    03-01 10:16        3      6       2        3  ~288 tok    app        run the whole suite first, then ask me how to commit
         ");
     assert_eq!((&json[0]["workers"], &json[0]["spawned_by"], &json[0]["spawn_root"]), (&json!(3), &json!(null), &json!(null)));
     let (text, json) = listed(named(&["aaaa", "2222"]));
     insta::assert_snapshot!(text, @r"
         sid       provider  last active  prompts  calls  failed  workers  spawned by  read        workspace  title
-        22222222  claude    03-02 12:01        1      1       1        0  11111111    ~42 tok     fam  count the zebra stripes
-        aaaaaaaa  claude    03-01 10:16        3      6       2        3  -           ~288 tok    app  run the whole suite first, then ask me how to commit
+        22222222  claude    03-02 12:01        1      1       1        0  11111111    ~42 tok     fam        count the zebra stripes
+        aaaaaaaa  claude    03-01 10:16        3      6       2        3  -           ~288 tok    app        run the whole suite first, then ask me how to commit
         ");
     assert_eq!((&json[0]["spawned_by"], &json[0]["spawn_root"]), (&json!("11111111"), &json!("aaaaaaaa")));
+}
+
+#[test]
+fn a_title_starts_under_its_heading_whatever_the_workspaces_are_called() {
+    let root = Root::new();
+    let long = "01a2c801-9d8b-76b0-abfc-b329c0d848de";
+    for (hour, id, name) in [(10, LEAD, "fam"), (11, DEEP, long), (12, LOST, "zoë")] {
+        let mut l = Lines::new(&format!("/work/{name}"));
+        l.at(&format!("2026-03-02T{hour}:00:00Z")).user("f1", "count the stripes");
+        root.write(id, &l);
+    }
+    let s = root.all();
+    let (columns, entries) = list::entries(&list::rows(s.conn(), list::Sort::Recent).unwrap(), Zone::Utc);
+    let at = |line: &str, what: &str| line.split_once(what).unwrap().0.chars().count();
+    assert!(entries.iter().any(|e| e.text.contains(long)), "{entries:?}");
+    for e in &entries {
+        assert_eq!(at(&e.text, "count the stripes"), at(&columns, "title"), "{columns}{}", e.text);
+    }
 }
 
 #[test]
@@ -270,6 +327,39 @@ fn a_tree_reaches_the_agents_a_worker_started_and_skips_the_turns_it_copied() {
     assert_eq!(family::failures(s.conn()).unwrap(), 0);
     assert_eq!(one(&s, "select count(*) from child_errors where at like 'eeeeeeee/%' and sid = 'aaaaaaaa'"), 4);
     assert_eq!(one(&s, "select count(*) from child_errors where at like 'bbbbbbbb%'"), 0, "the fork's one failure is the owner's own");
+}
+
+#[test]
+fn a_tree_reads_the_workers_of_an_owner_that_failed_to_load() {
+    let root = fleet();
+    sync_without(&root, A);
+    let s = root.open_spawned(Scope::default(), &SPAWNED[..3]);
+    assert_eq!((s.header.unreadable, s.header.spawned_workers, s.header.unreached_workers), (1, 3, 0));
+    let hits = tree(&s);
+    let entries = hits.entries(1, Zone::Utc, &|sid| sid.to_string());
+    let order: Vec<&str> = entries.iter().map(|e| e.cursor.as_str()).collect();
+    assert_eq!(order, ["44444444", "11111111", "33333333", "22222222"], "sessions that loaded, then the workers left over, oldest first");
+    for (i, e) in entries.iter().enumerate() {
+        let rest = out::resume(&entries, Some(&e.cursor)).unwrap();
+        assert_eq!(rest.iter().map(|e| e.cursor.as_str()).collect::<Vec<_>>(), order[i + 1..], "a page after {} misses and repeats nothing", e.cursor);
+    }
+    assert!(hits.summary("zebra").contains("4 documents across 2 sessions "), "{}", hits.summary("zebra"));
+    assert!(hits.sessions.iter().filter(|d| d.session.sid != "44444444").all(|d| d.session.id == A), "a selection still names the owner");
+    assert_eq!(family::failures(s.conn()).unwrap(), 0);
+    assert_eq!(one(&s, "select count(*) from child_errors where sid = 'aaaaaaaa'"), 3);
+}
+
+#[test]
+fn the_agents_of_an_unreadable_owner_s_worker_fail_under_that_owner() {
+    let root = family_corpus();
+    root.write(A, &session_a());
+    sync_without(&root, A);
+    let s = root.open_spawned(named(&["aaaa"]), &[(E, A)]);
+    let query = Query { re: pattern("Find the callers", true, false).unwrap(), ..zebra() };
+    let hits = find::search_with(s.conn(), &query, false, &find::Options { tree: true, ..Default::default() }).unwrap();
+    assert_eq!(hits.sessions.iter().map(|d| d.session.sid.as_str()).collect::<Vec<_>>(), ["eeeeeeee/a1111111"]);
+    assert_eq!(family::failures(s.conn()).unwrap(), 0);
+    assert_eq!(q(&s, "select sid, count(*) n from child_errors group by sid"), "sid       n\naaaaaaaa  4\n");
 }
 
 #[test]

@@ -50,10 +50,11 @@ pub fn failures(conn: &Connection) -> Result<usize> {
     let mut query = conn.prepare("select distinct x.sid from x_sessions x join s_children c on c.session = x.session")?;
     let parents = query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
     let mut unread = 0;
-    let in_scope = scope::sessions_in_scope(conn)?;
-    let owners: HashMap<i64, String> = in_scope.iter().map(|s| (s.key, s.sid.clone())).collect();
+    // Not from `sessions_in_scope`: a worker's owner may have failed to load.
+    let mut owners = conn.prepare("select session, sid from x_sessions where in_scope")?;
+    let owners = owners.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<HashMap<i64, String>>>()?;
     let workers = scope::workers_in_tree(conn)?.into_iter().map(|(_, worker)| worker);
-    for session in in_scope.into_iter().chain(workers).filter(|s| parents.contains(&s.sid)) {
+    for session in scope::sessions_in_scope(conn)?.into_iter().chain(workers).filter(|s| parents.contains(&s.sid)) {
         let Some(doc) = find::open(&session.path) else {
             unread += 1;
             continue;

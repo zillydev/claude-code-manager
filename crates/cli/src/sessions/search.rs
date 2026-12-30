@@ -115,7 +115,7 @@ impl Search {
             narrow.push_str(&format!(" --op {}", shell_word(o)));
         }
         let more =
-            |sid: &str| format!("ccm session find {} {}{narrow}{}", shell_word(sid), shell_word(pattern), if self.conversation { " --in prose" } else { "" });
+            |sid: &str| format!("{} find {} {}{narrow}{}", s.header.commands.session, shell_word(sid), shell_word(pattern), if self.conversation { " --in prose" } else { "" });
         let shown = if *count { 0 } else { *max };
         let mut entries = found.entries(shown, Zone::Local, &more);
         if page.jsonl {
@@ -133,7 +133,7 @@ impl Search {
                 e.text = json!({"cursor":e.cursor, "id":d.session.id, "workspace":d.session.label, "provider":d.session.provider, "matches":d.matches(), "hits":hits}).to_string();
             }
         }
-        let mut command = format!("ccm sessions find {}{}{narrow}", shell_word(pattern), scope.flags());
+        let mut command = format!("{} find {}{}{narrow}", s.header.commands.sessions, shell_word(pattern), scope.flags());
         if self.tree {
             command.push_str(" --tree");
         }
@@ -151,6 +151,6 @@ impl Search {
         } else if *max != 2 {
             command.push_str(&format!(" --max {max}"));
         }
-        deliver(&paged(&head, &entries, page, out, if self.tree { "documents" } else { "sessions" }, &command)?, out)
+        deliver(&paged(&head, &entries, page, out, if self.tree { "document" } else { "session" }, &command)?, out)
     }
 }

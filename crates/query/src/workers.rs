@@ -39,25 +39,34 @@ pub(crate) fn detach(excluded: &str) -> String {
 
 /// Each worker's counts under the key of the session that owns it, in the shape of `s_children`'s.
 pub(crate) const SUMS: &str = "select w.spawn_root_key, 1, c.calls, c.failed, c.in_tok, c.out_tok
-                          from x_sessions w join s_sessions c on c.key = w.session where w.spawn_root_key is not null and c.error is null";
+                          from x_sessions w join x_worker_totals c on c.session = w.session where w.spawn_root_key is not null and c.error is null";
 
 /// The workers of the sessions in scope, as rows of the `children` view.
 pub(crate) const CHILDREN: &str = "select w.owner_sid, w.sid, s.provider, w.workspace, w.repos, w.kind, w.space, w.sid, 'spawned_worker',
                 iif(w.spawned_by = w.owner_sid, '', w.spawned_by), '', '', s.title, null,
                 (select t.model from s_turns t where t.session = s.key and t.model is not null order by t.n desc limit 1),
-                null, s.turns, s.calls, s.failed, s.in_tok, s.out_tok, s.cache_write, s.cache_read,
-                (select sum(r.duration_ms) from s_replies r where r.session = s.key)
-         from x_workers w join s_sessions s on s.key = w.worker";
+                null, c.turns, c.calls, c.failed, c.in_tok, c.out_tok, c.cache_write, c.cache_read, c.duration_ms
+         from x_workers w join s_sessions s on s.key = w.worker join x_worker_totals c on c.session = w.worker";
 
-/// `x_workers`: the workers of the sessions in scope that loaded, each with its owner's place. `x_worker_failures`: the
-/// failed calls of those not in scope themselves, whose calls the `failures` view does not hold.
-pub(crate) fn views(not_copy: &str) -> String {
+/// `x_worker_totals` takes copied turns off the stored counts, not a sum of a worker's own turns: usage no turn carries is
+/// only in the stored ones. `x_worker_failures` holds the calls the `failures` view, narrowed to the scope, does not.
+pub(crate) fn views(copies: bool, not_copy: &str) -> String {
+    let copied = "from x_copy cp cross join s_turns t on t.session = cp.session and t.n = cp.n where cp.session = s.key";
+    let own = |column: &str| if copies { format!("s.{column}") } else { format!("s.{column} - coalesce((select sum(t.{column}) {copied}), 0) as {column}") };
+    let turns = if copies { "s.turns" } else { "s.turns - w.copied as turns" };
+    let counts = ["calls", "failed", "in_tok", "out_tok", "cache_write", "cache_read"].map(own).join(", ");
     format!(
         "create temp view x_workers as
          select x.session as owner, x.sid as owner_sid, x.workspace, x.repos, x.kind, x.space, x.label,
                 w.session as worker, w.sid, w.spawned_by, w.in_scope
          from x_sessions x cross join x_sessions w on w.spawn_root_key = x.session
          join s_sessions s on s.key = w.session where x.in_scope and s.error is null;
+
+         create temp view x_worker_totals as
+         select w.session, s.error, {turns}, {counts},
+                (select sum(r.duration_ms) from s_replies r left join x_copy cp on cp.session = r.session and cp.n = r.n
+                 where r.session = s.key {not_copy}) as duration_ms
+         from x_sessions w join s_sessions s on s.key = w.session where w.spawned_by is not null;
 
          create temp view x_worker_failures as
          select w.owner_sid as sid, c.ts, w.sid || ' ' || case when t.id = '' then t.n else t.id end || '.' || c.k as at,

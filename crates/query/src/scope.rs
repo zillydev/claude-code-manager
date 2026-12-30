@@ -14,7 +14,7 @@ use claude_code_manager_core::store::paths::{id_starts_with, short_id, short_len
 use claude_code_manager_core::store::Provider;
 
 use crate::derive::head;
-use crate::out::commas;
+use crate::out::{commas, plural, Commands};
 use crate::rows::iso;
 use crate::workers;
 
@@ -128,7 +128,7 @@ pub fn provider_order() -> String {
 
 const VIEWS: &[&str] = &[
     "board", "swarms", "workflows", "children", "failures", "commands", "events", "questions", "calls", "replies", "prompts", "turns",
-    "sessions", "x_window", "x_workers", "x_worker_failures",
+    "sessions", "x_window", "x_workers", "x_worker_totals", "x_worker_failures",
 ];
 
 /// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`, `commands`,
@@ -385,7 +385,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
         skip_workers = if scope.workers { String::new() } else { workers::skip(&named) },
         worker_sums = workers::SUMS,
         worker_children = workers::CHILDREN,
-        worker_views = workers::views(not_copy),
+        worker_views = workers::views(scope.copies, not_copy),
     );
     conn.execute_batch(&sql)?;
     Ok(())
@@ -419,6 +419,7 @@ pub struct Header {
     /// Sessions in scope that are spawned workers themselves.
     pub included_workers: usize,
     pub unreadable: usize,
+    pub commands: Commands,
 }
 
 pub fn header(conn: &Connection) -> Result<Header> {
@@ -448,10 +449,6 @@ pub fn header(conn: &Connection) -> Result<Header> {
     Ok(h)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", commas(n), if n == 1 { one } else { many })
-}
-
 impl Header {
     /// The lines that say what a scope's rows do not cover, and where its children are.
     pub fn left_out(&self) -> String {
@@ -479,8 +476,9 @@ impl Header {
         }
         if self.unreadable > 0 {
             out.push_str(&format!(
-                "failed to load: {} · list them: ccm sessions cache --errors\n",
-                plural(self.unreadable, "session", "sessions")
+                "failed to load: {} · list them: {} cache --errors\n",
+                plural(self.unreadable, "session", "sessions"),
+                self.commands.sessions
             ));
         }
         out
@@ -492,9 +490,9 @@ impl Header {
         }
         // `ccm session find --tree` stops at the children a CLI records itself; only `ccm sessions` knows spawned workers.
         let (workers, search) = if self.spawned_workers > 0 {
-            (format!(", {}", plural(self.spawned_workers, "spawned worker", "spawned workers")), "ccm sessions find <regex> --tree")
+            (format!(", {}", plural(self.spawned_workers, "spawned worker", "spawned workers")), format!("{} find <regex> --tree", self.commands.sessions))
         } else {
-            (String::new(), "ccm session find <s> <regex> --tree")
+            (String::new(), format!("{} find <s> <regex> --tree", self.commands.session))
         };
         format!(
             "children: {}{workers}, {} in the children and workflows views · their turns: {search}\n",
@@ -504,6 +502,11 @@ impl Header {
     }
 
     pub fn text(&self, copies: bool) -> String {
+        self.totals(copies) + &self.left_out()
+    }
+
+    /// The scope's counts on one line.
+    pub fn totals(&self, copies: bool) -> String {
         let by: Vec<String> = self.providers.iter().map(|(p, n)| format!("{} {p}", commas(*n))).collect();
         let mut parts: Vec<String> = Vec::new();
         if !by.is_empty() {
@@ -524,7 +527,7 @@ impl Header {
             let hold = if self.hold_copies == 1 { "holds" } else { "hold" };
             line.push_str(&format!(" · {} {hold} copied turns{}", commas(self.hold_copies), if copies { ", included" } else { "" }));
         }
-        format!("{line}\n{}", self.left_out())
+        line + "\n"
     }
 }
 

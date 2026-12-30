@@ -109,7 +109,11 @@ impl Check {
         if self.json {
             println!("{}", json!({"files":files,"quotes":total,"verified":selected,"documents":sessions}));
         } else if self.dir.is_some() || self.verified.is_some() {
-            println!("{} files · {selected}/{total} verified · {} documents", inputs.len(), sessions.len());
+            println!(
+                "{} · {selected}/{total} verified · {}",
+                plural(inputs.len(), "file", "files"),
+                plural(sessions.len(), "document", "documents")
+            );
         }
         Ok(())
     }
@@ -128,7 +132,7 @@ pub struct Show {
 }
 
 impl Show {
-    pub(super) fn run(&self, roots: &Roots) -> Result<()> {
+    pub(super) fn run(&self, roots: &Roots, commands: &Commands) -> Result<()> {
         let mut text = String::new();
         let mut current: Option<(&str, Target)> = None;
         let mut remaining = budget(&self.out)?;
@@ -142,6 +146,7 @@ impl Show {
             }
             let target = &current.as_ref().context("missing session")?.1;
             let mut opts = target.opts(Detail::Calls, view::DEFAULT_CAP, None)?;
+            opts.cmd.clone_from(&commands.session);
             opts.budget = if self.jsonl { None } else { remaining.map(|r| (r / (self.addresses.len() - i)).max(1)) };
             let addr = target.doc.resolve(id.trim_start_matches('#'))?;
             let rendered = view::show(&target.doc, addr, &LineFilter::default(), &opts)?;

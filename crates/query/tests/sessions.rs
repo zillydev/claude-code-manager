@@ -519,9 +519,9 @@ fn list_prompts_and_find_print_the_fixture() {
     insta::assert_snapshot!(format!("{}{columns}{listed}", s.header.text(false)), @r"
         3 sessions · 9 prompts · 11 calls, 3 failed · 1 holds copied turns
         sid       provider  last active  prompts  calls  failed  workers  read        workspace  title
-        cccccccc  claude    03-05 09:22        5      3       1        0  ~272 tok    site  merge
-        bbbbbbbb  claude    03-01 11:25        1      2       0        0  ~149 tok    app  merge
-        aaaaaaaa  claude    03-01 10:16        3      6       2        0  ~288 tok    app  run the whole suite first, then ask me how to commit
+        cccccccc  claude    03-05 09:22        5      3       1        0  ~272 tok    site       merge
+        bbbbbbbb  claude    03-01 11:25        1      2       0        0  ~149 tok    app        merge
+        aaaaaaaa  claude    03-01 10:16        3      6       2        0  ~288 tok    app        run the whole suite first, then ask me how to commit
         ");
     let by_failed: Vec<String> = list::rows(s.conn(), list::Sort::Failed).unwrap().into_iter().map(|r| r.sid).collect();
     assert_eq!(by_failed, ["aaaaaaaa", "cccccccc", "bbbbbbbb"]);
@@ -633,7 +633,7 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
     assert_eq!(plan["totals"]["prompts"], 9);
     assert_eq!(plan["chunks"][0]["first"], "aaaaaaaa/1");
 
-    let (outline, unread) = pack::rendered_blocks(s.conn(), pack::View::Outline, false, Zone::Utc).unwrap();
+    let (outline, unread) = pack::rendered_blocks(s.conn(), pack::View::Outline, false, Zone::Utc, "ccm session").unwrap();
     assert_eq!(unread, 0);
     insta::assert_snapshot!(outline.iter().flat_map(|b| b.pieces.iter().map(|p| p.text.as_str())).collect::<String>(), @r#"
         ══ aaaaaaaa · claude · app · 03-01 → 03-01 · 3 prompts
@@ -672,7 +672,7 @@ fn a_pack_holds_the_scope_in_reader_sized_files() {
              ⟶ Nothing left to merge.
         #13 interrupt 92929292 03-05 09:22  [Request interrupted by user]
         "#);
-    let (read, _) = pack::rendered_blocks(s.conn(), pack::View::Read(claude_code_manager_core::session::reader::view::Detail::Calls), false, Zone::Utc).unwrap();
+    let (read, _) = pack::rendered_blocks(s.conn(), pack::View::Read(claude_code_manager_core::session::reader::view::Detail::Calls), false, Zone::Utc, "ccm session").unwrap();
     let b = read.iter().find(|b| b.sid == "bbbbbbbb").unwrap();
     insta::assert_snapshot!(b.pieces.iter().map(|p| p.text.as_str()).collect::<String>(), @r"
         ══ bbbbbbbb · claude · app · 03-01 → 03-01 · 1 prompt
@@ -930,129 +930,139 @@ fn exchange(l: &mut Lines, tag: usize, variant: u8) {
     l.assistant(&id('b', 1), &format!("m{tag}b"), &format!("done {tag}"), &[]);
 }
 
+/// Run `ops`, syncing one store after each step and comparing it with a store built from nothing.
+fn sync_through(ops: &[Op]) {
+    let root = Root::new();
+    let mut sessions: Vec<(String, Lines)> = Vec::new();
+    let mut agy: Vec<Fixture> = Vec::new();
+    // Forks the app made: deleted, never appended to.
+    let mut agy_forks: Vec<std::path::PathBuf> = Vec::new();
+    let opencode = root.opencode();
+    // OpenCode's sessions, each with the subagent it spawned.
+    let mut open: Vec<(String, Option<String>)> = Vec::new();
+    let mut made = 0usize;
+    let mut store = Store::open(&root.roots(), &root.cache()).unwrap();
+    for (step, op) in ops.iter().enumerate() {
+        let pick = |s: u8, len: usize| (len > 0).then(|| s as usize % len.max(1));
+        match op {
+            Op::New(v) => {
+                let mut l = Lines::new(if v.is_multiple_of(2) { "/work/app" } else { "/work/site" });
+                l.at(&format!("2026-03-{:02}T10:00:00.000Z", 1 + made % 20));
+                exchange(&mut l, step * 10, *v);
+                sessions.push((format!("{:08x}-0000-0000-0000-000000000000", 0x1000_0000 + made), l));
+                made += 1;
+            }
+            Op::Append(s, v) => {
+                let Some(i) = pick(*s, sessions.len()) else { continue };
+                exchange(&mut sessions[i].1, step * 10 + 1, *v);
+            }
+            Op::Delete(s) => {
+                let Some(i) = pick(*s, sessions.len()) else { continue };
+                let (id, lines) = sessions.remove(i);
+                std::fs::remove_file(root.path(&lines.cwd, &id)).ok();
+            }
+            Op::Fork(s, n, stamp) => {
+                let Some(i) = pick(*s, sessions.len()) else { continue };
+                let (parent, lines) = &sessions[i];
+                let upto = 1 + *n as usize % lines.lines.len();
+                let mut fork = lines.fork(upto, stamp.then_some(parent.as_str()), *stamp);
+                exchange(&mut fork, step * 10 + 2, *n);
+                sessions.push((format!("{:08x}-0000-0000-0000-000000000000", 0x1000_0000 + made), fork));
+                made += 1;
+            }
+            Op::AgyNew(v) => {
+                let id = uuid::Uuid::parse_str(&format!("{:08x}-0000-0000-0000-00000000000a", 0x2000_0000 + made)).unwrap();
+                let mut f = Fixture::new(&root.agy(), id, if v.is_multiple_of(2) { "/work/app" } else { "/work/site" });
+                f.start += chrono::Duration::minutes(made as i64);
+                agy_exchange(&mut f, step * 10, *v);
+                agy.push(f);
+                made += 1;
+            }
+            Op::AgyAppend(s, v) => {
+                let Some(i) = pick(*s, agy.len()) else { continue };
+                agy_exchange(&mut agy[i], step * 10 + 1, *v);
+            }
+            Op::AgyDelete(s) => {
+                let forks = agy_forks.len();
+                let Some(i) = pick(*s, agy.len() + forks) else { continue };
+                if i < forks {
+                    std::fs::remove_file(agy_forks.remove(i)).unwrap();
+                } else {
+                    std::fs::remove_file(agy.remove(i - forks).files().db).unwrap();
+                }
+            }
+            Op::AgyFork(s, n) => {
+                let Some(i) = pick(*s, agy.len()) else { continue };
+                let f = &mut agy[i];
+                let files = f.write();
+                std::fs::remove_file(files.presence_lock()).ok();
+                let cut = *n as u64 % f.next();
+                let forked = fork::fork(&files.db, agy_step_uuid(f.cid, cut)).unwrap();
+                agy_forks.push(forked.new_path.into());
+            }
+            Op::OpenNew(v) => {
+                let at = kit::twins::TEN + made as i64 * 60_000;
+                let mut talk = opencode.begin(&open_id(made), if v.is_multiple_of(2) { "/work/app" } else { "/work/site" }, at);
+                open_exchange(&mut talk, step * 10, *v);
+                let agent = (!v.is_multiple_of(4)).then(|| open_id(made + 1));
+                if let Some(agent) = &agent {
+                    talk.user("delegate").spawn(agent, "look around");
+                }
+                open.push((open_id(made), agent));
+                made += 2;
+            }
+            Op::OpenAppend(s, v) => {
+                let Some(i) = pick(*s, open.len()) else { continue };
+                let (id, agent) = &open[i];
+                let on = agent.as_ref().filter(|_| v.is_multiple_of(2)).unwrap_or(id);
+                open_exchange(&mut opencode.talk(on), step * 10 + 1, *v);
+            }
+            Op::OpenRename(s, v) => {
+                let Some(i) = pick(*s, open.len()) else { continue };
+                opencode.talk(&open[i].0).rename(&format!("title {v}"));
+            }
+            Op::OpenArchive(s) => {
+                let Some(i) = pick(*s, open.len()) else { continue };
+                opencode.talk(&open.remove(i).0).archive();
+            }
+            Op::OpenFork(s, n) => {
+                let Some(i) = pick(*s, open.len()) else { continue };
+                let talk = opencode.talk(&open[i].0);
+                let mut fork = talk.fork(&open_id(made), n.is_multiple_of(2).then(|| talk.try_newest("user")).flatten().as_deref());
+                if n.is_multiple_of(3) {
+                    open_exchange(&mut fork, step * 10 + 3, *n);
+                }
+                open.push((open_id(made), None));
+                made += 1;
+            }
+        }
+        for f in &mut agy {
+            f.write();
+        }
+        for (id, lines) in &sessions {
+            root.write(id, lines);
+        }
+        store.sync().unwrap();
+        let fresh_dir = root.dir.join(format!("fresh-{step}"));
+        let mut fresh = Store::open(&root.roots(), &fresh_dir).unwrap();
+        fresh.sync().unwrap();
+        assert_eq!(dump(&store.conn), dump(&fresh.conn));
+        // A second sync finds nothing to read.
+        assert_eq!(store.sync().unwrap(), store::Synced::default());
+    }
+}
+
+#[test]
+fn a_fork_that_holds_no_prompt_is_forked_whole() {
+    sync_through(&[Op::OpenNew(44), Op::OpenFork(0, 56), Op::OpenNew(0), Op::OpenFork(64, 8)]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
 
     #[test]
     fn syncing_gives_the_rows_of_a_build_from_nothing(ops in ops()) {
-        let root = Root::new();
-        let mut sessions: Vec<(String, Lines)> = Vec::new();
-        let mut agy: Vec<Fixture> = Vec::new();
-        // Forks the app made: deleted, never appended to.
-        let mut agy_forks: Vec<std::path::PathBuf> = Vec::new();
-        let opencode = root.opencode();
-        // OpenCode's sessions, each with the subagent it spawned.
-        let mut open: Vec<(String, Option<String>)> = Vec::new();
-        let mut made = 0usize;
-        let mut store = Store::open(&root.roots(), &root.cache()).unwrap();
-        for (step, op) in ops.iter().enumerate() {
-            let pick = |s: u8, len: usize| (len > 0).then(|| s as usize % len.max(1));
-            match op {
-                Op::New(v) => {
-                    let mut l = Lines::new(if v.is_multiple_of(2) { "/work/app" } else { "/work/site" });
-                    l.at(&format!("2026-03-{:02}T10:00:00.000Z", 1 + made % 20));
-                    exchange(&mut l, step * 10, *v);
-                    sessions.push((format!("{:08x}-0000-0000-0000-000000000000", 0x1000_0000 + made), l));
-                    made += 1;
-                }
-                Op::Append(s, v) => {
-                    let Some(i) = pick(*s, sessions.len()) else { continue };
-                    exchange(&mut sessions[i].1, step * 10 + 1, *v);
-                }
-                Op::Delete(s) => {
-                    let Some(i) = pick(*s, sessions.len()) else { continue };
-                    let (id, lines) = sessions.remove(i);
-                    std::fs::remove_file(root.path(&lines.cwd, &id)).ok();
-                }
-                Op::Fork(s, n, stamp) => {
-                    let Some(i) = pick(*s, sessions.len()) else { continue };
-                    let (parent, lines) = &sessions[i];
-                    let upto = 1 + *n as usize % lines.lines.len();
-                    let mut fork = lines.fork(upto, stamp.then_some(parent.as_str()), *stamp);
-                    exchange(&mut fork, step * 10 + 2, *n);
-                    sessions.push((format!("{:08x}-0000-0000-0000-000000000000", 0x1000_0000 + made), fork));
-                    made += 1;
-                }
-                Op::AgyNew(v) => {
-                    let id = uuid::Uuid::parse_str(&format!("{:08x}-0000-0000-0000-00000000000a", 0x2000_0000 + made)).unwrap();
-                    let mut f = Fixture::new(&root.agy(), id, if v.is_multiple_of(2) { "/work/app" } else { "/work/site" });
-                    f.start += chrono::Duration::minutes(made as i64);
-                    agy_exchange(&mut f, step * 10, *v);
-                    agy.push(f);
-                    made += 1;
-                }
-                Op::AgyAppend(s, v) => {
-                    let Some(i) = pick(*s, agy.len()) else { continue };
-                    agy_exchange(&mut agy[i], step * 10 + 1, *v);
-                }
-                Op::AgyDelete(s) => {
-                    let forks = agy_forks.len();
-                    let Some(i) = pick(*s, agy.len() + forks) else { continue };
-                    if i < forks {
-                        std::fs::remove_file(agy_forks.remove(i)).unwrap();
-                    } else {
-                        std::fs::remove_file(agy.remove(i - forks).files().db).unwrap();
-                    }
-                }
-                Op::AgyFork(s, n) => {
-                    let Some(i) = pick(*s, agy.len()) else { continue };
-                    let f = &mut agy[i];
-                    let files = f.write();
-                    std::fs::remove_file(files.presence_lock()).ok();
-                    let cut = *n as u64 % f.next();
-                    let forked = fork::fork(&files.db, agy_step_uuid(f.cid, cut)).unwrap();
-                    agy_forks.push(forked.new_path.into());
-                }
-                Op::OpenNew(v) => {
-                    let at = kit::twins::TEN + made as i64 * 60_000;
-                    let mut talk = opencode.begin(&open_id(made), if v.is_multiple_of(2) { "/work/app" } else { "/work/site" }, at);
-                    open_exchange(&mut talk, step * 10, *v);
-                    let agent = (!v.is_multiple_of(4)).then(|| open_id(made + 1));
-                    if let Some(agent) = &agent {
-                        talk.user("delegate").spawn(agent, "look around");
-                    }
-                    open.push((open_id(made), agent));
-                    made += 2;
-                }
-                Op::OpenAppend(s, v) => {
-                    let Some(i) = pick(*s, open.len()) else { continue };
-                    let (id, agent) = &open[i];
-                    let on = agent.as_ref().filter(|_| v.is_multiple_of(2)).unwrap_or(id);
-                    open_exchange(&mut opencode.talk(on), step * 10 + 1, *v);
-                }
-                Op::OpenRename(s, v) => {
-                    let Some(i) = pick(*s, open.len()) else { continue };
-                    opencode.talk(&open[i].0).rename(&format!("title {v}"));
-                }
-                Op::OpenArchive(s) => {
-                    let Some(i) = pick(*s, open.len()) else { continue };
-                    opencode.talk(&open.remove(i).0).archive();
-                }
-                Op::OpenFork(s, n) => {
-                    let Some(i) = pick(*s, open.len()) else { continue };
-                    let talk = opencode.talk(&open[i].0);
-                    let mut fork = talk.fork(&open_id(made), n.is_multiple_of(2).then(|| talk.try_newest("user")).flatten().as_deref());
-                    if n.is_multiple_of(3) {
-                        open_exchange(&mut fork, step * 10 + 3, *n);
-                    }
-                    open.push((open_id(made), None));
-                    made += 1;
-                }
-            }
-            for f in &mut agy {
-                f.write();
-            }
-            for (id, lines) in &sessions {
-                root.write(id, lines);
-            }
-            store.sync().unwrap();
-            let fresh_dir = root.dir.join(format!("fresh-{step}"));
-            let mut fresh = Store::open(&root.roots(), &fresh_dir).unwrap();
-            fresh.sync().unwrap();
-            prop_assert_eq!(dump(&store.conn), dump(&fresh.conn));
-            // A second sync finds nothing to read.
-            prop_assert_eq!(store.sync().unwrap(), store::Synced::default());
-        }
+        sync_through(&ops);
     }
 
     #[test]

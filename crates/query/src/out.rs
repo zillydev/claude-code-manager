@@ -15,6 +15,23 @@ pub fn commas(n: usize) -> String {
     out
 }
 
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", commas(n), if n == 1 { one } else { many })
+}
+
+/// How the commands an output suggests start: `ccm` with the flags that name the store this one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commands {
+    pub session: String,
+    pub sessions: String,
+}
+
+impl Default for Commands {
+    fn default() -> Self {
+        Commands { session: "ccm session".into(), sessions: "ccm sessions".into() }
+    }
+}
+
 /// How the commands print a stored UTC timestamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {

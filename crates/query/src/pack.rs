@@ -11,7 +11,7 @@ use claude_code_manager_core::session::reader::view::{self, Detail, Opts};
 use claude_code_manager_core::session::reader::{chars_for, fmt_tok, tok, Doc, Kind, Slice};
 
 use crate::find::{open, slices};
-use crate::out::{commas, Entry, Zone};
+use crate::out::{plural, Entry, Zone};
 use crate::scope::{self, InScope};
 
 /// What a pack holds of each session.
@@ -75,7 +75,7 @@ pub fn prompt_blocks(entries: Vec<Entry>) -> Vec<Block> {
     blocks
 }
 
-fn render(doc: &Doc, session: &InScope, own: &[Slice], view: View, zone: view::Zone) -> Block {
+fn render(doc: &Doc, session: &InScope, own: &[Slice], view: View, zone: view::Zone, cmd: &str) -> Block {
     let o = Opts {
         detail: match view {
             View::Read(detail) => detail,
@@ -84,7 +84,7 @@ fn render(doc: &Doc, session: &InScope, own: &[Slice], view: View, zone: view::Z
         cap: view::DEFAULT_CAP,
         budget: None,
         zone,
-        cmd: "ccm session".to_string(),
+        cmd: cmd.to_string(),
         session: session.sid.clone(),
     };
     let prompt = |s: &Slice| {
@@ -100,14 +100,13 @@ fn render(doc: &Doc, session: &InScope, own: &[Slice], view: View, zone: view::Z
     };
     let prompts = own.iter().filter(|s| prompt(s)).count();
     let header = format!(
-        "══ {} · {} · {} · {} → {} · {} prompt{}\n",
+        "══ {} · {} · {} · {} → {} · {}\n",
         session.sid,
         session.provider,
         session.label.as_deref().unwrap_or("-"),
         day(stamps().min()).unwrap_or_default(),
         day(stamps().max()).unwrap_or_default(),
-        prompts,
-        if prompts == 1 { "" } else { "s" }
+        plural(prompts, "prompt", "prompts")
     );
     let mut pieces: Vec<Piece> = Vec::new();
     let mut segment = 0usize;
@@ -137,8 +136,8 @@ fn render(doc: &Doc, session: &InScope, own: &[Slice], view: View, zone: view::Z
 }
 
 /// The outline or read view as blocks: each session rendered, cut at its prompts. Returns the
-/// blocks, oldest session first, and how many sessions could not be rendered.
-pub fn rendered_blocks(conn: &Connection, view: View, copies: bool, zone: Zone) -> Result<(Vec<Block>, usize)> {
+/// blocks, oldest session first, and how many sessions could not be rendered. `cmd` starts the commands they name.
+pub fn rendered_blocks(conn: &Connection, view: View, copies: bool, zone: Zone, cmd: &str) -> Result<(Vec<Block>, usize)> {
     let zone = match zone {
         Zone::Local => view::Zone::Local,
         Zone::Utc => view::Zone::Utc,
@@ -155,7 +154,7 @@ pub fn rendered_blocks(conn: &Connection, view: View, copies: bool, zone: Zone) 
             let (own, _) = slices(&doc, &window, copies);
             // A recap restates turns that are already in the pack.
             let own: Vec<Slice> = own.into_iter().filter(|s| doc.turns[s.turn].kind != Kind::Recap || matches!(view, View::Read(_))).collect();
-            Some(render(&doc, &session, &own, view, zone))
+            Some(render(&doc, &session, &own, view, zone, cmd))
         })
         .collect();
     let unread = rendered.iter().filter(|b| b.is_none()).count();
@@ -269,24 +268,21 @@ fn total_sessions(chunks: &[Chunk]) -> usize {
 pub fn text(view: View, chunks: &[Chunk], files: &[PathBuf], left_out: &str) -> String {
     let chars: usize = chunks.iter().map(|c| c.text.chars().count()).sum();
     let mut out = format!(
-        "view {} · {} sessions · {} prompts · {} · {} chunk{}\n{left_out}",
+        "view {} · {} · {} · {} · {}\n{left_out}",
         view.name(),
-        commas(total_sessions(chunks)),
-        commas(chunks.iter().map(|c| c.prompts).sum()),
+        plural(total_sessions(chunks), "session", "sessions"),
+        plural(chunks.iter().map(|c| c.prompts).sum(), "prompt", "prompts"),
         fmt_tok(chars),
-        chunks.len(),
-        if chunks.len() == 1 { "" } else { "s" }
+        plural(chunks.len(), "chunk", "chunks")
     );
     let of = chunks.len();
     for (i, (c, file)) in chunks.iter().zip(files).enumerate() {
         out.push_str(&format!(
-            "{}/{of}  {}  {} session{}  {} prompt{}  {}\n",
+            "{}/{of}  {}  {}  {}  {}\n",
             i + 1,
             file.display(),
-            commas(c.sessions),
-            if c.sessions == 1 { "" } else { "s" },
-            commas(c.prompts),
-            if c.prompts == 1 { "" } else { "s" },
+            plural(c.sessions, "session", "sessions"),
+            plural(c.prompts, "prompt", "prompts"),
             fmt_tok(c.text.chars().count())
         ));
     }
@@ -345,6 +341,16 @@ mod tests {
         let spans: Vec<(&str, &str, usize)> = chunks.iter().map(|c| (c.first.as_str(), c.last.as_str(), c.sessions)).collect();
         assert_eq!(spans, vec![("s0/0", "s0/1", 1), ("s1/0", "s1/0", 1), ("s1/1", "s1/1", 1), ("s1/2", "s1/2", 1), ("s2/0", "s2/0", 1)]);
         assert_eq!(total_sessions(&chunks), 3);
+    }
+
+    #[test]
+    fn a_plan_of_one_session_and_one_prompt_counts_each_in_the_singular() {
+        let first = |sizes: &[Vec<usize>]| {
+            let chunks = plan(&blocks_of(sizes), 1000);
+            text(View::Prompts, &chunks, &[], "").lines().next().unwrap().to_string()
+        };
+        assert_eq!(first(&[vec![40]]), "view prompts · 1 session · 1 prompt · ~10 tok · 1 chunk");
+        assert_eq!(first(&[vec![40], vec![40]]), "view prompts · 2 sessions · 2 prompts · ~20 tok · 1 chunk");
     }
 
     proptest! {

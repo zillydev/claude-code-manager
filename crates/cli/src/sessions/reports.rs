@@ -27,7 +27,7 @@ pub struct Report {
 }
 
 impl Report {
-    pub(super) fn run(&self, open: impl Fn(&ScopeArgs) -> Result<Sessions>) -> Result<()> {
+    pub(super) fn run(&self, open: impl Fn(&ScopeArgs) -> Result<Sessions>, commands: &Commands) -> Result<()> {
         let name = self.name.as_deref();
         if (self.program.is_some() || self.by.is_some()) && name != Some("commands") {
             bail!("--program and --by apply to report commands");
@@ -41,7 +41,7 @@ impl Report {
             for r in report::REPORTS {
                 println!("{:<width$}  {}", r.name, r.answers);
             }
-            println!("run one: ccm sessions report <name> [scope flags] · see its query: --sql");
+            println!("run one: {} report <name> [scope flags] · see its query: --sql", commands.sessions);
             return Ok(());
         };
         let query = if name == "commands" {
@@ -58,10 +58,13 @@ impl Report {
         let s = open(&self.scope)?;
         if self.tree {
             let unread = family::failures(s.conn())?;
-            eprintln!("Including owned child documents in full · {unread} unread");
-            return table(&s, &report::family_failures(), &self.table, &self.out);
+            let mut head = s.header.totals(s.scope.copies) + &s.header.coverage(true);
+            if unread > 0 {
+                head.push_str(&format!("not searched: {} that could not be read\n", plural(unread, "document", "documents")));
+            }
+            return table(&s, &head, &report::family_failures(), &self.table, &self.out);
         }
-        table(&s, &query, &self.table, &self.out)
+        table(&s, &s.header.text(s.scope.copies), &query, &self.table, &self.out)
     }
 }
 
@@ -94,7 +97,7 @@ impl Retro {
             let mut result = sql::query(s.conn(), query, sql::TIME_LIMIT)?;
             let total = result.rows.len();
             result.rows.truncate(self.limit.get());
-            let more = format!("ccm sessions report {name}{}", self.scope.flags());
+            let more = format!("{} report {name}{}", s.header.commands.sessions, self.scope.flags());
             if self.jsonl {
                 text.push_str(&format!("{}\n", json!({"section":name, "total":total, "rows":result.json()?, "more":more})));
                 continue;

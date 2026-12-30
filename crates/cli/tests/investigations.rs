@@ -145,7 +145,7 @@ fn spawned_workers_are_read_from_the_config_dir_and_fold_into_their_owner() {
     let retro = records(&run(&root, &["retro", "--jsonl"]));
     let delegated = retro.iter().find(|r| r["section"] == "delegation").unwrap();
     assert_eq!(delegated["rows"][0]["child_kind"], "spawned_worker");
-    assert!(run(&root, &["retro", "--workers"]).contains("ccm sessions report failures --workers"));
+    assert!(run(&root, &["retro", "--workers"]).contains(" --cache-dir cache sessions report failures --workers"));
 
     let hits = |extra: &[&str]| records(&run(&root, &[&["find", ".", "--tree", "--jsonl"], extra].concat()));
     let documents = hits(&[]);
@@ -154,9 +154,64 @@ fn spawned_workers_are_read_from_the_config_dir_and_fold_into_their_owner() {
     assert_eq!(run(&root, &["find", ".", "--tree", "--ids"]).trim(), owner);
     assert_eq!(hits(&["--workers"]).len(), 3, "a worker in scope is not searched again under its owner");
 
+    let coverage = |args: &[&str]| -> Vec<String> {
+        run(&root, args).lines().filter(|l| ["not searched", "top-level", "Time filters"].iter().any(|s| l.starts_with(s))).map(str::to_string).collect()
+    };
+    let failures = coverage(&["report", "failures", "--tree"]);
+    assert_eq!(failures, coverage(&["find", ".", "--tree"]), "both trees read the same documents");
+    assert!(failures.contains(&"not searched: 1 spawned worker whose owner is outside the scope · include them: --workers".to_string()), "{failures:?}");
+    assert_eq!(coverage(&["report", "failures"]), ["top-level views skip 2 spawned workers · include them: --workers"]);
+
     record(serde_json::json!({(owner.as_str()): "ffffffff", (worker.as_str()): "ffffffff", (orphan.as_str()): "ffffffff"}));
     let text = run(&root, &["list", "--provider", "codex"]);
     assert!(text.starts_with("0 sessions ·") && text.contains("top-level views skip 3 spawned workers · include them: --workers\n"), "{text}");
     std::fs::write(root.dir.join("config/spawn-parents.json"), "{").unwrap();
     assert_eq!(run(&root, &["list", "--ids"]).lines().count(), 3, "an unreadable record leaves every session listed");
+}
+
+#[test]
+fn a_printed_command_reads_the_store_the_page_came_from() {
+    let root = Root::of(&["commands", "resume", "mixed"]);
+    std::os::unix::fs::symlink(&root.dir, root.dir.join("my codex")).unwrap();
+    let flags = ["--codex-root", "my codex", "--cache-dir", "it's a cache"];
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_ccm")).parent().unwrap();
+    let path = std::env::join_paths([bin.into(), "/usr/bin".into(), std::path::PathBuf::from("/bin")]).unwrap();
+    let sh = |line: &str| {
+        let out = Command::new("/bin/sh")
+            .args(["-c", line])
+            .current_dir(&root.dir)
+            .env_clear()
+            .env("HOME", &root.dir)
+            .env("PATH", &path)
+            .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", root.dir.join("config"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let ccm = |args: &str| sh(&format!("ccm {} '{}' {} \"{}\" sessions {args}", flags[0], flags[1], flags[2], flags[3]));
+    let typed = r"ccm --codex-root 'my codex' --cache-dir 'it'\''s a cache' sessions ";
+    for args in ["list --limit 1", "find . --tree --limit 1", "prompts --limit 1"] {
+        let page = ccm(args);
+        let next = page.split_once("continue: ").unwrap().1.split_once(" · or ").unwrap().0;
+        assert!(next.starts_with(typed), "{args}: {next}");
+        let rest = sh(next);
+        assert!(!rest.is_empty() && rest != page, "{args}: {rest}");
+    }
+    let found = ccm("find . --max 1");
+    let more = found.split_once("more in that session: ").unwrap().1.lines().next().unwrap();
+    assert!(more.starts_with("ccm --codex-root 'my codex' session find "), "a session's commands take no store: {more}");
+    assert!(!sh(more).is_empty());
+    let menu = ccm("report");
+    assert!(menu.contains(&format!("run one: {typed}report <name>")), "{menu}");
+    let retro = ccm("retro --jsonl");
+    let section = records(&retro).remove(0);
+    let more = section["more"].as_str().unwrap();
+    assert!(more.starts_with(typed), "{more}");
+    assert!(!sh(more).is_empty());
+    let shown = ccm("show '01a24c05 2.4' --budget 10");
+    assert!(shown.contains("ccm --codex-root 'my codex' session show 01a24c05"), "{shown}");
+    ccm("pack --view read --dir packed");
+    let packed = std::fs::read_to_string(root.dir.join("packed/chunk-01.txt")).unwrap();
+    assert!(!packed.contains("ccm session "), "{packed}");
 }

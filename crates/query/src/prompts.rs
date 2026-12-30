@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use claude_code_manager_core::session::reader::one_line;
 
 use crate::derive::head;
-use crate::out::{commas, Entry, Zone};
+use crate::out::{commas, Commands, Entry, Zone};
 
 pub const DEFAULT_CONTEXT: usize = 300;
 const PROMPT_CAP: usize = 600;
@@ -21,11 +21,12 @@ pub struct Options {
     pub grep: Option<Regex>,
     pub after_interrupt: bool,
     pub zone: Zone,
+    pub commands: Commands,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { context: DEFAULT_CONTEXT, full: false, grep: None, after_interrupt: false, zone: Zone::Local }
+        Options { context: DEFAULT_CONTEXT, full: false, grep: None, after_interrupt: false, zone: Zone::Local, commands: Commands::default() }
     }
 }
 
@@ -98,7 +99,7 @@ fn body(item: &Item, o: &Options) -> String {
         out.push_str("  >\n");
     }
     if shown.chars().count() < total {
-        out.push_str(&format!("  …[+{} chars · ccm session show {}]\n", commas(total - PROMPT_CAP), item.at));
+        out.push_str(&format!("  …[+{} chars · {} show {}]\n", commas(total - PROMPT_CAP), o.commands.session, item.at));
     }
     out
 }

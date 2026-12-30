@@ -580,7 +580,7 @@ fn run() -> Result<ExitCode> {
 
     match &cli.command {
         Some(Command::Session { op }) => session(&roots, op)?,
-        Some(Command::Sessions { op }) => sessions::run(&roots, cli.cache_dir.as_deref(), op)?,
+        Some(Command::Sessions { op }) => sessions::run(&roots, cli.cache_dir.as_deref(), cli.roots.commands(cli.cache_dir.as_deref()), op)?,
         Some(_) => {}
         None => {
             Cli::command().print_help()?;
