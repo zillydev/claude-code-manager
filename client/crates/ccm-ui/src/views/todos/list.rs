@@ -2,10 +2,10 @@
 //! under the list what ⌘Z takes back or why the last act failed.
 
 use crate::WindowShell;
-use ccm_domain::backend::todos::TodoItem;
+use ccm_domain::backend::todos::{TodoItem, TodoScope};
 use rune::{El, Span, Tx, col, el, rich, row, text};
 
-use super::super::parts::{button, glyph, notice, slim_scrolling};
+use super::super::parts::{button, glyph, hairline, notice, slim_scrolling};
 use super::row::{self, Ring};
 use crate::list::todos::{ClaimSays, Fold, Leaf, Row, actor, claim_says, clock};
 use crate::state::TodosState;
@@ -44,7 +44,8 @@ pub(super) fn list(s: &TodosState, t: &Theme) -> El {
 
 fn line(s: &TodosState, at: usize, r: &Row, t: &Theme) -> El {
     match r {
-        Row::Head { says, count } => head(s, at, says, *count, t),
+        Row::NoRepo { count, .. } => head(s, at, "No repo", *count, repo_indent(s, t), t),
+        Row::Head { says, count } => head(s, at, says, *count, size::ZERO, t),
         Row::Fold { of, says, count, open } => fold(s, at, of, says, *count, *open, t),
         Row::Todo(leaf) => s.item(&leaf.id).map_or_else(el, |item| todo(s, at, leaf, item, t)),
     }
@@ -56,13 +57,16 @@ fn over(s: &TodosState, at: usize, t: &Theme) -> f32 {
     if matches!(above, Some(Row::Todo(_))) { t.space.lg } else { size::ZERO }
 }
 
-/// A group's name on the edge its todos' rings share, and how many it has at the other.
-fn heading(name: El, count: usize, lit: bool, t: &Theme) -> El {
-    let count = text(count.to_string()).key("count").font(t.font.t.tabular).color(t.p.muted_on(lit));
+fn total(count: usize, t: &Theme) -> El {
+    text(count.to_string()).key("count").font(t.font.t.tabular)
+}
+
+fn heading(name: El, count: El, indent: f32, t: &Theme) -> El {
     row()
         .w_full()
         .h(size::TOOL + t.space.xs)
-        .px(t.space.md)
+        .pl(t.space.md + indent)
+        .pr(t.space.md)
         .gap(t.space.xs)
         .center_y()
         .child(name)
@@ -74,22 +78,40 @@ fn name(key: &str, says: &str, lit: bool, t: &Theme) -> El {
     text(says.to_owned()).key(key).shrink().truncate().font(t.font.control_strong).color(t.p.muted_on(lit))
 }
 
-fn head(s: &TodosState, at: usize, says: &str, count: usize, t: &Theme) -> El {
-    let line = heading(name("section-name", says, false, t), count, false, t);
+fn repo_indent(s: &TodosState, t: &Theme) -> f32 {
+    if matches!(s.scope(), TodoScope::All) { t.space.md } else { size::ZERO }
+}
+
+fn head(s: &TodosState, at: usize, says: &str, count: usize, indent: f32, t: &Theme) -> El {
+    let line = heading(name("section-name", says, false, t), total(count, t).color(t.p.muted), indent, t);
     col().key("head").w_full().px(t.space.sm).pt(over(s, at, t)).child(line)
 }
 
-/// A repo's heading, which a press folds.
 fn fold(s: &TodosState, at: usize, of: &Fold, says: &str, count: usize, open: bool, t: &Theme) -> El {
     let lit = matches!(s.list.cursor(), Some(Stop::Fold(f)) if f == of);
+    let space = matches!(of, Fold::Space(_));
+    let ink = if space { t.p.text } else { t.p.muted_on(lit) };
+    let (key, title, indent) = if space {
+        let title = text(says.to_owned()).key("section-name").shrink().truncate().font(t.font.item_strong).color(ink);
+        ("space-head", title, size::ZERO)
+    } else {
+        ("fold", name("name", says, lit, t), repo_indent(s, t))
+    };
+    let chevron = glyph(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, size::META_ICON).color(ink);
+    let named = row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(title).child(chevron);
+    let line = heading(named, total(count, t).color(ink), indent, t);
     let pressed = of.clone();
-    let chevron = glyph(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, size::META_ICON).color(t.p.muted_on(lit));
-    let named = row().shrink().min_w(size::ZERO).gap(t.space.xs).center_y().child(name("name", says, lit, t)).child(chevron);
-    let line = button(heading(named, count, lit, t).key("fold").label(format!("{says}, {count} open")).radius(radii::MEDIUM))
+    let line = button(line.key(key).label(format!("{says}, {count} open")).expanded(open).radius(radii::MEDIUM))
         .hover_fill(t.p.hover)
         .on_press(move |w: &mut WindowShell| w.todos_mut().toggle_fold(&pressed));
     let line = if lit { line.fill(t.p.picked) } else { line };
-    col().w_full().px(t.space.sm).pt(over(s, at, t)).child(line)
+    let block = col().w_full().px(t.space.sm);
+    if space {
+        let rule = (at > 0).then(|| col().w_full().px(t.space.md).py(t.space.sm).child(hairline(t).key("space-rule")));
+        block.children(rule).child(line)
+    } else {
+        block.pt(over(s, at, t)).child(line)
+    }
 }
 
 /// How deep a sub-todo's row still steps in: any deeper stands with these, and names its parent.

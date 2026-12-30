@@ -207,6 +207,9 @@ fn a_search_or_a_tag_unfolds_to_what_it_finds() {
     let leads: Vec<bool> = app.rt.state.todos().list.leaves().map(|leaf| leaf.lead).collect();
     assert_eq!(leads, [true, true, true, true, false]);
     assert_eq!(elements(&app.rt).text_in("todos-list", "count"), Some("1"), "what leads there is not counted");
+    app.rt.update(|w, _| w.todos_mut().go_to(DEEP[2]));
+    app.settle();
+    assert!(!lists(&app, REPARENT), "revealing a match must leave unrelated siblings filtered out");
     // Folded by hand and back, a parent shows all it has; the search's own fold is not kept.
     click_in(&mut app, &format!("todo:{PLAN}"), "unfold");
     assert_eq!(rows(&app), ["todos-head:Open", PLAN]);

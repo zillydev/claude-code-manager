@@ -32,6 +32,15 @@ pub enum Group {
     Month(i32, u8),
 }
 
+impl Group {
+    pub(crate) fn space(&self) -> Option<&str> {
+        match self {
+            Group::Loose(space) | Group::Repo(space, _) => Some(space),
+            _ => None,
+        }
+    }
+}
+
 /// Which todos have a row at the top level, group by group.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Order(pub Vec<(Group, Vec<String>)>);
@@ -136,22 +145,37 @@ impl Order {
 /// What was folded or unfolded by hand.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folds {
-    /// Untouched, only the first repo is open.
-    pub repos: BTreeMap<String, bool>,
+    /// All spaces and the first repo start open.
+    pub groups: BTreeMap<Fold, bool>,
+    /// A search or tag opens matching groups until the user folds them.
+    pub filtered_groups: BTreeMap<Fold, bool>,
     /// The todos whose sub-todos show.
     pub todos: BTreeSet<String>,
     /// The same under a search or a tag, until the filters change.
     pub peeked: BTreeMap<String, bool>,
 }
 
+impl Folds {
+    fn group_open(&self, of: &Fold, narrowed: bool, default: bool) -> bool {
+        if narrowed { self.filtered_groups.get(of).copied().unwrap_or(true) } else { self.groups.get(of).copied().unwrap_or(default) }
+    }
+
+    pub(crate) fn set_group(&mut self, of: Fold, narrowed: bool, open: bool) {
+        let groups = if narrowed { &mut self.filtered_groups } else { &mut self.groups };
+        groups.insert(of, open);
+    }
+}
+
 /// What a row that folds stands for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fold {
+    Space(String),
     Repo(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
+    NoRepo { space: String, count: usize },
     Head { says: String, count: usize },
     Fold { of: Fold, says: String, count: usize, open: bool },
     Todo(Leaf),
@@ -160,6 +184,8 @@ pub enum Row {
 impl Row {
     pub fn key(&self) -> String {
         match self {
+            Row::Fold { of: Fold::Space(space), .. } => format!("todos-space:{space}"),
+            Row::NoRepo { space, .. } => format!("todos-loose:{space}"),
             Row::Head { says, .. } => format!("todos-head:{says}"),
             Row::Fold { of: Fold::Repo(id), .. } => format!("todos-repo:{id}"),
             Row::Todo(leaf) if leaf.again => format!("todo-again:{}", leaf.id),
@@ -173,53 +199,57 @@ pub fn todo_key(id: &str) -> String {
     format!("todo:{id}")
 }
 
-/// `order`'s rows as `folds` leaves them, with what `listed` has of `tree` nested under each. A search opens every repo.
+/// `order`'s rows as `folds` leaves them, with what `listed` has of `tree` nested under each. Search results start expanded.
 pub fn rows(order: &Order, folds: &Folds, tree: &Tree, listed: &Listed, by: &Grouping<'_>) -> Vec<Row> {
     let nest = Nest::new(order.0.iter().flat_map(|(_, ids)| ids).map(String::as_str), tree, listed, folds);
     let mut out = Vec::new();
-    let shown: Vec<(&Group, Vec<&String>)> =
-        order.0.iter().map(|(g, ids)| (g, ids.iter().filter(|id| nest.is_top(id)).collect())).collect();
-    let shown: Vec<_> = shown.into_iter().filter(|(_, ids): &(_, Vec<_>)| !ids.is_empty()).collect();
-    let count = |ids: &[&String]| ids.iter().map(|id| nest.count(id)).sum::<usize>();
-    let mut first = true;
-    let mut at = 0;
-    while let Some((group, ids)) = shown.get(at) {
-        let Group::Repo(space, _) = group else {
-            let says = head(group, by);
-            out.push(Row::Head { says, count: count(ids) });
-            ids.iter().for_each(|id| nest.put(&mut out, id, 0));
-            at += 1;
-            continue;
-        };
-        let run: Vec<_> = shown[at..].iter().take_while(|(g, _)| matches!(g, Group::Repo(s, _) if s == space)).collect();
-        at += run.len();
-        // Nothing else says whose repos these are when the space has no todos of its own.
-        if *by.scope == TodoScope::All && !shown.iter().any(|(g, _)| matches!(g, Group::Loose(s) if s == space)) {
-            out.push(Row::Head { says: capitalized(space), count: run.iter().map(|(_, ids)| count(ids)).sum() });
-        }
-        for (group, ids) in run {
-            let Group::Repo(_, id) = group else { continue };
-            let open = listed.narrowed || folds.repos.get(id).copied().unwrap_or(first);
-            first = false;
-            let says = by.projects.repo(id).map_or_else(|| "a removed repo".to_owned(), |r| r.name.clone());
-            out.push(Row::Fold { of: Fold::Repo(id.clone()), says, count: count(ids), open });
-            if open {
-                ids.iter().for_each(|id| nest.put(&mut out, id, 0));
+    let shown: Vec<_> = order
+        .0
+        .iter()
+        .filter_map(|(group, ids)| {
+            let ids: Vec<_> = ids.iter().filter(|id| nest.is_top(id)).collect();
+            let count = ids.iter().map(|id| nest.count(id)).sum::<usize>();
+            (!ids.is_empty()).then_some((group, ids, count))
+        })
+        .collect();
+    // Hiding the first space must not expand a repo in another space.
+    let first = shown.iter().find_map(|(group, _, _)| match group {
+        Group::Repo(_, id) => Some(id),
+        _ => None,
+    });
+    for run in shown.chunk_by(|a, b| a.0.space() == b.0.space()) {
+        if *by.scope == TodoScope::All
+            && let Some(space) = run[0].0.space()
+        {
+            let of = Fold::Space(space.to_owned());
+            let open = folds.group_open(&of, listed.narrowed, true);
+            let count = run.iter().map(|(_, _, count)| count).sum();
+            out.push(Row::Fold { of, says: capitalized(space), count, open });
+            if !open {
+                continue;
             }
+        }
+        for &(group, ref ids, count) in run {
+            match group {
+                Group::Repo(_, id) => {
+                    let of = Fold::Repo(id.clone());
+                    let open = folds.group_open(&of, listed.narrowed, first == Some(id));
+                    let says = by.projects.repo(id).map_or_else(|| "a removed repo".to_owned(), |r| r.name.clone());
+                    out.push(Row::Fold { of, says, count, open });
+                    if !open {
+                        continue;
+                    }
+                }
+                Group::Loose(space) => out.push(Row::NoRepo { space: space.clone(), count }),
+                Group::Claimed => out.push(Row::Head { says: "Claimed".to_owned(), count }),
+                Group::Open => out.push(Row::Head { says: "Open".to_owned(), count }),
+                Group::Day(day) => out.push(Row::Head { says: day_head(*day, by.today), count }),
+                Group::Month(year, month) => out.push(Row::Head { says: when::month_head(*year, *month, by.today), count }),
+            }
+            ids.iter().for_each(|id| nest.put(&mut out, id, 0));
         }
     }
     out
-}
-
-fn head(group: &Group, by: &Grouping<'_>) -> String {
-    match group {
-        Group::Claimed => "Claimed".to_owned(),
-        Group::Loose(space) if *by.scope == TodoScope::All => format!("{}, no repo", capitalized(space)),
-        Group::Loose(_) => "No repo".to_owned(),
-        Group::Repo(..) | Group::Open => "Open".to_owned(),
-        Group::Day(day) => day_head(*day, by.today),
-        Group::Month(year, month) => when::month_head(*year, *month, by.today),
-    }
 }
 
 /// What a window's titlebar and its scope button call `scope`: a name two spaces share takes its space after it.

@@ -133,6 +133,41 @@ proptest! {
 }
 
 #[test]
+fn space_totals_include_loose_todos_and_folded_repos_but_leave_claims_separate() {
+    let items = [
+        item(0, None, true),
+        item(1, None, false),
+        item(2, Some(0), false),
+        TodoItem { parent: Some("000002".into()), ..item(3, Some(0), false) },
+        TodoItem { space: "work".into(), ..item(4, None, false) },
+    ];
+    let tree = Tree::of(&items);
+    let folds = Folds { groups: BTreeMap::from([(Fold::Repo("r0".to_owned()), false)]), ..Folds::default() };
+    grouped(&TodoScope::All, |by| {
+        let order = Order::of(&[&items[0], &items[1], &items[2], &items[4]], by, |_| 1);
+        let laid = rows(&order, &folds, &tree, &listed(&items, &tree, false), by);
+        let headings: Vec<_> = laid
+            .iter()
+            .filter_map(|r| match r {
+                Row::NoRepo { count, .. } | Row::Head { count, .. } | Row::Fold { count, .. } => Some((r.key(), *count)),
+                Row::Todo(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                ("todos-head:Claimed".into(), 1),
+                ("todos-space:personal".into(), 3),
+                ("todos-loose:personal".into(), 1),
+                ("todos-repo:r0".into(), 2),
+                ("todos-space:work".into(), 1),
+                ("todos-loose:work".into(), 1),
+            ]
+        );
+    });
+}
+
+#[test]
 fn every_repo_has_its_heading_and_a_search_opens_everything() {
     let items: Vec<TodoItem> = (0..8).flat_map(|n| (0..8 - n).map(move |k| item(n * 16 + k, Some(n), false))).collect();
     let scope = TodoScope::Space("personal".into());

@@ -14,7 +14,7 @@ use super::fixture::{
     start,
 };
 use crate::registry::{pid, registry_seed, session_id};
-use crate::support::{NARROW, SCALE, click, cmd, drag, elements, escape, focused, press, rect, settle, type_text};
+use crate::support::{NARROW, SCALE, click, cmd, drag, elements, escape, focused, press, rect, rect_in, settle, type_text};
 
 fn key(app: &mut crate::support::TestApp, k: Key) {
     press(&mut app.rt, k, Mods::default());
@@ -130,12 +130,95 @@ fn the_picker_counts_todos_searches_and_shows_archived_work() {
 }
 
 #[test]
+fn spaces_stand_apart_even_with_repos_folded() {
+    let mut app = start(
+        vec![Todo::new("ac0001", "Build", 1).repo("cm"), Todo::new("ac0002", "Ship", 2).space("acme").repo("core")],
+        on(TodoScope::All),
+    );
+    key(&mut app, Key::Left);
+    let [left, _, _, _] = rect(&app.rt, "section-name");
+    let [repo, top, _, height] = rect(&app.rt, "fold");
+    assert!(rect_in(&app.rt, "fold", "name")[0] > left, "indent repo names under their space");
+    let [x, y, _, _] = rect(&app.rt, "space-rule");
+    assert!(x > repo && y > top + height, "leave room for a divider after a folded repo");
+    key(&mut app, Key::Right);
+    assert!(has(&app, "line") && has(&app, "space-rule"), "keep the divider when a repo opens");
+}
+
+#[test]
+fn a_space_folds_without_changing_either_repos_state() {
+    let mut app = start(
+        vec![Todo::new("ac0001", "Build", 1).repo("cm"), Todo::new("ac0002", "Ship", 2).space("acme").repo("core")],
+        on(TodoScope::All),
+    );
+    let rows = |app: &crate::support::TestApp| app.rt.state.todos().list.rows().iter().map(|r| r.key()).collect::<Vec<_>>();
+    let expanded = rows(&app);
+    assert!(expanded.contains(&"todo:ac0002".into()) && !expanded.contains(&"todo:ac0001".into()));
+    click(&mut app.rt, "space-head");
+    app.settle();
+    assert_eq!(rows(&app), ["todos-space:acme".to_owned(), "todos-space:personal".to_owned(), format!("todos-repo:{}", pid("cm"))]);
+    assert!(elements(&app.rt).texts_under("space-head").contains(&"1"), "keep the collapsed total");
+    key(&mut app, Key::Right);
+    assert_eq!(rows(&app), expanded);
+    key(&mut app, Key::Down);
+    key(&mut app, Key::Left);
+    key(&mut app, Key::Left);
+    assert_eq!(rows(&app).len(), 3, "← on a closed repo folds the enclosing space");
+    key(&mut app, Key::Enter);
+    assert_eq!(rows(&app).len(), 4, "restore the repo as folded");
+}
+
+#[test]
+fn folding_a_space_from_a_todo_in_a_narrow_window_returns_to_its_heading() {
+    let mut app = start(vec![Todo::new("ac0001", "Build", 1)], on(TodoScope::All));
+    app.rt.set_viewport((640.0, 420.0), SCALE);
+    app.settle();
+    key(&mut app, Key::Enter);
+    assert!(has(&app, "todo-back"));
+    key(&mut app, Key::Left);
+    assert!(has(&app, "space-head") && !has(&app, "todo-back") && !has(&app, "line"));
+    key(&mut app, Key::Enter);
+    assert!(has(&app, "line"), "the heading stays selected and reopens the space");
+}
+
+#[test]
+fn a_filter_reveals_a_closed_space_without_forgetting_its_fold() {
+    let mut app = start(
+        vec![
+            Todo::new("ab0001", "Build", 1),
+            Todo::new("ab0002", "Ship", 2).repo("cm"),
+            Todo::new("ab0003", "Plan", 3).claim("uuid", None),
+        ],
+        on(TodoScope::All),
+    );
+    click(&mut app.rt, "space-head");
+    app.settle();
+    let listed = |app: &crate::support::TestApp, id: &str| app.rt.state.todos().list.leaves().any(|leaf| leaf.id == id);
+    assert!(listed(&app, "ab0003") && !listed(&app, "ab0001") && !listed(&app, "ab0002"));
+    letter(&mut app, "/");
+    letter(&mut app, "Ship");
+    assert!(listed(&app, "ab0002"));
+    click(&mut app.rt, "space-head");
+    app.settle();
+    assert!(!listed(&app, "ab0002"), "matches can be folded while searching");
+    click(&mut app.rt, "space-head");
+    app.settle();
+    assert!(listed(&app, "ab0002"));
+    app.rt.update(|w, _| w.todos_mut().clear_search());
+    app.settle();
+    assert!(!listed(&app, "ab0001") && !listed(&app, "ab0002"), "restore the unfiltered fold");
+    app.rt.update(|w, _| w.todos_mut().go_to("ab0002"));
+    app.settle();
+    assert!(listed(&app, "ab0002") && listed(&app, "ab0001"), "going to a todo opens its space");
+}
+
+#[test]
 fn claims_come_first_then_repos_that_fold() {
     let mut app = start(backlog(), on(personal()));
     let keys = |app: &crate::support::TestApp| app.rt.state.todos().list.rows().iter().map(|r| r.key()).collect::<Vec<_>>();
     let rows = keys(&app);
     assert_eq!(rows[..3], ["todos-head:Claimed".to_owned(), format!("todo:{ATTACHMENTS}"), format!("todo:{CHIP}")]);
-    assert_eq!(rows[3], "todos-head:No repo");
+    assert_eq!(rows[3], "todos-loose:personal");
     assert_eq!(rows[6], "todo:beef01", "what waits on another goes last in its group");
     assert_eq!(rows[7], format!("todos-repo:{}", pid("cm")), "the fullest repo first, open");
     assert_eq!(rows.iter().filter(|r| r.starts_with("todos-repo:")).count(), 9, "every repo has its own heading: {rows:#?}");

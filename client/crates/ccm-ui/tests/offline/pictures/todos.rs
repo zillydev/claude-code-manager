@@ -6,15 +6,37 @@ use ccm_ui::{TodosSeed, WindowSpawn};
 use rune::{Key, Mods};
 
 use super::Case;
-use crate::support::{Seed, TestApp, cmd, cmd_shift, press, settle, type_text};
+use crate::support::{Seed, TestApp, click, cmd, cmd_shift, press, settle, type_text};
 use crate::test_app::fixtures::NOW_MS;
 use crate::todos::fixture::{
-    ATTACHMENTS, CARD, DEEP, IMPORTER, PLAN, TREE, agent_edits, backlog, manager, nested, on, personal, popover_seed, ready, seeded,
+    ATTACHMENTS, CARD, DEEP, IMPORTER, PLAN, TREE, Todo, agent_edits, backlog, manager, nested, on, personal, popover_seed, ready, seeded,
     show_session,
 };
 
 /// At all three window sizes: two panes, two at their narrowest, and one.
-pub const WINDOWS: [Case; 3] = [
+pub const WINDOWS: [Case; 5] = [
+    Case {
+        name: "todos-spaces-folded",
+        seed: spaces,
+        setup: |app, _| {
+            ready(app);
+            click(&mut app.rt, "space-head");
+            app.settle();
+        },
+        shows: &["fold", "space-head", "space-rule"],
+        sidebar: false,
+    },
+    Case {
+        name: "todos-spaces-open",
+        seed: spaces,
+        setup: |app, _| {
+            ready(app);
+            press(&mut app.rt, Key::Left, Mods::default());
+            app.settle();
+        },
+        shows: &["fold", "space-head", "space-rule"],
+        sidebar: false,
+    },
     Case {
         name: "todos-nested",
         seed: || seeded(nested(), TodosSeed { unfolded: vec![PLAN.into(), IMPORTER.into()], ..on(manager()) }).clock(NOW_MS),
@@ -37,6 +59,17 @@ pub const WINDOWS: [Case; 3] = [
         sidebar: false,
     },
 ];
+
+fn spaces() -> Seed {
+    let todos = vec![
+        Todo::new("ac0001", "Rotate the signing keys", 1).repo("cm"),
+        Todo::new("ac0002", "Update the release checklist", 2).repo("cm"),
+        Todo::new("ac0003", "Schedule the next drill", 3).space("acme").repo("core"),
+        Todo::new("ac0004", "Check the worker logs", 4).repo("sb"),
+        Todo::new("ac0005", "Document the release steps", 5).repo("wb"),
+    ];
+    seeded(todos, on(TodoScope::All))
+}
 
 /// What opens over the window, or in it, each fresh at its size.
 pub const SURFACES: [Case; 12] = [

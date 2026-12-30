@@ -16,8 +16,8 @@ pub const KEYS_TITLE: &str = "Keys in a Todos window";
 /// The ⌘/ sheet's rows.
 pub const TODO_KEYS: [(&str, &str); 23] = [
     ("↑ / ↓, K / J", "Move through todos"),
-    ("← / →", "Fold or unfold a repo or a todo’s sub-todos; ← on a sub-todo goes up to its parent"),
-    ("Enter", "Open the todo"),
+    ("← / →", "Fold or unfold a space, repo or todo. ← on a sub-todo goes to its parent"),
+    ("Enter", "Open a todo or toggle a space or repo"),
     ("Esc", "Back from a field, then from the todo, then clear the search"),
     ("N", "New todo"),
     ("X", "Mark done, or reopen a finished todo"),

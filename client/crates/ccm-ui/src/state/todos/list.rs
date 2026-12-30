@@ -20,7 +20,7 @@ pub enum Stop {
 impl Row {
     fn stop(&self) -> Option<Stop> {
         match self {
-            Row::Head { .. } => None,
+            Row::NoRepo { .. } | Row::Head { .. } => None,
             Row::Fold { of, .. } => Some(Stop::Fold(of.clone())),
             Row::Todo(leaf) => Some(Stop::Todo(leaf.id.clone())),
         }
@@ -166,6 +166,7 @@ impl TodosState {
         self.list.order = self.fresh_order();
         self.list.marked.clear();
         self.list.folds.peeked.clear();
+        self.list.folds.filtered_groups.clear();
         self.list.listed = self.listing(true).listed;
         self.list.seen = self.revisions();
         if let Some(id) = self.selected_id().map(str::to_owned)
@@ -269,6 +270,8 @@ impl TodosState {
     fn move_to(&mut self, stop: Stop, again: bool) {
         if let Stop::Todo(id) = &stop {
             self.list.marked.remove(id);
+        } else {
+            self.drilled = false;
         }
         self.list.point_at(stop, again);
         self.list.at = self.list.index().unwrap_or(self.list.at);
@@ -319,19 +322,16 @@ impl TodosState {
     }
 
     pub fn toggle_fold(&mut self, of: &Fold) {
-        let open = self.list.rows.iter().find_map(|r| match r {
+        let Some(open) = self.list.rows.iter().find_map(|r| match r {
             Row::Fold { of: f, open, .. } if f == of => Some(*open),
             _ => None,
-        });
-        self.set_fold(of, !open.unwrap_or(false));
-        self.list.cursor = Some(Stop::Fold(of.clone()));
-        self.settle_cursor();
-    }
-
-    fn set_fold(&mut self, of: &Fold, open: bool) {
-        let Fold::Repo(id) = of;
-        self.list.folds.repos.insert(id.clone(), open);
+        }) else {
+            return;
+        };
+        self.list.folds.set_group(of.clone(), self.list.listed.narrowed, !open);
         self.lay_rows();
+        self.move_to(Stop::Fold(of.clone()), false);
+        self.reveal = self.list.index().map(|at| self.list.rows[at].key());
     }
 
     /// → opens the row the cursor is on; ← closes it, else goes up to its parent or closes the group its todo is in.
@@ -348,8 +348,13 @@ impl TodosState {
         }
         let of = match self.list.rows.get(at) {
             Some(Row::Fold { of, open: is, .. }) if *is != open => Some(of.clone()),
+            Some(Row::Fold { of: Fold::Repo(_), .. }) if !open => self.list.rows[..at].iter().rev().find_map(|r| match r {
+                Row::Fold { of: of @ Fold::Space(_), .. } => Some(of.clone()),
+                _ => None,
+            }),
             Some(Row::Todo(leaf)) if !open => match self.list.order.group_of(&leaf.id) {
                 Some(Group::Repo(_, repo)) => Some(Fold::Repo(repo.clone())),
+                Some(Group::Loose(space)) if self.scope == TodoScope::All => Some(Fold::Space(space.clone())),
                 _ => None,
             },
             _ => None,
@@ -359,19 +364,31 @@ impl TodosState {
         true
     }
 
-    /// Unfolds the parents `id` is under, and the repo group they are in.
     fn unfold_to(&mut self, id: &str) {
-        let line = std::iter::once(id).chain(self.tree.ancestors(id));
-        let mut line: Vec<String> = line.map(str::to_owned).collect();
-        let Some(top) = line.iter().position(|id| self.list.order.group_of(id).is_some()) else { return };
-        line.truncate(top + 1);
-        if !self.list.listed.narrowed {
-            self.list.folds.todos.extend(line[1..].iter().cloned());
+        let narrowed = self.list.listed.narrowed;
+        let folds = &mut self.list.folds;
+        let mut top = id;
+        let mut ancestors = self.tree.ancestors(id);
+        let group = loop {
+            if let Some(group) = self.list.order.group_of(top) {
+                break group;
+            }
+            let Some(parent) = ancestors.next() else { return };
+            top = parent;
+            if !narrowed {
+                folds.todos.insert(parent.to_owned());
+            } else if folds.peeked.get(parent) == Some(&false) {
+                // The search already opens the path. An explicit unfold would also show unrelated siblings.
+                folds.peeked.remove(parent);
+            }
+        };
+        if self.scope == TodoScope::All
+            && let Some(space) = group.space()
+        {
+            folds.set_group(Fold::Space(space.to_owned()), narrowed, true);
         }
-        self.lay_rows();
-        let Some(Group::Repo(_, repo)) = self.list.order.group_of(&line[top]).cloned() else { return };
-        if !self.list.leaves().any(|leaf| leaf.id == line[top]) {
-            self.set_fold(&Fold::Repo(repo), true);
+        if let Group::Repo(_, repo) = group {
+            folds.set_group(Fold::Repo(repo.clone()), narrowed, true);
         }
     }
 

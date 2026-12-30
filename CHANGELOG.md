@@ -93,6 +93,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Changed**
 
+- **All todos** separates spaces with a thin divider and indents their repos. Click a space heading or press ← or → to collapse or expand it. The total stays visible, and reopening the space restores which repos you had open. Claimed todos stay in their own group.
+
 - **Workspace guards run through global hooks.** `ccm space sync` clears managed workspace hooks, leaving only `.agents/skills/` when the space supplies skills and no generated workspace files otherwise. Archived workspaces get the same cleanup on restore. If you edited a hook, CCM keeps its script and reports the conflict.
 
 - **The project selector opens the repo you have selected.** It unfolds only the repo you filter by, or the one your selected workspace is under. The repo with the newest session no longer opens by itself.
