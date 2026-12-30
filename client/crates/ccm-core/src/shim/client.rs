@@ -13,6 +13,7 @@ use crate::transport::{framing, local};
 use crate::util::{lock, thread, wait};
 use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostExit, PromptId, ReturnedPrompt};
 use ccm_domain::backend::shim::{SHIM_PROTOCOL, ShimHello, ShimRequest, ShimResponse};
+use ccm_domain::backend::wire::CLOSE_IDLE;
 
 pub(crate) struct Connection {
     pub hello: Box<ShimHello>,
@@ -90,7 +91,8 @@ impl Connection {
         lock(&progress.state).link = Some(stream.clone());
         let writer = progress.clone();
         thread("ccm-shim-write", move || writer.write(rx))?;
-        let client = Client { tx, progress: progress.clone(), pgid: self.hello.pgid };
+        let closes_idle = self.hello.capabilities.iter().any(|c| c == CLOSE_IDLE);
+        let client = Client { tx, progress: progress.clone(), pgid: self.hello.pgid, closes_idle };
         let identity = (self.hello.pid, self.hello.started_ms);
         thread("ccm-shim-read", move || {
             progress.read(stream, &self.path, identity, receive);
@@ -104,6 +106,8 @@ pub(crate) struct Client {
     tx: mpsc::Sender<ShimRequest>,
     progress: Arc<Progress>,
     pub pgid: Option<i32>,
+    /// The shim takes `ChatCommand::CloseIdle`; one started by an older `ccm` does not.
+    pub closes_idle: bool,
 }
 
 #[derive(Default)]
@@ -362,7 +366,7 @@ mod tests {
         let progress = Arc::new(Progress::default());
         lock(&progress.state).link = Some(link.clone());
         let (tx, _rx) = mpsc::channel();
-        let client = Client { tx, progress, pgid: None };
+        let client = Client { tx, progress, pgid: None, closes_idle: true };
         client.wait("disk sync", Duration::ZERO, |state| state.synced >= 1);
         client.wait("command", Duration::ZERO, |state| state.completed >= 1);
         let late = ShimResponse::DiskSynced { seq: 1 };
@@ -374,7 +378,7 @@ mod tests {
     #[test]
     fn a_prompt_is_the_shims_once_it_names_it_or_is_done_with_its_command() {
         let (tx, _rx) = mpsc::channel();
-        let client = Client { tx, progress: Arc::default(), pgid: None };
+        let client = Client { tx, progress: Arc::default(), pgid: None, closes_idle: true };
         let id = |name: &str| PromptId(name.into());
         let send = |name: &str| {
             let mode = ccm_domain::backend::chat::SendMode::Queue;

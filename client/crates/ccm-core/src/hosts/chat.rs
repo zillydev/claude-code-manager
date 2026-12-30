@@ -78,6 +78,11 @@ impl Step<'_> {
                     self.close(session, QueueInput::Close);
                 }
             }
+            ChatCommand::CloseIdle => {
+                if self.st.sessions.get(session).is_some_and(Session::rests) {
+                    self.close(session, QueueInput::Close);
+                }
+            }
             ChatCommand::Snapshot => self.snapshot(session),
             ChatCommand::TakeReturned => match self.inner.stores.returned.delivery(session) {
                 Ok(returned) if returned.is_empty() => {}

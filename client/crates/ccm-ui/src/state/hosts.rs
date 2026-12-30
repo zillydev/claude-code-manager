@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use ccm_domain::backend::SessionActivity;
-use ccm_domain::backend::chat::HostPhase;
+use ccm_domain::backend::chat::{ChatCommand, HostPhase};
 use ccm_domain::{BlockReason, SessionId, SessionState, WindowKey};
 
 use super::State;
@@ -126,11 +126,12 @@ impl State {
         self.switch_to(&self.opened_by(row), home);
     }
 
-    /// The Open tab's ✕: an idle host ends now; a busy one asks first, since ending it loses the turn.
+    /// The Open tab's ✕: an idle host ends now, unless it is at work by the time that arrives; a busy one asks first,
+    /// since ending it loses the turn.
     pub fn close_host(&mut self, session: &SessionId) {
         let Some(host) = self.data.activity_of(session) else { return };
         match host.state {
-            SessionState::Idle => self.close_host_now(session.clone(), false),
+            SessionState::Idle => self.close_host_now(session.clone(), ChatCommand::CloseIdle),
             SessionState::Running | SessionState::Background => self.ask_host(session, true),
             SessionState::AwaitingInput => self.ask_host(session, false),
         }
@@ -150,10 +151,10 @@ impl State {
         idle
     }
 
-    /// Close idle.
+    /// Close idle. Each host checks again as the command arrives, since what this window last drew may be behind.
     pub fn close_idle(&mut self) {
         for session in self.closable_hosts() {
-            self.close_host_now(session, false);
+            self.close_host_now(session, ChatCommand::CloseIdle);
         }
     }
 }

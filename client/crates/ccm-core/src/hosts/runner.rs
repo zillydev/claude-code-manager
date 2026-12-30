@@ -6,6 +6,7 @@ use crate::session_lock::SessionLock;
 use crate::shim::ShimLaunch;
 use ccm_domain::backend::chat::{Applied, ChatCommand, HostPhase, ReturnedPrompt};
 use ccm_domain::backend::shim::{SHIM_PROTOCOL, ShimHello};
+use ccm_domain::backend::wire::CLOSE_IDLE;
 use ccm_domain::machines::focus::RouterInput;
 use ccm_domain::machines::host::Claim;
 use ccm_domain::machines::queue::QueueInput;
@@ -71,7 +72,7 @@ impl Hosts {
     pub(crate) fn reap_idle(&self, launch: &SessionId) {
         self.step(|step| {
             let id = step.current(launch);
-            if step.st.sessions.get(&id).is_some_and(|s| !s.state().is_busy() && s.queue.prompts().is_empty()) {
+            if step.st.sessions.get(&id).is_some_and(Session::rests) {
                 step.close(&id, QueueInput::Close);
             }
         });
@@ -88,7 +89,7 @@ impl Hosts {
         }
         send(ShimHello {
             protocol: SHIM_PROTOCOL,
-            capabilities: vec![],
+            capabilities: vec![CLOSE_IDLE.into()],
             launch_id: launch.clone(),
             canonical_id: id.clone(),
             provider: s.provider,

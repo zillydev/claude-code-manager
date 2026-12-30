@@ -531,7 +531,7 @@ impl Data {
                 self.versions.outcomes += 1;
             }
             Event::Chat(envelope) => {
-                if self.docs_mut(machine).floors.admit(&envelope) {
+                if !self.elsewhere(machine, &envelope.session) && self.docs_mut(machine).floors.admit(&envelope) {
                     let settings = if let ChatEvent::Settings(applied) = &envelope.event { Some(applied.clone()) } else { None };
                     let unspawned = matches!(&envelope.event, ChatEvent::Exit { exit } if exit.spawn_failed);
                     let session = Arc::make_mut(Arc::make_mut(&mut self.chat).entry(envelope.session.clone()).or_default());

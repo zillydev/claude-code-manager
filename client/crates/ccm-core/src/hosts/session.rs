@@ -209,6 +209,11 @@ impl Session {
         (state, self.waiting_since_ms)
     }
 
+    /// Whether nothing runs, waits or is asked, so ending the host loses nothing.
+    pub(super) fn rests(&self) -> bool {
+        !self.state().is_busy() && self.queue.prompts().is_empty()
+    }
+
     /// Whether the user is asked something: Close without `force` is refused then.
     pub(super) fn awaits_user(&self) -> bool {
         self.state() == SessionState::AwaitingInput

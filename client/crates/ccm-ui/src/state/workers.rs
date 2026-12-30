@@ -210,7 +210,7 @@ impl State {
     }
 
     /// Everything a delete of `targets` takes: each with the workers attached under it, the sessions before the workers.
-    pub fn delete_targets(&self, targets: &[SessionId]) -> Vec<SessionId> {
+    pub(super) fn delete_targets(&self, targets: &[SessionId]) -> Vec<SessionId> {
         let mut all = self.workers.graph.delete_set(targets);
         all.retain(|id| self.workers.at.contains_key(id));
         all.sort_by_key(|id| self.workers.graph.is_attached(id));

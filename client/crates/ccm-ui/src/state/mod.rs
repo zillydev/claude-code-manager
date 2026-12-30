@@ -7,7 +7,7 @@ mod bookmarks;
 pub mod capture;
 pub mod catalog;
 pub mod chat;
-mod deletes;
+pub mod deletes;
 mod details;
 pub mod editors;
 pub mod find;

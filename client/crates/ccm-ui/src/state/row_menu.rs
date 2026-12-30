@@ -143,9 +143,7 @@ impl State {
             RowAction::CopyLink => tx.copy(DeepLink::Session(session).to_url()),
             RowAction::Keep => self.set_promoted(session, true),
             RowAction::Return => self.set_promoted(session, false),
-            RowAction::Delete(sessions) => {
-                self.overlays.open(Surface::ConfirmDelete(sessions));
-            }
+            RowAction::Delete(sessions) => self.ask_delete_of(sessions),
         }
     }
 }

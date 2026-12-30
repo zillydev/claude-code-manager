@@ -188,7 +188,7 @@ impl Hosts {
             Command::NewSession { cwd, ask } => self.step(|s| s.new_session(cwd, ask)),
             Command::Chat { session, window, command } => {
                 // A Close hands back what the CLI never took: what its file already holds is settled first.
-                if matches!(command, ChatCommand::Close { .. }) {
+                if matches!(command, ChatCommand::Close { .. } | ChatCommand::CloseIdle) {
                     self.before_disk_delta(&session);
                 }
                 let remote = self.step(|s| {

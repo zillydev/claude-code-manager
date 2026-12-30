@@ -116,6 +116,9 @@ pub enum ChatCommand {
     Close {
         force: bool,
     },
+    /// End the host only if it rests when this arrives, whatever the sender last saw: no turn, background work, card or
+    /// waiting prompt. Only a daemon or shim that offers `wire::CLOSE_IDLE` takes it.
+    CloseIdle,
     /// The snapshot a window opening this session mid-turn replays (`ChatEvent::Snapshot`), then live events above it.
     Snapshot,
     /// Prompts kept on disk when an earlier run ended with them unread; answered by `ChatEvent::Returned`.

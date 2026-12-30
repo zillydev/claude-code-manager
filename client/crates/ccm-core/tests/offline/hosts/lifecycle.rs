@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use ccm_core::driver::DriverInput;
 use ccm_core::timing;
-use ccm_domain::backend::chat::{ChatCommand, ChatEvent, HostPhase, PromptStage, RunState};
+use ccm_domain::backend::chat::{Activity, ChatCommand, ChatEvent, HostPhase, PromptStage, RunState};
 use ccm_domain::backend::request::{Permission, PermissionKind, PermissionOption, RequestAnswer, RequestBody, RequestCard, RequestSource};
 use ccm_domain::machines::request::{ANSWER_IN_FLIGHT, ANSWER_UNKNOWN};
 use ccm_domain::session::{Provider, SessionId, SessionState};
@@ -82,6 +82,45 @@ fn close_is_refused_while_the_user_is_asked_and_force_closes() {
     assert!(h.chats(&s).contains(&ChatEvent::Phase { phase: HostPhase::Closing }));
     h.until("no host left", |e| matches!(e, Event::Activity(a) if a.is_empty()));
     assert_eq!(h.hosts.guard(None), CloseDecision::Allow);
+}
+
+#[test]
+fn close_idle_ends_only_a_host_that_rests_when_it_arrives() {
+    let (factory, started) = Factory::new();
+    let mut h = Harness::new(factory);
+    h.window(MAIN);
+    let s = h.session(Provider::Claude);
+    let first = h.send(&s, MAIN, "go");
+    let host = next(&started);
+    let takes = |prompt| {
+        host.say(ChatEvent::Prompt { prompt, stage: PromptStage::Started });
+        host.say(ChatEvent::Run { run: RunState::Running });
+    };
+    let ended = || ChatEvent::TurnEnded { ok: true, interrupted: false, local: false, text: None };
+    let turn_over = || [ended(), ChatEvent::Run { run: RunState::Idle }].into_iter().for_each(|e| host.say(e));
+    let working = |n| ChatEvent::Activity { activity: Activity { background: n, ..Activity::default() } };
+    takes(first);
+    turn_over();
+    assert_eq!(h.hosts.activity()[0].state, SessionState::Idle, "what a window's Close idle is pressed on");
+
+    let second = h.send(&s, MAIN, "again");
+    h.chat(&s, MAIN, ChatCommand::CloseIdle);
+    assert!(!host.closed(), "a prompt got there first");
+    takes(second);
+    host.say(ChatEvent::Request { card: card("r1") });
+    h.chat(&s, MAIN, ChatCommand::CloseIdle);
+    host.say(ChatEvent::RequestCancelled { request: "r1".into() });
+    h.chat(&s, MAIN, ChatCommand::CloseIdle);
+    host.say(working(1));
+    turn_over();
+    assert_eq!(h.hosts.activity()[0].state, SessionState::Background);
+    h.chat(&s, MAIN, ChatCommand::CloseIdle);
+    assert!(!host.closed() && !h.chats(&s).contains(&ChatEvent::Phase { phase: HostPhase::Closing }));
+
+    host.say(working(0));
+    h.chat(&s, MAIN, ChatCommand::CloseIdle);
+    h.chat_until(&s, "the closed exit", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
+    assert!(host.closed());
 }
 
 #[test]

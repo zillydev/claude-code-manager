@@ -29,6 +29,7 @@ fn every_command() {
         CloseTranscript { view: 1 },
         NewSession { cwd: s(), ask: 2 },
         Chat { session: id(), window: s(), command: ChatCommand::Snapshot },
+        Chat { session: id(), window: s(), command: ChatCommand::CloseIdle },
         GlobalFind { query: s(), page: 0 },
         Meta(MetaCommand::Load),
         Meta(MetaCommand::SetPromoted { session: id(), promoted: true }),

@@ -3,12 +3,15 @@
 //! window, ✕ ends an idle host at once and asks first for a busy one, and Close idle never ends a host that runs a
 //! turn or waits for an answer.
 
+use ccm_core::Command;
 use ccm_domain::SessionState::{AwaitingInput, Idle};
+use ccm_domain::backend::ChatCommand;
 use ccm_domain::{SessionId, SessionState};
 use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use crate::support::{Replay, Seed, TestApp, busy, click, cmd, elements, frames};
+use crate::test_app::fleet::Remote;
 
 const TURN: &str = "claude-wire/turn-reply";
 
@@ -68,6 +71,21 @@ fn close_idle_ends_the_idle_host_and_never_the_one_waiting_for_an_answer() {
     let waiting = app.rt.state.session().activity(&app.sid("inbox/dark")).map(|a| a.state);
     assert_eq!(waiting, Some(AwaitingInput), "the question still waits");
     assert!(host_shown(&app.rt, &asking));
+}
+
+#[test]
+fn close_idle_and_an_idle_cards_close_leave_the_last_word_to_the_host() {
+    let remote = || Remote::new("omarchy").session("web", "Rests", 60_000).live(Idle);
+    for card in [false, true] {
+        let mut app = Seed::new().copied().remotes(vec![remote()]).start();
+        let fleet = app.fleet.clone().unwrap();
+        let id = fleet.session("omarchy", 0);
+        cmd(&mut app.rt, '4');
+        app.pump_until("the idle host", |rt| host_shown(rt, id.as_str()));
+        click(&mut app.rt, &if card { format!("host:{id}/close") } else { "close-idle".to_owned() });
+        let closes = |c: &Command| matches!(c, Command::Chat { session, command: ChatCommand::CloseIdle, .. } if *session == id);
+        assert!(fleet.sent_to("omarchy").iter().any(closes), "it may have started a turn since this window last drew");
+    }
 }
 
 #[test]

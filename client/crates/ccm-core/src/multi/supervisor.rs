@@ -428,6 +428,13 @@ impl DaemonBackend {
             }
             return op_id;
         }
+        let command = match command {
+            // It would drop the connection over a name it cannot decode; its own Close still spares a pending question.
+            Command::Chat { session, window, command: ChatCommand::CloseIdle } if !self.offers(CLOSE_IDLE) => {
+                Command::Chat { session, window, command: ChatCommand::Close { force: false } }
+            }
+            command => command,
+        };
         let key = match command {
             Command::ReadImage { path } => ImageKey::Transcript(path),
             Command::ReadTurnImage { key } => {

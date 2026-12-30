@@ -77,7 +77,7 @@ pub(crate) fn session_view(root: &crate::WindowShell, cx: &mut Cx<crate::WindowS
         Surface::Todos => board::popover(s, &t).into_iter().collect(),
         Surface::AutomationDetails => automations::details(s, &t).into_iter().collect(),
         Surface::Editor(editor) => vec![sessions::editor(s, editor, &t)],
-        Surface::ConfirmDelete(ids) => vec![sessions::confirm(s, ids, &t)],
+        Surface::ConfirmDelete(ask) => vec![sessions::confirm(s, ask, &t)],
         Surface::Lightbox(id, source) => transcript::lightbox::lightbox(s, *id, *source, cx, &t).into_iter().collect(),
         Surface::Lineage(focus) => vec![lineage::tree(s, focus, &t)],
     });

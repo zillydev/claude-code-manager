@@ -215,6 +215,11 @@ impl Data {
         self.owners.get(session).or_else(|| self.born.get(session)).cloned().unwrap_or_default()
     }
 
+    /// Whether the list shows `session` as another machine's, so what `machine` says under that id is about a hidden copy.
+    pub(super) fn elsewhere(&self, machine: &MachineId, session: &SessionId) -> bool {
+        self.owners.get(session).is_some_and(|owner| owner != machine)
+    }
+
     /// Records where `key`'s session lives when no list holds it yet; true when that changed anything.
     pub(in crate::state) fn locate(&mut self, key: &ccm_domain::SessionKey) -> bool {
         if self.owners.contains_key(&key.id) || self.born.get(&key.id) == Some(&key.machine) {
@@ -290,11 +295,17 @@ impl Data {
         self.versions.machines += 1;
     }
 
-    /// The merged activity after a machine's hosts changed; This Mac alone shares its own.
+    /// The merged activity after a machine's hosts changed, without those of copies no list shows; This Mac alone shares
+    /// its own.
     pub(super) fn merge_activity(&mut self) {
         self.activity = match self.local_only() {
             Some(local) => Arc::clone(&local.activity),
-            None => Arc::new(self.order().iter().filter_map(|id| self.docs.get(id)).flat_map(|d| d.activity.iter().cloned()).collect()),
+            None => {
+                let order = self.order();
+                let parts = order.iter().filter_map(|id| Some((id, self.docs.get(id)?)));
+                let shown = parts.flat_map(|(id, d)| d.activity.iter().filter(|a| !self.elsewhere(id, &a.session)));
+                Arc::new(shown.cloned().collect())
+            }
         };
     }
 
@@ -325,8 +336,16 @@ impl Data {
                 }
             }
         }
+        for (id, docs) in &parts {
+            // Its parent is its own machine's copy, which another machine's hides: the shown one never spawned it.
+            let hidden: BTreeSet<&SessionId> = docs.rows.iter().map(|r| &r.id).filter(|r| owners.get(*r) != Some(*id)).collect();
+            if !hidden.is_empty() {
+                for row in rows.iter_mut().filter(|r| r.machine == **id) {
+                    row.spawned_by.take_if(|parent| hidden.contains(parent));
+                }
+            }
+        }
         rows.sort_by_key(|r| std::cmp::Reverse(r.mtime_ms));
-        let activity = parts.iter().flat_map(|(_, d)| d.activity.iter().cloned()).collect();
         let mut tools: BTreeMap<String, u64> = BTreeMap::new();
         for (name, n) in parts.iter().flat_map(|(_, d)| d.tools.iter()) {
             *tools.entry(name.clone()).or_default() += n;
@@ -346,9 +365,9 @@ impl Data {
         }
         self.owners = Arc::new(owners);
         self.rows = Arc::new(rows);
-        self.activity = Arc::new(activity);
         self.tools = Arc::new(tools);
         self.warnings = Arc::new(warnings);
+        self.merge_activity();
     }
 
     /// The merged meta and drafts after a machine's document changed.
@@ -360,11 +379,12 @@ impl Data {
         let order = self.order();
         let docs: Vec<&Docs> = order.iter().filter_map(|id| self.docs.get(id)).collect();
         let mut meta = merge_meta(docs.iter().map(|d| &*d.meta));
-        // Its own machine takes a session's edits, so another's stale entry never hides them.
+        // Its own machine takes a listed session's edits, so another's entry neither hides nor stands in for its own.
         for (id, machine) in self.owners.iter() {
-            if let Some(own) = self.docs.get(machine).and_then(|d| d.meta.sessions.get(id.as_str())) {
-                meta.sessions.insert(id.to_string(), own.clone());
-            }
+            match self.docs.get(machine).and_then(|d| d.meta.sessions.get(id.as_str())) {
+                Some(own) => meta.sessions.insert(id.to_string(), own.clone()),
+                None => meta.sessions.remove(id.as_str()),
+            };
         }
         self.meta = Arc::new(meta);
         self.composer = Arc::new(merge_composer(docs.iter().map(|d| &*d.composer)));

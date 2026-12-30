@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{SessionId, SessionRow, SessionState, backend::MetaDoc};
+use crate::{MachineId, SessionId, SessionRow, SessionState, backend::MetaDoc};
 
 pub const ESCALATION_MS: i64 = 120_000;
 
@@ -37,14 +37,25 @@ impl WorkerGraph {
     }
 
     /// `new`, with no edge between a session in `apart` and a listed one outside it, so each side counts only its own.
+    /// Nor is there one between machines: an id names a session only on its own, and a delete follows these edges.
     pub fn parted(rows: &[SessionRow], meta: &MetaDoc, apart: &BTreeSet<SessionId>) -> Self {
         let mut graph = Self::default();
         let listed: BTreeMap<_, _> = rows.iter().map(|r| (&r.id, r)).collect();
-        let crosses =
-            |row: &SessionRow, parent: &SessionId| listed.contains_key(parent) && apart.contains(&row.id) != apart.contains(parent);
+        let promoted = |row: &SessionRow| meta.sessions.get(row.id.as_str()).is_some_and(|m| m.promoted);
+        // A deleted parent groups one machine's workers, the first's.
+        let mut stubs: BTreeMap<&SessionId, &MachineId> = BTreeMap::new();
+        for row in listed.values().filter(|row| !promoted(row)) {
+            if let Some(parent) = row.spawned_by.as_ref().filter(|parent| !listed.contains_key(parent)) {
+                stubs.entry(parent).and_modify(|first| *first = (*first).min(&row.machine)).or_insert(&row.machine);
+            }
+        }
+        let crosses = |row: &SessionRow, parent: &SessionId| match listed.get(parent) {
+            Some(above) => above.machine != row.machine || apart.contains(&row.id) != apart.contains(parent),
+            None => stubs.get(parent).is_some_and(|first| **first != row.machine),
+        };
         for row in listed.values() {
             if let Some(parent) = row.spawned_by.as_ref().filter(|parent| !crosses(row, parent)) {
-                if meta.sessions.get(row.id.as_str()).is_some_and(|m| m.promoted) {
+                if promoted(row) {
                     graph.promoted.insert(row.id.clone());
                 } else {
                     graph.parents.insert(row.id.clone(), parent.clone());

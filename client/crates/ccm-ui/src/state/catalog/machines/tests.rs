@@ -448,6 +448,67 @@ fn a_kept_worker_is_kept_by_its_own_machines_word_over_another_machines_stale_en
     assert!(data.meta.sessions["linux"].promoted, "once the list says whose session it is");
     data.take_writes();
     data.sending_meta(MetaCommand::SetPromoted { session: sid("linux"), promoted: false });
-    assert!(!data.meta.sessions["linux"].promoted, "and an edit shows at once");
+    assert!(data.meta.sessions.get("linux").is_none_or(|m| !m.promoted), "and an edit shows at once");
     assert!(matches!(&data.take_writes()[..], [(m, Command::Meta(MetaCommand::SetPromoted { .. }))] if *m == omarchy()));
+}
+
+/// This Mac and omarchy both list `both`.
+fn sharing_an_id() -> Data {
+    let mut data = Data::default();
+    status(&mut data, connected());
+    data.absorb(Event::Sessions(vec![row("both")]));
+    let worker = ccm_domain::SessionRow { spawned_by: Some(sid("both")), ..row("worker") };
+    data.absorb(on(&omarchy(), Event::Sessions(vec![row("both"), worker])));
+    data
+}
+
+#[test]
+fn a_worker_whose_parent_this_macs_copy_hides_names_no_parent() {
+    let mut data = sharing_an_id();
+    assert_eq!(data.row(&sid("worker")).map(|r| (r.machine.clone(), r.spawned_by.clone())), Some((omarchy(), None)));
+    data.absorb(Event::Sessions(Vec::new()));
+    let parent = data.row(&sid("worker")).and_then(|r| r.spawned_by.clone());
+    assert_eq!(parent, Some(sid("both")), "its own machine's copy shows again");
+}
+
+#[test]
+fn a_shared_ids_meta_is_its_shown_machines_alone() {
+    let mut data = sharing_an_id();
+    let mut theirs = MetaDoc::default();
+    let entry = theirs.sessions.entry("both".into()).or_default();
+    (entry.promoted, entry.note) = (true, Some("theirs".into()));
+    data.absorb(on(&omarchy(), Event::Meta { rev: 1, doc: theirs }));
+    data.absorb(Event::Meta { rev: 1, doc: MetaDoc::default() });
+    assert_eq!(data.meta.sessions.get("both"), None, "another machine's entry never stands in for a missing one");
+    data.take_writes();
+    data.sending_meta(MetaCommand::SetPromoted { session: sid("both"), promoted: true });
+    let shown = &data.meta.sessions["both"];
+    assert_eq!((shown.promoted, shown.note.as_deref()), (true, None));
+    assert!(matches!(&data.take_writes()[..], [(MachineId::Local, Command::Meta(MetaCommand::SetPromoted { .. }))]));
+    let kept = data.docs_of(&omarchy()).and_then(|d| d.meta.sessions["both"].note.clone());
+    assert_eq!(kept.as_deref(), Some("theirs"), "omarchy's own copy keeps its entry");
+}
+
+#[test]
+fn a_shared_ids_host_on_the_hidden_machine_never_reads_as_the_shown_ones() {
+    use ccm_domain::backend::SessionActivity;
+    use ccm_domain::backend::chat::{ChatEnvelope, ChatEvent, HostPhase, RunState};
+    let host = |id: &str| SessionActivity {
+        session: sid(id),
+        state: ccm_domain::SessionState::Idle,
+        waiting_since_ms: None,
+        phase: HostPhase::Live,
+        window: None,
+    };
+    let mut data = sharing_an_id();
+    data.absorb(on(&omarchy(), Event::Activity(vec![host("both"), host("worker")])));
+    let hosted = |data: &Data| data.activity.iter().map(|a| a.session.to_string()).collect::<Vec<_>>();
+    assert_eq!(hosted(&data), ["worker"], "Close idle and the Open tab would act on This Mac's");
+    let runs = ChatEnvelope { session: sid("both"), host: 1, seq: 1, event: ChatEvent::Run { run: RunState::Running } };
+    data.absorb(on(&omarchy(), Event::Chat(runs.clone())));
+    assert!(data.chat_of(&sid("both")).is_none(), "its turn is not This Mac's session's");
+    data.absorb(Event::Chat(runs));
+    assert_eq!(data.chat_of(&sid("both")).map(|c| c.run), Some(RunState::Running));
+    data.absorb(Event::Sessions(Vec::new()));
+    assert_eq!(hosted(&data), ["both", "worker"], "once only omarchy lists it, the host is that session's");
 }

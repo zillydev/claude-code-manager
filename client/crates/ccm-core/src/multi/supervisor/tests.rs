@@ -429,6 +429,42 @@ fn a_daemon_without_media_snapshots_gets_downgraded_read_image() -> Result<(), S
     Ok(())
 }
 
+#[test]
+fn a_daemon_without_close_idle_gets_a_plain_close() -> Result<(), String> {
+    let session = SessionId::new("test").map_err(|e| e.to_string())?;
+    let chat = |command| Command::Chat { session: session.clone(), window: "main#1".into(), command };
+    for (offered, sent) in [(Vec::<String>::new(), ChatCommand::Close { force: false }), (vec![CLOSE_IDLE.into()], ChatCommand::CloseIdle)]
+    {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let runtime = dir.path().join("run");
+        crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+        let path = runtime.join("test.sock");
+        let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+        let server = std::thread::spawn(move || -> io::Result<Vec<Command>> {
+            let (mut s, _) = accept_offering(&listener, 1, offered)?;
+            let mut heard = Vec::new();
+            loop {
+                match framing::read(&mut s)? {
+                    ClientFrame::Command { command, .. } => heard.push(command.0),
+                    ClientFrame::Ping(nonce) => framing::write(&mut s, &ServerFrame::Pong(nonce))?,
+                    ClientFrame::Detach => {
+                        framing::write(&mut s, &ServerFrame::Detached)?;
+                        return Ok(heard);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+        backend.send(chat(ChatCommand::CloseIdle));
+        backend.ping()?;
+        backend.detach();
+        let heard = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
+        assert_eq!(heard, [chat(sent)]);
+    }
+    Ok(())
+}
+
 fn rename(ask: u64) -> Command {
     use ccm_domain::backend::ProjectAction;
     let action = ProjectAction::Rename { workspace: "id".into(), name: "Name".into() };

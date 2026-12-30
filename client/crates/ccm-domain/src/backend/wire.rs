@@ -35,6 +35,9 @@ pub const AUTOMATIONS: &str = "automations";
 /// ends an older one's connection, so neither end uses it before the other declared this.
 pub const OPENCODE: &str = "opencode";
 
+/// A daemon, or a session's shim, that takes `ChatCommand::CloseIdle`.
+pub const CLOSE_IDLE: &str = "close_idle";
+
 /// What this desktop decodes or sends beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
     vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), TODOS.into(), READ_AT_BOTTOM.into(), AUTOMATIONS.into(), OPENCODE.into()]

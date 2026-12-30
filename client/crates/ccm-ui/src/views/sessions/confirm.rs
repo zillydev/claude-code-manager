@@ -10,11 +10,12 @@ use rune::{El, col, el, row, text};
 
 use super::super::parts::{dialog, filled_button, mono_provider, name_text, scrim, text_button};
 use crate::state::State;
+use crate::state::deletes::DeleteAsk;
 use crate::state::workers::workers;
 use crate::tokens::{CONFIRM_NAMED, Theme, Tone, ems, opacity, size};
 
-pub(in crate::views) fn confirm(s: &State, targets: &[SessionId], t: &Theme) -> El {
-    let sessions = &s.delete_targets(targets);
+pub(in crate::views) fn confirm(s: &State, ask: &DeleteAsk, t: &Theme) -> El {
+    let sessions = &s.deleting(ask);
     let one = sessions.len() == 1;
     let title = title(s, sessions);
     let providers = s.providers_of(sessions);

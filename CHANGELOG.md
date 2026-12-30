@@ -143,6 +143,12 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **A missed or skipped automation run always reaches its history.** The run list keeps its row even if the session daemon stops the moment the slot passes.
 
+- **A session listed on two machines keeps each machine's workers and notes apart.** Deleting This Mac's copy no longer takes the other machine's workers with it, and that machine's name, tags, notes, sidebar choice and running CLI never show on This Mac's copy. A worker whose own parent isn't shown gets a row of its own.
+
+- **Deleting a session leaves a worker you keep meanwhile.** If you pick **Keep in sidebar** for a worker in another window while its owner's delete confirm is open, that worker stays, along with its own workers. A session that another machine's copy replaced in the list meanwhile stays too.
+
+- **Close idle never stops a session that has just started working.** Each CLI is checked again at the moment it would be closed, and one with a turn, a waiting message, background work or a question keeps running. The ✕ on an idle card in Open works the same way. A remote machine needs an updated `ccm` for this.
+
 - **Landed worktrees no longer linger in a workspace.** `ccm repo land` takes the worktree it deleted off the workspace's list, and archiving and unarchiving keep only worktrees that can be opened, so Open in Zed offers none that are gone. Searching or filtering by a landed repo still finds the workspace and its sessions. A worktree deleted by hand leaves the menu too. Run `ccm space sync` once to clean up older entries, which `ccm space doctor` reports.
 
 - **A branch that unarchive could not reopen comes back with one command.** The warning names a `ccm repo add <repo> --as <dir> --branch <branch>` command to run once the way is clear, and the worktree is then listed in the workspace. Use `--branch` to open any existing branch.

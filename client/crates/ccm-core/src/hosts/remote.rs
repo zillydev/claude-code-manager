@@ -299,8 +299,33 @@ impl Step<'_> {
         {
             self.router(RouterInput::HostTouched { session: id.clone(), window });
         }
-        if let Some(client) = self.st.sessions.get(id).and_then(Session::client) {
-            client.command(command, owner);
+        let Some(remote) = self.st.sessions.get(id).and_then(|s| s.remote.as_ref()) else { return };
+        if let Some(command) = spoken(command, remote.client.closes_idle, remote.state) {
+            remote.client.command(command, owner);
+        }
+    }
+}
+
+/// `command` as the shim takes it. For one that knows no `CloseIdle` the last state it reported stands in for its own check.
+fn spoken(command: ChatCommand, closes_idle: bool, state: SessionState) -> Option<ChatCommand> {
+    match command {
+        ChatCommand::CloseIdle if !closes_idle => (!state.is_busy()).then_some(ChatCommand::Close { force: false }),
+        command => Some(command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shim_that_predates_close_idle_is_asked_to_close_only_while_it_reports_idle() {
+        use SessionState::{AwaitingInput, Background, Idle, Running};
+        assert_eq!(spoken(ChatCommand::CloseIdle, false, Idle), Some(ChatCommand::Close { force: false }));
+        for busy in [Running, Background, AwaitingInput] {
+            assert_eq!(spoken(ChatCommand::CloseIdle, false, busy), None);
+            assert_eq!(spoken(ChatCommand::CloseIdle, true, busy), Some(ChatCommand::CloseIdle), "it checks for itself");
+            assert_eq!(spoken(ChatCommand::Stop, false, busy), Some(ChatCommand::Stop));
         }
     }
 }

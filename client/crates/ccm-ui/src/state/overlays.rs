@@ -11,6 +11,7 @@ use ccm_domain::{SessionId, SessionState};
 use rune::Tx;
 
 use super::State;
+use super::deletes::DeleteAsk;
 use super::editors::Editor;
 use super::guard::Guard;
 use super::menus::Menu;
@@ -40,7 +41,7 @@ pub enum Surface {
     /// Rename, Tags… or Note… for one session.
     Editor(Editor),
     /// Asks before deleting these sessions.
-    ConfirmDelete(Vec<SessionId>),
+    ConfirmDelete(DeleteAsk),
     /// A transcript image (by its id in the transcript's images) and its snapshot status shown over the window.
     Lightbox(u64, ImageSource),
     /// The fork and copy family of a session.

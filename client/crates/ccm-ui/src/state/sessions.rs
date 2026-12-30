@@ -3,11 +3,12 @@
 
 use ccm_domain::backend::MetaCommand;
 use ccm_domain::backend::projects::Place;
-use ccm_domain::{MachineId, Provider, SessionId};
+use ccm_domain::{MachineId, Provider, SessionId, SessionKey};
 use rune::{Mods, Tx};
 
 use super::catalog::Deleted;
 use super::chat::lazy::LazyTarget;
+use super::deletes::DeleteAsk;
 use super::menus::{MenuItem, PROJECTS, Pick, item_key};
 use super::overlays::Surface;
 use super::{Menu, State};
@@ -265,13 +266,37 @@ impl State {
     /// The selection footer's Delete: asks first.
     pub fn ask_delete(&mut self) {
         if !self.selection.is_empty() {
-            self.overlays.open(Surface::ConfirmDelete(self.selection.iter().cloned().collect()));
+            self.ask_delete_of(self.selection.iter().cloned().collect());
         }
     }
 
-    /// The confirm's Delete: each machine's part goes to it, and an unreachable machine's sessions are reported, not
-    /// sent, whatever the dialog showed when it opened. A refusal or warning in the answer is reported here.
-    pub fn confirm_delete(&mut self, sessions: Vec<SessionId>) {
+    /// Asks before deleting `sessions`.
+    pub fn ask_delete_of(&mut self, sessions: Vec<SessionId>) {
+        let targets = sessions.into_iter().map(|id| SessionKey { machine: self.data.machine_of(&id), id }).collect();
+        self.overlays.open(Surface::ConfirmDelete(DeleteAsk { targets }));
+    }
+
+    /// Everything `ask` would delete now: each target still on the machine it was asked of, with the workers attached
+    /// under it.
+    pub fn deleting(&self, ask: &DeleteAsk) -> Vec<SessionId> {
+        let still = |t: &&SessionKey| self.data.machine_of(&t.id) == t.machine;
+        let targets: Vec<SessionId> = ask.targets.iter().filter(still).map(|t| t.id.clone()).collect();
+        self.delete_targets(&targets)
+    }
+
+    /// The confirm's Delete, of the `sessions` it showed: each machine's part goes to it, and an unreachable machine's
+    /// sessions are reported, not sent. A refusal or warning in the answer is reported here.
+    pub fn confirm_delete(&mut self, mut sessions: Vec<SessionId>) {
+        // Another window may have kept a worker or moved a session since this one last drew.
+        self.refresh();
+        let ask = self.overlays.layers().iter().find_map(|l| match &l.surface {
+            Surface::ConfirmDelete(ask) => Some(ask),
+            _ => None,
+        });
+        if let Some(ask) = ask {
+            let still = self.deleting(ask);
+            sessions.retain(|id| still.contains(id));
+        }
         self.overlays.close_where(|s| matches!(s, Surface::ConfirmDelete(_)));
         self.selection.retain(|id| !sessions.contains(id));
         let mut batches: std::collections::BTreeMap<MachineId, Vec<SessionId>> = std::collections::BTreeMap::new();

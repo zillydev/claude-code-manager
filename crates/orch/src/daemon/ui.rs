@@ -58,6 +58,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             READ_AT_BOTTOM.into(),
             AUTOMATIONS.into(),
             OPENCODE.into(),
+            CLOSE_IDLE.into(),
         ],
         config_dir: engine.paths().config_dir.display().to_string(),
         status_file: engine.paths().status_file.display().to_string(),

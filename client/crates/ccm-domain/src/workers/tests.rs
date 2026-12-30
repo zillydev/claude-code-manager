@@ -1,4 +1,5 @@
 use super::*;
+use crate::MachineId;
 use crate::appearance::testkit::{row, sid};
 use SessionState::*;
 use proptest::prelude::*;
@@ -30,6 +31,29 @@ fn promotion_cuts_navigation_counts_and_deletes_at_the_same_edge() {
     assert_eq!(returned.breadcrumb(&sid("d")), ["a", "b", "c", "d"].map(sid));
     assert_eq!(returned.direct_children(&sid("b")), ["e", "c"].map(sid));
     assert_eq!(returned.delete_set(&[sid("a")]).len(), 5);
+}
+
+#[test]
+fn a_parent_id_speaks_only_for_its_own_machines_workers() {
+    let on = |machine: &str, row: SessionRow| SessionRow { machine: MachineId::Remote(machine.into()), ..row };
+    let rows = [
+        row("p", Default::default()),
+        worker("here", "p", 1),
+        on("m", worker("there", "p", 2)),
+        on("m", worker("below", "there", 3)),
+        worker("orphan", "gone", 4),
+        on("m", worker("their-orphan", "gone", 5)),
+        on("m", worker("kept", "p", 6)),
+    ];
+    let mut meta = MetaDoc::default();
+    meta.sessions.entry("kept".into()).or_default().promoted = true;
+    let g = WorkerGraph::new(&rows, &meta);
+    assert_eq!(g.delete_set(&[sid("p")]), ["p", "here"].map(sid), "a delete stays on the parent's machine");
+    assert_eq!(g.owner_of(&sid("there")), Some(Owner::Session(sid("there"))));
+    assert_eq!(g.delete_set(&[sid("there")]), ["there", "below"].map(sid), "its own machine's workers stay under it");
+    assert!(!g.is_promoted_worker(&sid("kept")), "nothing here to return it to");
+    assert_eq!(g.descendants(&Owner::DeletedParent(sid("gone"))), [sid("orphan")], "a deleted parent is one machine's too");
+    assert_eq!(g.owner_of(&sid("their-orphan")), Some(Owner::Session(sid("their-orphan"))));
 }
 
 #[test]

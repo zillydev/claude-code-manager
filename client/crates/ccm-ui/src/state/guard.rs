@@ -86,7 +86,7 @@ impl State {
         self.cancel_guard();
         match guard.closing {
             Closing::App(_) => tx.quit(),
-            Closing::Host(session) => self.close_host_now(session, true),
+            Closing::Host(session) => self.close_host_now(session, ChatCommand::Close { force: true }),
         }
     }
 
@@ -94,9 +94,7 @@ impl State {
         self.overlays.close_where(|s| matches!(s, Surface::Guard(_)));
     }
 
-    /// Ends `session`'s host; without `force` the host refuses while it waits for an answer.
-    pub(super) fn close_host_now(&mut self, session: SessionId, force: bool) {
-        let command = ChatCommand::Close { force };
+    pub(super) fn close_host_now(&mut self, session: SessionId, command: ChatCommand) {
         self.shared.send(Command::Chat { session, window: self.key.to_string(), command });
     }
 }

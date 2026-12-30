@@ -97,6 +97,28 @@ fn a_busy_worker_protects_its_whole_family_and_kept_subtrees_stay_out_of_the_del
 }
 
 #[test]
+fn a_worker_kept_in_another_window_while_its_owners_delete_asks_stays_with_its_own_workers() {
+    let mut app = family(small()).size(TALL).start();
+    let (_other, mut window) = app.second_window(None);
+    let row = app.row(ROOT);
+    click_with(&mut app.rt, &row, CMD);
+    click(&mut app.rt, "bulk-delete");
+    assert_eq!(elements(&app.rt).text("delete-title"), Some("Delete 1 session and 5 workers?"));
+    let stay = ["Build phase", "Rows", "Header"].map(|name| app.sid(name));
+    let go = [ROOT, "Lint sweep", "Docs phase"].map(|name| app.sid(name));
+    // The press lands before this window draws what the other one did.
+    window.update(|s, _| s.session_mut().set_promoted(stay[0].clone(), true));
+    app.rt.update(|s, _| s.session_mut().confirm_delete(go.iter().chain(&stay).cloned().collect()));
+    app.pump_until("the owner and its attached workers gone", |rt| go.iter().all(|id| rt.state.session().data().row(id).is_none()));
+    settle(&mut app.rt);
+    for id in &stay {
+        assert!(app.rt.state.session().data().row(id).is_some(), "{} was deleted", app.rt.state.session().data().name_of(id));
+    }
+    assert!(listed(&app.rt, stay[0].as_str()), "the kept worker has a row of its own");
+    assert!(!elements(&app.rt).has("delete-report"), "what stays was never sent, so nothing was refused");
+}
+
+#[test]
 fn several_owners_deleted_together_say_how_many_of_each() {
     let mut workers = small();
     workers.push(worker("Darker", "inbox/dark", 9 * MIN));
@@ -238,4 +260,28 @@ fn the_work_picker_lights_a_stray_folder_for_a_running_worker_newer_than_its_ses
     assert_eq!(strays[0].count.as_deref(), Some("2 unregistered folders"));
     let bench = strays.iter().find(|r| r.label.name.ends_with("scratch/rune-bench")).unwrap();
     assert_eq!(bench.status, Some(Status::Running));
+}
+
+#[test]
+fn deleting_a_session_another_machine_also_lists_takes_only_its_own_machines_workers() {
+    let remote = Remote::new("omarchy").session("beeper-clone", "Their worker", 9 * MIN).session("beeper-clone", "Their copy", 8 * MIN);
+    let mut app = family(vec![worker("Rows", ROOT, MIN)]).remotes(vec![remote]).size(TALL).start();
+    let fleet = app.fleet.clone().unwrap();
+    let (theirs, copy, root) = (fleet.session("omarchy", 0), fleet.session("omarchy", 1), app.sid(ROOT));
+    app.pump_until("the remote's sessions", |rt| rt.state.session().data().row(&copy).is_some());
+    let mut rows: Vec<_> = app.rt.state.session().rows().iter().filter(|r| r.id == theirs || r.id == copy).cloned().collect();
+    for row in &mut rows {
+        if row.id == theirs { row.spawned_by = Some(root.clone()) } else { row.id = root.clone() }
+    }
+    fleet.push("omarchy", ccm_domain::Event::Sessions(rows));
+    app.pump_until("the shared id", |rt| rt.state.session().data().row(&copy).is_none());
+    settle(&mut app.rt);
+    assert!(listed(&app.rt, theirs.as_str()), "a row of its own, not This Mac's worker");
+    let row = app.row(ROOT);
+    click_with(&mut app.rt, &row, CMD);
+    click(&mut app.rt, "bulk-delete");
+    assert_eq!(elements(&app.rt).text("delete-title"), Some("Delete 1 session and 1 worker?"));
+    click(&mut app.rt, "delete-confirm");
+    let deletes = |label: &str| fleet.sent_to(label).iter().filter(|c| matches!(c, ccm_core::Command::Delete { .. })).count();
+    assert_eq!((deletes("This Mac"), deletes("omarchy")), (1, 0));
 }

@@ -5,12 +5,19 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use ccm_domain::SessionId;
+use ccm_domain::{SessionId, SessionKey};
 
 use super::catalog::Deleted;
 
 #[cfg(test)]
 mod tests;
+
+/// What an open confirm asks about; `State::deleting` reads what that comes to now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeleteAsk {
+    /// Each where it lived when the confirm opened.
+    pub targets: Vec<SessionKey>,
+}
 
 /// Where a window showing `active` goes once `gone` are deleted and `rekeyed` are followed: to nothing when the session
 /// went under its old id or its new one, to its new id when it only moved, and nowhere (`None`) when it stays.

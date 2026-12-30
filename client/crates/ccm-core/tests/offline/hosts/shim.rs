@@ -168,6 +168,29 @@ fn rekeys_replays_a_card_accepts_its_answer_and_reaps_after_detached_completion(
 }
 
 #[test]
+fn a_shim_checks_for_itself_that_it_rests_before_close_idle_ends_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut config, locks) = setup(dir.path());
+    config.idle_ttl = NEVER;
+    let end = fifo(dir.path(), "first");
+    let mut args = vec![agy_trace("acp-session")];
+    args.extend(hold("\"id\":6", &end));
+    let mut h = daemon(&config, &locks, args);
+    let launch = h.minted(Provider::Agy);
+    h.send(&launch, MAIN, "reply ok");
+    let release = at_hold(&end);
+    h.chat(&launch, MAIN, ChatCommand::CloseIdle);
+    drop(release);
+    let over = |e: &Event| matches!(e, Event::Chat(env) if ended(&env.event) || matches!(env.event, ChatEvent::Exit { .. }));
+    let Event::Chat(env) = h.until("the turn's end", over) else { panic!() };
+    assert!(ended(&env.event), "the turn it was running ran on: {:?}", env.event);
+    let to = h.hosts.current(&launch);
+    assert!(poll_until(NEVER, || h.hosts.activity().iter().all(|a| a.state == SessionState::Idle)));
+    h.chat(&launch, MAIN, ChatCommand::CloseIdle);
+    h.chat_until(&to, "exit", |e| matches!(e, ChatEvent::Exit { exit } if exit.closed));
+}
+
+#[test]
 fn a_shim_that_a_test_leaves_at_a_card_ends_with_its_folder() {
     let dir = tempfile::tempdir().unwrap();
     let (config, locks) = setup(dir.path());

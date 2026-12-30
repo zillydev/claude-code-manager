@@ -7,7 +7,6 @@ use ccm_domain::backend::TranscriptDelta;
 use ccm_domain::backend::projects::{ProjectActionOutcome, ProjectsCommand, WorkspacePrep};
 use ccm_domain::{MachineId, SessionId};
 use ccm_ui::list::ProjectPick;
-use ccm_ui::state::Surface;
 
 use super::{fleet, omarchy, past_grace};
 use crate::projects::{in_personal, made, new_under, playing, send_first, went};
@@ -121,15 +120,15 @@ fn a_remote_delete_names_its_machines_trash_and_an_offline_machines_sessions_sta
     let (here, gone) = (fleet.session("omarchy", 0), fleet.session("build-box", 0));
     app.rt.update(|s, _| {
         let s = s.session_mut();
-        s.overlays.open(Surface::ConfirmDelete(vec![here.clone()]));
+        s.ask_delete_of(vec![here.clone()]);
     });
     app.settle();
     let tree = elements(&app.rt);
     assert_eq!(tree.text("delete-trash"), Some("Its file moves to ~/.claude/.trash/claude-code-manager/ on omarchy."));
     app.rt.update(|s, _| {
         let s = s.session_mut();
-        s.overlays.close_where(|l| matches!(l, Surface::ConfirmDelete(_)));
-        s.overlays.open(Surface::ConfirmDelete(vec![here.clone(), gone.clone()]));
+        s.cancel_delete();
+        s.ask_delete_of(vec![here.clone(), gone.clone()]);
     });
     app.settle();
     let tree = elements(&app.rt);
@@ -138,6 +137,23 @@ fn a_remote_delete_names_its_machines_trash_and_an_offline_machines_sessions_sta
     let asked = |label: &str| fleet.sent_to(label).into_iter().any(|c| matches!(c, Command::Delete { .. }));
     assert!(asked("omarchy"), "the reachable one is deleted on its machine");
     assert!(!asked("build-box"), "nothing goes to an offline machine");
+}
+
+#[test]
+fn a_delete_asked_of_one_machines_session_never_takes_another_machines_of_that_id() {
+    let mut app = fleet().start();
+    past_grace(&mut app);
+    let fleet = app.fleet.clone().unwrap();
+    let theirs = fleet.session("omarchy", 0);
+    app.rt.update(|s, _| s.session_mut().ask_delete_of(vec![theirs.clone()]));
+    let mut rows = app.rt.state.session().rows().to_vec();
+    rows.retain(|r| r.machine == MachineId::Local || r.id == theirs);
+    fleet.push_local(ccm_domain::Event::Sessions(rows));
+    app.pump_until("This Mac's copy", |rt| rt.state.session().data().machine_of(&theirs) == MachineId::Local);
+    app.rt.update(|s, _| s.session_mut().confirm_delete(vec![theirs.clone()]));
+    app.settle();
+    let asked = |label: &str| fleet.sent_to(label).into_iter().any(|c| matches!(c, Command::Delete { .. }));
+    assert!(!asked("This Mac") && !asked("omarchy"));
 }
 
 #[test]
