@@ -23,7 +23,7 @@ use crate::store::sqlite::open_db_ro;
 pub use render::{open, read, render, Reading};
 pub(crate) use search::{previews, search_lines, search_turns};
 pub(crate) use subagents::{read_manifests, Manifest};
-pub use system::{backgrounded, spawned_conversation, system_body};
+pub use system::{backgrounded, hook_injection, spawned_conversation, system_body};
 
 pub const CANCELED_TEXT: &str = "[Canceled by user]";
 

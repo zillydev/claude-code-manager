@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use uuid::Uuid;
 
-use super::super::StepKind;
+use super::super::{StepKind, StepLine};
 use super::Loaded;
 
 /// One `[Message]` of a system step.
@@ -30,6 +30,15 @@ pub fn system_body(content: &str) -> &str {
         }
     };
     inner.trim()
+}
+
+/// The event and text of what a hook injected, when the system step `line` holds that.
+pub fn hook_injection(line: &StepLine) -> Option<(&str, &str)> {
+    if line.source != "SYSTEM_SDK" {
+        return None;
+    }
+    let said = system_body(&line.content).strip_prefix("The following system message was injected by a ")?;
+    said.split_once(" hook:").map(|(event, text)| (event, text.trim()))
 }
 
 /// The messages a system step delivers. A step with none is a reminder to the model.

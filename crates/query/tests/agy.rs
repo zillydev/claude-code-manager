@@ -246,31 +246,30 @@ fn what_agy_writes_for_declines_background_work_hooks_and_injected_prompts() {
 "#);
     insta::assert_snapshot!(q(&s, "select n, turn_kind as kind, interrupted from turns where turn_kind <> 'assistant' or interrupted order by n"), @r"
         n   kind       interrupted
-        1   system     0
-        2   user       0
-        3   assistant  1
-        4   user       0
-        6   user       0
-        8   user       0
-        10  user       0
-        12  task       0
+        1   user       0
+        2   assistant  1
+        3   user       0
+        5   user       0
+        7   user       0
+        9   user       0
+        11  task       0
 ");
     insta::assert_snapshot!(q(&s, "select n, source, after_interrupt, text from prompts order by n"), @r"
-        n   source  after_interrupt  text
-        2   typed   0                run the shell command: ls
-        4   typed   1                no thanks, just say hi instead
-        6   typed   0                run whoami
-        8   typed   0                sleep, then ask a subagent the date
-        10  queued  0                say banana
+        n  source  after_interrupt  text
+        1  typed   0                run the shell command: ls
+        3  typed   1                no thanks, just say hi instead
+        5  typed   0                run whoami
+        7  typed   0                sleep, then ask a subagent the date
+        9  queued  0                say banana
 ");
     insta::assert_snapshot!(q(&s, "select n, trigger, duration_ms is not null as timed from replies order by n"), @r"
         n   trigger  timed
-        2   prompt   1
-        4   prompt   1
-        6   prompt   1
-        8   prompt   1
-        10  prompt   1
-        12  task     1
+        1   prompt   1
+        3   prompt   1
+        5   prompt   1
+        7   prompt   1
+        9   prompt   1
+        11  task     1
 ");
     let hooks = report::find("hooks").unwrap().sql;
     insta::assert_snapshot!(q(&s, &format!("select hook, event, blocked, errors, runs from ({hooks})")), @r"

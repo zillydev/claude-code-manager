@@ -296,7 +296,9 @@ impl Fixture {
         let (trajectory, cascade, execution) = (self.trajectory_id.to_string(), from.to_string(), step.execution.to_string());
         let provenance = encode(&[bytes(1, trajectory.as_bytes()), varint(2, from_idx), bytes(4, cascade.as_bytes())]);
         let call = step.call.as_ref().map(encode_call);
+        let by_hook = step.line.as_ref().is_some_and(|l| l["source"] == "SYSTEM_SDK");
         let source = match step.step_type {
+            _ if by_hook => 6,
             USER_INPUT => 4,
             SYSTEM_MESSAGE | CHECKPOINT | ERROR_MESSAGE => 5,
             _ => 2,

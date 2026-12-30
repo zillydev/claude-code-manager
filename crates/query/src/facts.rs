@@ -17,7 +17,7 @@ use claude_code_manager_core::session::reader::{call_path, rewound, tool, Doc, K
 use claude_code_manager_core::session::usage::UsageOnce;
 use claude_code_manager_core::session::{tree, Session};
 use claude_code_manager_core::store::agy::transcript::{
-    self as transcript, backgrounded, spawned_conversation, system_body, Loaded, Pairing, CANCELED_TEXT,
+    self as transcript, backgrounded, hook_injection, spawned_conversation, Loaded, Pairing, CANCELED_TEXT,
 };
 use claude_code_manager_core::store::agy::{split_model_effort, strip_step_timestamps, DbStep, Progress, StepKind, StepLine};
 use claude_code_manager_core::store::paths;
@@ -396,9 +396,6 @@ impl AgyStep<'_> {
     }
 }
 
-/// The first line of a system step a hook injected: `… injected by a <event> hook:`.
-const HOOK_INJECTED: &str = "The following system message was injected by a ";
-
 fn skill_read(path: &str) -> Option<&str> {
     let dir = path.strip_suffix("/SKILL.md")?;
     let (parent, name) = dir.rsplit_once('/')?;
@@ -534,10 +531,9 @@ pub fn agy(loaded: &Loaded, doc: &Doc, turn_steps: &[Vec<u64>]) -> Facts {
     for (idx, s) in &steps {
         let Some(line) = s.line else { continue };
         match line.step_kind() {
-            StepKind::SystemMessage if line.source == "SYSTEM_SDK" => {
-                let body = system_body(&line.content);
-                let Some((event, text)) = body.strip_prefix(HOOK_INJECTED).and_then(|r| r.split_once(" hook:")) else { continue };
-                let data = json!({ "hookName": event, "hookEvent": event, "outcome": "success", "stdout": text.trim() });
+            StepKind::SystemMessage => {
+                let Some((event, text)) = hook_injection(line) else { continue };
+                let data = json!({ "hookName": event, "hookEvent": event, "outcome": "success", "stdout": text });
                 let data = derive::cap_strings(&data, EVENT_CAP).to_string();
                 events.push(EventRow { n: turn_of.get(idx).copied().or_else(|| before(*idx)), ts: s.created().map(iso), kind: "hook", data });
             }

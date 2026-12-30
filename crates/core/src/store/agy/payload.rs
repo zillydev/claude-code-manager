@@ -99,6 +99,7 @@ fn source(code: Option<u64>) -> &'static str {
         Some(2) => "MODEL",
         Some(4) => "USER_EXPLICIT",
         Some(5) => "SYSTEM",
+        Some(6) => "SYSTEM_SDK",
         _ => "",
     }
 }
@@ -245,6 +246,7 @@ mod tests {
             .planner("", &[("run_command", json!({ "CommandLine": "cargo run" }))])
             .canceled_result()
             .system("Keep replies short.")
+            .hook_injection("SessionStart", "## Workspace rules")
             .user("/compact");
         let files = s.write();
         let whole = rendered(&files);

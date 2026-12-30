@@ -9,7 +9,7 @@ use super::super::{
     agy_step_uuid, conversation_name_on_disk, split_model_effort, strip_step_timestamps, summaries, tool_name,
     typed_prompt, user_text, will_retry, Media, Progress, SessionFiles, StepKind, StepLine, SPAWN_TOOL,
 };
-use super::system::{notices, spawned_conversation, system_body, task_failed, task_step};
+use super::system::{hook_injection, notices, spawned_conversation, system_body, task_failed, task_step};
 use super::{load, read_manifests, Loaded, Pairing, StepView, CANCELED_TEXT};
 use crate::image_file::{image_from_bytes, MAX_IMAGE_BYTES};
 use crate::session::display::tool_input_summary;
@@ -442,6 +442,8 @@ fn render_steps(
                 }
                 b.result(call, step.idx, ToolCallResult { text, is_error, images, file_changes: None });
             }
+            // Context for the model alone, as Claude Code's hook attachments are: it draws nothing and splits no reply.
+            (StepKind::SystemMessage, Some(line)) if hook_injection(line).is_some() => {}
             (StepKind::SystemMessage, Some(line)) => {
                 let uuid = b.uuid(step.idx);
                 let delivered = notices(&line.content);
@@ -751,6 +753,24 @@ mod tests {
         s.steps.truncate(3);
         let r = rendered(&mut s);
         assert_eq!(calls(&r.turns[1]), vec![("call_1_0", "run_command", Some(("Command is running in the background.", false)))]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn what_a_hook_injects_draws_nothing_and_splits_no_reply() {
+        let root = temp_root("hook-injection");
+        let quoted = "The following system message was injected by a SessionStart hook:\nquoted";
+        let mut s = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        s.user("todo b2ff55")
+            .hook_injection("SessionStart", "## Workspace and repos\n\n- **Find a repo:** `ccm repo ls`.")
+            .planner("Looking.", &[("run_command", json!({ "CommandLine": "ls" }))])
+            .result("a.rs")
+            .hook_injection("PreInvocation", "Stay brief.")
+            .planner("Done.", &[])
+            .system(quoted);
+        let r = rendered(&mut s);
+        assert_eq!(shape(&r), ["user", "assistant", "system"], "one reply, and agy's own system message stays");
+        assert!(matches!(&r.turns[2], RenderedTurn::System { content, .. } if content == quoted));
         std::fs::remove_dir_all(&root).ok();
     }
 
