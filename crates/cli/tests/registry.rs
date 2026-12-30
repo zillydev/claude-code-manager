@@ -216,7 +216,7 @@ fn registration_and_workspace_lifecycle_preserve_paths_and_files() {
         &["workspace", "archive", "ick"][..],
         &["workspace", "alias", "add", "ick", "more"],
         &["workspace", "rename", "ick", "new"],
-        &["todo", "bug", "example", "--workspace", "ick"],
+        &["todo", "add", "example", "--workspace", "ick"],
         &["todo", "ls", "--workspace", "ick"],
     ] {
         assert!(s.error(args).contains("Ticket"));
@@ -262,7 +262,7 @@ fn removed_checkout_points_back_to_the_workspace_root() {
         &["repo", "ls"][..],
         &["workspace", "get"],
         &["kb", "audit"],
-        &["todo", "ls"],
+        &["todo", "ls", "-w"],
     ] {
         fs::create_dir_all(&removed).unwrap();
         let out = s
@@ -444,7 +444,7 @@ fn paths_beat_labels_and_ids_beat_paths() {
 }
 
 #[test]
-fn multiple_repos_require_a_target_and_repo_todos_do_not_block_archive() {
+fn explicit_repo_claim_blocks_archive_until_release() {
     let mut s = Sandbox::setup();
     let w = s.ok(&["workspace", "create", "--space", "dev"]);
     let id = w["id"].as_str().unwrap();
@@ -461,31 +461,29 @@ fn multiple_repos_require_a_target_and_repo_todos_do_not_block_archive() {
         "created_at": "2026-12-20T00:00:00Z",
         "archived_at": null
     });
-    // Attaching the space's kb alongside one repo still counts as a single linked repo.
     reg["workspaces"][id]["repos"] = json!([
         {"dir":"kit","repo":harness,"branch":null},
         {"dir":"guide","repo":kb,"branch":null}
     ]);
     fs::write(s.root.join("config/registry.json"), reg.to_string()).unwrap();
     s.cwd = PathBuf::from(w["path"].as_str().unwrap());
-    let auto = s.ok(&["todo", "feature", "single-with-kb"]);
-    assert_eq!(auto["repo"], harness);
-    s.ok(&["todo", "done", auto["id"].as_str().unwrap()]);
-    // Two non-kb linked repos require an explicit target.
+    assert!(s
+        .error(&["todo", "add", "single-with-kb"])
+        .contains("--repo"));
     reg["workspaces"][id]["repos"] = json!([
         {"dir":"kit","repo":harness,"branch":null},
         {"dir":"other","repo":second,"branch":null}
     ]);
     fs::write(s.root.join("config/registry.json"), reg.to_string()).unwrap();
-    assert!(s.error(&["todo", "feature", "new"]).contains("--repo"));
-    let item = s.ok(&["todo", "feature", "new", "--repo", "kit", "--claim"]);
-    assert_eq!(item["claimed_by"], id);
+    assert!(s.error(&["todo", "add", "new"]).contains("--repo"));
+    let item = s.ok(&["todo", "add", "new", "--repo", "kit", "--claim"]);
+    assert_eq!(item["claimed_by"]["workspace"], id);
     assert_eq!(item["repo"], reg["spaces"]["dev"]["harness"]);
+    assert!(s
+        .error(&["workspace", "archive"])
+        .contains("CLAIMED FROM ELSEWHERE"));
+    s.ok(&["todo", "unclaim", item["id"].as_str().unwrap()]);
     s.ok(&["workspace", "archive"]);
-    assert_eq!(
-        s.ok(&["todo", "show", item["id"].as_str().unwrap()])["claim_state"],
-        "stale"
-    );
 }
 
 #[path = "registry/repos.rs"]

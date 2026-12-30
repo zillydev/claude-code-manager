@@ -3,7 +3,7 @@
 //! fractions of a device pixel, where a resting icon snapped to the pixel grid would differ, over every captured card
 //! session in Everything, down the torture session and a stretch of the 2,000-turn one.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::tokens::WINDOW;
 use rune::Runtime;
 
@@ -12,7 +12,7 @@ use crate::support::{rect, settle};
 use crate::transcript::{SCROLL, at_bottom, long};
 
 /// Wheels down `frames` frames (or to the bottom) at 1/120 s with fractional steps, then back up as far.
-fn flick(rt: &mut Runtime<State>, frames: usize, what: &str) {
+fn flick(rt: &mut Runtime<WindowShell>, frames: usize, what: &str) {
     to_top(rt);
     let [x, y, w, h] = rect(rt, SCROLL);
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -35,7 +35,7 @@ fn flick(rt: &mut Runtime<State>, frames: usize, what: &str) {
 fn a_fractional_fast_scroll_over_every_card_keeps_no_stale_paint() {
     for name in ["claude-tool-cards", "claude-edit-diff", "claude-subagent-badges", "agy-tool-cards"] {
         let mut app = session(name, WINDOW);
-        app.rt.update(|s, _| s.set_mode("everything"));
+        app.rt.update(|s, _| s.session_mut().set_mode("everything"));
         settle(&mut app.rt);
         flick(&mut app.rt, WHOLE, name);
     }

@@ -58,6 +58,6 @@ fn asking(app: &mut TestApp, _: (f32, f32)) {
 fn failed(app: &mut TestApp, _: (f32, f32)) {
     regenerate(app);
     let id = app.sid(ROW);
-    app.pump_until("the failure", |rt| matches!(rt.state.data().retitle(&id), Some(Retitle::Failed(_))));
+    app.pump_until("the failure", |rt| matches!(rt.state.session().data().retitle(&id), Some(Retitle::Failed(_))));
     settle(&mut app.rt);
 }

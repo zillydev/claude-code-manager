@@ -3,7 +3,7 @@
 //! to no GPU target, so not comparable to the app binary's footprint. Runs alone (`--exact`), since earlier tests in the
 //! same process leave the allocator's high-water mark behind.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::on_close;
 use rune::Runtime;
 
@@ -22,16 +22,18 @@ fn footprint_mib() -> f64 {
 }
 
 /// A second window on the long session beside `first`'s, settled with it.
-fn another(first: &mut TestApp) -> Runtime<State> {
+fn another(first: &mut TestApp) -> Runtime<WindowShell> {
     let (_, mut rt) = first.second_window(Some(first.sid(LONG)));
-    first.pump_with(&mut [&mut rt], "the second window's transcript", |_, others| !others[0].state.transcript_view().rows().is_empty());
+    first.pump_with(&mut [&mut rt], "the second window's transcript", |_, others| {
+        !others[0].state.session().transcript_view().rows().is_empty()
+    });
     settle(&mut rt);
     settle(&mut first.rt);
     rt
 }
 
 /// Closes `window` as Rune does (its `on_close`, then the runtime goes) and lets `first` take that in.
-fn close(first: &mut TestApp, mut window: Runtime<State>) {
+fn close(first: &mut TestApp, mut window: Runtime<WindowShell>) {
     window.update(on_close);
     drop(window);
     settle(&mut first.rt);

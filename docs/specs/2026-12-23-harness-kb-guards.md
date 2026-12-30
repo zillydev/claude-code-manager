@@ -82,7 +82,7 @@ Codex hook entries stay constant across space changes and sync. Sync saves the r
 - **Main copy:** `ccm repo ls <repo> --path` is merge-only (never edit or commit directly there); use it only to install or run a repo's land or setup script.
 - **Repos outside the catalog:** clone them into `scratch/`.
 - **Guards:** obey guard refusals; follow the path a refusal names instead of routing around it, and tell the user if a refusal is wrong.
-- **Todos:** `ccm todo bug|feature "<title>"` (`-w` for this workspace, `--repo <repo>`, or `--space <space>`; optional `--body "<details>"`, `--tag <tag>`, `--attach <path>`); `ccm todo ls|ready|claim|done`. Archiving waits until workspace todos are done.
+- **Todos:** `ccm todo add "<title>" --workspace` (or `--repo <repo>`, `--space <space>`, or `--parent <ref>` to inherit scope). Optional `--body "<details>"`, `--tag <tag>`, `--attach <path>`. List with `ccm todo ls --workspace` or `ccm todo ready --workspace`. Use `ccm todo reparent <ref> <parent-ref>` to move a subtree or `ccm todo reparent <ref> --root` to detach it. Finish or move workspace items and finish or release claims before archiving.
 
 ## Knowledge base
 

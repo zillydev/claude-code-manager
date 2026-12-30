@@ -9,6 +9,9 @@ use super::Theme;
 /// content rather than over it (`parts::hard_scrolling` leaves the room).
 pub const CLASSIC_W: f32 = 8.0;
 
+/// What a slim bar keeps clear on either side of its thumb.
+pub const SLIM_EDGE: f32 = 2.0;
+
 /// The transcript's thumb: its width, its gap from the scroll's edge, its track's inset from the scroll's ends, and the
 /// length it never goes under.
 pub const THUMB_W: f32 = 7.0;
@@ -19,6 +22,12 @@ pub const THUMB_MIN: f32 = 32.0;
 /// A pane's or popover's bar, beside its content.
 pub fn classic(t: &Theme) -> ScrollBarStyle {
     ScrollBarStyle::native(t.p.scroll_thumb, t.p.scroll_thumb_hover).webkit_parts(CLASSIC_W, 0.0, 0.0).always_visible()
+}
+
+/// A Todos pane's bar over its padding: a thinner thumb, clear of the rows and of the pane's edge.
+pub fn slim(t: &Theme) -> ScrollBarStyle {
+    let thumb = ScrollBarStyle::native(t.p.scroll_thumb, t.p.scroll_thumb_hover).inside().always_visible();
+    thumb.webkit_parts(CLASSIC_W, SLIM_EDGE, 0.0)
 }
 
 /// The transcript's bar over the right of its rows, which the reading column keeps clear. Its clear border sits on

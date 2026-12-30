@@ -6,7 +6,8 @@ use ccm_domain::backend::settings::UiConfig;
 use rune::{Drag, Phase, Tx};
 
 use super::State;
-use crate::tokens::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn};
+use super::split::Split;
+use crate::tokens::layout::SIDEBAR;
 use crate::update::RelaunchSidebar;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,83 +60,45 @@ impl Tab {
 pub struct Sidebar {
     pub tab: Tab,
     pub collapsed: bool,
-    requested: u32,
-    /// The window's width once laid out.
-    window_w: Option<f32>,
-    /// While the handle drags: the width drawn when it was pressed, which the drag moves from, and the width asked for
-    /// then (wider than drawn in a narrow window), which a drag that never moves the edge keeps.
-    drag_from: Option<(u32, u32)>,
+    pub split: Split,
     /// Settings arrived and seeded the width and collapse.
     seeded: bool,
 }
 
 impl Sidebar {
     pub(super) fn new(ui: &UiConfig) -> Sidebar {
-        Sidebar {
-            tab: Tab::Sessions,
-            collapsed: ui.sidebar_collapsed,
-            requested: ui.sidebar_width,
-            window_w: None,
-            drag_from: None,
-            seeded: false,
-        }
+        Sidebar { tab: Tab::Sessions, collapsed: ui.sidebar_collapsed, split: Split::new(SIDEBAR, ui.sidebar_width), seeded: false }
     }
 
     /// Restores a window's own sidebar across an update restart, marked seeded so Settings defaults leave it alone.
     pub(super) fn restored(sidebar: RelaunchSidebar) -> Sidebar {
-        Sidebar {
-            tab: Tab::Sessions,
-            collapsed: sidebar.collapsed,
-            requested: sidebar.width.clamp(SIDEBAR_MIN, SIDEBAR_MAX),
-            window_w: None,
-            drag_from: None,
-            seeded: true,
-        }
+        Sidebar { tab: Tab::Sessions, collapsed: sidebar.collapsed, split: Split::new(SIDEBAR, sidebar.width), seeded: true }
     }
 
     pub(super) fn snapshot(&self) -> RelaunchSidebar {
-        RelaunchSidebar { collapsed: self.collapsed, width: self.requested }
+        RelaunchSidebar { collapsed: self.collapsed, width: self.requested() }
     }
 
     /// Settings' width and collapse, once: a later save of the defaults leaves this window's own.
     pub(super) fn seed(&mut self, ui: &UiConfig) {
         if !self.seeded {
-            *self = Sidebar { tab: self.tab, window_w: self.window_w, seeded: true, ..Sidebar::new(ui) };
+            self.collapsed = ui.sidebar_collapsed;
+            self.split.request(ui.sidebar_width);
+            self.seeded = true;
         }
     }
 
     /// The width drawn in the window as last laid out.
     pub fn width(&self) -> u32 {
-        sidebar_drawn(self.requested, self.window_w)
+        self.split.width()
     }
 
     pub fn requested(&self) -> u32 {
-        self.requested
+        self.split.requested()
     }
 
     pub fn dragging(&self) -> bool {
-        self.drag_from.is_some()
-    }
-
-    /// One phase of a drag on the handle. A cancelled drag, or one that leaves the edge where it was, puts back the width
-    /// asked for before it.
-    fn drag(&mut self, drag: &Drag) {
-        match drag.phase {
-            Phase::Down => self.drag_from = Some((self.width(), self.requested)),
-            Phase::Move => {
-                if let Some((drawn, asked)) = self.drag_from {
-                    let to = sidebar_dragged(drawn, drag.dx, self.window_w);
-                    self.requested = if to == drawn { asked } else { to };
-                }
-            }
-            Phase::Up => {
-                if let Some((_, asked)) = self.drag_from.take()
-                    && drag.cancelled()
-                {
-                    self.requested = asked;
-                }
-            }
-        }
+        self.split.dragging()
     }
 }
 
@@ -159,14 +122,14 @@ impl State {
         self.close_menu();
         self.close_usage();
         self.sidebar.collapsed = !self.sidebar.collapsed;
-        self.shared.sidebar(&self.key, self.sidebar.snapshot());
+        self.sync_relaunch_filters();
     }
 
     /// The handle's `on_drag`: this window's sidebar follows the pointer within its range and the window.
     pub fn drag_handle(&mut self, drag: &mut Drag, _tx: &mut Tx) {
-        self.sidebar.drag(drag);
+        self.sidebar.split.drag(drag);
         if matches!(drag.phase, Phase::Up) {
-            self.shared.sidebar(&self.key, self.sidebar.snapshot());
+            self.sync_relaunch_filters();
         }
     }
 
@@ -175,9 +138,8 @@ impl State {
     pub fn window_at(&mut self, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
         self.transcript.scroll.window_at(h);
         self.lightbox.viewport_at(w, h);
-        if self.sidebar.window_w == Some(w) {
-            return tx.live_only();
+        if !self.sidebar.split.window_at(w) {
+            tx.live_only();
         }
-        self.sidebar.window_w = Some(w);
     }
 }

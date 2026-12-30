@@ -270,6 +270,124 @@ fn wheel_zoom_factor(ev: &WheelEvent) -> Option<f32> {
     }
 }
 
+/// Gestures and keys on the picture on top, `px` its size in pixels.
+impl Lightbox {
+    pub fn set_actual_here(&mut self, px: [u32; 2]) {
+        self.set_actual(self.viewport, px);
+    }
+
+    pub fn step_here(&mut self, zoom_in: bool, px: [u32; 2]) {
+        self.step(zoom_in, None, self.viewport, px);
+    }
+
+    pub fn magnify(&mut self, ev: MagnifyEvent, px: [u32; 2]) {
+        if !ev.cancelled && ev.delta != 0.0 {
+            self.zoom_by_at(1.0 + ev.delta, [ev.x, ev.y], self.viewport, px);
+        }
+    }
+
+    pub fn wheel(&mut self, ev: WheelEvent, px: [u32; 2]) {
+        if ev.cancelled {
+            return;
+        }
+        if ev.mods.cmd || !ev.precise {
+            if !ev.momentum
+                && let Some(factor) = wheel_zoom_factor(&ev)
+            {
+                self.zoom_by_at(factor, [ev.x, ev.y], self.viewport, px);
+            }
+        } else if ev.dx != 0.0 || ev.dy != 0.0 {
+            self.pan_by(ev.dx, ev.dy, self.viewport, px);
+        }
+    }
+
+    /// False for a key the lightbox leaves to the window.
+    pub fn key(&mut self, ev: &KeyEvent, px: [u32; 2]) -> bool {
+        if ev.mods.alt || ev.mods.ctrl {
+            return false;
+        }
+        let vp = self.viewport;
+        let step = if ev.mods.shift { LIGHTBOX_PAN_FAST } else { LIGHTBOX_PAN_STEP };
+        match &ev.key {
+            Key::Command('+' | '=') => self.step(true, None, vp, px),
+            Key::Command('-' | '_') => self.step(false, None, vp, px),
+            Key::Command('0') => self.set_fit(),
+            Key::Command('1') => self.set_actual(vp, px),
+            Key::Text(t) if !ev.mods.cmd && matches!(t.as_str(), "+" | "=") => self.step(true, None, vp, px),
+            Key::Text(t) if !ev.mods.cmd && matches!(t.as_str(), "-" | "_") => self.step(false, None, vp, px),
+            Key::Text(t) if !ev.mods.cmd && t == "0" => self.set_fit(),
+            Key::Text(t) if !ev.mods.cmd && t == "1" => self.set_actual(vp, px),
+            Key::Left if !ev.mods.cmd => self.pan_by(step, 0.0, vp, px),
+            Key::Right if !ev.mods.cmd => self.pan_by(-step, 0.0, vp, px),
+            Key::Up if !ev.mods.cmd => self.pan_by(0.0, step, vp, px),
+            Key::Down if !ev.mods.cmd => self.pan_by(0.0, -step, vp, px),
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// The lightbox's handlers, on whichever window shows one.
+impl crate::WindowShell {
+    pub fn close_image(&mut self) {
+        self.body.controller_mut().close_image();
+    }
+
+    /// Keeps the lightbox open when a press lands on the floating pill's non-button padding.
+    pub fn keep_lightbox(&mut self) {}
+
+    /// Whether an image is up for `act` to move.
+    fn on_lightbox(&mut self, act: impl FnOnce(&mut Lightbox, [u32; 2])) -> bool {
+        let shown = self.body.controller_mut().lightbox();
+        shown.map(|(lightbox, px)| act(lightbox, px)).is_some()
+    }
+
+    /// Layout callback on the lightbox scrim: keeps the cached viewport size in sync without re-running the view.
+    pub fn lightbox_at(&mut self, w: f32, h: f32, tx: &mut Tx) {
+        let mut moved = false;
+        self.on_lightbox(|l, _| {
+            moved = l.viewport != [w, h];
+            l.viewport_at(w, h);
+        });
+        if !moved {
+            tx.live_only();
+        }
+    }
+
+    pub fn lightbox_fit(&mut self) {
+        self.on_lightbox(|l, _| l.set_fit());
+    }
+
+    pub fn lightbox_actual(&mut self) {
+        self.on_lightbox(Lightbox::set_actual_here);
+    }
+
+    pub fn lightbox_step(&mut self, zoom_in: bool) {
+        self.on_lightbox(|l, px| l.step_here(zoom_in, px));
+    }
+
+    pub fn lightbox_magnify(&mut self, ev: MagnifyEvent, _tx: &mut Tx) -> bool {
+        self.on_lightbox(|l, px| l.magnify(ev, px))
+    }
+
+    pub fn lightbox_smart_magnify(&mut self, x: f32, y: f32, _tx: &mut Tx) -> bool {
+        self.on_lightbox(|l, px| l.toggle_at([x, y], l.viewport, px))
+    }
+
+    pub fn lightbox_wheel(&mut self, ev: WheelEvent, _tx: &mut Tx) -> bool {
+        self.on_lightbox(|l, px| l.wheel(ev, px))
+    }
+
+    pub fn lightbox_double_press(&mut self, tx: &mut Tx) {
+        let at = tx.press_point().map(|p| [p.window_x, p.window_y]);
+        self.on_lightbox(|l, px| l.toggle_at(at.unwrap_or(l.viewport.map(|v| v * 0.5)), l.viewport, px));
+    }
+
+    pub fn lightbox_drag(&mut self, d: &mut Drag, _tx: &mut Tx) {
+        self.on_lightbox(|l, px| l.drag(d, l.viewport, px));
+    }
+}
+
 impl State {
     /// The image id of the topmost lightbox overlay, if one is active.
     pub fn lightbox_id(&self) -> Option<u64> {
@@ -279,109 +397,9 @@ impl State {
         }
     }
 
-    fn lightbox_px(&self) -> Option<[u32; 2]> {
-        let id = self.lightbox_id()?;
-        self.transcript.images.get(id)?.size()
-    }
-
-    /// Layout callback on the lightbox scrim: keeps the cached viewport size in sync without re-running the view.
-    pub fn lightbox_at(&mut self, w: f32, h: f32, tx: &mut Tx) {
-        if self.lightbox.viewport == [w, h] {
-            return tx.live_only();
-        }
-        self.lightbox.viewport_at(w, h);
-    }
-
-    /// Keeps the lightbox open when a press lands on the floating pill's non-button padding.
-    pub fn keep_lightbox(&mut self) {}
-
-    pub fn lightbox_fit(&mut self) {
-        self.lightbox.set_fit();
-    }
-
-    pub fn lightbox_actual(&mut self) {
-        let Some(px) = self.lightbox_px() else { return };
-        self.lightbox.set_actual(self.lightbox.viewport, px);
-    }
-
-    pub fn lightbox_step(&mut self, zoom_in: bool) {
-        let Some(px) = self.lightbox_px() else { return };
-        self.lightbox.step(zoom_in, None, self.lightbox.viewport, px);
-    }
-
-    pub fn lightbox_magnify(&mut self, ev: MagnifyEvent, _tx: &mut Tx) -> bool {
-        if ev.cancelled {
-            return true;
-        }
-        let Some(px) = self.lightbox_px() else { return false };
-        if ev.delta != 0.0 {
-            self.lightbox.zoom_by_at(1.0 + ev.delta, [ev.x, ev.y], self.lightbox.viewport, px);
-        }
-        true
-    }
-
-    pub fn lightbox_smart_magnify(&mut self, x: f32, y: f32, _tx: &mut Tx) -> bool {
-        let Some(px) = self.lightbox_px() else { return false };
-        self.lightbox.toggle_at([x, y], self.lightbox.viewport, px);
-        true
-    }
-
-    pub fn lightbox_wheel(&mut self, ev: WheelEvent, _tx: &mut Tx) -> bool {
-        if ev.cancelled {
-            return true;
-        }
-        let Some(px) = self.lightbox_px() else { return false };
-        let vp = self.lightbox.viewport;
-        let zoom_wheel = ev.mods.cmd || !ev.precise;
-        if zoom_wheel {
-            if ev.momentum {
-                return true;
-            }
-            if let Some(factor) = wheel_zoom_factor(&ev) {
-                self.lightbox.zoom_by_at(factor, [ev.x, ev.y], vp, px);
-            }
-        } else if ev.dx != 0.0 || ev.dy != 0.0 {
-            self.lightbox.pan_by(ev.dx, ev.dy, vp, px);
-        }
-        true
-    }
-
-    pub fn lightbox_double_press(&mut self, tx: &mut Tx) {
-        let Some(px) = self.lightbox_px() else { return };
-        let vp = self.lightbox.viewport;
-        let anchor = tx.press_point().map_or([vp[0] * 0.5, vp[1] * 0.5], |p| [p.window_x, p.window_y]);
-        self.lightbox.toggle_at(anchor, vp, px);
-    }
-
-    pub fn lightbox_drag(&mut self, d: &mut Drag, _tx: &mut Tx) {
-        let Some(px) = self.lightbox_px() else { return };
-        self.lightbox.drag(d, self.lightbox.viewport, px);
-    }
-
-    /// Keyboard shortcuts active while the lightbox is the topmost overlay.
-    pub fn lightbox_key(&mut self, ev: &KeyEvent) -> bool {
-        let Some(px) = self.lightbox_px() else { return false };
-        if ev.mods.alt || ev.mods.ctrl {
-            return false;
-        }
-        let vp = self.lightbox.viewport;
-        let step = if ev.mods.shift { LIGHTBOX_PAN_FAST } else { LIGHTBOX_PAN_STEP };
-        match &ev.key {
-            Key::Command('+' | '=') => self.lightbox.step(true, None, vp, px),
-            Key::Command('-' | '_') => self.lightbox.step(false, None, vp, px),
-            Key::Command('0') => self.lightbox.set_fit(),
-            Key::Command('1') => self.lightbox.set_actual(vp, px),
-            Key::Text(t) if !ev.mods.cmd && matches!(t.as_str(), "+" | "=") => self.lightbox.step(true, None, vp, px),
-            Key::Text(t) if !ev.mods.cmd && matches!(t.as_str(), "-" | "_") => self.lightbox.step(false, None, vp, px),
-            Key::Text(t) if !ev.mods.cmd && t == "0" => self.lightbox.set_fit(),
-            Key::Text(t) if !ev.mods.cmd && t == "1" => self.lightbox.set_actual(vp, px),
-            Key::Left if !ev.mods.cmd => self.lightbox.pan_by(step, 0.0, vp, px),
-            Key::Right if !ev.mods.cmd => self.lightbox.pan_by(-step, 0.0, vp, px),
-            Key::Up if !ev.mods.cmd => self.lightbox.pan_by(0.0, step, vp, px),
-            Key::Down if !ev.mods.cmd => self.lightbox.pan_by(0.0, -step, vp, px),
-            _ => return false,
-        }
-        true
+    pub(crate) fn lightbox_shown(&mut self) -> Option<(&mut Lightbox, [u32; 2])> {
+        let px = self.transcript.images.get(self.lightbox_id()?)?.size()?;
+        Some((&mut self.lightbox, px))
     }
 }
 

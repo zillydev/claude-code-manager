@@ -3,6 +3,7 @@
 //! the question; the rows thumbnails of the images it names, its options (a circle, or a square to tick, a check once picked, each with its description),
 //! then the own answer the box types; under them the highlighted option's preview.
 
+use crate::WindowShell;
 use std::rc::Rc;
 
 use ccm_domain::backend::request::{Question, RequestCard};
@@ -11,7 +12,6 @@ use rune::{El, Icon, Span, col, el, rich, row, text};
 
 use super::{number, option_row, words};
 use crate::chat::card::{OWN_ROW, kept_row, row_hint, shown_answer};
-use crate::state::State;
 use crate::state::chat::reveal::{CARD_OWN, card_option};
 use crate::state::transcript::Thumb;
 use crate::tokens::chat::CARD_ICON;
@@ -64,7 +64,8 @@ fn pager(part: usize, of: usize, t: &Theme) -> El {
         if off {
             b.opacity(opacity::DISABLED).disabled(true)
         } else {
-            b.hover_fill(t.p.hover).on_press(move |s: &mut State| {
+            b.hover_fill(t.p.hover).on_press(move |s: &mut WindowShell| {
+                let s = s.session_mut();
                 s.card_key(by, false);
             })
         }

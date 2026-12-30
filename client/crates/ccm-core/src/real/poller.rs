@@ -98,7 +98,7 @@ pub(super) fn run(shared: &Arc<Shared>, wakes: &Receiver<Wake>, interval: Option
 }
 
 impl Shared {
-    pub(super) fn tick(&self) {
+    pub(super) fn tick(self: &Arc<Self>) {
         // An older background probe must never overwrite the status published by poll_now().
         let _tick = lock(&self.tick_lock);
         if self.stopping() {
@@ -111,6 +111,7 @@ impl Shared {
             client.follow_listed();
         }
         let rows = self.rows();
+        self.poll_todos();
         self.name_workspaces(&rows, &self.sync_projects());
         self.serve_logs();
         self.publish(&rows);

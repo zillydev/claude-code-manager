@@ -85,14 +85,15 @@ fn main() {
     };
     let windows = ccm_ui::relaunch_windows(rune::extra_args());
     // Signalling is a no-op without a handoff's readiness pipe, so every launch can report its first frame.
-    let app = ccm_ui::app_with_update(backend, host, windows).on_frame_presented(|frame| {
+    let launch = ccm_ui::app_with_update(backend, host, windows);
+    let app = launch.app.on_frame_presented(|frame| {
         if frame.presented_at().is_some() {
             update::signal_first_frame_ready();
         }
     });
     // Installing the click handler installs rune-notify's delegate, which a headless run must not.
     if !rune::is_headless() {
-        rune_notify::on_click(platform::on_notification_click(app.handle()));
+        rune_notify::on_click(platform::on_notification_click(launch.shared));
     }
     app.run();
 }
@@ -153,7 +154,6 @@ mod tests {
             &["--trees"],
             &["--trace-all"],
             &["--lively"],
-            &[ccm_ui::RELAUNCH_SESSION, "abc"],
             &[ccm_ui::RELAUNCH_WINDOWS, "[{}]"],
         ] {
             assert!(!asks_for_test_run(args(plain)), "{plain:?}");

@@ -3,7 +3,7 @@
 use ccm_core::testkit::{AgyBackground, agy_background};
 use ccm_domain::Provider;
 use ccm_domain::machines::focus::escape::TurnActivity;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 use serde_json::{Value, json};
 
@@ -39,14 +39,15 @@ fn waiting_trace(dir: &std::path::Path) -> String {
     path.display().to_string()
 }
 
-fn phrase(rt: &Runtime<State>) -> Option<String> {
+fn phrase(rt: &Runtime<WindowShell>) -> Option<String> {
     text_of(rt, "activity-phrase")
 }
 
 /// Frames until the row waits, with `streamed` (text the newest chunk said) folded first, so a row still waiting from
 /// before it never passes.
 fn waiting(app: &mut TestApp, what: &str, streamed: &str) {
-    let folded = |rt: &Runtime<State>| rt.state.chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.contains(streamed)));
+    let folded =
+        |rt: &Runtime<WindowShell>| rt.state.session().chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.contains(streamed)));
     app.pump_until(what, |rt| folded(rt) && phrase(rt).as_deref() == Some("Waiting on 2 tasks"));
 }
 
@@ -58,7 +59,7 @@ fn send_during_wait(mods: Option<Mods>) {
         .hold("end", "Follow-up received.");
     let mut app = Seed::new().settings(|c| c.ui.default_new_provider = Provider::Agy).replay_agy(play).start();
     new_session(&mut app.rt);
-    app.pump_until("the new session's pane", |rt| rt.state.active_id().is_some());
+    app.pump_until("the new session's pane", |rt| rt.state.session().active_id().is_some());
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Run the workspace tests and research the codebase.");
     enter(&mut app.rt);
@@ -76,7 +77,7 @@ fn send_during_wait(mods: Option<Mods>) {
     app.release("tool");
 
     waiting(&mut app, "the row waiting once the call ended with its text block open", "Waiting for them.");
-    assert_eq!(app.rt.state.turn(), TurnActivity::Idle);
+    assert_eq!(app.rt.state.session().turn(), TurnActivity::Idle);
     assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
     escape(&mut app.rt);
     click(&mut app.rt, "composer");
@@ -97,7 +98,7 @@ fn send_during_wait(mods: Option<Mods>) {
     let input = std::fs::read_to_string(app.config.path().join("cli/stdin-agy.log")).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(input.matches("session/prompt").count(), 2, "{input}");
     assert!(input.contains("Report\\nprogress") && !input.contains("session/cancel"), "{input}");
-    app.pump_until("the follow-up owns the turn", |rt| rt.state.turn() == TurnActivity::Running);
+    app.pump_until("the follow-up owns the turn", |rt| rt.state.session().turn() == TurnActivity::Running);
     assert_eq!(elements(&app.rt).label("chat-action"), Some("Stop (Esc)"));
     assert!(elements(&app.rt).has("tasks-chip"));
     type_text(&mut app.rt, "more");
@@ -105,7 +106,7 @@ fn send_during_wait(mods: Option<Mods>) {
     assert_eq!(tree.label("chat-action"), Some("Steer the running reply (Enter)"));
     assert!(tree.has("chat-queue") && tree.has("chat-interrupt"));
     app.release("end");
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| !c.busy()));
     assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
 }
 
@@ -125,12 +126,12 @@ fn a_queued_prompt_goes_out_once_only_background_tasks_remain() {
         .hold("end", "Follow-up received.");
     let mut app = Seed::new().settings(|c| c.ui.default_new_provider = Provider::Agy).replay_agy(play).start();
     new_session(&mut app.rt);
-    app.pump_until("the new session's pane", |rt| rt.state.active_id().is_some());
+    app.pump_until("the new session's pane", |rt| rt.state.session().active_id().is_some());
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Run the workspace tests and research the codebase.");
     enter(&mut app.rt);
     app.hold("chunk");
-    app.pump_until("the foreground turn", |rt| rt.state.turn() == TurnActivity::Running);
+    app.pump_until("the foreground turn", |rt| rt.state.session().turn() == TurnActivity::Running);
     type_text(&mut app.rt, "Summarize failures");
     queue(&mut app.rt);
     app.pump_until("the prompt queued while foreground work runs", |rt| elements(rt).has("queued-send-now"));
@@ -145,7 +146,7 @@ fn a_queued_prompt_goes_out_once_only_background_tasks_remain() {
     assert_eq!(before.matches("session/prompt").count(), 1, "queued prompt waits while foreground work runs: {before}");
     app.release("tool");
     app.pump_until("foreground reply streamed", |rt| {
-        rt.state.chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.contains("Waiting for them.")))
+        rt.state.session().chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.contains("Waiting for them.")))
     });
     // The parent goes idle with background tasks still running once its foreground turn finishes.
     agy_background(&store, SESSION, &app.root, &items, app.now_ms() - 60_000).unwrap_or_else(|e| panic!("{e}"));
@@ -154,11 +155,11 @@ fn a_queued_prompt_goes_out_once_only_background_tasks_remain() {
     assert_eq!(input.matches("session/prompt").count(), 2, "{input}");
     assert!(input.contains("Summarize failures") && !input.contains("session/cancel"), "{input}");
     app.pump_until("the drained prompt owns the turn", |rt| {
-        let queued = rt.state.chat_queued();
-        rt.state.turn() == TurnActivity::Running && queued.len() == 1 && queued[0].steering
+        let queued = rt.state.session().chat_queued();
+        rt.state.session().turn() == TurnActivity::Running && queued.len() == 1 && queued[0].steering
     });
     assert!(!elements(&app.rt).has("queued-send-now"), "a drained prompt is steering, not queued");
     app.release("end");
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| !c.busy()));
     assert_eq!(elements(&app.rt).label("chat-action"), Some("Send (Enter)"));
 }

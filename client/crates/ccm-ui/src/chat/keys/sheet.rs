@@ -31,6 +31,8 @@ pub fn pane_keys(provider: Provider) -> Vec<(&'static str, String)> {
         ("Any letter, ↑", "From the transcript: type or recall into the box".into()),
         ("⌘F", "Find in this session".into()),
         ("⌘J", "Show the workers this session spawned".into()),
+        ("⇧⌘T", "Show this workspace's todos".into()),
+        ("⌘T", "New Todos window".into()),
         ("⌘/", "This list".into()),
     ]
 }

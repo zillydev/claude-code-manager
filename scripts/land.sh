@@ -7,7 +7,6 @@
 # and cleans up, `ccm todo` closes the todos, and --no-ship defers only the installs.
 set -euo pipefail
 
-PROJ="${PROJ:-proj}"
 CCM="${CCM:-ccm}"
 # Skills go live through their symlinks on landing; ccm needs `cargo install` when any path dependency or skill changes.
 CCM_SOURCES=(crates/cli crates/core crates/query crates/orch client/crates/ccm-core client/crates/ccm-domain
@@ -136,7 +135,6 @@ fi
 # The last commit whose installs ran. `ccm repo land` pushes every landing, so origin cannot tell.
 SHIP_BASE=refs/land/ship-base
 if [[ -n "$SPACE" ]]; then
-  TODO="$CCM"
   git rev-parse -q --verify "$SHIP_BASE" >/dev/null || git update-ref "$SHIP_BASE" HEAD
   (cd "$WORKSPACE" && "$CCM" repo land "$DIR" -m "$MSG") >/dev/null || {
     [[ ! -e "$WORKSPACE.land.json" ]] || die "origin accepted $BRANCH, but '$CCM repo land' did not finish (see above); fix that and run this again with the same arguments"
@@ -144,7 +142,6 @@ if [[ -n "$SPACE" ]]; then
   }
   echo "landed $BRANCH on main and origin/main as $(git log -1 --format='%h %s')"
 else
-  TODO="$PROJ"
   main_before="$(git rev-parse HEAD)"
   git merge --squash -q "refs/heads/$BRANCH" >/dev/null || die "squash-merging $BRANCH failed; main is unchanged"
   if git diff --cached --quiet; then die "squashing $BRANCH into main changes nothing"; fi
@@ -162,7 +159,10 @@ else
 fi
 
 for id in "${TODOS[@]+"${TODOS[@]}"}"; do
-  "$TODO" todo done "$id" || warn "'$TODO todo done $id' failed; run it by hand"
+  (
+    if [[ -n "$SPACE" ]]; then cd "$WORKSPACE" || exit 1; fi
+    "$CCM" todo done "$id"
+  ) || warn "'$CCM todo done $id' failed; run it by hand"
 done
 
 if [[ -n "$NO_SHIP" ]]; then

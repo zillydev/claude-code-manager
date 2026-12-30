@@ -9,10 +9,26 @@ const DAY_SECS: i64 = 86_400;
 const EPOCH_WEEKDAY: i64 = 4;
 pub const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS_LONG: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+fn named(names: [&'static str; 12], month: u8) -> &'static str {
+    names.get(usize::from(month.saturating_sub(1))).copied().unwrap_or("")
+}
+
+/// `Dec`, for month 12.
+pub fn month_short(month: u8) -> &'static str {
+    named(MONTHS, month)
+}
+
+pub fn month_long(month: u8) -> &'static str {
+    named(MONTHS_LONG, month)
+}
+
 /// The grid's cells: six weeks.
 pub const CELLS: usize = 42;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Day {
     pub year: i32,
     pub month: u8,
@@ -34,8 +50,16 @@ impl Day {
         Day { year: at.year, month: at.month, day: at.day }
     }
 
+    pub fn before(self) -> Option<Day> {
+        Day::from_index(self.index() - 1)
+    }
+
+    pub fn after(self) -> Option<Day> {
+        Day::from_index(self.index() + 1)
+    }
+
     /// Days since 1970-01-01.
-    fn index(self) -> i64 {
+    pub fn index(self) -> i64 {
         LocalDateTime::new(self.year, self.month, self.day, 0, 0).map_or(0, |at| at.to_epoch_secs(0).div_euclid(DAY_SECS))
     }
 
@@ -71,8 +95,7 @@ impl Month {
 
     /// `Dec 2026`.
     pub fn label(self) -> String {
-        let name = MONTHS.get(usize::from(self.month.saturating_sub(1))).copied().unwrap_or("");
-        format!("{name} {}", self.year)
+        format!("{} {}", month_short(self.month), self.year)
     }
 
     pub fn contains(self, day: Day) -> bool {
@@ -89,8 +112,7 @@ impl Month {
 
 /// A message's moment as a find card shows it, `Oct 20, 07:19 PM`: the short month and day, then a 12-hour time.
 pub fn stamp(at: LocalDateTime) -> String {
-    let month = MONTHS.get(usize::from(at.month.saturating_sub(1))).copied().unwrap_or("");
-    format!("{month} {}, {}", at.day, clock(at))
+    format!("{} {}, {}", month_short(at.month), at.day, clock(at))
 }
 
 /// A turn's time as the transcript shows it, `07:19 PM`: a 12-hour clock with two-digit hour and minute.

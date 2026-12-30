@@ -227,8 +227,8 @@ fn shots_seed() -> Seed {
 /// The screenshots session in Everything, its images decoded, scrolled to `needle`.
 fn shots(app: &mut TestApp, needle: &str) {
     open(app, NAME);
-    app.rt.update(|s, _| s.set_mode("everything"));
-    app.rt.state.transcript_view().images.wait();
+    app.rt.update(|s, _| s.session_mut().set_mode("everything"));
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     to_text(app, needle);
 }
@@ -274,7 +274,7 @@ fn archived_images(app: &mut TestApp) {
     crate::transcript::images::read_named(app);
     let local = ccm_domain::MachineId::Local;
     let find = |app: &TestApp, file: &str| {
-        app.rt.state.data().turn_pictures[&local]
+        app.rt.state.session().data().turn_pictures[&local]
             .keys()
             .find(|k| k.path.ends_with(&format!("/work/{file}")))
             .map(|k| k.path.clone())
@@ -287,12 +287,12 @@ fn archived_images(app: &mut TestApp) {
     open(app, "inbox/dark");
     open(app, RELATIVE);
     app.pump_until("archived and snapshot sources loaded", |rt| {
-        let pics = &rt.state.data().turn_pictures[&local];
+        let pics = &rt.state.session().data().turn_pictures[&local];
         let is_arch = pics.iter().any(|(k, v)| k.path == bare && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Archived));
         let is_snap = pics.iter().any(|(k, v)| k.path == link && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Snapshot));
         is_arch && is_snap
     });
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     to_text(app, RELATIVE_REPLY);
 }
@@ -300,14 +300,14 @@ fn archived_images(app: &mut TestApp) {
 /// Opens the deleted `shots/bare.png` link so its archived snapshot renders in the lightbox with the archived pill.
 fn lightbox_archived(app: &mut TestApp) {
     archived_images(app);
-    app.rt.update(|s, tx| s.open_link("shots/bare.png", tx));
+    app.rt.update(|s, tx| s.session_mut().open_link("shots/bare.png", tx));
     settle(&mut app.rt);
 }
 
 /// The image-only session, its images decoded, scrolled to the prompt on line `n`.
 fn image_only(app: &mut TestApp, n: u32) {
     open(app, IMAGE_ONLY);
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     crate::support::reveal_turn(&mut app.rt, &format!("turn:{}", uuid(n)));
 }
@@ -369,7 +369,7 @@ pub(super) fn at(app: &mut TestApp, name: &str, needle: &str) {
 pub(super) fn at_top(app: &mut TestApp, name: &str) {
     open(app, name);
     for _ in 0..TRIES {
-        if app.rt.state.transcript_view().scroll.at_top() {
+        if app.rt.state.session().transcript_view().scroll.at_top() {
             return;
         }
         up(app, TO_TOP);

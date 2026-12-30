@@ -13,14 +13,14 @@ use crate::session_filters::{labels, pick_provider, tall};
 use crate::support::{TALL, TestApp, click, elements, escape, inbox, menu_item, press, rect, settle, type_text};
 use crate::test_app::relocate;
 
-fn items(rt: &rune::Runtime<ccm_ui::State>) -> Vec<MenuItem> {
-    let Some(menu) = rt.state.open_menu_kind() else { panic!("no menu") };
-    rt.state.menu_items(menu)
+fn items(rt: &rune::Runtime<ccm_ui::WindowShell>) -> Vec<MenuItem> {
+    let Some(menu) = rt.state.session().open_menu_kind() else { panic!("no menu") };
+    rt.state.session().menu_items(menu)
 }
 
 /// "All folders", then each listed project's name once, by name.
 fn names(app: &TestApp) -> Vec<String> {
-    let projects: BTreeSet<String> = app.rt.state.rows().iter().map(|r| r.project.clone()).collect();
+    let projects: BTreeSet<String> = app.rt.state.session().rows().iter().map(|r| r.project.clone()).collect();
     std::iter::once("All folders".to_owned()).chain(projects).collect()
 }
 
@@ -37,23 +37,23 @@ fn srv_core() -> TestApp {
 #[test]
 fn the_project_selector_filters_as_you_type_and_works_from_the_keyboard() {
     let mut app = tall(inbox());
-    let (want, all) = (names(&app), app.rt.state.rows().len());
+    let (want, all) = (names(&app), app.rt.state.session().rows().len());
     let rt = &mut app.rt;
     click(rt, "filter-project");
     assert_eq!(labels(rt), want, "one entry a name, by name");
     type_text(rt, "DOC");
     assert_eq!(labels(rt), ["docs-site"]);
     press(rt, Key::Enter, Mods::default());
-    assert_eq!(rt.state.open_menu_kind(), None);
-    assert_eq!(rt.state.filters.project, Some(ProjectPick::Name("docs-site".into())));
-    assert!(rt.state.visible().all(|r| r.project == "docs-site"));
+    assert_eq!(rt.state.session().open_menu_kind(), None);
+    assert_eq!(rt.state.session().filters.project, Some(ProjectPick::Name("docs-site".into())));
+    assert!(rt.state.session().visible().all(|r| r.project == "docs-site"));
     assert_eq!(elements(rt).text("project-label"), Some("docs-site"));
     click(rt, "filter-project");
     assert_eq!(labels(rt)[..2], ["docs-site".to_owned(), "All folders".to_owned()], "the pick pinned on top");
     press(rt, Key::Down, Mods::default());
     press(rt, Key::Enter, Mods::default());
-    assert_eq!(rt.state.filters.project, None);
-    assert_eq!(rt.state.visible_len(), all);
+    assert_eq!(rt.state.session().filters.project, None);
+    assert_eq!(rt.state.session().visible_len(), all);
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn a_project_name_two_folders_share_splits_into_its_folders_under_its_name() {
     }
     let item = menu_item(rt, &srv);
     click(rt, &item);
-    assert_eq!(rt.state.filters.project, Some(ProjectPick::Dir(ccm_ui::list::projects::Folder::local(srv.clone()))));
+    assert_eq!(rt.state.session().filters.project, Some(ProjectPick::Dir(ccm_ui::list::projects::Folder::local(srv.clone()))));
     assert_eq!(elements(rt).text("project-label").map(str::to_owned), Some(format!("core · {srv}")));
 }
 
@@ -130,7 +130,7 @@ fn a_long_project_list_scrolls_inside_its_capped_list() {
     click(rt, "filter-project");
     let count = items(rt).len();
     assert!(count >= 9, "more projects than the list shows at once: {:?}", labels(rt));
-    let cap = ccm_ui::tokens::theme(rt.state.config(), true).em(ccm_ui::tokens::ems::MENU_LIST);
+    let cap = ccm_ui::tokens::theme(rt.state.session().config(), true).em(ccm_ui::tokens::ems::MENU_LIST);
     let list = rect(rt, "menu-items");
     assert!((list[3] - cap).abs() <= 0.5, "the list stops at max-h-64 ({cap}): {list:?}");
     let menu = rect(rt, "menu");
@@ -169,21 +169,21 @@ fn the_default_project_from_settings_filters_a_new_window() {
         let default = setting.clone();
         let app = tall(inbox().settings(move |c| c.ui.default_project = default));
         let rt = &app.rt;
-        assert_eq!(rt.state.filters.project.as_ref(), Some(&pick), "{setting}");
+        assert_eq!(rt.state.session().filters.project.as_ref(), Some(&pick), "{setting}");
         assert!(
-            rt.state.visible().all(|r| pick.admits(r, ccm_domain::backend::projects::Place::Stray, &Default::default()))
-                && rt.state.visible_len() > 0,
+            rt.state.session().visible().all(|r| pick.admits(r, ccm_domain::backend::projects::Place::Stray, &Default::default()))
+                && rt.state.session().visible_len() > 0,
             "{setting}"
         );
-        assert!(rt.state.filter_folder().is_some(), "{setting} names one folder");
+        assert!(rt.state.session().filter_folder().is_some(), "{setting} names one folder");
     }
 }
 
 #[test]
 fn a_default_project_with_no_sessions_left_is_dropped_at_launch() {
     let app = tall(inbox().settings(|c| c.ui.default_project = "name:gone".into()));
-    assert_eq!(app.rt.state.filters.project, None);
-    assert_eq!(app.rt.state.visible_len(), app.rt.state.rows().len(), "the list is not filtered to nothing");
+    assert_eq!(app.rt.state.session().filters.project, None);
+    assert_eq!(app.rt.state.session().visible_len(), app.rt.state.session().rows().len(), "the list is not filtered to nothing");
 }
 
 #[test]
@@ -191,20 +191,20 @@ fn the_default_provider_from_settings_filters_a_new_window() {
     for provider in ccm_domain::Provider::ALL {
         let app = tall(inbox().settings(move |c| c.ui.default_provider = Some(provider)));
         let rt = &app.rt;
-        assert_eq!(rt.state.filters.provider, Some(provider), "{provider:?}");
-        assert!(rt.state.visible().all(|r| r.provider == provider), "{provider:?}");
-        let expected = rt.state.rows().iter().filter(|r| r.provider == provider).count();
-        assert_eq!(rt.state.visible_len(), expected, "{provider:?}: kept even when 0 sessions match");
+        assert_eq!(rt.state.session().filters.provider, Some(provider), "{provider:?}");
+        assert!(rt.state.session().visible().all(|r| r.provider == provider), "{provider:?}");
+        let expected = rt.state.session().rows().iter().filter(|r| r.provider == provider).count();
+        assert_eq!(rt.state.session().visible_len(), expected, "{provider:?}: kept even when 0 sessions match");
     }
 
     let mut app = tall(inbox());
-    assert_eq!(app.rt.state.filters.provider, None);
-    app.rt.state.save_settings(|c| c.ui.default_provider = Some(ccm_domain::Provider::Agy));
+    assert_eq!(app.rt.state.session().filters.provider, None);
+    app.rt.state.session_mut().save_settings(|c| c.ui.default_provider = Some(ccm_domain::Provider::Agy));
     app.rt.frame(0.0);
-    assert_eq!(app.rt.state.filters.provider, None, "existing window keeps its own provider filter");
+    assert_eq!(app.rt.state.session().filters.provider, None, "existing window keeps its own provider filter");
     let (_, second) = app.second_window(None);
-    assert_eq!(second.state.filters.provider, Some(ccm_domain::Provider::Agy), "new window seeds from defaultProvider");
-    assert!(second.state.visible().all(|r| r.provider == ccm_domain::Provider::Agy) && second.state.visible_len() > 0);
+    assert_eq!(second.state.session().filters.provider, Some(ccm_domain::Provider::Agy), "new window seeds from defaultProvider");
+    assert!(second.state.session().visible().all(|r| r.provider == ccm_domain::Provider::Agy) && second.state.session().visible_len() > 0);
 }
 
 #[test]

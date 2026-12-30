@@ -2,6 +2,7 @@
 //! tiles, checkboxes, a number's stepper, a picker that opens a drawn menu, and a text field saved on Return or
 //! blur. Each press saves the whole document at once.
 
+use crate::WindowShell;
 use ccm_domain::backend::settings::Config;
 use rune::{Align, El, Tx, el, row, text};
 
@@ -74,7 +75,7 @@ pub(super) fn tiles(key: &str, label: &str, options: &Options, current: &str, se
 }
 
 fn radio(el: El, on: bool, value: &'static str, set: fn(&mut Config, &'static str)) -> El {
-    button(el).role("radio").checked(on).on_press(move |s: &mut State| s.save_settings(|c| set(c, value)))
+    button(el).role("radio").checked(on).on_press(move |s: &mut WindowShell| s.session_mut().save_settings(|c| set(c, value)))
 }
 
 /// A checkbox labelled `label`; a press applies `flip` to the stored settings.
@@ -88,7 +89,7 @@ pub(super) fn checkbox(key: &str, label: &str, on: bool, flip: fn(&mut Config), 
     button(row().key(key).label(label).w_full().gap(t.space.md).center_y().radius(radii::CONTROL))
         .role("checkbox")
         .checked(on)
-        .on_press(move |s: &mut State| s.save_settings(flip))
+        .on_press(move |s: &mut WindowShell| s.session_mut().save_settings(flip))
         .child(text(label.to_owned()).shrink().wrap().font(t.font.control).color(t.p.text))
         .child(el().grow(size::FILL))
         .child(mark)
@@ -108,7 +109,7 @@ pub(super) struct Stepper {
 
 pub(super) fn stepper(spec: Stepper, t: &Theme) -> El {
     let Stepper { key, label, less, more, shown, value_w, step } = spec;
-    let by = move |by: i32| move |s: &mut State| s.save_settings(|c| step(c, by));
+    let by = move |by: i32| move |s: &mut WindowShell| s.session_mut().save_settings(|c| step(c, by));
     let edge = t.em(ems::STEP);
     let button_ = |key: String, label: &str, i| {
         button(row().key(key).label(label).size(edge, edge).center().radius(radii::CONTROL).border(size::BORDER, t.p.border))
@@ -144,7 +145,7 @@ pub(super) fn picker(label: &str, shown: String, menu: Menu, set: bool, t: &Them
     )
     .role("combobox")
     .hover_border(t.p.accent)
-    .on_press(move |s: &mut State| s.open_menu(menu))
+    .on_press(move |s: &mut WindowShell| s.session_mut().open_menu(menu))
     .child(text(shown).key("value").shrink().truncate().font(t.font.control).color(ink))
 }
 
@@ -155,9 +156,9 @@ pub(super) fn field(s: &State, field: TextSetting, label: &str, placeholder: &st
         .w(width)
         .px(t.space.xs + t.space.xxs)
         .py(t.space.xs)
-        .on_edit(move |s: &mut State| s.settings_drafts.edit_mut(field))
-        .on_input_change(move |s: &mut State, _tx: &mut Tx| s.setting_typed(field))
-        .on_submit(move |s: &mut State, _tx: &mut Tx| s.commit_setting(field))
-        .on_input_key(move |s: &mut State, ev, tx: &mut Tx| on_setting_key(s, field, ev, tx))
-        .on_focus_change(move |s: &mut State, focused: bool, _tx: &mut Tx| s.setting_focus(field, focused))
+        .on_edit(move |s: &mut WindowShell| s.session_mut().settings_drafts.edit_mut(field))
+        .on_input_change(move |s: &mut WindowShell, _tx: &mut Tx| s.session_mut().setting_typed(field))
+        .on_submit(move |s: &mut WindowShell, _tx: &mut Tx| s.session_mut().commit_setting(field))
+        .on_input_key(move |s: &mut WindowShell, ev, tx: &mut Tx| on_setting_key(s.session_mut(), field, ev, tx))
+        .on_focus_change(move |s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().setting_focus(field, focused))
 }

@@ -9,7 +9,7 @@ use ccm_domain::{Command, Event, Provider};
 use claude_code_manager_core::automations::{config::Snapshot, plan::SessionLink};
 use claude_code_manager_core::registry::{RegistryStore, testkit};
 use claude_code_manager_core::store::agy::testkit::{Fixture, SummaryFixture, write_summaries};
-use claude_code_manager_core::todos::{Kind, NewTodo, Target, TodoStore};
+use claude_code_manager_core::todos::{Actor, NewTodo, Target, TodoStore};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -149,11 +149,21 @@ fn each_action_stores_its_change_and_answers_its_own_ask() {
     assert_eq!(rig.outcome(6), ProjectActionOutcome::Done);
 
     let todo = |project: &str| {
-        let target = Target::Workspace(Some(project));
-        let new = NewTodo { title: "Open", kind: Kind::Bug, body: None, tags: &[], after: &[], attachments: &[], claim: false, target };
-        TodoStore::new(&dirs.config).add(&dirs.work, new).unwrap_or_else(|e| panic!("{e:#}")).id
+        let target = Target::Workspace(project.parse().unwrap_or_else(|e| panic!("{e}")));
+        let new = NewTodo {
+            title: "Open",
+            actor: Actor::default(),
+            body: None,
+            tags: &[],
+            after: &[],
+            attachments: &[],
+            claim: false,
+            target: Some(target),
+            parent: None,
+        };
+        TodoStore::new(&dirs.config).add(new).unwrap_or_else(|e| panic!("{e:#}")).id
     };
-    let blocker = ArchiveBlocker { id: todo(&id), title: "Open".into() };
+    let blocker = ArchiveBlocker { held: ccm_domain::backend::projects::Held::Scoped, id: todo(&id), title: "Open".into() };
 
     let archive = |project: &str, force| ProjectAction::Archive { workspace: project.into(), force, pause: false };
     rig.act(7, archive(&id, false));
@@ -498,4 +508,54 @@ fn an_automations_sessions_are_marked_as_its_workspace_and_its_links_change() {
     marked(&mut rig, "the link gone", None);
     link("minted", Some(RICH_ID));
     marked(&mut rig, "the link under its new id", Some(&run.to_string()));
+}
+
+#[test]
+fn direct_todo_writes_publish_before_ack_and_archive_releases_claims() {
+    use ccm_domain::backend::todos::*;
+    let mut rig = rig();
+    let (owner, _) = workspace(&rig.dirs(), "Owner");
+    let actor = TodoDoneBy { workspace: Some(owner.clone()), session: Some("runner".into()) };
+    rig.send(Command::LoadTodos);
+    rig.until("initial todos", |e| matches!(e,Event::Todos(doc) if doc.items.is_empty()));
+    let mutate = |rig: &mut Rig, ask, command| {
+        rig.send(Command::Todo { ask, actor: actor.clone(), command: Box::new(command) });
+        let Event::Todos(doc) = rig.until("snapshot before result", |e| matches!(e, Event::Todos(_) | Event::TodoResult { .. })) else {
+            panic!("answer before snapshot")
+        };
+        let Event::TodoResult { outcome, .. } = rig.until("numbered reply", |e| matches!(e,Event::TodoResult{ask:n,..} if *n==ask)) else {
+            panic!()
+        };
+        (doc.items[0].clone(), outcome)
+    };
+    let (initial, _) = mutate(
+        &mut rig,
+        1,
+        TodoCommand::Add {
+            parent: None,
+            scope: TodoScope::Space("dev".into()),
+            title: "Collect receipts".into(),
+            body: None,
+            tags: vec![],
+            after: vec![],
+            claim: true,
+        },
+    );
+    let id = || initial.id.clone();
+    let (done, saved) = mutate(&mut rig, 2, TodoCommand::Done { id: id(), revision: initial.revision.clone() });
+    assert_eq!(done.done_by, Some(actor.clone()));
+    let TodoOutcome::Saved { receipt: Some(receipt), .. } = saved else { panic!("{saved:?}") };
+    let bytes = vec![0, 1, 2, 255];
+    let (attached, _) = mutate(&mut rig, 3, TodoCommand::AttachBytes { id: id(), name: "data.bin".into(), bytes: bytes.clone() });
+    let name = attached.attachments[0].name.clone();
+    let (_, file) = mutate(&mut rig, 4, TodoCommand::ReadAttachment { id: id(), name: name.clone() });
+    assert_eq!(file, TodoOutcome::Attachment { id: id(), name, bytes });
+    let (open, _) = mutate(&mut rig, 5, TodoCommand::Undo(receipt));
+    assert_eq!(open.claimed_by, initial.claimed_by);
+    assert_eq!(open.attachments, attached.attachments);
+    let (_, refusal) = mutate(&mut rig, 6, TodoCommand::Claim { id: id(), base: None, force: true });
+    assert!(matches!(refusal,TodoOutcome::Conflict{current} if *current==open));
+    rig.act(7, ProjectAction::Archive { workspace: owner, force: true, pause: false });
+    rig.until("claim release before archive success", |e| matches!(e,Event::Todos(d) if d.items[0].claimed_by.is_none()));
+    assert_eq!(rig.outcome(7), ProjectActionOutcome::Done);
 }

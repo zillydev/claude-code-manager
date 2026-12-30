@@ -51,18 +51,18 @@ fn new_menu(app: &mut TestApp, _: (f32, f32)) {
 fn browser(app: &mut TestApp, _: (f32, f32)) {
     past_grace(app);
     click(&mut app.rt, "new-session");
-    let at = app.rt.state.menu_items(Menu::NewSession).iter().position(|i| i.label == "Browse omarchy…").unwrap_or(0);
-    app.rt.update(|s, _| s.menu.cursor = at);
+    let at = app.rt.state.session().menu_items(Menu::NewSession).iter().position(|i| i.label == "Browse omarchy…").unwrap_or(0);
+    app.rt.update(|s, _| s.session_mut().menu.cursor = at);
     press(&mut app.rt, Key::Enter, Mods::default());
     type_text(&mut app.rt, "my/Dev/");
-    app.pump_until("~/my/Dev listed", |rt| rt.state.menu_items(Menu::Browse).len() > 2);
+    app.pump_until("~/my/Dev listed", |rt| rt.state.session().menu_items(Menu::Browse).len() > 2);
 }
 
 /// A new session's start screen in a folder on omarchy.
 fn remote_start(app: &mut TestApp, size: (f32, f32)) {
     browser(app, size);
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("the start screen", |rt| rt.state.chat_start().is_some());
+    app.pump_until("the start screen", |rt| rt.state.session().chat_start().is_some());
 }
 
 fn open_tab(app: &mut TestApp, _: (f32, f32)) {
@@ -74,7 +74,7 @@ fn open_tab(app: &mut TestApp, _: (f32, f32)) {
 
 fn show(app: &mut TestApp, label: &str, at: usize) {
     let id = app.fleet.clone().map(|f| f.session(label, at));
-    app.rt.update(|s, _| s.select(&id.unwrap_or_else(|| panic!("no fleet"))));
+    app.rt.update(|s, _| s.session_mut().select(&id.unwrap_or_else(|| panic!("no fleet"))));
     app.settle();
 }
 

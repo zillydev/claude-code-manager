@@ -552,7 +552,8 @@ impl State {
                     directory: self.shared.home().map(Into::into),
                     ..Default::default()
                 };
-                tx.open_folder(options, move |s: &mut State, picked, _tx| {
+                tx.open_folder(options, move |shell: &mut crate::WindowShell, picked, _tx| {
+                    let s = shell.session_mut();
                     if let Ok(Some(folder)) = picked {
                         s.new_session(&folder.display().to_string());
                     }

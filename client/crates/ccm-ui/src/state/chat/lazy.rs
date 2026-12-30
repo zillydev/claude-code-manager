@@ -326,7 +326,7 @@ impl State {
     /// user changed in this box since as its draft.
     pub(in crate::state) fn follow_lazy(&mut self) {
         let Some(key) = self.chat.lazy.as_ref().map(|l| l.target.key()) else { return };
-        let Some(started) = self.shared.take_first(&key) else { return };
+        let Some(started) = self.shared.take_first(&self.key, &key) else { return };
         self.store_draft();
         let edited = self.chat.lazy.take().is_some_and(|screen| screen.edited);
         let images = std::mem::take(&mut self.chat.attachments);

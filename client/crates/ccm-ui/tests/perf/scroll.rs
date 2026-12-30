@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use crate::timing::{FRAME_120, Report, best_of, timed_frame};
@@ -56,7 +56,7 @@ impl fmt::Display for Flick {
 }
 
 /// The transcript rows on screen.
-fn presented(rt: &Runtime<State>) -> impl Iterator<Item = String> {
+fn presented(rt: &Runtime<WindowShell>) -> impl Iterator<Item = String> {
     rt.elements()
         .into_iter()
         .filter(|e| !e.exiting && e.visible[3] > 0.0 && e.path.contains("/reading-column/"))
@@ -82,7 +82,7 @@ fn flick(scenario: &str) -> Report<Flick> {
     }
     let (views2, rows2, shaped2, commits2) = counters(rt);
     let at: Vec<usize> =
-        rt.state.transcript_view().rows().iter().enumerate().filter(|(_, r)| seen.contains(&r.key)).map(|(i, _)| i).collect();
+        rt.state.session().transcript_view().rows().iter().enumerate().filter(|(_, r)| seen.contains(&r.key)).map(|(i, _)| i).collect();
     let span = at.last().map_or(0, |last| last + 1 - at[0]);
     assert_eq!(rt.paint_keep_mismatches(), 0, "{scenario}: a kept paint differed");
     let detail = Flick {

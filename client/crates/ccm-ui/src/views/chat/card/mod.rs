@@ -6,6 +6,7 @@
 mod permission;
 mod question;
 
+use crate::WindowShell;
 use std::rc::Rc;
 
 use ccm_domain::backend::request::RequestBody;
@@ -23,12 +24,13 @@ use crate::views::transcript::ctx::RowCtx;
 /// The card at the head of the shown session's lock; `max_h`: half the pane below the header, once laid out.
 /// `max_h` caps the card; `room` (what the dock leaves it beside the activity row and a one-line box) caps its floor
 /// too, so the box stays on screen.
-pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, raised: bool, t: &Theme) -> Option<El> {
+pub(super) fn card(root: &crate::WindowShell, max_h: Option<f32>, room: Option<f32>, raised: bool, t: &Theme) -> Option<El> {
+    let s = root.session();
     let (card, state) = s.chat()?.lock.head()?;
     let p = t.p;
     let (head, rows) = match &card.body {
         RequestBody::Questions { questions } => question::parts(card, state, questions, &|q| s.question_thumbs(q), t, &|| row_ctx(s, t)),
-        RequestBody::Permission(perm) => permission::parts(s, card, state, perm, t),
+        RequestBody::Permission(perm) => permission::parts(root, card, state, perm, t),
     };
     let keys = keys_line(card, state, &s.chat.draft.text, s.chat.card_focused);
     // Keyed by whether an answer goes through yet (the arrival dwell), so a script can wait to answer.
@@ -49,8 +51,8 @@ pub(super) fn card(s: &State, max_h: Option<f32>, room: Option<f32>, raised: boo
         .no_focus_ring()
         .focus_border(p.accent)
         .preserve_focus_on_press(true)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.card_focus_moved(focused))
-        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| s.card_press(ev, false, tx))
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().card_focus_moved(focused))
+        .on_key(|s: &mut WindowShell, ev: &KeyEvent, tx: &mut Tx| s.session_mut().card_press(ev, false, tx))
         // In a short pane the card gives up rows down to its first option before the box under it leaves the window.
         .shrink()
         .min_h([max_h, room].into_iter().flatten().fold(s.card_floor(), |floor, cap| floor.min(cap)))
@@ -87,7 +89,8 @@ fn option_row(key: String, active: bool, hint: &str, press: Option<usize>, t: &T
         .preserve_focus_on_press(true);
     let r = if key_is_first { r.on_layout_tx(laid(DockPart::First)) } else { r };
     let r = match press {
-        Some(at) => r.on_press(move |s: &mut State| {
+        Some(at) => r.on_press(move |s: &mut WindowShell| {
+            let s = s.session_mut();
             s.card_click(at);
         }),
         None => r,

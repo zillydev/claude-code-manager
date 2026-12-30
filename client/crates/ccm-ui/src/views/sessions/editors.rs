@@ -2,6 +2,7 @@
 //! line); Escape, the ✕, Cancel and a press outside close without saving. Rename's inline field, which takes the row's
 //! name's place, is here too.
 
+use crate::WindowShell;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Tx, auto_grow, col, el, row, text};
 
@@ -27,8 +28,11 @@ pub(in crate::views) fn editor(s: &State, editor: &Editor, t: &Theme) -> El {
         .child(text(title).key("editor-title").font(t.font.dialog_title).color(t.p.text))
         .child(name_text(name.clone(), "editor-session", t.font.dialog_title).color(t.p.muted))
         .child(el().grow(size::FILL))
-        .child(tool("editor-close", "Close without saving", &CLOSE, t).on_press(State::close_editor));
-    let card = dialog(key, "dialog", format!("{title}: {name}"), t.em(ems::DIALOG), State::close_editor, t).child(header).child(body);
+        .child(tool("editor-close", "Close without saving", &CLOSE, t).on_press(|w: &mut WindowShell| w.session_mut().close_editor()));
+    let card =
+        dialog(key, "dialog", format!("{title}: {name}"), t.em(ems::DIALOG), |w: &mut WindowShell| w.session_mut().close_editor(), t)
+            .child(header)
+            .child(body);
     scrim("editor-scrim", card, t)
 }
 
@@ -36,13 +40,13 @@ pub(in crate::views) fn editor(s: &State, editor: &Editor, t: &Theme) -> El {
 /// Return does.
 pub(super) fn draft(el: El) -> El {
     el.w_full()
-        .on_edit(|s: &mut State| &mut s.editing.draft)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused))
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().editing.draft)
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Other, focused))
 }
 
 /// Cancel and the main action, at the card's foot.
 fn actions(cancel_key: &str, main: El, t: &Theme) -> El {
-    let cancel = text_button(cancel_key, "Cancel", t).on_press(State::close_editor);
+    let cancel = text_button(cancel_key, "Cancel", t).on_press(|w: &mut WindowShell| w.session_mut().close_editor());
     row().w_full().gap(t.space.sm).center_y().child(el().grow(size::FILL)).child(cancel).child(main)
 }
 
@@ -55,18 +59,20 @@ pub(super) fn rename_field(s: &State, t: &Theme) -> El {
         .radius(radii::CONTROL)
         .fill(t.p.bg)
         .border(size::BORDER, t.p.accent)
-        .on_edit(|s: &mut State| &mut s.renaming.draft)
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.save_rename())
-        .on_input_key(on_rename_key)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.rename_focus(focused))
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().renaming.draft)
+        .on_submit(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().save_rename())
+        .on_input_key(|w: &mut WindowShell, ev, tx| on_rename_key(w.session_mut(), ev, tx))
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().rename_focus(focused))
 }
 
 fn note(s: &State, t: &Theme) -> El {
     let says = "What is this session about? Empty clears the note.";
     let field = draft(parts::input(&s.editing.draft, t.font.control, "note-field", "Note", says, t))
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.editing.draft.insert("\n"))
-        .on_input_key(on_note_key);
-    let save = filled_button("note-save", "Save", Tone::Accent, t).label("Save (⌘Return)").on_press(State::save_editor);
+        .on_submit(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().editing.draft.insert("\n"))
+        .on_input_key(|w: &mut WindowShell, ev, tx| on_note_key(w.session_mut(), ev, tx));
+    let save = filled_button("note-save", "Save", Tone::Accent, t)
+        .label("Save (⌘Return)")
+        .on_press(|w: &mut WindowShell| w.session_mut().save_editor());
     let grown = parts::boxed(parts::hard_scrolling(auto_grow(field, NOTE_LINES.0, NOTE_LINES.1), t), t);
     col().w_full().gap(t.space.sm).child(grown).child(actions("note-cancel", save, t))
 }

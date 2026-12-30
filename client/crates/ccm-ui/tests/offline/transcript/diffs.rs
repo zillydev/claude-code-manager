@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::transcript::{RowKind, changes_key, diff_key};
 use ccm_ui::transcript::cards::{Hunks, Input};
 use rune::{Color, ElementInfo, Runtime};
@@ -13,10 +13,10 @@ use super::{open, opened, viewport, wheel};
 use crate::support::{Seed, paints_in, settle};
 
 /// Each diff the open rows hold, by its view's key: the code lines it draws.
-fn expected(rt: &Runtime<State>) -> HashMap<String, Vec<String>> {
+fn expected(rt: &Runtime<WindowShell>) -> HashMap<String, Vec<String>> {
     let lines = |h: &Hunks| h.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
     let mut out = HashMap::new();
-    for row in rt.state.transcript_view().rows() {
+    for row in rt.state.session().transcript_view().rows() {
         let RowKind::Turn(tr) = &row.kind else { continue };
         for (b, card) in &tr.cards {
             if let Input::Diff(d) = &card.input {
@@ -31,7 +31,7 @@ fn expected(rt: &Runtime<State>) -> HashMap<String, Vec<String>> {
 }
 
 /// Checks every diff view in sight; how many it saw whole.
-fn check(rt: &Runtime<State>, want: &HashMap<String, Vec<String>>) -> usize {
+fn check(rt: &Runtime<WindowShell>, want: &HashMap<String, Vec<String>>) -> usize {
     let all: Vec<ElementInfo> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
     let [_, top, _, h] = viewport(rt);
     let mut whole = 0;
@@ -56,15 +56,15 @@ fn check(rt: &Runtime<State>, want: &HashMap<String, Vec<String>>) -> usize {
     whole
 }
 
-fn at_top(rt: &Runtime<State>) -> bool {
-    rt.state.transcript_view().scroll.at_top()
+fn at_top(rt: &Runtime<WindowShell>) -> bool {
+    rt.state.session().transcript_view().scroll.at_top()
 }
 
 /// Reads fixture `name` in Everything from its newest turn up to its first, checking the diffs at each stop.
 fn read_up(name: &str, size: (f32, f32)) -> usize {
     let mut app = opened(Seed::new().size(size), name);
     let rt = &mut app.rt;
-    rt.update(|s, _| s.set_mode("everything"));
+    rt.update(|s, _| s.session_mut().set_mode("everything"));
     crate::support::settle(rt);
     let want = expected(rt);
     let mut whole = check(rt, &want);
@@ -94,7 +94,7 @@ fn every_diff_in_an_agy_session_draws_its_own_lines_all_of_them() {
 #[test]
 fn a_diff_in_the_next_session_draws_its_own_lines_not_the_last_sessions() {
     let mut app = opened(Seed::new(), "claude-edit-diff");
-    app.rt.update(|s, _| s.set_mode("everything"));
+    app.rt.update(|s, _| s.session_mut().set_mode("everything"));
     settle(&mut app.rt);
     let first = expected(&app.rt);
     assert!(check(&app.rt, &first) >= 1, "an edit drew whole");
@@ -120,7 +120,7 @@ fn a_diffs_lines_are_washed_with_the_palettes_marker_colours_in_both_themes() {
     for dark in [true, false] {
         let seed = if dark { Seed::new() } else { Seed::new().light() };
         let mut app = opened(seed, "claude-edit-diff");
-        app.rt.update(|s, _| s.set_mode("everything"));
+        app.rt.update(|s, _| s.session_mut().set_mode("everything"));
         settle(&mut app.rt);
         let rt = &app.rt;
         let p = ccm_ui::tokens::palette(dark);

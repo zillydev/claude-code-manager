@@ -57,7 +57,7 @@ impl State {
     /// within each window, the ones running a turn first, then the most recent turn first.
     pub fn open_hosts(&self) -> Vec<OpenHost<'_>> {
         let machines = self.data.order();
-        let open = self.shared.open_keys();
+        let open = self.shared.session_window_keys();
         let home = |h: &SessionActivity| h.window.as_deref().and_then(WindowKey::parse).filter(|k| open.contains(k));
         let rank = |k: &Option<WindowKey>| match k {
             Some(k) if *k == self.key => 0,
@@ -112,7 +112,7 @@ impl State {
     /// Shows `session` in its host's home window and brings that window forward; here when this window is its home or
     /// the home is gone.
     pub fn switch_to(&mut self, session: &SessionId, home: Option<&WindowKey>) {
-        match home.filter(|k| **k != self.key && self.shared.open_keys().contains(k)) {
+        match home.filter(|k| **k != self.key && self.shared.session_window_keys().contains(k)) {
             Some(home) => {
                 self.shared.deliver(home, WindowEvent::Show { session: session.clone() });
                 self.focus_window(home);

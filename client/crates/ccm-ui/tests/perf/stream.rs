@@ -11,7 +11,7 @@ use std::time::Instant;
 use ccm_domain::SessionId;
 use ccm_domain::backend::chat::BlockKind;
 use ccm_domain::machines::host::LiveBlock;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 use serde_json::{Value, json};
 
@@ -96,13 +96,13 @@ fn path(p: &Path) -> String {
 }
 
 /// The block `session`'s turn streams into, once it is its open text block.
-fn open_text(rt: &Runtime<State>, session: &SessionId) -> Option<LiveBlock> {
+fn open_text(rt: &Runtime<WindowShell>, session: &SessionId) -> Option<LiveBlock> {
     let chat = rt.state.shared().chat_now(session)?;
     chat.live.blocks().iter().rfind(|b| !b.done).filter(|b| b.kind == BlockKind::Text).cloned()
 }
 
 /// How much text the fold holds for `block` now.
-fn folded(rt: &Runtime<State>, session: &SessionId, block: &LiveBlock) -> usize {
+fn folded(rt: &Runtime<WindowShell>, session: &SessionId, block: &LiveBlock) -> usize {
     let chat = rt.state.shared().chat_now(session);
     let found = chat.and_then(|c| c.live.blocks().iter().find(|b| b.message_id == block.message_id && b.index == block.index).cloned());
     found.map_or(0, |b| b.text.len())

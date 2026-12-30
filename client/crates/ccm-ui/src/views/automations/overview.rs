@@ -1,6 +1,7 @@
 //! An automation's overview: its actions, a card for each thing it needs (or how far a new one is from its schedule), when
 //! it runs and where, its workspace's conversations, and its runs, the quiet ones folded.
 
+use crate::WindowShell;
 use ccm_domain::backend::automations::{AutomationView, RunStatus, RunView};
 use ccm_domain::{MachineId, SessionId, SessionRow};
 use rune::{El, Span, col, el, rich, row, text};
@@ -48,7 +49,7 @@ fn head(s: &State, a: &AutomationView, t: &Theme) -> El {
             _ => "Run it once now, whether or not it is paused",
         };
         let b = action("automation-run", help, Some(&PLAY), "Run now", can, t);
-        if can { b.on_press(move |s: &mut State| s.run_now(&id)) } else { b }
+        if can { b.on_press(move |s: &mut WindowShell| s.session_mut().run_now(&id)) } else { b }
     };
     let turn = a.applied.is_some().then(|| {
         let (says, icon, help, to) = match (a.enabled, a.ever_enabled) {
@@ -58,14 +59,14 @@ fn head(s: &State, a: &AutomationView, t: &Theme) -> El {
         };
         let id = a.id.clone();
         let b = action("automation-turn", help, Some(icon), says, free, t);
-        if free { b.on_press(move |s: &mut State| s.enable_automation(&id, to)) } else { b }
+        if free { b.on_press(move |s: &mut WindowShell| s.session_mut().enable_automation(&id, to)) } else { b }
     });
     let open = s.automation_details_open();
     let details = header::bordered("automation-details", "How it is set up", None, "Details", open, t);
     let details = if open { details.fill(t.p.tag_fill(t.p.accent)) } else { details };
     let mut actions = vec![run];
     actions.extend(turn);
-    actions.push(details.on_press(State::toggle_automation_details));
+    actions.push(details.on_press(|w: &mut WindowShell| w.session_mut().toggle_automation_details()));
     actions.push(more(s, t));
     bar(title(&s.automation_name(&a.id), t.font.name, true, t), actions, t)
 }
@@ -101,7 +102,7 @@ fn card(key: &str, tone: Tone, lead: &str, after: Option<String>, under: &str, d
 
 fn view_run(a: &AutomationView, run: &RunView, t: &Theme) -> El {
     let (automation, id) = (a.id.clone(), run.id.clone());
-    forward("need-run", "View run", t).on_press(move |s: &mut State| s.open_run(&automation, &id))
+    forward("need-run", "View run", t).on_press(move |s: &mut WindowShell| s.session_mut().open_run(&automation, &id))
 }
 
 /// A main action that leads somewhere: `Open session →`.
@@ -141,7 +142,7 @@ fn need(s: &State, a: &AutomationView, need: Need<'_>, t: &Theme) -> El {
         Need::Clock => {
             let under = "Its schedule is marked ahead of this Mac’s clock, so nothing starts. Accept the clock to go on from now.";
             let accept = filled_button("need-clock-accept", "Accept the clock", Tone::Accent, t);
-            let accept = accept.on_press(move |s: &mut State| s.enable_automation(&id, true));
+            let accept = accept.on_press(move |s: &mut WindowShell| s.session_mut().enable_automation(&id, true));
             card("need-clock", Tone::Danger, "Clock error", None, under, Some(accept), t)
         }
         Need::Unopened(run) => {
@@ -165,7 +166,7 @@ fn need(s: &State, a: &AutomationView, need: Need<'_>, t: &Theme) -> El {
 }
 
 fn answer(page: Page, session: SessionId, t: &Theme) -> El {
-    forward("need-answer", "Open session", t).on_press(move |s: &mut State| s.answer(page.clone(), &session))
+    forward("need-answer", "Open session", t).on_press(move |s: &mut WindowShell| s.session_mut().answer(page.clone(), &session))
 }
 
 /// The card of a session that asks with no run waiting for it.
@@ -206,13 +207,13 @@ fn cards(s: &State, a: &AutomationView, t: &Theme) -> Vec<El> {
         let card = match setup(a) {
             Some(Setup::Draft) => {
                 let chat = filled_button("setup-chat", "Open chat", Tone::Accent, t);
-                let chat = chat.on_press(move |s: &mut State| s.open_setup_chat(&id));
+                let chat = chat.on_press(move |s: &mut WindowShell| s.session_mut().open_setup_chat(&id));
                 let under = "Its chat writes the script and the schedule with you, then applies them.";
                 card("setup-draft", Tone::Muted, "Not scheduled yet", None, under, Some(chat), t)
             }
             Some(Setup::Ready) => {
                 let enable = filled_button("setup-enable", "Enable", Tone::Accent, t);
-                let enable = enable.on_press(move |s: &mut State| s.enable_automation(&id, true));
+                let enable = enable.on_press(move |s: &mut WindowShell| s.session_mut().enable_automation(&id, true));
                 let under = "Try it with Run now, then enable it to follow its schedule.";
                 card("setup-ready", Tone::Accent, "Ready to enable", None, under, Some(enable), t)
             }
@@ -270,7 +271,7 @@ fn setup_card(s: &State, a: &AutomationView, t: &Theme) -> El {
     at.extend(a.applied.as_ref().map(|applied| {
         giving_way(text(script(&applied.command).to_owned()), "", t).key("workspace-script").font(t.font.mono_control).color(p.text)
     }));
-    let zed = text_button("automation-zed", "Open in Zed", t).on_press(State::open_automation_in_zed);
+    let zed = text_button("automation-zed", "Open in Zed", t).on_press(|w: &mut WindowShell| w.session_mut().open_automation_in_zed());
     let mut lines = col().grow(size::FILL).min_w(size::ZERO).gap(t.space.md);
     lines = lines.child(setup_line("schedule", when, t)).child(setup_line("workspace", facts(at, t.space.sm, t), t));
     if a.unapplied_edits {
@@ -300,7 +301,7 @@ fn runs_list(s: &State, a: &AutomationView, t: &Theme) -> El {
     let set = filter != RunFilter::All;
     let ink = if set { t.p.accent } else { t.p.text };
     let trigger = section_control(Menu::Runs.anchor(), format!("Runs shown: {}", filter.label()), set, t)
-        .on_press(|s: &mut State| s.open_menu(Menu::Runs))
+        .on_press(|s: &mut WindowShell| s.session_mut().open_menu(Menu::Runs))
         .child(text(filter.label()).key("value").font(t.font.control).color(ink))
         .child(glyph(&CHEVRON_DOWN, size::META_ICON).color(t.p.muted));
     let mut list = section("runs", caption("RUNS".to_owned(), "runs-caption", t), trigger, t);
@@ -325,7 +326,9 @@ fn runs_list(s: &State, a: &AutomationView, t: &Theme) -> El {
     list = list.children(empty.map(|(says, tone)| note("runs-note", says, tone, t)));
     let older = known.is_some_and(|r| r.more);
     list.children(older.then(|| {
-        row().w_full().pt(t.space.md).child(choice("runs-older", "Show older runs", Tone::Text, false, t).on_press(State::older_runs))
+        row().w_full().pt(t.space.md).child(
+            choice("runs-older", "Show older runs", Tone::Text, false, t).on_press(|w: &mut WindowShell| w.session_mut().older_runs()),
+        )
     }))
 }
 
@@ -356,7 +359,7 @@ fn run_line(s: &State, a: &AutomationView, run: &RunView, t: &Theme) -> El {
     let label = format!("{}: {}", run_name(Some(run.number)), run.status.label());
     let mark = mark(run.status, a.unresolved.iter().any(|r| r.id == run.id), t);
     line(format!("run:{}", run.id), label, mark, t)
-        .on_press(move |s: &mut State| s.open_run(&automation, &id))
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_run(&automation, &id))
         .child(row().w(runs::DUE_W).child(due))
         .child(row().w(runs::STATUS_W).child(status_pill(run.status, t)))
         .child(name_text(run_says(run), "run-says", t.font.item).grow(size::FILL).min_w(size::ZERO).color(ink))
@@ -367,6 +370,6 @@ fn quiet_line(s: &State, folded: &[&RunView], open: bool, t: &Theme) -> El {
     let newest = folded.first().map_or(0, |r| r.number);
     let (says, right) = s.with_clock(|clock| quiet_says(folded, clock));
     fold_line(format!("quiet:{newest}"), says, open, t)
-        .on_press(move |s: &mut State| s.fold_runs(newest))
+        .on_press(move |s: &mut WindowShell| s.session_mut().fold_runs(newest))
         .child(text(right).key("run-facts").font(t.font.control).color(t.p.muted))
 }

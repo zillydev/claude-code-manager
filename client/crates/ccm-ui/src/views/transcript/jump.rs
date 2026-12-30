@@ -1,10 +1,10 @@
 //! The ↑/↓ buttons floating at the scroll's bottom right, each mounted only while the reader is away from its end: ↑ to
 //! the top, ↓ to the first unread reply and then the newest turn, counting the unread replies on its rim.
 
+use crate::WindowShell;
 use rune::{El, Tx, col, row, text};
 
 use super::ctx::{RowCtx, count_label};
-use crate::state::State;
 use crate::state::transcript::Buttons;
 use crate::state::transcript::unread::Unread;
 use crate::tokens::glyphs::{ARROW_DOWN, ARROW_UP};
@@ -19,8 +19,9 @@ pub fn buttons(shown: Buttons, unread: &Unread, right: f32, cx: &RowCtx) -> Opti
     if !shown.up && !shown.down {
         return None;
     }
-    let up =
-        shown.up.then(|| jump("jump-top", "Scroll to top", &ARROW_UP, false, cx).on_press(|s: &mut State, tx: &mut Tx| s.jump_top(tx)));
+    let up = shown.up.then(|| {
+        jump("jump-top", "Scroll to top", &ARROW_UP, false, cx).on_press(|s: &mut WindowShell, tx: &mut Tx| s.session_mut().jump_top(tx))
+    });
     let down = shown.down.then(|| {
         let count = (unread.count > 0).then(|| count_label(unread.count));
         let label = match &count {
@@ -29,7 +30,7 @@ pub fn buttons(shown: Buttons, unread: &Unread, right: f32, cx: &RowCtx) -> Opti
         };
         jump("jump-latest", &label, &ARROW_DOWN, count.is_some(), cx)
             .children(count.map(|n| badge(n, cx)))
-            .on_press(|s: &mut State, tx: &mut Tx| s.jump_latest(tx))
+            .on_press(|s: &mut WindowShell, tx: &mut Tx| s.session_mut().jump_latest(tx))
     });
     Some(col().key("transcript-jump").gap(cx.t.space.sm).pin(None, None, Some(right), Some(JUMP_BOTTOM)).children(up).children(down))
 }

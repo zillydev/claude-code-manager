@@ -49,6 +49,7 @@ pub(super) struct Runtime {
     pub(super) returned: ReturnedStore,
     pub(super) pending: PendingStore,
     pub(super) projects: Projects,
+    pub(super) todos: super::todos::Todos,
     pub(super) automations: Automations,
     pub(super) settings: ConfigStore,
     /// The settings last loaded or saved.
@@ -133,6 +134,7 @@ impl Shared {
             returned,
             pending,
             projects: Projects::new(&cfg.config_dir),
+            todos: super::todos::Todos::new(&cfg.config_dir),
             automations: Automations::new(&cfg.config_dir),
             settings: ConfigStore::new(cfg.config_dir.config_json()),
             config: Mutex::new(Config::default()),

@@ -146,22 +146,22 @@ fn codex_fast_seed() -> Seed {
 
 fn codex_fast_panel(app: &mut TestApp, _: (f32, f32)) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-title"));
-    app.pump_until("Codex models loaded", |rt| rt.state.data().infos.contains_key(&ccm_domain::Provider::Codex));
+    app.pump_until("Codex models loaded", |rt| rt.state.session().data().infos.contains_key(&ccm_domain::Provider::Codex));
     crate::support::click(&mut app.rt, "composer");
     crate::support::press(&mut app.rt, rune::Key::Text("p".into()), rune::Mods { alt: true, ..rune::Mods::default() });
-    app.rt.state.model_tab(ccm_domain::Provider::Codex);
+    app.rt.state.session_mut().model_tab(ccm_domain::Provider::Codex);
     settle(&mut app.rt);
     crate::support::press(&mut app.rt, rune::Key::Text("f".into()), rune::Mods::default());
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.3-Astra · medium · fast");
+    assert_eq!(app.rt.state.session().chat_chip(false), "GPT-6.3-Astra · medium · fast");
 }
 
 /// A Codex session another client ran at `high`, its panel open from ⌥P over the chip naming what it ran on.
 fn external_panel(app: &mut TestApp, _: (f32, f32)) {
     crate::chat::external_effort::shown(app);
-    assert_eq!(app.rt.state.chat_chip(false), crate::chat::external_effort::RAN);
+    assert_eq!(app.rt.state.session().chat_chip(false), crate::chat::external_effort::RAN);
     crate::support::press(&mut app.rt, rune::Key::Text("p".into()), rune::Mods { alt: true, ..rune::Mods::default() });
     settle(&mut app.rt);
 }
@@ -336,7 +336,7 @@ fn recorded_image() -> Seed {
 
 fn open_images(app: &mut TestApp, _: (f32, f32)) {
     open(app, "codex-mixed");
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
 }
 
@@ -395,7 +395,7 @@ fn web_calls(app: &mut TestApp, _: (f32, f32)) {
     app.hold("ended");
     let count = web_cases().len();
     app.pump_until("all live web results", |rt| {
-        rt.state.chat().is_some_and(|c| c.live.blocks().iter().filter(|b| b.result.is_some()).count() == count)
+        rt.state.session().chat().is_some_and(|c| c.live.blocks().iter().filter(|b| b.result.is_some()).count() == count)
     });
     settle(&mut app.rt);
 }

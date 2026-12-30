@@ -13,6 +13,18 @@ fn accept(listener: &UnixListener, id: u64) -> io::Result<UnixStream> {
 
 /// A daemon's side of one handshake, its `Welcome` offering `capabilities`; the socket and the desktop's `Attach`.
 fn accept_offering(listener: &UnixListener, id: u64, capabilities: Vec<String>) -> io::Result<(UnixStream, Attach)> {
+    let mut capabilities = capabilities;
+    for cap in [PROJECTS, TODOS] {
+        if !capabilities.iter().any(|c| c == cap) {
+            capabilities.push(cap.into());
+        }
+    }
+    let mut s = offer(listener, id, capabilities)?;
+    let ClientFrame::Attach(attach) = framing::read(&mut s)? else { panic!("no Attach after the Welcome") };
+    Ok((s, attach))
+}
+
+fn offer(listener: &UnixListener, id: u64, capabilities: Vec<String>) -> io::Result<UnixStream> {
     let (mut s, _) = listener.accept()?;
     s.set_read_timeout(Some(NEVER))?;
     let mut prefix = [0; 8];
@@ -35,9 +47,10 @@ fn accept_offering(listener: &UnixListener, id: u64, capabilities: Vec<String>) 
             status_file: String::new(),
         }),
     )?;
-    let ClientFrame::Attach(attach) = framing::read(&mut s)? else { panic!("no Attach after the Welcome") };
-    Ok((s, attach))
+    Ok(s)
 }
+
+mod todos;
 
 #[test]
 fn eof_replays_only_subscriptions_and_returns_an_unacknowledged_prompt() -> Result<(), String> {
@@ -453,7 +466,6 @@ fn a_project_action_with_no_answer_to_come_is_refused_under_its_ask() -> Result<
         framing::write(&mut first, &ServerFrame::Event { operation: None, event: Box::new(WireEvent(done)) })?;
         framing::write(&mut first, &ServerFrame::Error { op_id: Some(failing), message: "too large".into() })?;
         drop(first);
-        // This daemon is an older one: a project command would end its connection.
         let mut second = accept(&listener, 2)?;
         loop {
             match framing::read(&mut second)? {
@@ -472,11 +484,13 @@ fn a_project_action_with_no_answer_to_come_is_refused_under_its_ask() -> Result<
     assert_eq!(refused(&events), [2, 3], "the answered one is settled: {events:?}");
     assert!(!events.iter().any(|e| matches!(e, Event::Failed { .. })), "each says so once: {events:?}");
 
-    backend.send(Command::Projects(ProjectsCommand::Load));
-    backend.send(rename(4));
-    backend.ping()?;
-    let events = backend.drain();
-    assert_eq!((refused(&events), events.len()), (vec![4], 1), "{events:?}");
+    let mut incompatible = backend.welcome();
+    incompatible.capabilities = vec!["projects".into()];
+    let endpoint = Endpoint::Local(Arc::new(LocalSocketTransport(dir.path().join("unused"))));
+    for previous in [None, Some(backend.welcome())] {
+        let failure = endpoint.verify(&incompatible, previous.as_ref()).unwrap_err();
+        assert!(failure.message.contains("projects_v2"));
+    }
     backend.detach();
     server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
 }

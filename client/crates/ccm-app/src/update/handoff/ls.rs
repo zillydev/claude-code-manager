@@ -50,7 +50,11 @@ mod tests {
         let bare = open_command(bundle, &[]);
         assert_eq!(bare.get_program(), "/usr/bin/open");
         assert_eq!(bare.get_args().collect::<Vec<_>>(), ["Test Bundle.app"]);
-        let command = open_command(bundle, &["--relaunch-session".into(), "a b".into()]);
-        assert_eq!(command.get_args().collect::<Vec<_>>(), ["Test Bundle.app", "--args", "--relaunch-session", "a b"]);
+        let command =
+            open_command(bundle, &["--relaunch-windows".into(), r#"[{"kind":"session","state":{"filters":{"text":"one two"}}}]"#.into()]);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["Test Bundle.app", "--args", "--relaunch-windows", r#"[{"kind":"session","state":{"filters":{"text":"one two"}}}]"#]
+        );
     }
 }

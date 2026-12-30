@@ -1,7 +1,7 @@
 //! Window close, application quit and the exact sessions the user agreed to stop.
 
 use ccm_domain::CloseDecision;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::{close_request, on_close, quit_request};
 use rune::{CloseResponse, Key, Mods, QuitResponse, Runtime, Shell};
 
@@ -11,14 +11,14 @@ fn running() -> TestApp {
     busy(Seed::new(), "inbox/login")
 }
 
-fn close(rt: &mut Runtime<State>) -> Option<CloseResponse> {
+fn close(rt: &mut Runtime<WindowShell>) -> Option<CloseResponse> {
     let mut response = None;
     rt.update(|s, tx| response = Some(close_request(s, tx)));
     rt.frame(0.0);
     response
 }
 
-fn quit(rt: &mut Runtime<State>) -> Option<QuitResponse> {
+fn quit(rt: &mut Runtime<WindowShell>) -> Option<QuitResponse> {
     let mut response = None;
     rt.update(|s, tx| response = Some(quit_request(s, tx)));
     rt.frame(0.0);
@@ -120,11 +120,53 @@ fn a_closed_window_gives_its_key_back() {
     let mut app = TestApp::read_only();
     let rt = &mut app.rt;
     rt.update(|s, _| {
-        s.open_window();
+        s.open_kind(ccm_domain::window::WindowKind::Session);
     });
     rt.update(on_close);
     let keys: Vec<String> = rt.state.open_window_keys().iter().map(ToString::to_string).collect();
     assert_eq!(keys, ["window#2"]);
     cmd(rt, '4');
     assert_eq!(elements(rt).label("open-head"), Some("0 open, 1 window"), "the Open tab counts what is still open");
+}
+
+#[test]
+fn repeated_quit_keeps_one_prompt_until_cancel_or_owner_close() {
+    let mut app = running();
+    let (_, mut b) = app.second_window(None);
+    let a = &mut app.rt;
+    let prompts = |a: &Runtime<WindowShell>, b: &Runtime<WindowShell>| (elements(a).has("guard"), elements(b).has("guard"));
+    assert_eq!(quit(a), Some(QuitResponse::Defer));
+    assert_eq!(prompts(a, &b), (true, false));
+    a.window_focus(false);
+    b.window_focus(true);
+    assert_eq!(quit(&mut b), Some(QuitResponse::Defer));
+    frames(&mut [a, &mut b]);
+    assert_eq!(prompts(a, &b), (true, false), "repeat quit must return to the existing prompt");
+    assert_eq!(b.state.shared().focus_asked().as_ref(), Some(a.state.key()));
+    click(a, "guard-cancel");
+    frames(&mut [a, &mut b]);
+    assert_eq!(prompts(a, &b), (false, false));
+    assert_eq!(quit(&mut b), Some(QuitResponse::Defer));
+    frames(&mut [a, &mut b]);
+    assert_eq!(prompts(a, &b), (false, true));
+    b.update(on_close);
+    assert!(b.state.guard().is_none());
+    assert_eq!(quit(a), Some(QuitResponse::Defer));
+    assert!(elements(a).has("guard"));
+}
+
+#[test]
+fn confirming_quit_releases_the_owner_and_discards_queued_repeats() {
+    let mut app = running();
+    let (key, mut other) = app.second_window(None);
+    let main = &mut app.rt;
+    assert_eq!(quit(main), Some(QuitResponse::Defer));
+    main.window_focus(false);
+    other.window_focus(true);
+    assert_eq!(quit(&mut other), Some(QuitResponse::Defer));
+    main.update(WindowShell::confirm_guard);
+    frames(&mut [main, &mut other]);
+    assert_eq!(main.shell_request, Some(Shell::Quit));
+    assert!(!elements(main).has("guard") && !elements(&other).has("guard"));
+    assert_eq!(main.state.shared().best_quit_guard_window(), Some(key));
 }

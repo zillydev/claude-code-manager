@@ -25,7 +25,7 @@ fn opencode_rows_carry_its_mark_and_the_provider_menu_narrows_to_them() {
     assert_eq!(elements(&app.rt).label_in(&app.row("opencode-tools"), "provider"), Some("opencode"), "the row's mark");
     let rt = &mut app.rt;
     pick_provider(rt, "OpenCode");
-    let shown: Vec<Provider> = rt.state.visible().map(|r| r.provider).collect();
+    let shown: Vec<Provider> = rt.state.session().visible().map(|r| r.provider).collect();
     assert!(!shown.is_empty() && shown.iter().all(|p| *p == Provider::OpenCode), "{shown:?}");
     assert_eq!(elements(rt).label_in("filter-provider", "provider"), Some("opencode"), "the set filter shows its mark");
 }
@@ -35,8 +35,11 @@ fn an_opencode_session_opens_with_its_tool_cards_under_a_composer() {
     let app = opened("opencode-tools");
     let tree = elements(&app.rt);
     assert!(tree.has("composer") && !tree.has("read-only-banner"), "it is chatted with");
-    assert_eq!((app.rt.state.chat_provider(), app.rt.state.shown_provider()), (Some(Provider::OpenCode), Some(Provider::OpenCode)));
-    let turns = app.rt.state.transcript_view().turns();
+    assert_eq!(
+        (app.rt.state.session().chat_provider(), app.rt.state.session().shown_provider()),
+        (Some(Provider::OpenCode), Some(Provider::OpenCode))
+    );
+    let turns = app.rt.state.session().transcript_view().turns();
     let blocks = turns.iter().flat_map(|t| if let TurnKind::Assistant { blocks, .. } = &t.kind { blocks.as_slice() } else { &[] });
     let names: Vec<&str> = blocks.filter_map(|b| if let Block::ToolCall { name, .. } = b { Some(name.as_str()) } else { None }).collect();
     for want in ["shell", "read", "write", "edit", "todowrite", "question", "skill"] {
@@ -46,11 +49,11 @@ fn an_opencode_session_opens_with_its_tool_cards_under_a_composer() {
 
 /// Which turns of the shown session offer Fork from here, and which are replies.
 fn forks(app: &TestApp) -> Vec<(bool, bool)> {
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let turns = tv.rows().iter().filter(|r| matches!(r.kind, RowKind::Turn(_)));
     let offer = |r: &ccm_ui::state::transcript::Row| {
         let reply = matches!(tv.turns().get(r.turn)?.kind, TurnKind::Assistant { .. });
-        Some((reply, app.rt.state.turn_actions(&r.key).contains(&TurnAction::Fork)))
+        Some((reply, app.rt.state.session().turn_actions(&r.key).contains(&TurnAction::Fork)))
     };
     turns.filter_map(offer).collect()
 }
@@ -65,7 +68,7 @@ fn a_reply_whose_turn_ended_offers_a_fork_and_a_prompt_none() {
 #[test]
 fn a_fork_holds_its_parents_turns_itself_above_the_marker() {
     let app = opened("opencode-fork");
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let origin = tv.rows().iter().find_map(|r| match &r.kind {
         RowKind::Origin { parent, says, listed, .. } => Some((parent.to_string(), *says, *listed)),
         _ => None,

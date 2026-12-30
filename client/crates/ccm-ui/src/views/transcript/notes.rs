@@ -1,6 +1,7 @@
 //! The turns between prompts and replies: a `system:` line, an API error, `⎿ Stopped by you`, a compaction divider
 //! and its summary, a background task's end, a message from a peer, and the fork rows under a message.
 
+use crate::WindowShell;
 use ccm_domain::appearance::{SCROLL_PX, line_count};
 use ccm_domain::backend::transcript::PeerKind;
 use rune::{El, Icon, Span, col, el, rich, row, text};
@@ -10,7 +11,6 @@ use super::ctx::RowCtx;
 use super::marks::{paint, paint_part};
 use super::prose::plain;
 use super::user::outcome;
-use crate::state::State;
 use crate::state::transcript::{FoldKey, ForkChip, OriginSays, Part, Row, TurnRow};
 use crate::tokens::glyphs::{FORK, FORKED_FROM};
 use crate::tokens::ink::{ChipTone, Ground};
@@ -99,7 +99,7 @@ pub fn task(row_: &Row, tr: &TurnRow, text_: &str, status: Option<&str>, summary
     let head =
         button(row().key("task-head").label("Task notification").w_full().px(cx.c.row_x).py(cx.c.row_y).center_y().radius(radii::CONTROL))
             .hover_fill(p.hover)
-            .on_press(move |s: &mut State| s.set_fold(toggle.clone(), !open))
+            .on_press(move |s: &mut WindowShell| s.session_mut().set_fold(toggle.clone(), !open))
             .child(chevron(open, Tone::Muted, cx))
             .child(chip("status", status.replace('_', " "), p.status_pair(ChipTone::of(status)), cx).mr(cx.t.space.sm))
             .child(paint(
@@ -191,7 +191,7 @@ pub fn peer(row_: &Row, tr: &TurnRow, msg: Peer<'_>, cx: &RowCtx) -> El {
         let toggle = FoldKey::new(&row_.id, None, Part::Body);
         head = button(head.label(if open { "Hide the message" } else { "Show the whole message" }))
             .hover_fill(p.hover)
-            .on_press(move |s: &mut State| s.set_fold(toggle.clone(), !open));
+            .on_press(move |s: &mut WindowShell| s.session_mut().set_fold(toggle.clone(), !open));
     }
     if !open {
         return col().w_full().child(head);
@@ -262,6 +262,6 @@ fn marker_chip(session: &ccm_domain::SessionId, says_: &str, cx: &RowCtx) -> El 
         .hover_border(p.accent)
         .max_w(CHIP_MAX_W)
         .shrink()
-        .on_press(move |s: &mut State| s.select(&id))
+        .on_press(move |s: &mut WindowShell| s.session_mut().select(&id))
         .child(text(says_.to_owned()).font(cx.t.font.caption).color(p.muted).truncate())
 }

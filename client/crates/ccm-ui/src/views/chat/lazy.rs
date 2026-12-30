@@ -1,6 +1,7 @@
 //! The banner over a new workspace's box: its first send on its way, or why the workspace could not be made with the ways
 //! on from there. The prompt stays in the box under either.
 
+use crate::WindowShell;
 use rune::{El, Tx, col, row, text};
 
 use crate::state::State;
@@ -40,9 +41,11 @@ fn failed(error: &str, kept: bool, restores: bool, t: &Theme) -> El {
     let note = if kept { "Nothing was sent. Your draft is below." } else { "Nothing was sent." };
     let note = text(note).key("lazy-note").w_full().wrap().font(t.font.t.meta).color(p.muted);
     let copied = error.to_owned();
-    let again = || choice("lazy-again", "Try again", Tone::Text, true, t).on_press(|s: &mut State| _ = s.submit(false));
-    let copy = choice("lazy-copy", "Copy error", Tone::Text, false, t).on_press(move |_: &mut State, tx: &mut Tx| tx.copy(copied.clone()));
-    let restore = || choice("lazy-restore", "Restore prompt", Tone::Text, false, t).on_press(State::restore_pressed);
+    let again = || choice("lazy-again", "Try again", Tone::Text, true, t).on_press(|s: &mut WindowShell| _ = s.session_mut().submit(false));
+    let copy =
+        choice("lazy-copy", "Copy error", Tone::Text, false, t).on_press(move |_: &mut WindowShell, tx: &mut Tx| tx.copy(copied.clone()));
+    let restore =
+        || choice("lazy-restore", "Restore prompt", Tone::Text, false, t).on_press(|w: &mut WindowShell| w.session_mut().restore_pressed());
     let actions = row().key("lazy-actions").w_full().flex_wrap().gap(t.space.sm).center_y();
     let actions = actions.children(kept.then(again)).children(restores.then(restore)).child(copy);
     let gap = t.space.xs + t.space.xxs;

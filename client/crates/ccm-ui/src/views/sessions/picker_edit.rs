@@ -2,12 +2,14 @@
 //! under, its name as a field, its aliases as chips over a field, and what refused its archive: open todos, an enabled
 //! automation, or checkouts with work kept nowhere else.
 
+use crate::WindowShell;
 use ccm_domain::MachineId;
 use ccm_domain::backend::projects::{CopyBlocker, WorkspaceRecord};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Align, El, Side, Span, Tx, col, el, row, text};
 
 use super::super::parts::{boxed, button, choice, glyph, hairline, hard_scrolling, input, menu_surface};
+use super::archive_card;
 use super::menu::key_hints;
 use crate::list::paths::abbreviate;
 use crate::list::registry::{BETWEEN, Project, capitalized, kind_name};
@@ -22,7 +24,8 @@ pub(super) fn menu(s: &State, project: &str, anchor: String, cursor: usize, t: &
     let edits = Project::find(&s.data().projects, project).map(|p| s.project_edits(p)).unwrap_or_default();
     let items = edits.into_iter().enumerate().flat_map(|(at, edit)| {
         let project = project.to_owned();
-        let item = menu_item(edit.key(), edit.label(), at == cursor, t).on_press(move |s: &mut State| s.take_project_edit(&project, edit));
+        let item = menu_item(edit.key(), edit.label(), at == cursor, t)
+            .on_press(move |s: &mut WindowShell| s.session_mut().take_project_edit(&project, edit));
         let parts = at > 0 && matches!(edit, ProjectEdit::Archive | ProjectEdit::Unarchive);
         let rule = parts.then(|| col().key("project-menu-rule").w_full().py(t.space.xs).child(hairline(t)));
         rule.into_iter().chain([item])
@@ -36,7 +39,7 @@ pub(super) fn kinds(s: &State, project: &str, anchor: String, cursor: usize, t: 
     let items = s.other_kinds(project).into_iter().enumerate().map(|(at, k)| {
         let (project, kind) = (project.to_owned(), k.key.clone());
         let item = menu_item(&format!("kind:{kind}"), &capitalized(&kind_name(&kind)), at == cursor, t);
-        item.on_press(move |s: &mut State| s.change_kind(&project, &kind))
+        item.on_press(move |s: &mut WindowShell| s.session_mut().change_kind(&project, &kind))
     });
     hanging("Change type", anchor, [head].into_iter().chain(items), t)
 }
@@ -73,7 +76,9 @@ fn repo_item(project: &str, choice: RepoChoice<'_>, lit: bool, t: &Theme) -> El 
         let says = text(says).key("repo-says").align(Align::End).shrink().truncate().min_w(t.min_text_w());
         says.font(t.font.caption).color(t.p.muted_on(lit))
     });
-    item.child(el().grow(size::FILL)).children(says).on_press(move |s: &mut State| s.set_linked_repo(&project, Some(&repo)))
+    item.child(el().grow(size::FILL))
+        .children(says)
+        .on_press(move |s: &mut WindowShell| s.session_mut().set_linked_repo(&project, Some(&repo)))
 }
 
 fn menu_head(key: &str, says: &str, t: &Theme) -> El {
@@ -93,7 +98,10 @@ fn menu_item(key: &str, says: &str, lit: bool, t: &Theme) -> El {
 fn hanging(label: &str, anchor: String, items: impl IntoIterator<Item = El>, t: &Theme) -> El {
     let surface = col().key("project-menu").role("menu").label(label).min_w(t.em(ems::MENU_MIN));
     let surface = surface.anchored_fit(anchor, Side::Bottom, Align::End, size::MENU_GAP);
-    menu_surface(surface, t).modal_tx(true, |s: &mut State, _tx: &mut Tx| s.leave_inline()).on_key_preview(on_picker_key).children(items)
+    menu_surface(surface, t)
+        .modal_tx(true, |s: &mut WindowShell, _tx: &mut Tx| s.session_mut().leave_inline())
+        .on_key_preview(|w: &mut WindowShell, ev, tx| on_picker_key(w.session_mut(), ev, tx))
+        .children(items)
 }
 
 /// The field every edit types in, outlined in the accent.
@@ -101,12 +109,13 @@ fn field(s: &State, key: &str, label: &str, placeholder: &str, t: &Theme) -> El 
     input(&s.menu.picker.field, t.font.detail, key, label, placeholder, t)
         .single_line()
         .w_full()
-        .on_edit(|s: &mut State| &mut s.menu.picker.field)
-        .on_input_change(|s: &mut State, tx: &mut Tx| {
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().menu.picker.field)
+        .on_input_change(|s: &mut WindowShell, tx: &mut Tx| {
+            let s = s.session_mut();
             s.field_edited();
             s.follow_repo(tx);
         })
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused))
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Other, focused))
 }
 
 /// The row's name as a field, over what saving it does to the old one or, in red, why the last one was refused.
@@ -155,7 +164,7 @@ fn chip(project: &str, alias: &str, t: &Theme) -> El {
         .radius(radii::PILL)
         .hover_fill(t.p.hover)
         .preserve_focus_on_press(true)
-        .on_press(move |s: &mut State| s.remove_project_alias(&id, &name))
+        .on_press(move |s: &mut WindowShell| s.session_mut().remove_project_alias(&id, &name))
         .child(glyph(&CLOSE, size::CHIP_CLOSE_ICON).color(t.p.muted));
     let says = text(alias.to_owned()).key("name").shrink().truncate().font(t.font.caption).color(t.p.text);
     let shell = row().key(format!("alias:{alias}")).shrink().min_w(size::ZERO).pl(t.space.sm).pr(t.space.xxs).py(t.space.xxs);
@@ -170,33 +179,17 @@ fn folder_stays(s: &State, p: &WorkspaceRecord, t: &Theme) -> El {
     row().key("folder-stays").w_full().gap(t.space.xs).center_y().child(says).child(path)
 }
 
-/// Nothing was archived: the open todos that live there or an enabled automation, how to clear that, and the choice
-/// to keep the workspace (the default) or archive it all the same.
-pub(super) fn refused(project: &str, why: &Refusal, force: bool, t: &Theme) -> El {
-    let (says, listed, ways, anyway): (String, Vec<El>, El, &str) = match why {
-        Refusal::Todos(todos) => {
-            let count = if todos.len() == 1 { "1 open todo".to_owned() } else { format!("{} open todos", todos.len()) };
-            let listed = todos.iter().map(|todo| {
-                let id = text(format!("[{}]", todo.id)).key("todo-id").font(t.font.mono_control).color(t.p.warning);
-                let title = text(todo.title.clone()).key("todo-title").shrink().truncate().font(t.font.control).color(t.p.text);
-                row().key(format!("blocker:{}", todo.id)).w_full().gap(t.space.sm).center_y().child(id).child(title)
-            });
-            let ways = "Finish or move them with ccm todo done or ccm todo move.";
-            let commands = ["ccm todo done", "ccm todo move"].into_iter();
-            let commands = commands.filter_map(|c| ways.find(c).map(|at| Span::new(at, at + c.len()).mono()));
-            let ways = advice("blocked-ways", ways, t).spans(commands.collect::<Vec<_>>());
-            (count, listed.collect(), ways, "Archive anyway leaves them open.")
-        }
-        Refusal::Enabled => {
-            let ways = advice("blocked-ways", "Pausing stops its schedule. Bringing it back never enables it again.", t);
-            ("the automation is enabled".to_owned(), Vec::new(), ways, "Pause & archive also skips the open-todo check.")
-        }
-    };
+pub(super) fn refused(s: &State, project: &str, why: &Refusal, force: bool, t: &Theme) -> El {
+    if matches!(why, Refusal::Todos(_)) {
+        return archive_card::blocked(s, project, force, t);
+    }
+    let ways = advice("blocked-ways", "Pausing stops its schedule. Bringing it back never enables it again.", t);
+    let anyway = advice("blocked-force", "Pause & archive also skips the open-todo check.", t);
     let id = project.to_owned();
-    let does = if *why == Refusal::Enabled { ProjectEdit::PauseArchive.label() } else { "Archive anyway" };
-    let forced = choice("project-force", does, Tone::Danger, force, t).on_press(move |s: &mut State| s.archive_project(&id, true));
+    let forced = choice("project-force", ProjectEdit::PauseArchive.label(), Tone::Danger, force, t)
+        .on_press(move |s: &mut WindowShell| s.session_mut().archive_project(&id, true));
     let choices = row().w_full().flex_wrap().gap(t.space.sm).child(back("Keep workspace", !force, t)).child(forced);
-    refusal(&says, listed.into_iter(), [ways, choices, advice("blocked-force", anyway, t)], t)
+    refusal("the automation is enabled", std::iter::empty(), [ways, choices, anyway], t)
 }
 
 /// Nothing was archived: the checkouts in `project` holding work kept nowhere else, each by its folder and why.
@@ -237,9 +230,21 @@ pub(super) fn working(sessions: &[String], t: &Theme) -> El {
 }
 
 /// `Not archived` and why, then each thing that refused it and the ways on, all under the title.
-fn refusal(why: &str, listed: impl Iterator<Item = El>, rest: impl IntoIterator<Item = El>, t: &Theme) -> El {
-    let title = text(format!("Not archived — {why}")).key("blocked-title").shrink().truncate().font(t.font.control_bold).color(t.p.text);
+pub(super) fn refusal(why: &str, listed: impl Iterator<Item = El>, rest: impl IntoIterator<Item = El>, t: &Theme) -> El {
     let mark = glyph(&TRIANGLE_ALERT, size::META_ICON).color(t.p.warning);
+    card(mark, &format!("Not archived — {why}"), listed, rest, Tone::Warning, t)
+}
+
+/// A tinted card under a row, `mark` and `title` over what it lists and the ways on, its rail and tint in `tone`.
+pub(super) fn card(
+    mark: El,
+    title: &str,
+    listed: impl Iterator<Item = El>,
+    rest: impl IntoIterator<Item = El>,
+    tone: Tone,
+    t: &Theme,
+) -> El {
+    let title = text(title.to_owned()).key("blocked-title").shrink().truncate().font(t.font.control_bold).color(t.p.text);
     let body = col()
         .key("blocked-body")
         .w_full()
@@ -257,15 +262,15 @@ fn refusal(why: &str, listed: impl Iterator<Item = El>, rest: impl IntoIterator<
         .gap(t.space.sm)
         .child(row().w_full().gap(t.space.sm).center_y().child(mark).child(title))
         .child(body);
-    let rail = el().w(size::ROW_RAIL).self_stretch().fill(t.p.warning);
-    row().w_full().fill(t.p.tag_fill(t.p.warning)).child(rail).child(card)
+    let rail = el().w(size::ROW_RAIL).self_stretch().fill(t.p.tone(tone));
+    row().w_full().fill(t.p.tag_fill(t.p.tone(tone))).child(rail).child(card)
 }
 
-fn advice(key: &str, says: &str, t: &Theme) -> El {
+pub(super) fn advice(key: &str, says: &str, t: &Theme) -> El {
     text(says.to_owned()).key(key).w_full().wrap().font(t.font.caption).color(t.p.muted)
 }
 
 /// The card's way back to the list, its archive given up.
 fn back(says: &str, lit: bool, t: &Theme) -> El {
-    choice("project-keep", says, Tone::Text, lit, t).on_press(State::leave_inline)
+    choice("project-keep", says, Tone::Text, lit, t).on_press(|w: &mut WindowShell| w.session_mut().leave_inline())
 }

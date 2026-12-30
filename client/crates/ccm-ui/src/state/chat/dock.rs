@@ -228,7 +228,8 @@ impl State {
     /// The paperclip: the open panel for images, each attached once read.
     pub fn pick_images(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions { title: "Attach images".into(), ..FileDialogOptions::default() }.filter("Images", &EXTENSIONS);
-        tx.open_files(options, |s: &mut State, picked, _tx: &mut Tx| {
+        tx.open_files(options, |shell: &mut crate::WindowShell, picked, _tx: &mut Tx| {
+            let s = shell.session_mut();
             if let Ok(Some(paths)) = picked {
                 s.attach_files(paths);
             }

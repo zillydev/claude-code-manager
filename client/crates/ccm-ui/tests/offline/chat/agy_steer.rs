@@ -5,7 +5,7 @@
 //! is ccm-core's (`hosts::agy_steer`, `agy::driver`).
 
 use ccm_domain::Provider;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 
 use crate::support::{Replay, TALL, click, elements, inbox, new_session, press, type_text};
@@ -25,8 +25,8 @@ fn steer_trace(dir: &std::path::Path) -> String {
     path.display().to_string()
 }
 
-fn busy(rt: &Runtime<State>) -> bool {
-    rt.state.chat().is_some_and(|c| c.busy())
+fn busy(rt: &Runtime<WindowShell>) -> bool {
+    rt.state.session().chat().is_some_and(|c| c.busy())
 }
 
 #[test]
@@ -36,13 +36,14 @@ fn an_agy_steer_waits_in_the_tray_as_agys_and_comes_back_if_agy_never_takes_it_i
     let seed = inbox().size(TALL).settings(|c| c.ui.default_new_provider = Provider::Agy);
     let mut app = seed.replay_agy(play).start();
     new_session(&mut app.rt);
-    let listed = |rt: &Runtime<State>| rt.state.active_id().is_some_and(|id| rt.state.rows().iter().any(|r| &r.id == id));
-    app.pump_until("the new session's pane", |rt| rt.state.active_id().is_some() && !listed(rt));
+    let listed =
+        |rt: &Runtime<WindowShell>| rt.state.session().active_id().is_some_and(|id| rt.state.session().rows().iter().any(|r| &r.id == id));
+    app.pump_until("the new session's pane", |rt| rt.state.session().active_id().is_some() && !listed(rt));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, FIRST);
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("the reply streaming", |rt| busy(rt) && rt.state.chat().is_some_and(|c| !c.live.blocks().is_empty()));
-    assert!(app.rt.state.chat_steers(), "agy 1.5 steers");
+    app.pump_until("the reply streaming", |rt| busy(rt) && rt.state.session().chat().is_some_and(|c| !c.live.blocks().is_empty()));
+    assert!(app.rt.state.session().chat_steers(), "agy 1.5 steers");
     type_text(&mut app.rt, STEER);
     let tree = elements(&app.rt);
     let labels: Vec<Option<&str>> = ["chat-interrupt", "chat-queue", "chat-action"].iter().map(|k| tree.label(k)).collect();
@@ -51,21 +52,21 @@ fn an_agy_steer_waits_in_the_tray_as_agys_and_comes_back_if_agy_never_takes_it_i
     assert_eq!(labels, want, "agy 1.5 offers all three beside the box");
     press(&mut app.rt, Key::Enter, Mods::default());
 
-    app.pump_until("the steer in the tray", |rt| rt.state.chat_queued().iter().any(|q| q.steering));
+    app.pump_until("the steer in the tray", |rt| rt.state.session().chat_queued().iter().any(|q| q.steering));
     // agy has handed the turn over and holds the rest of the steered reply: the steer is still agy's.
     app.hold("handed-over");
-    let rows = app.rt.state.chat_queued();
+    let rows = app.rt.state.session().chat_queued();
     assert_eq!((rows.len(), rows[0].text.as_str(), rows[0].steering), (1, STEER, true), "{rows:?}");
     let tree = elements(&app.rt);
     assert_eq!(tree.text("queued-label"), Some("Steering…"));
     for action in ["queued-send-now", "queued-edit", "queued-withdraw"] {
         assert!(!tree.has(action), "agy gives no steer back, so the row offers no {action}");
     }
-    assert!(app.rt.state.chat().is_some_and(|c| c.withdrawable().is_empty()), "↑ takes nothing back");
-    assert_eq!(app.rt.state.chat_steered(), None, "not steered in yet");
+    assert!(app.rt.state.session().chat().is_some_and(|c| c.withdrawable().is_empty()), "↑ takes nothing back");
+    assert_eq!(app.rt.state.session().chat_steered(), None, "not steered in yet");
 
     app.release("handed-over");
     app.pump_until("the turn's end", |rt| !busy(rt));
-    assert!(app.rt.state.chat_queued().is_empty(), "{:?}", app.rt.state.chat_queued());
+    assert!(app.rt.state.session().chat_queued().is_empty(), "{:?}", app.rt.state.session().chat_queued());
     assert_eq!(super::box_text(&app.rt), STEER, "no user step held it: back to the box");
 }

@@ -11,8 +11,8 @@ use super::{at_bottom, drawn_rows, long, open, opened, viewport, wheel};
 use crate::support::{Seed, TestApp, elements, reply, settle};
 
 /// The last turn with `more` appended to its text, as the CLI writing on would grow it.
-fn grow_last(rt: &rune::Runtime<ccm_ui::State>, more: &str) -> TranscriptDelta {
-    let Some(t) = rt.state.transcript() else { panic!("a transcript") };
+fn grow_last(rt: &rune::Runtime<ccm_ui::WindowShell>, more: &str) -> TranscriptDelta {
+    let Some(t) = rt.state.session().transcript() else { panic!("a transcript") };
     let mut last = t.turns.last().cloned().unwrap_or_else(|| panic!("turns"));
     match &mut last.kind {
         TurnKind::Assistant { blocks, .. } => blocks.push(Block::Text { text: more.into() }),
@@ -23,9 +23,9 @@ fn grow_last(rt: &rune::Runtime<ccm_ui::State>, more: &str) -> TranscriptDelta {
 }
 
 /// The last turn grown by `more`, delivered to the window as the transcript's follower delivers a file's growth.
-fn grow(rt: &mut rune::Runtime<ccm_ui::State>, more: &str) {
+fn grow(rt: &mut rune::Runtime<ccm_ui::WindowShell>, more: &str) {
     let delta = grow_last(rt, more);
-    let view = rt.state.transcript_view().view().unwrap_or_else(|| panic!("a view"));
+    let view = rt.state.session().transcript_view().view().unwrap_or_else(|| panic!("a view"));
     let key = rt.state.key().clone();
     rt.state.shared().deliver(&key, WindowEvent::TranscriptDelta { view, delta });
     for _ in 0..8 {
@@ -39,7 +39,7 @@ fn it_opens_at_the_newest_turn_and_follows_it_as_it_grows() {
     let mut app = long();
     let rt = &mut app.rt;
     assert!(at_bottom(rt), "a session opens at its end");
-    let last = rt.state.transcript_view().rows().last().map(|r| r.key.clone()).unwrap_or_default();
+    let last = rt.state.session().transcript_view().rows().last().map(|r| r.key.clone()).unwrap_or_default();
     assert_eq!(drawn_rows(rt).last().map(|(k, _)| k.clone()), Some(last.clone()), "the newest turn shows");
     let paragraph = "\n\nAnother paragraph the reply streams in, long enough to wrap onto a second line of the column.";
     for _ in 0..3 {
@@ -73,22 +73,22 @@ fn a_bookmark_opens_its_session_at_the_message_and_flashes_it() {
     let mut app = long();
     let long_id = app.sid("long");
     let rt = &mut app.rt;
-    let rows = rt.state.transcript_view().rows();
+    let rows = rt.state.session().transcript_view().rows();
     let Some(target) = rows.iter().filter(|r| r.key.starts_with("turn:")).nth(40).map(|r| (r.key.clone(), r.id.clone())) else {
         panic!("rows")
     };
     let (key, message) = target;
-    rt.state.open_at(&long_id, message);
+    rt.state.session_mut().open_at(&long_id, message);
     settle(rt);
     let [_, vy, _, vh] = viewport(rt);
     let Some((_, [_, y, _, h])) = drawn_rows(rt).into_iter().find(|(k, _)| *k == key) else { panic!("{key} is not drawn") };
     assert!(y >= vy - 0.5 && y + h <= vy + vh + 0.5, "{key} lands in view");
     assert!(!at_bottom(rt), "a landing mid-session leaves the bottom");
-    assert_eq!(rt.state.transcript_view().flashing(), Some(key.as_str()));
+    assert_eq!(rt.state.session().transcript_view().flashing(), Some(key.as_str()));
     for _ in 0..20 {
         rt.frame(0.1);
     }
-    assert_eq!(rt.state.transcript_view().flashing(), None, "the flash ends after its 1600 ms");
+    assert_eq!(rt.state.session().transcript_view().flashing(), None, "the flash ends after its 1600 ms");
 }
 
 #[test]
@@ -96,12 +96,13 @@ fn a_landing_on_the_newest_turn_follows_it_as_it_grows() {
     let mut app = long();
     let rt = &mut app.rt;
     wheel(rt, 2000.0);
-    let Some(last) = rt.state.transcript_view().rows().iter().rev().find(|r| r.key.starts_with("turn:")).map(|r| r.id.clone()) else {
+    let Some(last) = rt.state.session().transcript_view().rows().iter().rev().find(|r| r.key.starts_with("turn:")).map(|r| r.id.clone())
+    else {
         panic!("rows")
     };
     let long_id = app.sid("long");
     let rt = &mut app.rt;
-    rt.state.open_at(&long_id, last);
+    rt.state.session_mut().open_at(&long_id, last);
     settle(rt);
     assert!(at_bottom(rt), "the newest turn lands at the bottom");
     for _ in 0..2 {
@@ -118,11 +119,13 @@ const TALL: &str = "shapes/long-line";
 /// Lands on the tall turn, second in its session, and checks its top shows, at most `JUMP_TOP` under the viewport's.
 fn lands_from_its_top(app: &mut TestApp) {
     let (session, tall) = (app.sid(TALL), reply(TALL, 0));
-    app.rt.state.open_at(&session, tall.clone());
-    app.pump_until("the landing", |rt| rt.state.transcript_view().flashing().is_some());
+    app.rt.state.session_mut().open_at(&session, tall.clone());
+    app.pump_until("the landing", |rt| rt.state.session().transcript_view().flashing().is_some());
     let rt = &mut app.rt;
     settle(rt);
-    let Some(key) = rt.state.transcript_view().rows().iter().find(|r| r.id == tall).map(|r| r.key.clone()) else { panic!("the tall row") };
+    let Some(key) = rt.state.session().transcript_view().rows().iter().find(|r| r.id == tall).map(|r| r.key.clone()) else {
+        panic!("the tall row")
+    };
     let [_, vy, _, vh] = viewport(rt);
     let Some((_, [_, y, _, h])) = drawn_rows(rt).into_iter().find(|(k, _)| *k == key) else { panic!("{key} is not drawn") };
     assert!(h > vh, "the row is taller than the viewport: {h} <= {vh}");
@@ -142,7 +145,7 @@ fn a_turn_taller_than_the_viewport_lands_from_its_top() {
 #[test]
 fn a_window_that_showed_no_transcript_yet_lands_a_tall_turn_from_its_top() {
     let mut app = Seed::new().size(SHORT).start();
-    assert!(app.rt.state.transcript_view().scroll.viewport().is_none(), "no transcript has laid out");
+    assert!(app.rt.state.session().transcript_view().scroll.viewport().is_none(), "no transcript has laid out");
     lands_from_its_top(&mut app);
 }
 
@@ -160,7 +163,7 @@ fn the_scroll_bar_shows_at_rest_over_a_long_session() {
 const OTHER: &str = "inbox/login";
 
 /// The first row whose bottom is below the viewport's top, and how far its top sits from the viewport's.
-fn top_row(rt: &rune::Runtime<ccm_ui::State>) -> (String, f32) {
+fn top_row(rt: &rune::Runtime<ccm_ui::WindowShell>) -> (String, f32) {
     let [_, vy, ..] = viewport(rt);
     let Some((key, [_, y, ..])) = drawn_rows(rt).into_iter().find(|(_, [_, y, _, h])| y + h > vy + 0.5) else { panic!("rows in view") };
     (key, y - vy)
@@ -181,7 +184,7 @@ fn scrolled_long() -> (TestApp, (String, f32)) {
     (app, top)
 }
 
-fn assert_restored(rt: &rune::Runtime<ccm_ui::State>, (key, at): &(String, f32), what: &str) {
+fn assert_restored(rt: &rune::Runtime<ccm_ui::WindowShell>, (key, at): &(String, f32), what: &str) {
     let (now, now_at) = top_row(rt);
     assert_eq!(&now, key, "{what}: the same row tops the view");
     assert!((now_at - at).abs() <= 1.0, "{what}: {key} sits {now_at} below the viewport's top, not {at}");
@@ -205,11 +208,11 @@ fn switching_away_before_the_restore_reports_keeps_the_position() {
     let (mut app, top) = scrolled_long();
     open(&mut app, OTHER);
     let (long_id, other) = (app.sid("long"), app.sid(OTHER));
-    app.rt.state.select(&long_id);
-    app.pump_until("long's rows", |rt| !rt.state.transcript_view().rows().is_empty());
-    let tv = app.rt.state.transcript_view();
+    app.rt.state.session_mut().select(&long_id);
+    app.pump_until("long's rows", |rt| !rt.state.session().transcript_view().rows().is_empty());
+    let tv = app.rt.state.session().transcript_view();
     assert!(tv.scroll.at_bottom() && !at_bottom(&app.rt), "the scroll's report of the restored view has not come yet");
-    app.rt.state.select(&other);
+    app.rt.state.session_mut().select(&other);
     settle(&mut app.rt);
     away_and_back(&mut app);
     assert_restored(&app.rt, &top, "back after leaving mid-restore");
@@ -223,22 +226,22 @@ fn a_session_scrolled_back_to_its_bottom_opens_pinned_there() {
     assert!(at_bottom(&app.rt), "the reader scrolled back to the bottom");
     away_and_back(&mut app);
     assert!(at_bottom(&app.rt), "a session left at its bottom opens there");
-    let last = app.rt.state.transcript_view().rows().last().map(|r| r.key.clone());
+    let last = app.rt.state.session().transcript_view().rows().last().map(|r| r.key.clone());
     assert_eq!(drawn_rows(&app.rt).last().map(|(k, _)| k.clone()), last, "the newest turn shows");
 }
 
 #[test]
 fn a_bookmark_overrides_the_remembered_position() {
     let (mut app, (kept, _)) = scrolled_long();
-    let rows = app.rt.state.transcript_view().rows();
+    let rows = app.rt.state.session().transcript_view().rows();
     let Some((key, message)) = rows.iter().filter(|r| r.key.starts_with("turn:")).nth(40).map(|r| (r.key.clone(), r.id.clone())) else {
         panic!("rows")
     };
     assert_ne!(key, kept, "the bookmark is far from the remembered row");
     open(&mut app, OTHER);
     let long_id = app.sid("long");
-    app.rt.state.open_at(&long_id, message);
-    app.pump_until("the landing", |rt| rt.state.transcript_view().flashing().is_some());
+    app.rt.state.session_mut().open_at(&long_id, message);
+    app.pump_until("the landing", |rt| rt.state.session().transcript_view().flashing().is_some());
     settle(&mut app.rt);
     let [_, vy, _, vh] = viewport(&app.rt);
     let Some((_, [_, y, _, h])) = drawn_rows(&app.rt).into_iter().find(|(k, _)| *k == key) else { panic!("{key} is not drawn") };

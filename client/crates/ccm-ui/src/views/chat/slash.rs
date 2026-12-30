@@ -3,6 +3,7 @@
 //! (`chat::slash::menu`), a press on a row runs it, the pointer moves the highlight. Each row is the command in mono
 //! and the accent, the alias that matched, its description and where it comes from.
 
+use crate::WindowShell;
 use rune::{Align, Cx, El, Side, col, el, row, text};
 
 use super::COMPOSER_BOX;
@@ -21,7 +22,7 @@ pub(super) fn menu_w(s: &State, t: &Theme) -> f32 {
 }
 
 /// The room for a menu over `anchor`: from the pane's top (below the header) to the menu's foot, once laid out.
-pub(super) fn room(s: &State, cx: &Cx<State>, anchor: &str) -> Option<f32> {
+pub(super) fn room(s: &State, cx: &Cx<WindowShell>, anchor: &str) -> Option<f32> {
     let [_, top, _, _] = cx.layout(anchor)?;
     let [_, pane_top, _, pane_h] = s.chat.pane();
     (pane_h > size::ZERO).then_some(top - size::MENU_GAP - pane_top)
@@ -29,7 +30,7 @@ pub(super) fn room(s: &State, cx: &Cx<State>, anchor: &str) -> Option<f32> {
 
 /// A dock menu's width when hung from `anchor`'s left edge (`Align::Start`): `menu_w`, never past the box's right
 /// edge; from its right edge (`Align::End`), never past the box's left.
-pub(super) fn surface_w(anchor: &str, align: Align, s: &State, cx: &Cx<State>, t: &Theme) -> f32 {
+pub(super) fn surface_w(anchor: &str, align: Align, s: &State, cx: &Cx<WindowShell>, t: &Theme) -> f32 {
     match (cx.layout(COMPOSER_BOX), cx.layout(anchor), align) {
         (Some([bx, _, _, _]), Some([ax, _, aw, _]), Align::End) => menu_w(s, t).min(ax + aw - bx),
         (Some([bx, _, bw, _]), Some([ax, ..]), _) => menu_w(s, t).min(bx + bw - ax),
@@ -38,12 +39,12 @@ pub(super) fn surface_w(anchor: &str, align: Align, s: &State, cx: &Cx<State>, t
 }
 
 /// A dock menu's surface (`rounded-lg border bg-surface shadow-lg`), `surface_w` wide, over `anchor`'s left edge.
-pub(super) fn surface(key: &str, anchor: &str, s: &State, cx: &Cx<State>, t: &Theme) -> El {
+pub(super) fn surface(key: &str, anchor: &str, s: &State, cx: &Cx<WindowShell>, t: &Theme) -> El {
     surface_at(key, anchor, Align::Start, s, cx, t)
 }
 
 /// `surface` lined up with `anchor`'s edge `align` names.
-pub(super) fn surface_at(key: &str, anchor: &str, align: Align, s: &State, cx: &Cx<State>, t: &Theme) -> El {
+pub(super) fn surface_at(key: &str, anchor: &str, align: Align, s: &State, cx: &Cx<WindowShell>, t: &Theme) -> El {
     col()
         .key(key)
         .w(surface_w(anchor, align, s, cx, t))
@@ -62,7 +63,7 @@ pub(super) fn foot(key: &str, says: String, t: &Theme) -> El {
 }
 
 /// The open `/` menu, when the caret is in a command word.
-pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
+pub(super) fn menu(s: &State, cx: &Cx<WindowShell>, t: &Theme) -> Option<El> {
     let query = s.slash_query()?.to_owned();
     s.chat()?;
     let provider = s.chat_provider()?;
@@ -96,8 +97,8 @@ fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
         .py(t.queue_pad_y())
         .gap(t.space.sm)
         .center_y()
-        .on_hover(move |s: &mut State| s.slash_hover(&hover))
-        .on_press(move |s: &mut State| s.pick_slash(&run, ccm_domain::backend::chat::SendMode::Steer))
+        .on_hover(move |s: &mut WindowShell| s.session_mut().slash_hover(&hover))
+        .on_press(move |s: &mut WindowShell| s.session_mut().pick_slash(&run, ccm_domain::backend::chat::SendMode::Steer))
         .child(name)
         .children(alias.map(|a| dim("alias", format!("({a})"))))
         .child(dim("about", r.description.clone()).help_when_truncated(r.description.clone()).grow(size::FILL).min_w(size::ZERO).truncate())
@@ -107,7 +108,7 @@ fn command(r: &Row, alias: Option<&str>, active: bool, t: &Theme) -> El {
 
 /// The argument hint after `/name ` (`text-sm text-dim`, a gap after the caret, cut where the text ends, at the scroll
 /// bar's gutter); the caret is read only while there is one to draw.
-pub(super) fn ghost(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
+pub(super) fn ghost(s: &State, cx: &Cx<WindowShell>, t: &Theme) -> Vec<El> {
     let Some(hint) = s.slash_ghost() else { return Vec::new() };
     let Some([x, y, w, h]) = cx.caret(super::COMPOSER) else { return Vec::new() };
     let left = x + w + GHOST_GAP;

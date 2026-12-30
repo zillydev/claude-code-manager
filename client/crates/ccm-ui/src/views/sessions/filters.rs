@@ -3,6 +3,7 @@
 //! repo, else the popover first), the project selector, the tag filter, the time
 //! and provider filters behind their glyphs, and one ✕ that clears every filter.
 
+use crate::WindowShell;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Direction, El, Icon, Tx, col, row, text};
 
@@ -35,13 +36,17 @@ fn name_box(s: &State, t: &Theme) -> El {
         .single_line()
         .grow(size::FILL)
         .min_w(size::ZERO)
-        .on_edit(|s: &mut State| &mut s.filters.text)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.filters_changed())
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused));
-    let mut line =
-        field_line("session-filter-box", field, |s: &mut State| s.filters.text.focused = true, t).grow(size::FILL).min_w(size::ZERO);
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().filters.text)
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().filters_changed())
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Other, focused));
+    let mut line = field_line("session-filter-box", field, |s: &mut WindowShell| s.session_mut().filters.text.focused = true, t)
+        .grow(size::FILL)
+        .min_w(size::ZERO);
     if !s.filters.text.text.is_empty() {
-        line = line.child(field_clear("session-filter-clear", "Clear the name filter", t).on_press(State::clear_filter_text));
+        line = line.child(
+            field_clear("session-filter-clear", "Clear the name filter", t)
+                .on_press(|w: &mut WindowShell| w.session_mut().clear_filter_text()),
+        );
     }
     field_box(line, t)
 }
@@ -56,8 +61,8 @@ pub(in crate::views) fn sidebar_tools(t: &Theme) -> El {
         .key("sidebar-tools")
         .gap(t.space.xxs)
         .center_y()
-        .child(plain("open-settings", "Settings (⌘,)", &SETTINGS).on_press(State::open_settings))
-        .child(plain("sidebar-collapse", "Hide sidebar (⌘B)", &COLLAPSE).on_press(State::toggle_sidebar))
+        .child(plain("open-settings", "Settings (⌘,)", &SETTINGS).on_press(|w: &mut WindowShell| w.session_mut().open_settings()))
+        .child(plain("sidebar-collapse", "Hide sidebar (⌘B)", &COLLAPSE).on_press(|w: &mut WindowShell| w.session_mut().toggle_sidebar()))
 }
 
 /// The split button, then the filters' triggers and the ✕ while any filter is set; a narrow sidebar wraps them.
@@ -89,7 +94,11 @@ fn controls(s: &State, t: &Theme) -> El {
             )
             .children(machine(s, t));
     if !f.is_empty() {
-        line = line.child(tool("filters-clear", "Clear every filter", &CLOSE, t).help("Clear every filter").on_press(State::clear_filters));
+        line = line.child(
+            tool("filters-clear", "Clear every filter", &CLOSE, t)
+                .help("Clear every filter")
+                .on_press(|w: &mut WindowShell| w.session_mut().clear_filters()),
+        );
     }
     line
 }
@@ -112,11 +121,11 @@ fn new_session(s: &State, t: &Theme) -> El {
         let (name, place) = target.says(&s.data().projects);
         format!("{name} in {place}")
     });
-    new_button(Menu::NewSession, "New session", makes, t, State::new_session_here)
+    new_button(Menu::NewSession, "New session", makes, t, |w: &mut WindowShell, tx: &mut rune::Tx| w.session_mut().new_session_here(tx))
 }
 
 /// A tab's "+ New", whose popover hangs from `menu`'s anchor; `makes` says what a press makes without asking.
-pub(in crate::views) fn new_button(menu: Menu, label: &str, makes: Option<String>, t: &Theme, press: fn(&mut State, &mut Tx)) -> El {
+pub(in crate::views) fn new_button(menu: Menu, label: &str, makes: Option<String>, t: &Theme, press: fn(&mut WindowShell, &mut Tx)) -> El {
     let button = button(row().key(menu.anchor()).label(label).px(t.space.sm).py(t.space.xs).center_y())
         .hover_fill(t.p.on_accent_hover)
         .on_press(press)
@@ -148,7 +157,7 @@ pub(in crate::views) fn work_trigger(menu: Menu, label: &str, set: bool, t: &The
 
 /// A bordered trigger that opens `menu`, in the accent while its filter is `set`.
 fn boxed_trigger(menu: Menu, label: &str, set: bool, t: &Theme) -> El {
-    boxed(row().key(menu.anchor()).label(label), set, t).on_press(move |s: &mut State| s.open_menu(menu))
+    boxed(row().key(menu.anchor()).label(label), set, t).on_press(move |s: &mut WindowShell| s.session_mut().open_menu(menu))
 }
 
 fn boxed(el: El, set: bool, t: &Theme) -> El {

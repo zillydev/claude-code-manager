@@ -5,7 +5,7 @@ use ccm_domain::Provider;
 use ccm_domain::backend::Event;
 use ccm_domain::backend::chat::ModelChoice;
 use ccm_domain::backend::composer::{Pick, start_key};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::chat::model::MenuAction;
 use ccm_ui::state::chat::reveal::{MODEL_MENU, model_row};
 use rune::clipboard::ClipboardImage;
@@ -23,12 +23,12 @@ const SIZES: [(f32, f32); 3] = [ccm_ui::tokens::WINDOW, crate::support::NARROW, 
 /// A new session's panel on OpenCode's tab over a draft.
 fn panel(mut app: TestApp) -> TestApp {
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "half a thought");
     option_p(&mut app);
-    assert_eq!(app.rt.state.start_tab(), Some(Provider::OpenCode));
+    assert_eq!(app.rt.state.session().start_tab(), Some(Provider::OpenCode));
     app
 }
 
@@ -39,7 +39,7 @@ fn opened() -> TestApp {
 /// `panel` on the OpenCode list `cached` holds.
 fn opened_on(cached: Seed) -> TestApp {
     let mut app = cached.settings(|c| c.ui.default_new_provider = Provider::OpenCode).start();
-    app.pump_until("OpenCode's models", |rt| rt.state.data().infos.contains_key(&Provider::OpenCode));
+    app.pump_until("OpenCode's models", |rt| rt.state.session().data().infos.contains_key(&Provider::OpenCode));
     panel(app)
 }
 
@@ -57,7 +57,7 @@ fn bare(app: &mut TestApp, k: Key) {
 }
 
 fn query(app: &TestApp) -> Option<String> {
-    app.rt.state.chat.model.as_ref().map(|m| m.query.clone())
+    app.rt.state.session().chat.model.as_ref().map(|m| m.query.clone())
 }
 
 /// The names of the rows drawn, in order.
@@ -72,8 +72,8 @@ fn picked(app: &TestApp) -> Option<Pick> {
 }
 
 /// The lit row is wholly in the list's view, whose first row starts at the lower edge of the header at the top.
-fn assert_opened_on_the_lit_row(rt: &Runtime<State>, when: &str) {
-    let lit = rt.state.model_lit().unwrap_or_else(|| panic!("no lit row {when}"));
+fn assert_opened_on_the_lit_row(rt: &Runtime<WindowShell>, when: &str) {
+    let lit = rt.state.session().model_lit().unwrap_or_else(|| panic!("no lit row {when}"));
     let list = rt.elements().into_iter().filter(|e| e.path.contains(MODEL_MENU)).collect::<Vec<_>>();
     let view = list.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("model-rows:") && e.scroll_axes[1])).unwrap().rect;
     let under = |r: [f32; 4]| r[1] + r[3];
@@ -97,7 +97,7 @@ fn list_comes(app: &mut TestApp, at: usize, added: Vec<ModelChoice>) {
     info.models.splice(at..at, added);
     let all = info.models.len();
     app.fleet.as_ref().unwrap().push_local(Event::ProviderInfo { info });
-    app.pump_until("OpenCode's models", |rt| rt.state.model_rows().0.len() == all);
+    app.pump_until("OpenCode's models", |rt| rt.state.session().model_rows().0.len() == all);
     settle(&mut app.rt);
 }
 
@@ -120,12 +120,12 @@ fn press_at(app: &mut TestApp, x: f32, y: f32) {
 #[test]
 fn it_opens_on_the_ticked_model_with_a_row_whole_under_the_vendors_header() {
     let mut app = opened();
-    let last = app.rt.state.model_rows().0.len() - 1;
+    let last = app.rt.state.session().model_rows().0.len() - 1;
     for row in [15, 0, 1, 10, 18, 30, 31, 32, 33, last - 1, last] {
         app.rt.set_viewport(SIZES[0], SCALE);
-        app.rt.update(|s, _| s.model_action(MenuAction::Pick(row)));
+        app.rt.update(|s, _| s.session_mut().model_action(MenuAction::Pick(row)));
         option_p(&mut app);
-        assert_eq!(app.rt.state.model_lit(), Some(row));
+        assert_eq!(app.rt.state.session().model_lit(), Some(row));
         for size in SIZES {
             app.rt.set_viewport(size, SCALE);
             settle(&mut app.rt);
@@ -135,7 +135,7 @@ fn it_opens_on_the_ticked_model_with_a_row_whole_under_the_vendors_header() {
         settle(&mut app.rt);
         assert_opened_on_the_lit_row(&app.rt, &format!("searching from row {row}"));
         bare(&mut app, Key::Escape);
-        assert_eq!(app.rt.state.model_lit(), Some(row), "Esc goes back to it");
+        assert_eq!(app.rt.state.session().model_lit(), Some(row), "Esc goes back to it");
         assert_opened_on_the_lit_row(&app.rt, &format!("cleared on row {row}"));
     }
 }
@@ -153,7 +153,7 @@ fn a_wheel_moves_the_list_and_the_arrows_bring_the_lit_row_back_clear_of_the_hea
     let header = rect(&app.rt, "vendor");
     for k in [Key::Up, Key::Up, Key::Down, Key::Down, Key::Down] {
         bare(&mut app, k.clone());
-        let lit = app.rt.state.model_lit().unwrap();
+        let lit = app.rt.state.session().model_lit().unwrap();
         let row = rect(&app.rt, &model_row(lit));
         assert!(row[1] >= header[1] + header[3] - 0.6 && row[1] + row[3] <= y + h, "{k:?} to row {lit}, at {row:?} under {header:?}");
     }
@@ -165,7 +165,7 @@ fn models_that_come_after_the_panel_opened_show_from_the_one_in_use() {
     let mut app = panel(app);
     assert!(elements(&app.rt).has("model-empty"), "OpenCode has listed nothing yet");
     list_comes(&mut app, 0, Vec::new());
-    assert_eq!(app.rt.state.model_lit(), Some(15));
+    assert_eq!(app.rt.state.session().model_lit(), Some(15));
     assert_opened_on_the_lit_row(&app.rt, "come late");
 }
 
@@ -180,7 +180,7 @@ fn a_list_that_comes_late_opens_on_the_model_saved_for_new_sessions() {
         assert_eq!(lit_id(&app).as_deref(), Some(saved));
         assert_opened_on_the_lit_row(&app.rt, saved);
         bare(&mut app, Key::Enter);
-        assert_eq!((query(&app), app.rt.state.model_shown().model.as_deref()), (None, Some(saved)), "Enter keeps it");
+        assert_eq!((query(&app), app.rt.state.session().model_shown().model.as_deref()), (None, Some(saved)), "Enter keeps it");
     }
 }
 
@@ -189,7 +189,7 @@ fn a_list_that_comes_late_opens_on_the_model_a_stored_session_runs_on() {
     let mut app = Seed::new().with_opencode().on_fleet().size(TALL).start();
     open(&mut app, "opencode-tools");
     click(&mut app.rt, "model-chip");
-    let runs_on = app.rt.state.model_shown().model.expect("what its last reply ran on");
+    let runs_on = app.rt.state.session().model_shown().model.expect("what its last reply ran on");
     assert_eq!(names(&app).len(), 1, "only the model in use to show yet");
     let listed = ModelChoice { vendor: Some("Stub".into()), id: runs_on.clone(), label: "Stub".into(), ..ModelChoice::default() };
     list_comes(&mut app, own_vendors().models.len(), vec![listed]);
@@ -247,7 +247,7 @@ fn typing_narrows_the_list_and_enter_picks_its_first_match() {
     assert_eq!(tree.text("id"), Some("opencode-go/qwen4-max"), "the lit row says its whole id");
     assert!(!tree.has("model-effort") && !tree.has("model-save"), "whose levels would they be?");
     assert_eq!(rect(&app.rt, MODEL_MENU), whole, "the panel holds still");
-    assert_eq!(app.rt.state.chat_chip(false), "Kimi K3.1 Pro", "the chip still says what is chosen");
+    assert_eq!(app.rt.state.session().chat_chip(false), "Kimi K3.1 Pro", "the chip still says what is chosen");
 
     bare(&mut app, Key::Right);
     key(&mut app, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
@@ -304,7 +304,7 @@ fn a_paste_goes_to_the_search_and_a_picture_to_the_box() {
     assert_eq!(box_text(&app.rt), "half a thought");
     let image = ClipboardImage::from_rgba(1, 1, &[255; 4]).unwrap();
     app.rt.paste_content(ClipboardContent::default().with_image(image));
-    app.pump_until("the picture attached", |rt| rt.state.chat.attachments.len() == 1);
+    app.pump_until("the picture attached", |rt| rt.state.session().chat.attachments.len() == 1);
     assert_eq!(query(&app), None, "the box took it");
 }
 
@@ -321,7 +321,7 @@ fn a_fields_keys_act_on_the_search_line_and_never_on_the_draft() {
     let keys: Vec<(Key, Mods)> = deletes.into_iter().chain(edits).chain(lines).collect();
     for typed in ["", "kimi"] {
         // The caret at the draft's start, where a delete would take from it.
-        app.rt.update(|s, _| s.chat.draft.set_caret(0));
+        app.rt.update(|s, _| s.session_mut().chat.draft.set_caret(0));
         type_text(&mut app.rt, typed);
         for (k, mods) in &keys {
             key(&mut app, k.clone(), *mods);
@@ -344,7 +344,7 @@ fn a_fields_keys_act_on_the_search_line_and_never_on_the_draft() {
 #[test]
 fn what_an_input_method_writes_goes_to_the_search_line_as_typing_does() {
     let mut app = opened();
-    let steps = app.rt.state.chat.draft.history_len();
+    let steps = app.rt.state.session().chat.draft.history_len();
     let write = |app: &mut TestApp, ime: Ime| {
         app.rt.ime(ime);
         settle(&mut app.rt);
@@ -355,19 +355,19 @@ fn what_an_input_method_writes_goes_to_the_search_line_as_typing_does() {
     assert_eq!(write(&mut app, composing("き")), line("き", ""), "shown while it composes");
     assert_eq!(write(&mut app, Ime::Commit("kimi".into())), line("kimi", "kimi"));
     // The draft's own caret and selection, wherever they are, are not where it goes.
-    app.rt.update(|s, _| s.chat.draft.set_selection(5, 6));
+    app.rt.update(|s, _| s.session_mut().chat.draft.set_selection(5, 6));
     assert_eq!(write(&mut app, Ime::Commit(" k3".into())), line("kimi k3", "kimi k3"));
     cmd(&mut app.rt, 'a');
     assert_eq!(write(&mut app, composing("く")), line("く", "kimi k3"), "over what is marked");
     assert_eq!(write(&mut app, Ime::Commit("qwen".into())), line("qwen", "qwen"));
-    assert_eq!(app.rt.state.chat.draft.history_len(), steps, "nothing for ⌘Z to take back or bring back in the draft");
+    assert_eq!(app.rt.state.session().chat.draft.history_len(), steps, "nothing for ⌘Z to take back or bring back in the draft");
 }
 
 #[test]
 fn what_an_input_method_writes_over_a_numbered_list_closes_it_as_a_letter_does() {
     let mut app = opened();
     bare(&mut app, Key::Tab);
-    assert_eq!((app.rt.state.start_tab(), query(&app).as_deref()), (Some(Provider::Claude), Some("")));
+    assert_eq!((app.rt.state.session().start_tab(), query(&app).as_deref()), (Some(Provider::Claude), Some("")));
     app.rt.ime(Ime::Commit("é".into()));
     settle(&mut app.rt);
     assert_eq!((query(&app), box_text(&app.rt).as_str()), (None, "half a thoughté"));
@@ -436,7 +436,7 @@ fn a_model_not_listed_is_never_said_to_have_no_levels() {
     saved_default(&app, "openrouter/z-ai/glm-5.2", Some("high"));
     settle(&mut app.rt);
     option_p(&mut app);
-    assert_eq!(app.rt.state.chat_chip(false), "glm-5.2 · high");
+    assert_eq!(app.rt.state.session().chat_chip(false), "glm-5.2 · high");
     assert_eq!(strip(&app).as_deref(), Some("OpenCode doesn't list glm-5.2, so its levels aren't known"));
     app.rt.set_viewport(ccm_ui::tokens::MIN_WINDOW, SCALE);
     settle(&mut app.rt);
@@ -458,7 +458,7 @@ fn a_small_window_drops_the_tab_hint_and_ids_and_puts_the_foot_on_one_line() {
     assert_eq!((foot(&app), elements(&app.rt).has("id")), ([false, false, false, true], false));
     for provider in [Provider::Claude, Provider::Agy, Provider::Codex] {
         bare(&mut app, Key::Tab);
-        assert_eq!(app.rt.state.start_tab(), Some(provider));
+        assert_eq!(app.rt.state.session().start_tab(), Some(provider));
         assert_eq!(foot(&app), [false, true, true, false], "{provider:?} keeps its footer");
     }
 }
@@ -473,10 +473,10 @@ fn default_is_the_first_level_and_undoes_a_pick() {
     assert_eq!(help.as_deref(), Some("Start new sessions on this provider, model and effort"));
     click(&mut app.rt, "level-high");
     settle(&mut app.rt);
-    assert_eq!((level(&app).as_deref(), app.rt.state.chat_chip(false).as_str()), (Some("high"), "Kimi K3.1 Pro · high"));
+    assert_eq!((level(&app).as_deref(), app.rt.state.session().chat_chip(false).as_str()), (Some("high"), "Kimi K3.1 Pro · high"));
     bare(&mut app, Key::Left);
     bare(&mut app, Key::Left);
-    assert_eq!((level(&app).as_deref(), app.rt.state.chat_chip(false).as_str()), (Some("default"), "Kimi K3.1 Pro"));
+    assert_eq!((level(&app).as_deref(), app.rt.state.session().chat_chip(false).as_str()), (Some("default"), "Kimi K3.1 Pro"));
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn tab_clears_the_search_on_a_start_screen_and_in_a_session() {
     type_text(&mut app.rt, "kimi");
     bare(&mut app, Key::Tab);
     key(&mut app, Key::Tab, Mods { shift: true, ..Mods::default() });
-    assert_eq!((app.rt.state.start_tab(), query(&app).as_deref()), (Some(Provider::OpenCode), Some("")));
+    assert_eq!((app.rt.state.session().start_tab(), query(&app).as_deref()), (Some(Provider::OpenCode), Some("")));
 
     let mut app = super::opencode::seed("turns").start();
     first_send(&mut app, "Count to two in the shell");

@@ -3,7 +3,7 @@
 //! ⌘B collapses and brings the sidebar back; ⌘, opens Settings and Escape closes it; Escape in a sidebar field never
 //! reaches the open session's turn.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::Tab;
 use rune::Runtime;
 
@@ -23,13 +23,13 @@ fn stops(app: &mut TestApp, name: &str) -> usize {
 }
 
 /// The panes on screen, so a test sees exactly one.
-fn panes(rt: &Runtime<State>) -> Vec<Tab> {
+fn panes(rt: &Runtime<WindowShell>) -> Vec<Tab> {
     let tree = elements(rt);
     Tab::ALL.into_iter().filter(|t| tree.has(t.pane())).collect()
 }
 
 /// The shortcut for each tab, and the field it focuses.
-fn shortcut(rt: &mut Runtime<State>, tab: Tab) {
+fn shortcut(rt: &mut Runtime<WindowShell>, tab: Tab) {
     match tab {
         Tab::Sessions => cmd(rt, '1'),
         Tab::Bookmarks => cmd(rt, '2'),
@@ -92,7 +92,7 @@ fn the_find_shortcut_takes_the_keys_typed_after_it() {
     let rt = &mut app.rt;
     cmd_shift(rt, 'f');
     type_text(rt, "flaky");
-    assert_eq!(rt.state.find.query.text, "flaky");
+    assert_eq!(rt.state.session().find.query.text, "flaky");
 }
 
 #[test]
@@ -105,14 +105,14 @@ fn a_pane_keeps_its_state_across_switches() {
     assert_eq!(elements(rt).session_rows(), std::slice::from_ref(&login));
     cmd(rt, '2');
     cmd(rt, '1');
-    assert_eq!(rt.state.filters.text.text, "one run in ten");
+    assert_eq!(rt.state.session().filters.text.text, "one run in ten");
     assert_eq!(elements(rt).session_rows(), [login], "the list is still filtered");
 }
 
 #[test]
 fn cmd_b_collapses_the_sidebar_and_brings_it_back() {
     let mut app = Seed::new().empty().start();
-    let collapsed = |app: &TestApp| app.rt.state.sidebar.collapsed;
+    let collapsed = |app: &TestApp| app.rt.state.session().sidebar.collapsed;
     cmd(&mut app.rt, 'b');
     let tree = elements(&app.rt);
     assert!(!tree.has("sidebar") && !tree.has("sidebar-handle"));
@@ -139,7 +139,7 @@ fn cmd_comma_opens_settings_and_escape_closes_it_wherever_focus_was() {
     assert!(elements(rt).has("settings"));
     escape(rt);
     assert!(!elements(rt).has("settings"));
-    assert!(rt.state.overlays.layers().is_empty());
+    assert!(rt.state.session().overlays.layers().is_empty());
 
     click(rt, "session-filter");
     cmd(rt, ',');
@@ -159,9 +159,9 @@ fn cmd_comma_opens_settings_and_escape_closes_it_wherever_focus_was() {
 fn escape_with_nothing_to_close_passes() {
     let mut app = TestApp::read_only();
     let rt = &mut app.rt;
-    let before = rt.state.esc_snapshot();
+    let before = rt.state.session().esc_snapshot();
     escape(rt);
-    assert_eq!(rt.state.esc_snapshot(), before);
+    assert_eq!(rt.state.session().esc_snapshot(), before);
 }
 
 #[test]
@@ -170,11 +170,12 @@ fn escape_clears_the_multi_selection_before_it_stops_a_turn() {
     let row = app.row("inbox/login");
     click(&mut app.rt, &row);
     app.rt.update(|s, _| {
+        let s = s.session_mut();
         let id = s.rows()[1].id.clone();
         s.toggle_selected(&id);
     });
     escape(&mut app.rt);
-    assert!(app.rt.state.selection().is_empty());
+    assert!(app.rt.state.session().selection().is_empty());
     assert_eq!(stops(&mut app, "inbox/login"), 0, "the selection took that Escape");
     escape(&mut app.rt);
     stops_reach(&mut app, "inbox/login", 1);

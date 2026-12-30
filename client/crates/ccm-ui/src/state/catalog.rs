@@ -31,6 +31,7 @@ pub use stash::blob_gone;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Versions {
     pub sessions: u64,
+    pub todos: u64,
     pub projects: u64,
     pub activity: u64,
     pub warnings: u64,
@@ -143,6 +144,7 @@ pub struct Data {
     pub activity: Arc<Vec<SessionActivity>>,
     /// This Mac's project registry, empty until its backend says (`versions.projects` counts from then).
     pub projects: Arc<ProjectsDoc>,
+    pub todos: Arc<ccm_domain::backend::TodosDoc>,
     /// `projects` without the automations' workspaces, and with those alone.
     pub work: Arc<ProjectsDoc>,
     pub automated: Arc<ProjectsDoc>,
@@ -423,6 +425,14 @@ impl Data {
             }
             Event::Usage { .. } => {}
             // A remote's registry names folders this Mac does not have.
+            Event::Todos(doc) => {
+                if *machine == MachineId::Local && (v.todos == 0 || *self.todos != doc) {
+                    self.todos = Arc::new(doc);
+                    v.todos += 1;
+                }
+            }
+            Event::TodoResult { .. } if *machine != MachineId::Local => {}
+            Event::TodoResult { .. } => return Some(event),
             Event::Projects(doc) if *machine == MachineId::Local => {
                 self.projects = Arc::new(doc);
                 v.projects += 1;

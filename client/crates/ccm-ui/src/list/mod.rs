@@ -11,6 +11,7 @@ pub mod registry;
 pub mod tags;
 pub mod tier;
 pub mod time;
+pub mod todos;
 pub mod unread;
 pub mod workers;
 

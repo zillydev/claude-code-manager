@@ -3,13 +3,13 @@
 //! recorded `background` trace ends its turn with a `sleep 6` task still running and is held before the task ends.
 
 use ccm_domain::machines::focus::escape::{KeyFocus, TurnActivity};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 
 use super::{HOSTED, enter, on_wire, show};
 use crate::support::{CMD, INTERRUPT, Replay, Seed, click, elements, escape, press, type_text};
 
-fn ctrl_c(rt: &mut Runtime<State>) {
+fn ctrl_c(rt: &mut Runtime<WindowShell>) {
     press(rt, Key::Text("c".into()), Mods { ctrl: true, ..Mods::default() });
 }
 
@@ -22,13 +22,13 @@ fn keys_between_turns_leave_claudes_background_task_alone() {
     enter(&mut app.rt);
     app.hold("task");
     let row = app.row(HOSTED);
-    let dot = |rt: &Runtime<State>| elements(rt).label_in(&row, "status").map(str::to_owned);
+    let dot = |rt: &Runtime<WindowShell>| elements(rt).label_in(&row, "status").map(str::to_owned);
     app.pump_until("the turn over, its task running in background", |rt| {
-        rt.state.turn() == TurnActivity::Idle && dot(rt).as_deref() == Some("background")
+        rt.state.session().turn() == TurnActivity::Idle && dot(rt).as_deref() == Some("background")
     });
     click(&mut app.rt, "composer");
     escape(&mut app.rt);
-    assert_eq!(app.rt.state.focus(), KeyFocus::Body, "Esc hides the box");
+    assert_eq!(app.rt.state.session().focus(), KeyFocus::Body, "Esc hides the box");
     escape(&mut app.rt);
     click(&mut app.rt, "composer");
     ctrl_c(&mut app.rt);

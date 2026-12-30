@@ -3,6 +3,7 @@
 //! list items name (inline code, `file://` links, plain text) draw small thumbnails, only when they read, under the
 //! top-level block that first names each, each opening in the lightbox.
 
+use crate::WindowShell;
 use std::cell::RefCell;
 
 use ccm_domain::backend::transcript::ImageSource;
@@ -11,7 +12,6 @@ use rune_kit::Markdown;
 
 use super::cards::images::{Edge, picture_with_source, source_note, strip_with_sources};
 use super::ctx::RowCtx;
-use crate::state::State;
 use crate::state::transcript::{Shot, Shots, Thumb};
 use crate::tokens::glyphs::{ARCHIVE, COPY, IMAGE_OFF};
 use crate::tokens::transcript::{ARCHIVE_BADGE_ICON, COPY_PATH_ICON, IMAGE_LOADING, IMAGE_OFF_ICON, INLINE_THUMB_MAX_H, THUMB_MAX_H};
@@ -123,6 +123,6 @@ fn chip(path: &str, alt: &str, why: Option<&str>, source: ImageSource, cx: &RowC
     let copied = path.to_owned();
     let copy = button(row().key("copy-path").label("Copy path").help("Copy path").hover_group())
         .child(glyph(&COPY, COPY_PATH_ICON).color(p.dim).group_color(p.accent))
-        .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(copied.clone()));
+        .on_press(move |_: &mut WindowShell, tx: &mut Tx| tx.copy(copied.clone()));
     chip.child(path_.selectable(true).selection_color(p.text_selection)).child(copy)
 }

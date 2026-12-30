@@ -4,10 +4,10 @@
 use rune::{Cursor, Cx, El, Span, TextHighlight, Tx, col, el, row, text};
 
 use super::{ModelRow, line};
+use crate::WindowShell;
 use crate::chat::model::search::{found_by_id, hits};
 use crate::chat::model::vendors::{Group, Heights, groups};
 use crate::chat::model::{Menu, SEARCH_HINT, clears_line, found_label, no_match_line};
-use crate::state::State;
 use crate::tokens::chat::{CARD_ICON, DOCK_MENU_ROW_H, SEARCH_CARET_GAP, SEARCH_CARET_W};
 use crate::tokens::glyphs::FIND;
 use crate::tokens::transcript::BOTTOM_RULE;
@@ -63,13 +63,16 @@ pub(super) struct List<'a> {
 }
 
 impl List<'_> {
-    pub fn view(&self, cx: &Cx<State>, t: &Theme) -> El {
+    pub fn view(&self, cx: &Cx<WindowShell>, t: &Theme) -> El {
         // Each search is a list of its own, and so is the CLI's once it grew or shrank, so it opens on its lit row.
         let key = format!("model-rows:{}:{}", self.rows.len(), self.query);
         let groups = groups(self.rows, self.listed);
         let heights = self.heights;
         let tail = cx.layout(&key).map_or(size::ZERO, |[_, _, _, h]| heights.tail(&groups, h));
-        let body = col().key(key).w_full().on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| s.model_list_laid(h, heights, tx));
+        let body = col()
+            .key(key)
+            .w_full()
+            .on_layout_tx(move |s: &mut WindowShell, [_, _, _, h], tx: &mut Tx| s.session().model_list_laid(h, heights, tx));
         let body = if groups.is_empty() {
             body.child(self.none(t))
         } else {
@@ -97,7 +100,7 @@ impl List<'_> {
             .fill(p.raised)
             .sticky_top(size::ZERO)
             .cursor(Cursor::Default)
-            .on_background_press(State::keep_model_menu)
+            .on_background_press(|w: &mut WindowShell| w.session_mut().keep_model_menu())
             .child(self.said(vendor, t).key("name").font(t.font.control_bold).color(p.muted))
             .child(text(count.to_string()).key("count").font(t.font.caption).color(p.dim))
     }

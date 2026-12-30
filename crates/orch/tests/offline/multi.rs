@@ -724,3 +724,57 @@ fn remote_promotion_stays_on_its_machine_and_waiting_uses_the_viewers_clock() {
     worker.turn_ended("done");
     app.backend.detach();
 }
+
+#[test]
+fn todo_snapshots_are_local_and_numbers_belong_to_the_requesting_socket() {
+    use ccm_domain::backend::todos::*;
+    use claude_code_manager_core::registry::{RegistryStore, testkit};
+    let (local, remote) = pair();
+    let store = RegistryStore::new(&local.cfg.config_dir);
+    testkit::space(&store, "dev", &local.dir.path().join("dev")).unwrap();
+    let mut a = Desktop::new(&local, sockets(&remote));
+    let mut b = Desktop::new(&local, sockets(&remote));
+    let other = a.online();
+    let here = MachineId::Local;
+    for app in [&mut a, &mut b] {
+        app.until(&here, |e| matches!(e,Event::Todos(d) if d.items.is_empty()));
+    }
+    for (app, title) in [(&a, "first"), (&b, "second")] {
+        app.backend.send_to(
+            &other,
+            Command::Todo {
+                ask: 1,
+                actor: Default::default(),
+                command: Box::new(TodoCommand::Add {
+                    parent: None,
+                    scope: TodoScope::Space("dev".into()),
+                    title: title.into(),
+                    body: None,
+                    tags: vec![],
+                    after: vec![],
+                    claim: false,
+                }),
+            },
+        );
+    }
+    for (app, title) in [(&mut a, "first"), (&mut b, "second")] {
+        let Event::TodoResult {
+            outcome: TodoOutcome::Saved { id, .. },
+            ..
+        } = app.until(&here, |e| matches!(e, Event::TodoResult { ask: 1, .. }))
+        else {
+            panic!()
+        };
+        assert!(app.events.iter().any(|(_,e)|matches!(e,Event::Todos(d) if d.items.iter().any(|i|i.id==id && i.title==title))));
+        app.until(&here, |e| matches!(e,Event::Todos(d) if d.items.len()==2));
+        app.poll();
+        assert!(
+            !app.events
+                .iter()
+                .any(|(m, e)| matches!(e, Event::TodoResult { .. })
+                    || (m != &here && matches!(e, Event::Todos(_))))
+        );
+        app.backend.shutdown();
+    }
+    assert!(!remote.cfg.config_dir.join("todos.json").exists());
+}

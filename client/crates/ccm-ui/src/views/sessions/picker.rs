@@ -3,6 +3,7 @@
 //! its ⋯ under the pointer or while an edit is open on it), and the footer with the keys, what is being or was just
 //! archived, or what an edit left to say. Edits in place are `picker_edit`'s.
 
+use crate::WindowShell;
 use rune::{Align, El, Icon, Side, Span, Tx, col, el, row, text};
 
 use super::super::parts::{PREFIX_GIVES_WAY, button, dot, giving_way, glyph, hairline, hard_scrolling, menu_surface, short};
@@ -10,7 +11,7 @@ use super::menu::{check, key_hints, search, section_head};
 use super::picker_edit;
 use crate::list::registry::{BETWEEN, PickerRow, RowKind, capitalized};
 use crate::state::menus::{FILTER_ROW, item_key};
-use crate::state::projects::{Inline, Report, entry_key, on_picker_key};
+use crate::state::projects::{Inline, Refusal, Report, entry_key, on_picker_key};
 use crate::state::{Menu, State};
 use crate::tokens::glyphs::chat::CHEVRON_DOWN;
 use crate::tokens::glyphs::{ARCHIVE, CHEVRON_RIGHT, MORE, Status};
@@ -22,6 +23,8 @@ const LEGEND: [(&str, &str); 6] = [("↑↓", "move"), ("↵", "pick"), ("⇥", 
 const RENAME_LEGEND: [(&str, &str); 2] = [("↵", "save"), ("esc", "cancel")];
 const ALIASES_LEGEND: [(&str, &str); 3] = [("↵", "add"), ("⌫", "remove the last"), ("esc", "done")];
 const KINDS_LEGEND: [(&str, &str); 3] = [("↑↓", "move"), ("↵", "change"), ("esc", "cancel")];
+const TODOS_LEGEND: [(&str, &str); 6] = [("↑↓", "todo"), ("x", "done"), ("m", "move"), ("c", "release"), ("⇥", "buttons"), ("esc", "back")];
+const CLEARED_LEGEND: [(&str, &str); 4] = [("⌘Z", "undo"), ("⇥", "buttons"), ("↵", "archive now"), ("esc", "back")];
 const BLOCKED_LEGEND: [(&str, &str); 3] = [("↵", "choose"), ("⇥", "switch"), ("esc", "back")];
 const UNSAFE_LEGEND: [(&str, &str); 1] = [("↵", "back")];
 
@@ -57,7 +60,7 @@ pub(super) fn picker(s: &State, menu: Menu, t: &Theme) -> El {
         .anchored_fit(if menu.spans_row() { FILTER_ROW } else { menu.anchor() }, Side::Bottom, Align::Start, size::MENU_GAP)
         .w(size::MENU_MAX_W);
     menu_surface(surface, t)
-        .on_key_preview(on_picker_key)
+        .on_key_preview(|w: &mut WindowShell, ev, tx| on_picker_key(w.session_mut(), ev, tx))
         .child(pills(s, t))
         .child(search(s, PLACEHOLDER, t.space.sm, t))
         .child(list.max_h(t.em(ems::PICKER_LIST)))
@@ -86,19 +89,19 @@ fn pills(s: &State, t: &Theme) -> El {
         let key = format!("space-{}", space.as_deref().unwrap_or("all"));
         let (one, two) = (space.clone(), space.clone());
         pill(&key, &label, None, *browsed == space, t)
-            .on_press(move |s: &mut State| s.browse_space(one.clone()))
-            .on_double_press(move |s: &mut State, tx: &mut Tx| s.pick_space(two.clone(), tx))
+            .on_press(move |s: &mut WindowShell| s.session_mut().browse_space(one.clone()))
+            .on_double_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().pick_space(two.clone(), tx))
     });
     let archived = pill("projects-archived", "Archived", Some(&ARCHIVE), s.menu.picker.archived, t)
         .label("Show archived work")
         .help("Show archived work (⌘⇧A)")
-        .on_press(State::toggle_archived_projects);
+        .on_press(|w: &mut WindowShell| w.session_mut().toggle_archived_projects());
     let left = row().key("space-pills").grow(size::FILL).min_w(size::ZERO).flex_wrap().gap(t.space.xs).children(spaces);
     // The surface already pads its top by `xs`, which makes the rest of the `sm` inset the search box has.
     row().w_full().px(t.space.sm).pt(t.space.sm - t.space.xs).pb(t.space.sm).gap(t.space.sm).child(left).child(archived)
 }
 
-fn pill(key: &str, label: &str, icon: Option<&'static Icon>, on: bool, t: &Theme) -> El {
+pub(in crate::views) fn pill(key: &str, label: &str, icon: Option<&'static Icon>, on: bool, t: &Theme) -> El {
     let (edge, ink) = if on { (t.p.accent, t.p.accent) } else { (t.p.border, t.p.text) };
     let shape = row()
         .key(key)
@@ -128,7 +131,7 @@ fn entry(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
             let under = picker_edit::aliases(s, id, refused.as_deref(), t);
             entry.child(line()).child(beside_guide(r, under, t))
         }
-        Some((id, Inline::Refused { why, force })) => entry.child(line()).child(picker_edit::refused(id, why, *force, t)),
+        Some((id, Inline::Refused { why, force })) => entry.child(line()).child(picker_edit::refused(s, id, why, *force, t)),
         Some((id, Inline::Unsafe { copies })) => entry.child(line()).child(picker_edit::unsafe_copies(s, id, copies, t)),
         Some((_, Inline::Working { sessions })) => entry.child(line()).child(picker_edit::working(sessions, t)),
         Some((_, Inline::Menu { .. } | Inline::Kinds { .. } | Inline::Repos { .. })) | None => entry.child(line()),
@@ -141,12 +144,12 @@ fn beside_guide(r: &PickerRow, under: El, t: &Theme) -> El {
 }
 
 /// How far a label stands past the lead column: one step under a repo, flush otherwise.
-fn inset(r: &PickerRow, t: &Theme) -> f32 {
+pub(in crate::views) fn inset(r: &PickerRow, t: &Theme) -> f32 {
     if r.child { t.space.sm } else { size::ZERO }
 }
 
 /// The column left of the label: a guide line down the rows under another, else empty.
-fn lead(r: &PickerRow, t: &Theme) -> El {
+pub(in crate::views) fn lead(r: &PickerRow, t: &Theme) -> El {
     let slot = col().key("lead").w(size::META_ICON).self_stretch().items_center();
     if r.child { slot.child(el().w(size::BORDER).grow(size::FILL).fill(t.p.border)) } else { slot }
 }
@@ -158,7 +161,7 @@ fn line(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
     let fold = r.open.map(|open| {
         let name = if open { format!("Hide what is under {says}") } else { format!("Show what is under {says}") };
         row_button(format!("project-fold-{at}"), name, t)
-            .on_press(move |s: &mut State| s.fold_row(&folded))
+            .on_press(move |s: &mut WindowShell| s.session_mut().fold_row(&folded))
             .child(glyph(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, size::META_ICON).color(t.p.muted_on(lit)))
     });
     let content = row()
@@ -171,7 +174,7 @@ fn line(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
         .center_y()
         .child(label(r, lit, t))
         .children(r.checked.then(|| check(true, t).key("check")))
-        .children(r.alias.as_ref().map(|alias| alias_hit(s, alias, lit, t)))
+        .children(r.alias.as_ref().map(|alias| alias_hit(&s.menu.query.text, alias, lit, t)))
         .child(el().key("spacer").grow(size::FILL))
         .children(tail(s, r, lit, edited, t));
     let line = button(row().key(item_key(at)).label(says).w_full().px(t.space.md).gap(t.space.sm))
@@ -179,7 +182,7 @@ fn line(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
         .checked(r.checked)
         .hover_group()
         .hover_fill(t.p.hover)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.pick_row(&pressed, tx))
+        .on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().pick_row(&pressed, tx))
         .child(lead(r, t))
         .child(content);
     // Both buttons lie over the row, so they take no height from it: the chevron centred on the lead column, the ⋯ where
@@ -196,7 +199,7 @@ fn line(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
 }
 
 /// The name on one line, italic while untitled, what the query matched bold, after where a search says it is.
-fn label(r: &PickerRow, lit: bool, t: &Theme) -> El {
+pub(in crate::views) fn label(r: &PickerRow, lit: bool, t: &Theme) -> El {
     let says = r.label.name.clone();
     let muted = t.p.muted_on(lit);
     let quiet = r.archived || r.idle || matches!(r.kind, RowKind::Other | RowKind::MoreRepos | RowKind::Folder | RowKind::Matches);
@@ -214,9 +217,9 @@ fn label(r: &PickerRow, lit: bool, t: &Theme) -> El {
 }
 
 /// `alias proj-todo`, what it matched bold.
-fn alias_hit(s: &State, alias: &str, lit: bool, t: &Theme) -> El {
+pub(in crate::views) fn alias_hit(query: &str, alias: &str, lit: bool, t: &Theme) -> El {
     let lead = "alias ";
-    let query = s.menu.query.text.trim().to_lowercase();
+    let query = query.trim().to_lowercase();
     let hit = alias.to_lowercase().find(&query).filter(|_| alias.is_ascii()).map(|at| {
         let from = lead.len() + at;
         Span::new(from, from + query.len()).bold().color(t.p.text)
@@ -250,7 +253,7 @@ fn tail(s: &State, r: &PickerRow, lit: bool, edited: bool, t: &Theme) -> Vec<El>
 }
 
 /// A button over a row, which its own fill and edge tell from the row's under the pointer.
-fn row_button(key: String, label: String, t: &Theme) -> El {
+pub(in crate::views) fn row_button(key: String, label: String, t: &Theme) -> El {
     let shape = row().key(key).label(label).size(size::MORE, size::MORE).center().radius(radii::CONTROL);
     button(shape.border(size::BORDER, t.p.clear)).hover_fill(t.p.bg).hover_border(t.p.border)
 }
@@ -259,7 +262,9 @@ fn more(at: usize, project: &str, open: bool, t: &Theme) -> El {
     let project = project.to_owned();
     let shape = row_button(more_key(at), "Actions (⌘K)".to_owned(), t);
     let shape = if open { shape.fill(t.p.bg).border(size::BORDER, t.p.border) } else { shape };
-    shape.on_press(move |s: &mut State| s.open_project_menu(&project)).child(glyph(&MORE, size::MORE_ICON).color(t.p.text))
+    shape
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_project_menu(&project))
+        .child(glyph(&MORE, size::MORE_ICON).color(t.p.text))
 }
 
 /// What is under the rows: an archive under way, else what edits left to say and the project just archived with Undo, else
@@ -283,7 +288,7 @@ fn footer(s: &State, t: &Theme) -> El {
         let project = project.clone();
         let undo = button(row().key("archive-undo").label(format!("Bring {name} back")).radius(radii::CONTROL).hover_fill(t.p.hover))
             .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State| s.unarchive_project(&project))
+            .on_press(move |s: &mut WindowShell| s.session_mut().unarchive_project(&project))
             .child(text("Undo").font(t.font.control).color(t.p.accent));
         let line = row().w_full().gap(t.space.sm).center_y();
         let line = line
@@ -303,6 +308,8 @@ fn footer(s: &State, t: &Theme) -> El {
         Some((_, Inline::Rename { .. })) => &RENAME_LEGEND,
         Some((_, Inline::Aliases { .. })) => &ALIASES_LEGEND,
         Some((_, Inline::Kinds { .. })) => &KINDS_LEGEND,
+        Some((_, Inline::Refused { why: Refusal::Todos(_), .. })) if s.card_cleared() => &CLEARED_LEGEND,
+        Some((_, Inline::Refused { why: Refusal::Todos(_), .. })) => &TODOS_LEGEND,
         Some((_, Inline::Refused { .. })) => &BLOCKED_LEGEND,
         Some((_, Inline::Unsafe { .. } | Inline::Working { .. })) => &UNSAFE_LEGEND,
         _ => &LEGEND,

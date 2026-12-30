@@ -3,6 +3,7 @@
 //! while it needs the user), what it says, and its schedule with its workspace's sessions counted at the right. The footer
 //! counts the automations and names the one due next.
 
+use crate::WindowShell;
 use ccm_domain::backend::automations::{AutomationView, RunStatus};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::workers::WorkerTally;
@@ -31,9 +32,10 @@ pub(in crate::views) fn pane(s: &State, t: &Theme) -> El {
         }
         list
     };
-    let body = body.on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| s.automation_rows_laid(rect[3], tx));
+    let body = body.on_layout_tx(|s: &mut WindowShell, rect: [f32; 4], tx: &mut Tx| s.session_mut().automation_rows_laid(rect[3], tx));
     let viewport = col().key("automation-list").role("listbox").w_full().grow(size::FILL).min_h(size::ZERO).child(body);
-    let viewport = viewport.on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| s.automation_list_laid(rect[3], tx));
+    let viewport =
+        viewport.on_layout_tx(|s: &mut WindowShell, rect: [f32; 4], tx: &mut Tx| s.session_mut().automation_list_laid(rect[3], tx));
     let list = if s.automations_overflow() { scrolling(viewport, t) } else { padded_scrolling(viewport, t) };
     let error = s.data().automations.error.as_ref().map(|why| {
         let says = text(format!("Can’t read the automations: {why}")).key("automations-error").role("alert").w_full().wrap_anywhere();
@@ -48,22 +50,25 @@ fn bar(s: &State, t: &Theme) -> El {
         .single_line()
         .grow(size::FILL)
         .min_w(size::ZERO)
-        .on_edit(|s: &mut State| &mut s.automations.text)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused));
-    let mut line =
-        field_line("automation-filter-box", field, |s: &mut State| s.automations.text.focused = true, t).grow(size::FILL).min_w(size::ZERO);
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().automations.text)
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Other, focused));
+    let mut line = field_line("automation-filter-box", field, |s: &mut WindowShell| s.session_mut().automations.text.focused = true, t)
+        .grow(size::FILL)
+        .min_w(size::ZERO);
     if !s.automations.text.text.is_empty() {
-        line = line.child(field_clear("automation-filter-clear", "Clear the filter", t).on_press(State::clear_automation_text));
+        line = line.child(
+            field_clear("automation-filter-clear", "Clear the filter", t)
+                .on_press(|w: &mut WindowShell| w.session_mut().clear_automation_text()),
+        );
     }
     let top = row().w_full().gap(t.space.xs).center_y().child(boxed(line, t)).child(sidebar_tools(t));
     let makes = s.automation_target().map(|target| {
         let (name, place) = target.says(&s.data().projects);
         format!("{name} in {place}")
     });
-    let new = s
-        .data()
-        .works_automations()
-        .then(|| new_button(Menu::NewAutomation, "New automation", makes, t, |s: &mut State, _tx: &mut Tx| s.new_automation()));
+    let new = s.data().works_automations().then(|| {
+        new_button(Menu::NewAutomation, "New automation", makes, t, |s: &mut WindowShell, _tx: &mut Tx| s.session_mut().new_automation())
+    });
     let controls = row().key(FILTER_ROW).w_full().flex_wrap().gap(t.space.xs).center_y().children(new).child(work_filter(s, t));
     let bar = col().key("filter-bar").w_full().padding(t.space.sm).gap(t.space.xs).child(top).child(controls);
     col().w_full().child(bar).child(hairline(t))
@@ -153,7 +158,7 @@ fn automation(s: &State, a: &AutomationView, asks: &Asks<'_>, chats: Option<&Wor
     let row_el = button(col().key(format!("automation:{}", a.id)).label(label).w_full())
         .role("option")
         .checked(shown.is_some())
-        .on_press(move |s: &mut State| s.open_automation(&id))
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_automation(&id))
         .child(content)
         .child(hairline(t));
     if shown.is_some() { row_el.fill(t.p.selection) } else { row_el.hover_fill(t.p.hover) }

@@ -1,0 +1,6 @@
+[
+  {"t": 0.0, "menu": "new-todos-window"},
+  {"t": 0.2, "window": "todos#2"},
+  {"t": 0.3, "focus": true},
+  {"t": 0.7, "type": "mark", "name": "end"}
+]

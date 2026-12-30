@@ -1,16 +1,15 @@
 //! The desktop seams a headless run never touches: notification clicks.
 
 use ccm_domain::SessionId;
-use ccm_ui::State;
-use rune::AppHandle;
+use ccm_ui::Shared;
+use std::sync::Arc;
 
 /// A click on a notification posted under a session's id selects that session and brings the app forward.
-/// rune-notify calls back off the UI thread, so the click travels through `AppHandle::update`.
-pub fn on_notification_click(handle: AppHandle<State>) -> impl Fn(rune_notify::Click) + Send + Sync + 'static {
+/// rune-notify calls back off the UI thread, so the click travels through the live window registry.
+pub fn on_notification_click(shared: Arc<Shared>) -> impl Fn(rune_notify::Click) + Send + Sync + 'static {
     move |click| {
         if let Ok(id) = SessionId::new(click.id) {
-            handle.update(move |s, _| s.select(&id));
+            shared.route_notification(id);
         }
-        handle.open();
     }
 }

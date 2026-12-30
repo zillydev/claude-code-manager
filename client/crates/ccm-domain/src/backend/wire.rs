@@ -19,7 +19,10 @@ pub const USAGE: &str = "usage";
 pub const MEDIA_SNAPSHOTS: &str = "media_snapshots";
 
 /// A daemon that takes `Command::Projects`, or a desktop that decodes `Event::Projects` and `Event::ProjectAction`.
-pub const PROJECTS: &str = "projects";
+pub const PROJECTS: &str = "projects_v2";
+
+/// Local todo subscriptions and numbered mutations.
+pub const TODOS: &str = "todos_nested";
 
 /// A daemon that takes `Command::WindowReading`, or a desktop that sends it: without it, focus alone reads a session.
 pub const READ_AT_BOTTOM: &str = "read_at_bottom";
@@ -34,7 +37,7 @@ pub const OPENCODE: &str = "opencode";
 
 /// What this desktop decodes or sends beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
-    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), READ_AT_BOTTOM.into(), AUTOMATIONS.into(), OPENCODE.into()]
+    vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), TODOS.into(), READ_AT_BOTTOM.into(), AUTOMATIONS.into(), OPENCODE.into()]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

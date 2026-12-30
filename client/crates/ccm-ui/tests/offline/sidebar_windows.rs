@@ -2,20 +2,20 @@
 //! window as they were, and Settings' sidebar defaults reach only windows opened after they are saved.
 
 use ccm_domain::backend::settings::Config;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use crate::support::{Seed, TestApp, click, cmd, drag, elements, escape, frames, stored_settings, width};
 
 /// A window's live sidebar: collapsed, and the width it asks for.
-fn sidebar(rt: &Runtime<State>) -> (bool, u32) {
-    (rt.state.sidebar.collapsed, rt.state.sidebar.requested())
+fn sidebar(rt: &Runtime<WindowShell>) -> (bool, u32) {
+    (rt.state.session().sidebar.collapsed, rt.state.session().sidebar.requested())
 }
 
 /// Settings as this window holds them and as `config.json` holds them are both still `want`.
 fn unsaved(app: &mut TestApp, want: &Config, what: &str) {
     app.settle();
-    assert_eq!(app.rt.state.config(), want, "{what}: the window's settings");
+    assert_eq!(app.rt.state.session().config(), want, "{what}: the window's settings");
     assert_eq!(&stored_settings(app), want, "{what}: config.json");
 }
 
@@ -23,7 +23,7 @@ fn unsaved(app: &mut TestApp, want: &Config, what: &str) {
 fn cmd_b_and_a_drag_change_only_their_own_window() {
     let mut app = Seed::new().empty().start();
     let (_, mut second) = app.second_window(None);
-    let stored = app.rt.state.config().clone();
+    let stored = app.rt.state.session().config().clone();
     assert_eq!(sidebar(&second), (false, 320), "both windows start from Settings' defaults");
 
     drag(&mut app.rt, "sidebar-handle", 100.0);
@@ -58,9 +58,9 @@ fn settings_defaults_reach_only_windows_opened_after_them() {
     }
     escape(&mut app.rt);
     frames(&mut [&mut app.rt, &mut open]);
-    let defaults = &app.rt.state.config().ui;
+    let defaults = &app.rt.state.session().config().ui;
     assert_eq!((defaults.sidebar_collapsed, defaults.sidebar_width), (true, 400));
-    assert_eq!(open.state.config().ui.sidebar_width, 400, "the open window heard the save");
+    assert_eq!(open.state.session().config().ui.sidebar_width, 400, "the open window heard the save");
     assert_eq!(sidebar(&app.rt), (false, 320), "the window that saved them keeps its own sidebar");
     assert_eq!(sidebar(&open), live, "an open window keeps its own sidebar");
 

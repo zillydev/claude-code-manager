@@ -30,9 +30,9 @@ pub fn cached_default() -> Seed {
 /// A new Claude session in `HOSTED`'s folder on its start screen, its cached info in, the caret in its box.
 pub fn unpicked(app: &mut TestApp) {
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
-    app.pump_until("the cached info", |rt| rt.state.chat_info().is_some());
+    app.pump_until("the cached info", |rt| rt.state.session().chat_info().is_some());
     click(&mut app.rt, "composer");
 }
 
@@ -40,6 +40,6 @@ pub fn unpicked(app: &mut TestApp) {
 fn a_new_sessions_chip_names_the_model_its_cli_runs_it_on() {
     let mut app = cached_default().start();
     unpicked(&mut app);
-    assert_eq!(app.rt.state.chat_chip(false), "Opus 5.5", "not `Default model`, and by its name");
-    assert_eq!(app.rt.state.model_shown().model, None, "the panel still ticks the CLI's default row");
+    assert_eq!(app.rt.state.session().chat_chip(false), "Opus 5.5", "not `Default model`, and by its name");
+    assert_eq!(app.rt.state.session().model_shown().model, None, "the panel still ticks the CLI's default row");
 }

@@ -155,7 +155,7 @@ fn probed() -> Seed {
 /// `HOSTED` after a turn on its own host, the box focused.
 fn command_session(app: &mut TestApp) {
     replied(app, Idle);
-    app.pump_until("its CLI's commands and models", |rt| rt.state.chat().is_some_and(|c| c.own_info));
+    app.pump_until("its CLI's commands and models", |rt| rt.state.session().chat().is_some_and(|c| c.own_info));
     click(&mut app.rt, "composer");
 }
 
@@ -222,13 +222,13 @@ fn default_footer(app: &mut TestApp, _: (f32, f32)) {
 /// An Antigravity session after its first reply, ⌥P: its CLI's models one row each, the ticked one's levels below.
 fn model_agy(app: &mut TestApp, _: (f32, f32)) {
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "hi");
     enter(&mut app.rt);
-    let replied = |rt: &rune::Runtime<ccm_ui::State>| {
-        rt.state.chat().is_some_and(|c| c.own_info && c.hosted()) && rt.state.turn() == TurnActivity::Idle
+    let replied = |rt: &rune::Runtime<ccm_ui::WindowShell>| {
+        rt.state.session().chat().is_some_and(|c| c.own_info && c.hosted()) && rt.state.session().turn() == TurnActivity::Idle
     };
     app.pump_until("agy's reply and its models", replied);
     option_p(app);
@@ -240,9 +240,9 @@ fn model_agy(app: &mut TestApp, _: (f32, f32)) {
 /// A new session's start screen with both providers' models cached, ⌥P: both tabs, on the default provider's.
 fn start_tabs(app: &mut TestApp, _: (f32, f32)) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
-    app.pump_until("both providers' models", |rt| rt.state.data().infos.len() == 2);
+    app.pump_until("both providers' models", |rt| rt.state.session().data().infos.len() == 2);
     click(&mut app.rt, "composer");
     option_p(app);
     settle(&mut app.rt);
@@ -253,22 +253,22 @@ fn start_agy_tab(app: &mut TestApp, size: (f32, f32)) {
     start_tabs(app, size);
     press(&mut app.rt, Key::Tab, Mods::default());
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.start_tab(), Some(Provider::Agy));
+    assert_eq!(app.rt.state.session().start_tab(), Some(Provider::Agy));
 }
 
 /// A new session's start screen with every provider cached, ⌥P, Tab until `provider`'s tab shows.
 pub(super) fn start_tab(app: &mut TestApp, provider: Provider) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == Provider::ALL.len());
+    app.pump_until("every provider's models", |rt| rt.state.session().data().infos.len() == Provider::ALL.len());
     click(&mut app.rt, "composer");
     option_p(app);
     for _ in Provider::ALL.iter().take_while(|p| **p != provider) {
         press(&mut app.rt, Key::Tab, Mods::default());
     }
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.start_tab(), Some(provider));
+    assert_eq!(app.rt.state.session().start_tab(), Some(provider));
 }
 
 /// Codex's tab, at `level` pressed on its strip, whose last level lies inside the panel.
@@ -276,7 +276,7 @@ pub(super) fn codex_tab(app: &mut TestApp, level: &str) {
     start_tab(app, Provider::Codex);
     click(&mut app.rt, &format!("level-{level}"));
     settle(&mut app.rt);
-    assert!(app.rt.state.chat_chip(false).ends_with(level), "{}", app.rt.state.chat_chip(false));
+    assert!(app.rt.state.session().chat_chip(false).ends_with(level), "{}", app.rt.state.session().chat_chip(false));
     assert_levels_fit(app, &ASTRA_EFFORTS);
 }
 
@@ -310,7 +310,7 @@ fn chip_default(app: &mut TestApp, _: (f32, f32)) {
 /// A new Claude session on its start screen, ⌥P before any send: the models its probe listed.
 fn model_cold(app: &mut TestApp, _: (f32, f32)) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-title"));
     click(&mut app.rt, "composer");
     option_p(app);
@@ -383,7 +383,7 @@ fn stash_swap(app: &mut TestApp, _: (f32, f32)) {
         at_ms: 0,
     };
     app.rt.update(|s, _| s.shared().compose_for_test(ComposerCommand::PushStash { key, entry }));
-    app.pump_until("2 stashes", |rt| rt.state.stash_count() == 2);
+    app.pump_until("2 stashes", |rt| rt.state.session().stash_count() == 2);
     settle(&mut app.rt);
     app.advance_clock(3 * 86_400_000);
     type_text(&mut app.rt, "Quick question: does make test-client cover ccm-domain?");
@@ -435,7 +435,7 @@ fn agy_neon_minimal_seed() -> Seed {
 
 /// An Agy reply showing `Gemini Neon` in its header while the model picker selects `Gemini Helium` at `minimal`.
 fn agy_neon_minimal(app: &mut TestApp, _: (f32, f32)) {
-    app.pump_until("agy's cached models", |rt| rt.state.data().info_on(&ccm_domain::MachineId::Local, Provider::Agy).is_some());
+    app.pump_until("agy's cached models", |rt| rt.state.session().data().info_on(&ccm_domain::MachineId::Local, Provider::Agy).is_some());
     crate::chat::show(app, "agy-neon");
     app.pump_until("the agy reply", |rt| elements(rt).text_in("reading-column", "model") == Some("Gemini Neon"));
     option_p(app);

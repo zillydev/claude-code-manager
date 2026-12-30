@@ -3,7 +3,7 @@
 use std::fmt::Display;
 use std::time::Instant;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 pub const FRAME_120: f64 = 1.0 / 120.0;
@@ -27,7 +27,7 @@ impl<T> Report<T> {
 }
 
 /// How long one frame of `dt` virtual seconds takes, in ms.
-pub fn timed_frame(rt: &mut Runtime<State>, dt: f64) -> f64 {
+pub fn timed_frame(rt: &mut Runtime<WindowShell>, dt: f64) -> f64 {
     let start = Instant::now();
     rt.frame(dt);
     start.elapsed().as_secs_f64() * 1e3

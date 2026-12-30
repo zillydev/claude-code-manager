@@ -25,7 +25,7 @@ fn promoted(app: &TestApp, name: &str) -> bool {
 #[test]
 fn a_link_to_a_worker_reveals_and_marks_its_owners_row() {
     let mut app = family(small()).size((1280.0, 420.0)).start();
-    let last = app.rt.state.visible().last().map(|r| r.id.clone()).unwrap();
+    let last = app.rt.state.session().visible().last().map(|r| r.id.clone()).unwrap();
     assert_ne!(last, app.sid(ROOT));
     follow(&mut app, "Rows");
     let row = app.row(ROOT);
@@ -43,7 +43,7 @@ fn a_message_from_the_box_keeps_the_worker_in_the_sidebar() {
     let mut app = family(small()).size(TALL).replay("Rows", Replay::new("claude-wire/turn-reply")).start();
     show(&mut app, ROOT);
     follow(&mut app, "Rows");
-    assert_eq!(app.rt.state.chat_placeholder(), "Message this worker (sending keeps it in sidebar)…");
+    assert_eq!(app.rt.state.session().chat_placeholder(), "Message this worker (sending keeps it in sidebar)…");
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Use the shared token.");
     assert!(!listed(&app.rt, app.id("Rows")), "typing promises nothing");
@@ -53,7 +53,7 @@ fn a_message_from_the_box_keeps_the_worker_in_the_sidebar() {
     let (row, tree) = (app.row("Rows"), elements(&app.rt));
     assert_eq!(tree.text_in(&row, "from"), Some("from Build phase"));
     assert_eq!(tree.label_in(&row, "spawned-by"), Some("Spawned by Build phase"));
-    assert!(!app.rt.state.chat_placeholder().contains("worker"));
+    assert!(!app.rt.state.session().chat_placeholder().contains("worker"));
     app.until_host("Rows", SessionState::Idle);
     assert!(app.wire("Rows").contains("Use the shared token."), "the message went out too");
     assert!(promoted(&app, "Rows"));
@@ -87,7 +87,7 @@ fn keep_in_sidebar_takes_its_own_workers_along_and_return_to_workers_puts_it_bac
     click(&mut app.rt, "action-keep");
     settle(&mut app.rt);
     assert!(listed(&app.rt, app.id("Build phase")));
-    app.pump_until("the choice stored", |rt| rt.state.data().meta_rev().is_some());
+    app.pump_until("the choice stored", |rt| rt.state.session().data().meta_rev().is_some());
     assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, || promoted(&app, "Build phase")));
 }
 

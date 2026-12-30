@@ -4,6 +4,7 @@
 //! and event count from the transcript's stats), then the session's note in a band of its own. A press outside or
 //! Escape closes it.
 
+use crate::WindowShell;
 use ccm_domain::details::{compact_tokens, effort_summary, format_duration, lifetime};
 use rune::text::measure;
 use rune::{Align, El, Side, Span, Tx, col, rich, row, text};
@@ -14,8 +15,8 @@ use ccm_domain::MachineId;
 use crate::chat::model::model_title;
 use crate::list::paths::abbreviate;
 use crate::list::time::ago;
+use crate::state::State;
 use crate::state::catalog::Link;
-use crate::state::{State, keys};
 use crate::tokens::typography::MEDIUM;
 use crate::tokens::{Theme, Tone, radii, size};
 
@@ -29,7 +30,7 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let p = t.p;
     let says = if s.session_id_copied() { "copied ✓" } else { "copy" };
     let copy = small_button("details-copy-id", says, &format!("Copy session id: {}", r.id), t)
-        .on_press(|s: &mut State, tx: &mut Tx| s.copy_session_id(tx));
+        .on_press(|s: &mut WindowShell, tx: &mut Tx| s.session_mut().copy_session_id(tx));
     let id =
         text(r.id.to_string()).key("details-session").shrink().truncate().min_w(t.min_text_w()).font(t.font.mono_control).color(p.text);
     let cli = text(r.provider.who()).key("details-provider").font(t.font.control).color(p.text);
@@ -83,7 +84,7 @@ pub(super) fn details(s: &State, t: &Theme) -> Option<El> {
     let lines = lines.into_iter().map(|(label, value)| fact(label, value, label_w, t));
     let panel = col().key("details-facts").w_full().px(t.space.lg).py(t.space.md).gap(t.space.xs).children(lines);
     let surface = col().key("details").role("dialog").label("Session details").w(hung_w(s));
-    let surface = menu_surface(surface, t).py(size::ZERO).radius(radii::CARD).on_key_preview(keys::on_preview).child(panel);
+    let surface = menu_surface(surface, t).py(size::ZERO).radius(radii::CARD).on_key_preview(WindowShell::preview).child(panel);
     let note = s.data().meta.sessions.get(r.id.as_str()).and_then(|m| m.note.as_deref()).filter(|n| !n.trim().is_empty());
     let surface = match note {
         Some(note) => {

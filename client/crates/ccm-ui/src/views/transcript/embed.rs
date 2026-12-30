@@ -2,12 +2,13 @@
 //! `DiffView` of each diff a card holds (it reads and writes its `DiffState` through that state) and the hover actions
 //! on a prompt's or a reply's head. The window's state draws both; Copy as image's draws its own diffs and no actions.
 
+use crate::WindowShell;
 use rune::El;
 use rune_kit::diff::{DiffLabel, DiffState, DiffView, FoldRow};
 
 use super::actions;
 use super::ctx::RowCtx;
-use crate::state::State;
+
 use crate::state::transcript::Row;
 use crate::tokens::bars;
 use crate::tokens::markdown::{diff_kit, syntax};
@@ -20,23 +21,23 @@ pub trait Embed {
     fn actions(&self, row: &Row, cx: &RowCtx) -> Option<El>;
 }
 
-impl Embed for State {
+impl Embed for WindowShell {
     fn diff(&self, key: &str, head: El, cx: &RowCtx) -> El {
         let (get, put) = (key.to_owned(), key.to_owned());
-        let id = self.transcript_view().diff_id(key);
+        let id = self.session().transcript_view().diff_id(key);
         diff_view(
             self,
             key,
             id,
             head,
-            move |s: &State| s.transcript_view().diff(&get),
-            move |s: &mut State| s.transcript_diff_mut(&put),
+            move |s: &WindowShell| s.session().transcript_view().diff(&get),
+            move |s: &mut WindowShell| s.session_mut().transcript_diff_mut(&put),
             cx,
         )
     }
 
     fn actions(&self, row: &Row, cx: &RowCtx) -> Option<El> {
-        actions::actions(self, row, cx)
+        actions::actions(self.session(), row, cx)
     }
 }
 

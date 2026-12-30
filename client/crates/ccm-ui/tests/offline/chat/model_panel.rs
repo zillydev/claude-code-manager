@@ -29,7 +29,7 @@ fn hosted(seed: Seed) -> TestApp {
     type_text(&mut app.rt, "Go on.");
     enter(&mut app.rt);
     app.until_host(HOSTED, Idle);
-    app.pump_until("its CLI's models", |rt| rt.state.chat().is_some_and(|c| c.own_info));
+    app.pump_until("its CLI's models", |rt| rt.state.session().chat().is_some_and(|c| c.own_info));
     settle(&mut app.rt);
     app
 }
@@ -50,7 +50,7 @@ fn session_pick(app: &TestApp) -> Option<Pick> {
 }
 
 fn open(app: &TestApp) -> bool {
-    app.rt.state.chat.model.is_some()
+    app.rt.state.session().chat.model.is_some()
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_model_an_effort_and_ultracode_reach_the_running_cli_as_they_are_pressed() {
     key(&mut app, Key::Right);
     assert_eq!(on_wire(&mut app, HOSTED, "\"effortLevel\":\"xhigh\""), 1);
     assert_eq!(on_wire(&mut app, HOSTED, "\"ultracode\":true"), 2, "sent again after the effort, which turns it off");
-    assert_eq!(app.rt.state.chat_chip(false), "Fable 5.2 · xhigh · ultracode");
+    assert_eq!(app.rt.state.session().chat_chip(false), "Fable 5.2 · xhigh · ultracode");
     assert_eq!(on_wire(&mut app, HOSTED, MODE), 0, "no mode, ever");
 }
 
@@ -90,14 +90,14 @@ fn picked(pick: serde_json::Value) -> Seed {
 #[test]
 fn a_second_step_before_the_cli_answers_builds_on_the_first() {
     let mut app = hosted(picked(serde_json::json!({ "effort": "high", "at_ms": NOW_MS })));
-    let effort = app.rt.state.chat().and_then(|c| c.settings.effort.clone());
+    let effort = app.rt.state.session().chat().and_then(|c| c.settings.effort.clone());
     assert_eq!(effort.as_deref(), Some("high"), "the host started at high");
     option_p(&mut app);
     key(&mut app, Key::Right);
     key(&mut app, Key::Right);
     assert_eq!(session_pick(&app).and_then(|p| p.effort).as_deref(), Some("max"), "high, xhigh, then max");
     assert_eq!((on_wire(&mut app, HOSTED, "\"effortLevel\":\"xhigh\""), on_wire(&mut app, HOSTED, "\"effortLevel\":\"max\"")), (1, 1));
-    assert_eq!(app.rt.state.model_shown().effort.as_deref(), Some("max"), "the strip marks it before the CLI answers");
+    assert_eq!(app.rt.state.session().model_shown().effort.as_deref(), Some("max"), "the strip marks it before the CLI answers");
     press(&mut app.rt, Key::Enter, Mods { cmd: true, logo: true, ..Mods::default() });
     settle(&mut app.rt);
     let saved = app.rt.state.shared().composer_doc().picks.get(&default_key(Provider::Claude)).and_then(|p| p.effort.clone());
@@ -111,9 +111,9 @@ fn ultracode_turned_off_with_no_host_running_holds_for_the_next_start() {
     show(&mut app, HOSTED);
     type_text(&mut app.rt, "Go on.");
     enter(&mut app.rt);
-    app.pump_until("its host gone after the turn", |rt| rt.state.chat().is_some_and(|c| !c.hosted() && c.exit.is_some()));
+    app.pump_until("its host gone after the turn", |rt| rt.state.session().chat().is_some_and(|c| !c.hosted() && c.exit.is_some()));
     settle(&mut app.rt);
-    let wanted = |rt: &rune::Runtime<ccm_ui::State>| rt.state.chat().and_then(|c| c.settings.ultracode);
+    let wanted = |rt: &rune::Runtime<ccm_ui::WindowShell>| rt.state.session().chat().and_then(|c| c.settings.ultracode);
     assert_eq!(wanted(&app.rt), Some(true), "the host started with ultracode on");
     option_p(&mut app);
     key(&mut app, Key::Text("u".into()));
@@ -140,7 +140,7 @@ fn save_as_default_keeps_the_sessions_choice_and_provider_for_new_sessions() {
         at_ms: saved.as_ref().map_or(0, |p| p.at_ms),
     };
     assert_eq!(saved, Some(fable));
-    assert_eq!(app.rt.state.config().ui.default_new_provider, Provider::Claude, "the session's provider");
+    assert_eq!(app.rt.state.session().config().ui.default_new_provider, Provider::Claude, "the session's provider");
     let config = app.config.clone();
     app.pump_until("the saved provider", move |_| {
         ConfigStore::new(config.config_json()).load().ui.default_new_provider == Provider::Claude
@@ -158,16 +158,16 @@ fn the_footer_names_another_providers_default_by_its_cached_models() {
     });
     let mut app = seed.start();
     show(&mut app, HOSTED);
-    app.pump_until("Claude's cached models", |rt| rt.state.chat_info().is_some_and(|i| !i.models.is_empty()));
+    app.pump_until("Claude's cached models", |rt| rt.state.session().chat_info().is_some_and(|i| !i.models.is_empty()));
     option_p(&mut app);
-    assert_eq!(app.rt.state.chat_provider(), Some(Provider::Claude));
+    assert_eq!(app.rt.state.session().chat_provider(), Some(Provider::Claude));
     assert_eq!(text_of(&app.rt, "default-text").as_deref(), Some("Gemini 4 Neon · high"), "never the raw id");
 }
 
 #[test]
 fn a_pick_stored_with_a_mode_replays_its_model_and_effort_but_never_the_mode() {
     let mut app = hosted(picked(serde_json::json!({ "model": "sonnet", "effort": "low", "mode": "plan", "at_ms": NOW_MS })));
-    let applied = app.rt.state.chat().map(|c| c.settings.clone()).unwrap_or_default();
+    let applied = app.rt.state.session().chat().map(|c| c.settings.clone()).unwrap_or_default();
     let started = (applied.model.as_deref(), applied.effort.as_deref(), applied.mode.as_deref());
     assert_eq!(started, (Some("sonnet"), Some("low"), None), "the host started on the pick's model and effort, no mode");
     assert_eq!(on_wire(&mut app, HOSTED, MODE), 0, "and none went down its wire");
@@ -177,7 +177,7 @@ fn a_pick_stored_with_a_mode_replays_its_model_and_effort_but_never_the_mode() {
 /// and Enter still pick the row ↑/↓ chose; a press on a row picks that row.
 #[test]
 fn hovering_a_row_leaves_the_enter_target_and_a_press_picks_the_pressed_row() {
-    let active = |app: &TestApp| app.rt.state.model_lit();
+    let active = |app: &TestApp| app.rt.state.session().model_lit();
     let label = |app: &TestApp, i: usize| elements(&app.rt).text_in(&model_row(i), "label").map(str::to_owned).unwrap_or_default();
     let mut app = hosted(Seed::new());
     option_p(&mut app);
@@ -190,13 +190,13 @@ fn hovering_a_row_leaves_the_enter_target_and_a_press_picks_the_pressed_row() {
     assert_eq!(active(&app), Some(chosen), "hovering {hovered:?} keeps the highlight on {want:?}");
     key(&mut app, Key::Enter);
     assert!(!open(&app), "Enter picks and closes");
-    let chip = app.rt.state.chat_chip(false);
+    let chip = app.rt.state.session().chat_chip(false);
     assert!(chip.starts_with(&want), "Enter picks the highlighted {want:?}, not the hovered {hovered:?}: {chip}");
     option_p(&mut app);
     click(&mut app.rt, &model_row(other));
     settle(&mut app.rt);
     assert!(!open(&app), "a press picks and closes");
-    let chip = app.rt.state.chat_chip(false);
+    let chip = app.rt.state.session().chat_chip(false);
     assert!(chip.starts_with(&hovered), "the press picks the pressed {hovered:?}: {chip}");
 }
 
@@ -221,7 +221,7 @@ fn a_press_outside_the_panel_or_on_its_chip_closes_it() {
     settle(&mut app.rt);
     assert!(open(&app), "a press on a level leaves it open");
     assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER), "and the box keeps the caret");
-    let [x, y, _, _] = app.rt.state.chat.pane();
+    let [x, y, _, _] = app.rt.state.session().chat.pane();
     let [mx, my, mw, mh] = rect(&app.rt, MODEL_MENU);
     let (px, py) = (x + 8.0, y + 8.0);
     assert!(px < mx || px > mx + mw || py < my || py > my + mh, "the press lands outside the panel");
@@ -235,7 +235,7 @@ fn a_press_outside_the_panel_or_on_its_chip_closes_it() {
     click(&mut app.rt, MODEL_CHIP);
     assert!(open(&app), "the chip opens it");
     key(&mut app, Key::Down);
-    assert!(app.rt.state.chat.model.as_ref().is_some_and(|m| m.moved.is_some()), "↓ reaches it through the box");
+    assert!(app.rt.state.session().chat.model.as_ref().is_some_and(|m| m.moved.is_some()), "↓ reaches it through the box");
     click(&mut app.rt, MODEL_CHIP);
     assert!(!open(&app), "a second press on the chip closes it, not close-then-reopen");
     assert_eq!(focused(&app.rt).as_deref(), Some(COMPOSER));
@@ -271,7 +271,7 @@ fn the_press_that_closes_the_panel_still_stops_the_turn_and_moves_the_caret() {
     assert!(stopped, "and stops the turn: {}", app.wire(HOSTED));
     type_text(&mut app.rt, "hello world");
     key(&mut app, Key::Home);
-    let caret = |app: &TestApp| app.rt.state.chat.draft.focus;
+    let caret = |app: &TestApp| app.rt.state.session().chat.draft.focus;
     assert_eq!(caret(&app), 0);
     option_p(&mut app);
     // The panel hangs over the draft from the chip; press the draft right of it, past the text's end.
@@ -318,7 +318,7 @@ fn agy_reply_header_details_and_minimal_effort_use_cli_display_names() {
             InfoStore::new(config.chat_info_json()).save(&infos).unwrap_or_else(|e| panic!("{e}"));
         })
         .start();
-    app.pump_until("agy's cached models", |rt| rt.state.data().info_on(&ccm_domain::MachineId::Local, Provider::Agy).is_some());
+    app.pump_until("agy's cached models", |rt| rt.state.session().data().info_on(&ccm_domain::MachineId::Local, Provider::Agy).is_some());
     show(&mut app, "agy-neon");
     app.pump_until("the agy reply", |rt| elements(rt).text_in("reading-column", "model").is_some());
     settle(&mut app.rt);
@@ -338,5 +338,5 @@ fn agy_reply_header_details_and_minimal_effort_use_cli_display_names() {
     assert_eq!(elements(&app.rt).texts_under("level-minimal"), vec!["◌", "minimal"]);
     click(&mut app.rt, "level-minimal");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.chat_chip(false), "Gemini Helium · minimal");
+    assert_eq!(app.rt.state.session().chat_chip(false), "Gemini Helium · minimal");
 }

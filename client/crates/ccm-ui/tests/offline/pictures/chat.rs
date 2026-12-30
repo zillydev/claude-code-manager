@@ -9,7 +9,7 @@
 //! and (`NARROW_PANE`) the chip, the model panel and the mid-turn buttons as glyphs in a narrow pane. A new session's start screen is `chat_menus`'.
 
 use ccm_domain::SessionState::{AwaitingInput, Idle, Running};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use super::{Case, plain};
@@ -133,7 +133,7 @@ fn large(seed: Seed) -> Seed {
 /// Fails unless the main pane is narrow, so a `NARROW_PANE` case can never draw the wide layout unnoticed.
 pub(super) fn assert_narrow(app: &TestApp) {
     let [_, _, w, _] = crate::support::rect(&app.rt, "main");
-    let t = ccm_ui::tokens::theme(app.rt.state.config(), true);
+    let t = ccm_ui::tokens::theme(app.rt.state.session().config(), true);
     assert!(t.chat_narrow(w), "the pane is {w} pt wide, not under 30 em: give the case a larger font or a smaller window");
 }
 
@@ -145,7 +145,7 @@ fn narrow_streaming(app: &mut TestApp, size: (f32, f32)) {
 fn narrow_mid_turn(app: &mut TestApp, size: (f32, f32)) {
     mid_turn(app, size);
     assert_narrow(app);
-    let side = app.rt.state.chat_side_buttons(true);
+    let side = app.rt.state.session().chat_side_buttons(true);
     assert!(side.iter().all(|b| b.label.is_none()), "glyphs alone beside Steer: {side:?}");
 }
 
@@ -177,7 +177,8 @@ fn sent_image(app: &mut TestApp, _: (f32, f32)) {
     type_text(&mut app.rt, "What is on this?");
     enter(&mut app.rt);
     app.hold("running");
-    let drawn = |rt: &Runtime<State>| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Image 1, click to view"));
+    let drawn =
+        |rt: &Runtime<WindowShell>| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Image 1, click to view"));
     app.pump_until("the sent image decoded under the live prompt", drawn);
     settle(&mut app.rt);
 }
@@ -216,7 +217,7 @@ fn claude_streaming(app: &mut TestApp, _: (f32, f32)) {
     enter(&mut app.rt);
     app.hold("end");
     app.until_host(HOSTED, Running);
-    app.pump_until("the live reply", |rt| rt.state.chat().is_some_and(|c| !c.live.blocks().is_empty()));
+    app.pump_until("the live reply", |rt| rt.state.session().chat().is_some_and(|c| !c.live.blocks().is_empty()));
     settle(&mut app.rt);
 }
 
@@ -226,8 +227,9 @@ fn fence_open(app: &mut TestApp, _: (f32, f32)) {
     type_text(&mut app.rt, "Draw it.");
     enter(&mut app.rt);
     app.hold("fence");
-    let held =
-        |rt: &Runtime<State>| rt.state.chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.ends_with("flowchart TD\n    ")));
+    let held = |rt: &Runtime<WindowShell>| {
+        rt.state.session().chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.text.ends_with("flowchart TD\n    ")))
+    };
     app.pump_until("the open fence", held);
     settle(&mut app.rt);
 }
@@ -263,8 +265,8 @@ fn queued_and_steering(app: &mut TestApp, _: (f32, f32)) {
     queue(&mut app.rt);
     type_text(&mut app.rt, "Skip the slow integration tests.");
     enter(&mut app.rt);
-    let both = |rt: &Runtime<State>| {
-        let rows = rt.state.chat_queued();
+    let both = |rt: &Runtime<WindowShell>| {
+        let rows = rt.state.session().chat_queued();
         rows.len() == 2 && !rows[0].sending && !rows[0].steering && rows[1].steering
     };
     app.pump_until("a queued row over a steering one", both);
@@ -313,7 +315,7 @@ fn returned_images(app: &mut TestApp, _: (f32, f32)) {
     }
     crate::chat::queued_in_host(app, 2);
     app.release("end");
-    let drawn = |rt: &Runtime<State>| (0..2).all(|at| rt.state.attachment_thumb(at).is_some_and(|t| t.image.is_some()));
+    let drawn = |rt: &Runtime<WindowShell>| (0..2).all(|at| rt.state.session().attachment_thumb(at).is_some_and(|t| t.image.is_some()));
     app.pump_until("both images back on the box, drawn", drawn);
     settle(&mut app.rt);
 }
@@ -335,7 +337,7 @@ fn permission_typed(app: &mut TestApp, _: (f32, f32)) {
 /// A new Claude session in the web app's folder: its start screen.
 fn start(app: &mut TestApp, _: (f32, f32)) {
     let cwd = app.listed("inbox/login").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-title"));
     settle(&mut app.rt);
 }

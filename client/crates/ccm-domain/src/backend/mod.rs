@@ -17,6 +17,8 @@ pub mod settings;
 pub mod shim;
 pub mod status;
 pub mod title;
+pub mod todos;
+pub use todos::{TodoCommand, TodoDoneBy, TodoOutcome, TodosDoc};
 pub mod transcript;
 pub mod wire;
 
@@ -108,6 +110,8 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     /// Read or change This Mac's project registry. Only a daemon that offers `wire::PROJECTS` takes it, and only from the
     /// desktop on its own machine.
     Projects(ProjectsCommand),
+    LoadTodos,
+    Todo { ask: u64, actor: TodoDoneBy, command: Box<TodoCommand> },
     /// Read or work This Mac's automations. Only a daemon that offers `wire::AUTOMATIONS` takes it, and only from the
     /// desktop on its own machine.
     Automations(AutomationsCommand),
@@ -290,6 +294,8 @@ backend_message!(Event, "Event", EventCodec, "event", {
     },
     /// The project registry as last read, whenever it changes, from this app or another process.
     Projects(ProjectsDoc),
+    Todos(TodosDoc),
+    TodoResult { ask: u64, outcome: TodoOutcome },
     /// The answer to a `ProjectsCommand::Act`, to the connection that asked.
     ProjectAction {
         ask: u64,

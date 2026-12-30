@@ -434,8 +434,8 @@ pub fn edit_entry(app: &mut TestApp, name: &str, edit: impl FnOnce(&mut Value)) 
     let mut doc = all_stored(app);
     edit(&mut doc[table(name)][pid(name)]);
     write(&app.config.path().join("registry.json"), &doc.to_string());
-    let was = app.rt.state.data().versions.projects;
-    app.poll_until("the edited registry", |rt| rt.state.data().versions.projects > was);
+    let was = app.rt.state.session().data().versions.projects;
+    app.poll_until("the edited registry", |rt| rt.state.session().data().versions.projects > was);
 }
 
 /// Archives `name` as `ccm` would while the app runs.
@@ -446,31 +446,47 @@ pub fn put_away(app: &mut TestApp, name: &str) {
 /// Writes `todos.json` with an open todo per `(id, title)` on the repo or workspace `name`.
 pub fn open_todos(app: &TestApp, name: &str, todos: &[(&str, &str)]) {
     let target = table(name).trim_end_matches('s');
-    let items: Vec<Value> = todos
+    let space = stored(app, name)["space"].clone();
+    let items: Vec<_> = todos
         .iter()
-        .map(
-            |(id, title)| json!({"id": id, "space": "personal", target: pid(name), "kind": "bug", "title": title, "created_at": when(DAY)}),
-        )
+        .map(|(id, title)| {
+            let revision = format!("019b3f2a-7c41-7000-8000-000000{id}");
+            let ownership = format!("019b3f2a-7c41-7000-8000-000001{id}");
+            json!({
+                "id": id, "space": space, target: pid(name), "title": title,
+                "created_at": when(DAY), "updated_at": when(DAY), "revision": revision, "ownership": ownership
+            })
+        })
         .collect();
-    write(&app.config.path().join("todos.json"), &json!({"version": 1, "items": items}).to_string());
+    write(&app.config.path().join("todos.json"), &json!({"version":2,"items":items}).to_string());
+}
+
+pub fn mixed_todos(app: &TestApp, name: &str) {
+    open_todos(app, name, &[("2e41aa", "Workspace UX"), ("7c0abb", "Alias-aware search ranking")]);
+    let path = app.config.path().join("todos.json");
+    let mut data: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let second = &mut data["items"][1];
+    second.as_object_mut().unwrap().remove("workspace");
+    second["claimed_by"] = json!({"workspace":pid(name),"session":"review","at":when(DAY)});
+    write(&path, &data.to_string());
 }
 
 /// A session in the workspace `name` newer than every other one, written while `app` runs.
 pub fn newer_session(app: &mut TestApp, name: &str) {
     let at = SESSIONS.len();
     write_session(&app.root, at, &folder(&app.root, name), "Newest of all", "Newest of all", MINUTE / 2);
-    app.poll_until("the newer session", |rt| rt.state.data().rows.iter().any(|r| r.id.as_str() == session_id(at)));
+    app.poll_until("the newer session", |rt| rt.state.session().data().rows.iter().any(|r| r.id.as_str() == session_id(at)));
 }
 
 /// Waits until `app` has read its registry.
 pub fn ready(app: &mut TestApp) {
-    app.poll_until("the registry", |rt| rt.state.has_registry());
+    app.poll_until("the registry", |rt| rt.state.session().has_registry());
     app.settle();
 }
 
 /// `app` filtered by `pick`, its registry read.
 pub fn start_on(app: &mut TestApp, pick: ccm_ui::list::ProjectPick) {
     ready(app);
-    app.rt.update(move |s, _| s.set_project(Some(pick)));
+    app.rt.update(move |s, _| s.session_mut().set_project(Some(pick)));
     app.settle();
 }

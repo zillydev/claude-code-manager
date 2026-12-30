@@ -8,8 +8,8 @@ use rune::Runtime;
 use crate::session_filters::pick_provider;
 use crate::support::{CMD, SHIFT, TALL, TestApp, busy, click, click_with, elements, escape, inbox, paints_in, reveal, settle};
 
-fn picked(rt: &rune::Runtime<ccm_ui::State>) -> Vec<String> {
-    rt.state.selection().iter().map(ToString::to_string).collect()
+fn picked(rt: &rune::Runtime<ccm_ui::WindowShell>) -> Vec<String> {
+    rt.state.session().selection().iter().map(ToString::to_string).collect()
 }
 
 /// Fixture `names`' ids, sorted as the pick lists them.
@@ -29,7 +29,7 @@ fn cmd_click_toggles_a_row_in_the_pick_and_the_first_also_picks_the_open_session
     click(rt, &a);
     click_with(rt, &b, CMD);
     assert_eq!(picked(rt), both, "as Finder does");
-    assert_eq!(rt.state.active_id(), Some(&login), "⌘-click opens nothing");
+    assert_eq!(rt.state.session().active_id(), Some(&login), "⌘-click opens nothing");
     let tree = elements(rt);
     assert_eq!(tree.text("bulk-count"), Some("2 selected"));
     assert_eq!(tree.label_in(&b, "picked"), Some("picked"), "a check takes the dot's place");
@@ -39,10 +39,10 @@ fn cmd_click_toggles_a_row_in_the_pick_and_the_first_also_picks_the_open_session
     assert_eq!(picked(rt).len(), 2);
     click(rt, &c);
     assert!(picked(rt).is_empty(), "a plain click opens the row and drops the pick");
-    assert_eq!(rt.state.active_id(), Some(&tokens));
+    assert_eq!(rt.state.session().active_id(), Some(&tokens));
     let tree = elements(rt);
     assert!(!tree.has("bulk-bar"));
-    let total = rt.state.visible_len();
+    let total = rt.state.session().visible_len();
     assert_eq!(tree.text_in("list-footer", "count"), Some(format!("{total}/{total} sessions").as_str()), "the footer counts again");
 }
 
@@ -64,7 +64,7 @@ fn shift_click_picks_the_range_from_the_open_session_or_the_last_pick() {
     assert_eq!(picked(rt), both);
     escape(rt);
     assert!(picked(rt).is_empty(), "the pick is an Escape layer");
-    assert_eq!(rt.state.active_id(), Some(&opened), "and Escape leaves the open session open");
+    assert_eq!(rt.state.session().active_id(), Some(&opened), "and Escape leaves the open session open");
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn bulk_delete_confirms_where_each_cli_goes_then_deletes_and_reports_what_was_re
     click(&mut app.rt, "bulk-delete");
     click(&mut app.rt, "delete-confirm");
     let (discovery, login) = (app.id("inbox/discovery").to_owned(), app.id("inbox/login").to_owned());
-    let listed = |rt: &Runtime<ccm_ui::State>, id: &str| rt.state.rows().iter().any(|r| r.id.as_str() == id);
+    let listed = |rt: &Runtime<ccm_ui::WindowShell>, id: &str| rt.state.session().rows().iter().any(|r| r.id.as_str() == id);
     app.pump_until("the report and the list without the deleted", |rt| {
         elements(rt).has("delete-report") && !listed(rt, &discovery) && !listed(rt, &agy) && listed(rt, &login)
     });
@@ -134,7 +134,12 @@ fn delete(app: &mut TestApp, names: &[&str]) {
     let ids: Vec<_> = names.iter().map(|n| app.sid(n)).collect();
     confirm(app, names);
     app.pump_until(&format!("the answer to deleting {names:?}"), |rt| {
-        rt.state.data().deleted.iter().any(|(_, d)| ids.iter().all(|id| d.sessions.contains(id) || d.refused.iter().any(|(r, _)| r == id)))
+        rt.state
+            .session()
+            .data()
+            .deleted
+            .iter()
+            .any(|(_, d)| ids.iter().all(|id| d.sessions.contains(id) || d.refused.iter().any(|(r, _)| r == id)))
     });
     settle(&mut app.rt);
 }
@@ -163,8 +168,8 @@ fn a_refusal_survives_an_overlapping_clean_delete_answered_before_or_after_it() 
         app.rt.state.shared().hold_events_for_test(true);
         order.into_iter().for_each(|name| confirm(&mut app, &[name]));
         app.rt.state.shared().hold_events_for_test(false);
-        let listed = |rt: &Runtime<ccm_ui::State>| rt.state.rows().iter().any(|r| r.id.as_str() == tokens);
-        app.pump_until("both answers", |rt| rt.state.data().deleted.len() == 2 && !listed(rt));
+        let listed = |rt: &Runtime<ccm_ui::WindowShell>| rt.state.session().rows().iter().any(|r| r.id.as_str() == tokens);
+        app.pump_until("both answers", |rt| rt.state.session().data().deleted.len() == 2 && !listed(rt));
         settle(&mut app.rt);
         let tree = elements(&app.rt);
         let report = tree.texts_under("delete-report");

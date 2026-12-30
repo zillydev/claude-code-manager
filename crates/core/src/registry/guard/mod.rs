@@ -339,13 +339,7 @@ impl RegistryStore {
                 "Use ccm automation to change the automation store.",
             ));
         }
-        for (file, command) in [
-            (
-                paths::registry_json(&self.dir),
-                "ccm space, ccm workspace or ccm repo",
-            ),
-            (paths::todos_json(&self.dir), "ccm todo"),
-        ] {
+        for (file, command) in self.protected_files() {
             if path == canonical(&file) {
                 return Some(deny(
                     "store-edit",
@@ -393,13 +387,22 @@ impl RegistryStore {
         None
     }
 
+    fn protected_files(&self) -> [(PathBuf, &'static str); 4] {
+        [
+            (
+                paths::registry_json(&self.dir),
+                "ccm space, ccm workspace or ccm repo",
+            ),
+            (paths::todos_json(&self.dir), "ccm todo"),
+            (self.dir.join("todos.v1.json"), "ccm todo migrate-v2"),
+            (self.dir.join("todos.archive.json"), "ccm workspace archive"),
+        ]
+    }
+
     /// Where the main copies and `ccm` stores are, which no command may remove along with a folder above them.
     fn protected(&self, reg: &Registry) -> Vec<Protected> {
         let mut all = Vec::new();
-        for file in [
-            paths::registry_json(&self.dir),
-            paths::todos_json(&self.dir),
-        ] {
+        for (file, _) in self.protected_files() {
             let Some(name) = file.file_name().filter(|_| file.exists()) else {
                 continue;
             };

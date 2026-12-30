@@ -1,6 +1,7 @@
 //! One run: how it stands and which attempt is shown, the sessions that attempt started, each with the way into its
 //! conversation, and all the script wrote, followed to its end while it runs.
 
+use crate::WindowShell;
 use std::borrow::Cow;
 
 use ccm_domain::SessionId;
@@ -47,7 +48,7 @@ fn quiet(says: &str, key: &str, t: &Theme) -> El {
 
 fn head(s: &State, automation: &str, page: &Page, run: Option<&RunView>, t: &Theme) -> El {
     let to = automation.to_owned();
-    let back = back(t).on_press(move |s: &mut State| s.open_automation(&to));
+    let back = back(t).on_press(move |s: &mut WindowShell| s.session_mut().open_automation(&to));
     let number = text(run_name(s.run_number(page))).key("run-number").font(t.font.name).color(t.p.text);
     let left = path(back, &s.automation_name(automation), t.font.name, t).child(number);
     let free = !s.automation_busy(automation);
@@ -55,13 +56,13 @@ fn head(s: &State, automation: &str, page: &Page, run: Option<&RunView>, t: &The
     let help =
         if start == Some(Start::Replaces) { "Cancel the run under way, then run this slot once more" } else { "Run its slot once more" };
     let again = action("run-again", help, Some(&REFRESH), "Re-run", start.is_some(), t);
-    let again = if start.is_some() { again.on_press(State::run_again) } else { again };
+    let again = if start.is_some() { again.on_press(|w: &mut WindowShell| w.session_mut().run_again()) } else { again };
     let live = run.filter(|r| !r.status.settled() && !matches!(r.status, RunStatus::Settling | RunStatus::Canceling));
     let cancel = action("run-cancel", "End the script and the sessions it started", Some(&SQUARE), "Cancel", free && live.is_some(), t);
     let cancel = match live.filter(|_| free) {
         Some(run) => {
             let (automation, run) = (automation.to_owned(), run.id.clone());
-            cancel.on_press(move |s: &mut State| s.cancel_run(&automation, &run))
+            cancel.on_press(move |s: &mut WindowShell| s.session_mut().cancel_run(&automation, &run))
         }
         None => cancel,
     };
@@ -130,7 +131,9 @@ fn attempts(run: &RunView, shown: u32, t: &Theme) -> El {
         let shape = row().key(key).label(label).size(size::MORE, size::MORE).center().radius(radii::CONTROL);
         let mark = glyph(icon, size::META_ICON).color(t.p.muted);
         match to.map(|a| a.number) {
-            Some(to) => button(shape.hover_fill(t.p.hover)).on_press(move |s: &mut State| s.show_attempt(to)).child(mark),
+            Some(to) => {
+                button(shape.hover_fill(t.p.hover)).on_press(move |s: &mut WindowShell| s.session_mut().show_attempt(to)).child(mark)
+            }
             None => shape.role("button").disabled(true).opacity(opacity::DISABLED).child(mark),
         }
     };
@@ -189,7 +192,7 @@ fn session(s: &State, id: &SessionId, t: &Theme) -> El {
     let marks = marks.child(row().w(size::ROW_DOT).child(dot(status, size::ROW_DOT, t)));
     let marks = marks.child(provider_glyph(r.provider, size::TOOL_ICON, Tone::Text, t)).self_start();
     let to = id.clone();
-    let open = forward("run-session-open", "Open session", t).on_press(move |s: &mut State| s.open_from_page(&to));
+    let open = forward("run-session-open", "Open session", t).on_press(move |s: &mut WindowShell| s.session_mut().open_from_page(&to));
     shell.center_y().child(marks).child(lines.children(asks)).child(open)
 }
 
@@ -198,7 +201,7 @@ fn output(s: &State, automation: &str, run: &RunView, attempt: &AttemptView, abo
     let command = s.data().automations.get(automation).and_then(|a| a.applied.as_ref()).map(|c| script(&c.command).to_owned());
     let copies = s.run_log().is_some_and(|log| !log.rows.is_empty());
     let copy = action("run-copy-log", "Copy the whole log", Some(&COPY), "Copy log", copies, t);
-    let copy = if copies { copy.on_press(|s: &mut State, tx: &mut Tx| s.copy_log(tx)) } else { copy };
+    let copy = if copies { copy.on_press(|s: &mut WindowShell, tx: &mut Tx| s.session_mut().copy_log(tx)) } else { copy };
     let head = row()
         .w_full()
         .gap(t.space.sm)
@@ -237,12 +240,14 @@ fn lines(log: &RunLog, t: &Theme) -> El {
         .virtual_rows(
             log.rows.len(),
             runs::LINE_H,
-            |_: &State, at| Cow::Owned(at.to_string()),
-            move |s: &State, at| s.run_log().and_then(|log| log.rows.get(at)).map_or_else(el, |line| log_line(line, &theme)),
+            |_: &WindowShell, at| Cow::Owned(at.to_string()),
+            move |s: &WindowShell, at| {
+                s.session().run_log().and_then(|log| log.rows.get(at)).map_or_else(el, |line| log_line(line, &theme))
+            },
         )
         .virtual_rows_append_only();
     let viewport = col().key(log.key()).w_full().grow(size::FILL).min_h(size::ZERO).child(rows);
-    let viewport = viewport.on_at_bottom_if(|s: &mut State, at: bool| s.log_at_end(at));
+    let viewport = viewport.on_at_bottom_if(|s: &mut WindowShell, at: bool| s.session_mut().log_at_end(at));
     transcript_scrolling(viewport, ScrollSpec::stick_bottom(), t)
 }
 
@@ -281,7 +286,7 @@ fn foot(log: &RunLog, run: &RunView, attempt: &AttemptView, t: &Theme) -> El {
         (true, true) => Some(word("following output".to_owned(), "log-following")),
         (_, false) => Some(
             button(row().key("log-end").label("Jump to the end of the output").hover_group())
-                .on_press(|s: &mut State, tx: &mut Tx| s.jump_log_end(tx))
+                .on_press(|s: &mut WindowShell, tx: &mut Tx| s.session_mut().jump_log_end(tx))
                 .child(text("Jump to end").font(t.font.control).color(p.accent)),
         ),
         (false, true) => None,

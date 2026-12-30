@@ -26,8 +26,9 @@ fn a_crash_notices_detail_sits_under_its_words_beside_retry_which_sends_continue
     let centre = |r: [f32; 4]| r[1] + r[3] / 2.0;
     assert!((centre(retry) - centre(words)).abs() <= 0.5, "Retry is centred beside both lines: {retry:?} by {words:?}");
     click(&mut app.rt, "notice-retry");
-    let continued =
-        |rt: &rune::Runtime<ccm_ui::State>| rt.state.chat().is_some_and(|c| c.live.prompts().iter().any(|p| p.text == "continue"));
+    let continued = |rt: &rune::Runtime<ccm_ui::WindowShell>| {
+        rt.state.session().chat().is_some_and(|c| c.live.prompts().iter().any(|p| p.text == "continue"))
+    };
     app.pump_until("Retry's continue", continued);
 }
 
@@ -64,7 +65,7 @@ fn a_running_turns_clock_moves_with_the_backends_and_the_pump_never_runs_ahead()
     let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT);
     let mut app = sent(Seed::new(), play, "Go on.", Running);
     app.hold("end");
-    let secs = |rt: &rune::Runtime<ccm_ui::State>| {
+    let secs = |rt: &rune::Runtime<ccm_ui::WindowShell>| {
         super::text_of(rt, "activity-turn").and_then(|t| t.trim_end_matches('s').rsplit(' ').next()?.parse::<i64>().ok())
     };
     app.pump_until("the turn's clock", |rt| secs(rt).is_some());

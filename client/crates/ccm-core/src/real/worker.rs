@@ -117,6 +117,8 @@ impl Shared {
                 Err(error) => self.failed("meta", error.to_string()),
             },
             Command::Composer(composer) => self.apply_composer(composer),
+            Command::LoadTodos => self.todos_command(None),
+            Command::Todo { ask, actor, command } => self.todos_command(Some((ask, actor, command))),
             Command::Projects(projects) => self.projects_command(projects),
             Command::Automations(command) => self.automations_command(command),
             Command::MessagePreviews { session, messages } => self.previews(session, &messages),

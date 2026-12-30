@@ -2,7 +2,7 @@
 //! reveals; its keys; where it lands near the window's edges; what closes it (Escape, a press, a wheel, the window
 //! losing focus, each only the top layer); Copy link into the clipboard; and Delete's confirm per CLI.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::{Edit, MenuAnchor};
 use rune::{Key, Mods, Runtime};
 
@@ -17,14 +17,14 @@ fn deleting() -> TestApp {
     inbox().copied().size(TALL).start()
 }
 
-fn menu_open(rt: &Runtime<State>) -> bool {
-    rt.state.row_menu().is_some() && elements(rt).has("row-menu")
+fn menu_open(rt: &Runtime<WindowShell>) -> bool {
+    rt.state.session().row_menu().is_some() && elements(rt).has("row-menu")
 }
 
 /// Frames until fixture `names`' rows have left the list.
 fn gone(app: &mut TestApp, names: &[&str]) {
     let ids: Vec<String> = names.iter().map(|n| app.id(n).to_owned()).collect();
-    app.pump_until("the deleted rows to go", |rt| rt.state.rows().iter().all(|r| !ids.contains(&r.id.to_string())));
+    app.pump_until("the deleted rows to go", |rt| rt.state.session().rows().iter().all(|r| !ids.contains(&r.id.to_string())));
 }
 
 /// The files Claude's deletes moved into the Manager's trash, under the copy's Claude root.
@@ -42,7 +42,7 @@ fn a_right_click_opens_the_rows_actions_at_the_pointer_without_opening_the_row()
     let Some((x, y)) = rt.find(&row) else { panic!("no row") };
     right_click_at(rt, x, y);
     assert!(menu_open(rt));
-    assert_eq!(rt.state.active_id(), None, "a right-click opens nothing");
+    assert_eq!(rt.state.session().active_id(), None, "a right-click opens nothing");
     let tree = elements(rt);
     let labels: Vec<&str> = ["action-rename", "action-regenerate-title", "action-tags", "action-note", "action-copy-link", "action-delete"]
         .iter()
@@ -61,8 +61,8 @@ fn the_hover_more_button_opens_the_menu_under_itself_and_leaves_the_row_closed()
     let more = format!("more:{dark}");
     click(rt, &more);
     assert!(menu_open(rt));
-    assert_eq!(rt.state.row_menu().map(|m| (m.session.clone(), m.anchor.clone())), Some((dark.clone(), MenuAnchor::More)));
-    assert_eq!(rt.state.active_id(), None, "the ⋯ press is the button's, not the row's");
+    assert_eq!(rt.state.session().row_menu().map(|m| (m.session.clone(), m.anchor.clone())), Some((dark.clone(), MenuAnchor::More)));
+    assert_eq!(rt.state.session().active_id(), None, "the ⋯ press is the button's, not the row's");
     let [_, by, _, bh] = rect(rt, &more);
     let [_, my, ..] = rect(rt, "row-menu");
     assert!(my >= by + bh, "the menu hangs under the ⋯");
@@ -81,7 +81,7 @@ fn arrows_move_through_the_actions_and_return_takes_one() {
     press(rt, Key::Down, Mods::default());
     press(rt, Key::Enter, Mods::default());
     assert!(!menu_open(rt), "taking an action closes the menu");
-    assert_eq!(rt.state.editor().map(|e| e.edit), Some(Edit::Note), "Rename, Regenerate title, Tags…, then Note…");
+    assert_eq!(rt.state.session().editor().map(|e| e.edit), Some(Edit::Note), "Rename, Regenerate title, Tags…, then Note…");
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn a_press_a_wheel_or_the_window_losing_focus_outside_closes_the_menu() {
     right_click(rt, &row);
     click(rt, "main");
     assert!(!menu_open(rt), "a press outside");
-    assert_eq!(rt.state.active_id(), None, "and the press goes no further");
+    assert_eq!(rt.state.session().active_id(), None, "and the press goes no further");
     right_click(rt, &row);
     let Some((x, y)) = rt.find(&other) else { panic!("no row") };
     rt.wheel(x, y, -40.0);
@@ -113,15 +113,15 @@ fn escape_closes_only_the_top_layer() {
     right_click(rt, &dark);
     escape(rt);
     assert!(!menu_open(rt));
-    assert_eq!(rt.state.selection().len(), 1, "the pick beneath the menu stays");
+    assert_eq!(rt.state.session().selection().len(), 1, "the pick beneath the menu stays");
     right_click(rt, &dark);
     click(rt, "action-tags");
-    assert_eq!(rt.state.editor().map(|e| e.edit), Some(Edit::Tags));
+    assert_eq!(rt.state.session().editor().map(|e| e.edit), Some(Edit::Tags));
     escape(rt);
-    assert!(rt.state.editor().is_none() && !elements(rt).has("tags-editor"));
-    assert_eq!(rt.state.selection().len(), 1, "the editor went, the pick stays");
+    assert!(rt.state.session().editor().is_none() && !elements(rt).has("tags-editor"));
+    assert_eq!(rt.state.session().selection().len(), 1, "the editor went, the pick stays");
     escape(rt);
-    assert!(rt.state.selection().is_empty());
+    assert!(rt.state.session().selection().is_empty());
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn deleting_a_claude_session_asks_lightly_and_moves_just_it_to_the_trash() {
     gone(&mut app, &["inbox/discovery"]);
     let id = app.id("inbox/discovery").to_owned();
     assert!(matches!(&trashed(&app)[..], [one] if one.starts_with(&id)), "{:?}", trashed(&app));
-    assert_eq!(app.rt.state.rows().len() + 1, TestApp::read_only().rt.state.rows().len(), "only it went");
+    assert_eq!(app.rt.state.session().rows().len() + 1, TestApp::read_only().rt.state.session().rows().len(), "only it went");
 }
 
 #[test]

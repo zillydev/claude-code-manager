@@ -23,7 +23,7 @@ fn every_shortcut_maps_to_its_action() {
         (',', false, Action::Settings),
         ('p', false, Action::ProjectPicker),
         ('j', false, Action::Workers),
-        ('n', false, Action::NewWindow),
+        ('n', false, Action::NewWindow(ccm_domain::window::WindowKind::Session)),
         ('.', false, Action::Stop),
         ('f', false, Action::FindInSession),
         ('g', false, Action::FindNext),
@@ -56,5 +56,5 @@ fn a_non_latin_layout_falls_back_to_the_base_key() {
     // ⌘B on a Russian layout types 'и' on the B key.
     assert_eq!(action(&chord(Key::Command('и'), false), Some('b')), Some(Action::ToggleSidebar));
     // A typed Latin letter wins over the base (Dvorak - QWERTY ⌘ reports the QWERTY base).
-    assert_eq!(action(&chord(Key::Command('n'), false), Some('b')), Some(Action::NewWindow));
+    assert_eq!(action(&chord(Key::Command('n'), false), Some('b')), Some(Action::NewWindow(ccm_domain::window::WindowKind::Session)));
 }

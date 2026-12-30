@@ -8,6 +8,7 @@ mod activity;
 mod card;
 mod composer;
 mod keys;
+pub(super) use keys::keys_sheet;
 mod lazy;
 mod model;
 mod notice;
@@ -17,6 +18,7 @@ mod start;
 mod stash;
 mod tasks;
 
+use crate::WindowShell;
 use rune::{Cx, El, Tx, col};
 
 use crate::state::State;
@@ -38,7 +40,7 @@ pub const STASH_CHIP: &str = "stash-chip";
 
 /// What hangs over the dock: the argument hint after the caret, the `/` or model menu over the box, the stash popover,
 /// the background tasks' panel over its chip, and the ⌘/ sheet.
-pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
+pub fn overlays(s: &State, cx: &Cx<WindowShell>, t: &Theme) -> Vec<El> {
     if s.chat_provider().is_none() {
         return Vec::new();
     }
@@ -52,7 +54,8 @@ pub fn overlays(s: &State, cx: &Cx<State>, t: &Theme) -> Vec<El> {
 }
 
 /// The dock for the shown session, centred across the pane; `raised` lifts it onto a distinct shelf when scrolled up.
-pub(super) fn dock(s: &State, raised: bool, t: &Theme) -> Option<El> {
+pub(super) fn dock(root: &crate::WindowShell, raised: bool, t: &Theme) -> Option<El> {
+    let s = root.session();
     s.chat_provider()?;
     let [_, _, w, h] = s.chat.pane();
     // Before the pane's first layout its size is unknown: the dock draws wide, the box at its usual cap.
@@ -62,7 +65,7 @@ pub(super) fn dock(s: &State, raised: bool, t: &Theme) -> Option<El> {
     let dock_h = (h > size::ZERO).then(|| t.dock_max_h(h));
     let notices = notice::notices(s, t).map(|n| n.on_layout_tx(laid(DockPart::Notices)));
     let room = dock_h.map(|d| t.card_room(d, notices.is_some().then(|| s.notices_h())));
-    let (card, tray) = (card::card(s, (h > size::ZERO).then(|| t.request_max_h(h)), room, raised, t), queue::tray(s, raised, t));
+    let (card, tray) = (card::card(root, (h > size::ZERO).then(|| t.request_max_h(h)), room, raised, t), queue::tray(s, raised, t));
     // The queue tray gives up its rows before the box its lines; a card and the
     // box both give way down to their floors, Rune having no shrink weights to make the card go first.
     let box_floor = (card.is_some() || tray.is_none()).then(|| {
@@ -100,6 +103,6 @@ pub(super) fn dock(s: &State, raised: bool, t: &Theme) -> Option<El> {
 }
 
 /// The layout report of the dock's `part`, which its floors are measured from.
-fn laid(part: DockPart) -> impl Fn(&mut State, [f32; 4], &mut Tx) + 'static {
-    move |s: &mut State, rect, tx: &mut Tx| s.dock_laid(part, rect, tx)
+fn laid(part: DockPart) -> impl Fn(&mut WindowShell, [f32; 4], &mut Tx) + 'static {
+    move |s: &mut WindowShell, rect, tx: &mut Tx| s.session_mut().dock_laid(part, rect, tx)
 }

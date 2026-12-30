@@ -8,6 +8,7 @@ mod appearance;
 mod controls;
 mod sessions;
 
+use crate::WindowShell;
 use rune::{El, col, el, row, text};
 
 use super::parts::{dialog, hairline, scrim, scrolling, tool};
@@ -16,7 +17,7 @@ use crate::tokens::glyphs::CLOSE;
 use crate::tokens::{Theme, bars, ems, size};
 
 pub(super) fn settings(s: &State, t: &Theme) -> El {
-    let close = tool("settings-close", "Close Settings", &CLOSE, t).on_press(State::close_settings);
+    let close = tool("settings-close", "Close Settings", &CLOSE, t).on_press(|w: &mut WindowShell| w.session_mut().close_settings());
     let header = row()
         .w_full()
         .pr(t.space.lg + bars::CLASSIC_W)
@@ -38,8 +39,10 @@ pub(super) fn settings(s: &State, t: &Theme) -> El {
         .child(about::integrations(s, t))
         .child(about::about(s, t));
     let body = scrolling(body, t);
-    let card =
-        dialog("settings", "dialog", "Settings", t.em(ems::SETTINGS), State::close_settings, t).pr(size::BORDER).shrink().min_h(size::ZERO);
+    let card = dialog("settings", "dialog", "Settings", t.em(ems::SETTINGS), |w: &mut WindowShell| w.session_mut().close_settings(), t)
+        .pr(size::BORDER)
+        .shrink()
+        .min_h(size::ZERO);
     scrim("settings-scrim", card.gap(t.space.lg).child(header).child(body), t).padding(t.space.xl)
 }
 

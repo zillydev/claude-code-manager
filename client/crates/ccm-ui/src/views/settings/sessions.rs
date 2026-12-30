@@ -2,6 +2,7 @@
 //! and OpenCode the permissions and binary every CLI it starts gets, with the program that binary setting resolves to
 //! (or why none would run).
 
+use crate::WindowShell;
 use ccm_domain::Provider;
 use ccm_domain::backend::settings::{CodexConfig, Config};
 use rune::{El, row, text};
@@ -143,7 +144,7 @@ impl Flags {
         let label = format!("Find {name} on the login PATH");
         let reset = button(row().key(format!("{name}-binary-reset")).label(label).px(t.space.xxs).radius(radii::CONTROL))
             .hover_fill(t.p.hover)
-            .on_press(move |s: &mut State| s.save_settings(reset))
+            .on_press(move |s: &mut WindowShell| s.session_mut().save_settings(reset))
             .child(text("Reset").font(t.font.hint).color(t.p.muted));
         line.child(reset)
     }

@@ -200,6 +200,8 @@ pub struct Job<'a> {
     pub name: &'a str,
     pub seed: Seed<'a>,
     pub script: &'a str,
+    pub window: Option<&'a str>,
+    pub relaunch: Option<&'a str>,
     pub tree_only: bool,
     pub size: Option<&'a str>,
     pub at: Option<&'a str>,
@@ -208,7 +210,7 @@ pub struct Job<'a> {
 impl<'a> Job<'a> {
     /// `script` on `seed`, its tree only.
     pub fn walk(name: &'a str, seed: Seed<'a>, script: &'a str) -> Job<'a> {
-        Job { name, seed, script, tree_only: true, size: None, at: None }
+        Job { window: None, relaunch: None, name, seed, script, tree_only: true, size: None, at: None }
     }
 
     /// `walk` in a window every laid-out session's row fits in, so the script's tap on one finds it drawn.
@@ -223,13 +225,13 @@ impl<'a> Job<'a> {
 
     /// `script` on `seed` at `size`, as a PNG and its tree.
     pub fn shot(name: &'a str, seed: Seed<'a>, script: &'a str, size: Option<&'a str>) -> Job<'a> {
-        Job { name, seed, script, tree_only: false, size, at: None }
+        Job { window: None, relaunch: None, name, seed, script, tree_only: false, size, at: None }
     }
 
     /// The first frame of `seed` at `size` (`WxH` in points, or the opening size) drawn once the store's first listing
     /// is in, as a PNG and its tree: discovery runs on the backend's worker, so frame 0 alone can draw an empty list.
     pub fn snap(name: &'a str, seed: Seed<'a>, size: Option<&'a str>) -> Job<'a> {
-        Job { name, seed, script: LISTED, tree_only: false, size, at: Some("listed") }
+        Job { window: None, relaunch: None, name, seed, script: LISTED, tree_only: false, size, at: Some("listed") }
     }
 }
 
@@ -363,6 +365,12 @@ pub fn render(job: &Job) -> Run {
         }
         if let Some(mark) = job.at {
             command.arg("--at").arg(format!("mark:{mark}"));
+        }
+        if let Some(window) = job.window {
+            command.arg("--window").arg(window);
+        }
+        if let Some(windows) = job.relaunch {
+            command.arg("--relaunch-windows").arg(windows);
         }
         command.arg("--tree").arg(&tree);
     });

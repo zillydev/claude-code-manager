@@ -2,6 +2,7 @@
 //! `~/.claude` on its machine, Codex's to Codex's archive, OpenCode's archived in place, Antigravity's for good, which an
 //! Agy-only delete's button says too), with Cancel and Delete; a machine that does not answer keeps its sessions, which it says. Escape, Cancel and a press outside dismiss it.
 
+use crate::WindowShell;
 use std::collections::BTreeSet;
 
 use ccm_domain::{MachineId, Provider, SessionId};
@@ -41,21 +42,22 @@ pub(in crate::views) fn confirm(s: &State, targets: &[SessionId], t: &Theme) -> 
     if more > 0 {
         list = list.child(text(format!("and {more} more")).key("delete-more").font(t.font.control).color(t.p.muted));
     }
-    let cancel = text_button("delete-cancel", "Cancel", t).on_press(State::cancel_delete);
+    let cancel = text_button("delete-cancel", "Cancel", t).on_press(|w: &mut WindowShell| w.session_mut().cancel_delete());
     let verb = if providers == [Provider::Agy] { "Delete permanently" } else { "Delete" };
     let delete = filled_button("delete-confirm", verb, Tone::Danger, t);
     let delete = if reachable.is_empty() {
         delete.disabled(true).opacity(opacity::DISABLED)
     } else {
-        delete.on_press(move |s: &mut State| s.confirm_delete(reachable.clone()))
+        delete.on_press(move |s: &mut WindowShell| s.session_mut().confirm_delete(reachable.clone()))
     };
     let actions = row().w_full().gap(t.space.sm).child(el().grow(size::FILL)).child(cancel).child(delete);
-    let card = dialog("delete-dialog", "alertdialog", title.clone(), t.em(ems::DIALOG), State::cancel_delete, t)
-        .child(text(title).key("delete-title").font(t.font.dialog_title).color(t.p.text))
-        .child(list)
-        .children(consequences.map(|(key, says)| text(says).key(key).wrap().w_full().font(t.font.control).color(t.p.warning)))
-        .children(refused)
-        .child(actions);
+    let card =
+        dialog("delete-dialog", "alertdialog", title.clone(), t.em(ems::DIALOG), |w: &mut WindowShell| w.session_mut().cancel_delete(), t)
+            .child(text(title).key("delete-title").font(t.font.dialog_title).color(t.p.text))
+            .child(list)
+            .children(consequences.map(|(key, says)| text(says).key(key).wrap().w_full().font(t.font.control).color(t.p.warning)))
+            .children(refused)
+            .child(actions);
     scrim("delete-scrim", card, t)
 }
 

@@ -8,7 +8,7 @@ use ccm_domain::backend::Command;
 use ccm_domain::backend::chat::{ChatCommand, RunState};
 use ccm_domain::backend::composer::{ComposerCommand, Pick, default_key, session_key};
 use ccm_domain::machines::host::ViewItem;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::chat::model::MenuAction;
 use ccm_ui::state::catalog::SessionChat;
 use rune::Runtime;
@@ -29,10 +29,10 @@ pub fn asking(recording: &str) -> Seed {
 }
 
 /// Its turn is over, and all of it that was live is drawn from its rows.
-pub fn idle(rt: &Runtime<State>) -> bool {
-    let turns = rt.state.transcript_view().turns();
+pub fn idle(rt: &Runtime<WindowShell>) -> bool {
+    let turns = rt.state.session().transcript_view().turns();
     let stored = |c: &SessionChat| !turns.is_empty() && c.live.view(turns).iter().all(|item| matches!(item, ViewItem::Turn(_)));
-    rt.state.chat().is_some_and(|c| c.run == RunState::Idle && stored(c))
+    rt.state.session().chat().is_some_and(|c| c.run == RunState::Idle && stored(c))
 }
 
 #[test]
@@ -40,13 +40,13 @@ fn a_first_send_follows_opencodes_session_streams_its_call_and_hands_each_item_o
     let mut app = seed("turns").start();
     let hold = app.service.as_ref().unwrap().hold("session.tool.success");
     let minted = first_send(&mut app, "Count to two in the shell");
-    app.pump_until("OpenCode's own id", |rt| rt.state.active_id().is_some_and(|id| id.as_str().starts_with("ses_")));
-    assert_ne!(app.rt.state.active_id(), Some(&minted));
-    assert_eq!(app.rt.state.chat_provider(), Some(Provider::OpenCode));
+    app.pump_until("OpenCode's own id", |rt| rt.state.session().active_id().is_some_and(|id| id.as_str().starts_with("ses_")));
+    assert_ne!(app.rt.state.session().active_id(), Some(&minted));
+    assert_eq!(app.rt.state.session().chat_provider(), Some(Provider::OpenCode));
     hold.reached();
     app.pump_until("its call live, both lines printed", |rt| {
         let printed = |c: &SessionChat| c.live.blocks().iter().any(|b| b.result.as_ref().is_some_and(|r| r.text == "one\ntwo\n"));
-        live_tools(rt) == ["shell"] && rt.state.chat().is_some_and(printed)
+        live_tools(rt) == ["shell"] && rt.state.session().chat().is_some_and(printed)
     });
     settle(&mut app.rt);
     crate::support::press_labelled(&mut app.rt, "Show the shell call");
@@ -82,7 +82,7 @@ fn an_edit_asks_with_what_it_does_to_its_file_and_a_no_carries_the_words_typed()
     settle(&mut app.rt);
     past_dwell(&mut app);
     assert_eq!(elements(&app.rt).text("card-diff"), Some("  Hello,\n- world.\n+ there."));
-    assert_eq!(app.rt.state.chat_placeholder(), "Or say what OpenCode should do instead…");
+    assert_eq!(app.rt.state.session().chat_placeholder(), "Or say what OpenCode should do instead…");
     type_text(&mut app.rt, "Say it in French");
     enter(&mut app.rt);
     app.pump_until("the turn over", idle);
@@ -165,10 +165,12 @@ fn a_session_switched_in_a_terminal_shows_that_and_a_send_leaves_it_so() {
     app.ids.insert("switched".into(), session);
     app.backend.send(Command::LoadSessions);
     let id = app.sid("switched");
-    app.pump_until("the switch in the list", |rt| rt.state.rows().iter().any(|r| r.id == id && r.model.as_deref() == Some("stub/wide")));
+    app.pump_until("the switch in the list", |rt| {
+        rt.state.session().rows().iter().any(|r| r.id == id && r.model.as_deref() == Some("stub/wide"))
+    });
     open(&mut app, "switched");
-    app.pump_until("what OpenCode offers", |rt| rt.state.chat_info().is_some_and(|i| !i.models.is_empty()));
-    assert_eq!(app.rt.state.chat_chip(false), "Wide · max", "not what its last reply ran on, nor the saved default");
+    app.pump_until("what OpenCode offers", |rt| rt.state.session().chat_info().is_some_and(|i| !i.models.is_empty()));
+    assert_eq!(app.rt.state.session().chat_chip(false), "Wide · max", "not what its last reply ran on, nor the saved default");
 
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Say ours");
@@ -193,17 +195,17 @@ fn a_pick_goes_with_the_first_send_and_is_not_kept_beside_the_session() {
     assert_eq!(box_text(&app.rt), "Say done");
 
     click(&mut app.rt, "model-chip");
-    let (rows, shown) = app.rt.state.model_rows();
+    let (rows, shown) = app.rt.state.session().model_rows();
     assert_eq!(shown.model.as_deref(), Some("stub/gone"), "still what the next send would name");
     let at = rows.iter().position(|r| r.value == "stub/wide").unwrap_or_else(|| panic!("the folder's own list: {rows:?}"));
-    app.rt.update(|s, _| s.model_action(MenuAction::Pick(at)));
+    app.rt.update(|s, _| s.session_mut().model_action(MenuAction::Pick(at)));
     let stored = |app: &TestApp, id: &ccm_domain::SessionId| app.rt.state.shared().composer_doc().picks.get(&session_key(id)).cloned();
     assert_eq!(stored(&app, &minted).and_then(|p| p.model).as_deref(), Some("stub/wide"));
     click(&mut app.rt, "composer");
     enter(&mut app.rt);
-    app.pump_until("OpenCode's own id", |rt| rt.state.active_id().is_some_and(|id| id.as_str().starts_with("ses_")));
+    app.pump_until("OpenCode's own id", |rt| rt.state.session().active_id().is_some_and(|id| id.as_str().starts_with("ses_")));
     app.pump_until("the turn over", idle);
-    assert_eq!(app.rt.state.chat_chip(false), "Wide");
-    let own = app.rt.state.active_id().cloned().unwrap();
+    assert_eq!(app.rt.state.session().chat_chip(false), "Wide");
+    let own = app.rt.state.session().active_id().cloned().unwrap();
     assert_eq!((stored(&app, &minted), stored(&app, &own)), (None, None), "the session has it now");
 }

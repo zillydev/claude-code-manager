@@ -15,36 +15,36 @@ pub fn tall(seed: Seed) -> TestApp {
     seed.size(TALL).start()
 }
 
-fn shown(rt: &rune::Runtime<ccm_ui::State>) -> Vec<String> {
+fn shown(rt: &rune::Runtime<ccm_ui::WindowShell>) -> Vec<String> {
     elements(rt).session_rows()
 }
 
-fn providers(rt: &rune::Runtime<ccm_ui::State>) -> Vec<Provider> {
-    rt.state.visible().map(|r| r.provider).collect()
+fn providers(rt: &rune::Runtime<ccm_ui::WindowShell>) -> Vec<Provider> {
+    rt.state.session().visible().map(|r| r.provider).collect()
 }
 
 /// How many listed rows are `provider`'s.
 fn listed(app: &TestApp, provider: Provider) -> usize {
-    app.rt.state.rows().iter().filter(|r| r.provider == provider).count()
+    app.rt.state.session().rows().iter().filter(|r| r.provider == provider).count()
 }
 
 /// Picks `label` ("All providers", "Claude Code", "Antigravity (agy)") from the provider menu.
-pub fn pick_provider(rt: &mut rune::Runtime<ccm_ui::State>, label: &str) {
+pub fn pick_provider(rt: &mut rune::Runtime<ccm_ui::WindowShell>, label: &str) {
     click(rt, "filter-provider");
     let item = menu_item(rt, label);
     click(rt, &item);
 }
 
 /// The open menu's item labels, in order.
-pub fn labels(rt: &rune::Runtime<ccm_ui::State>) -> Vec<String> {
-    let Some(menu) = rt.state.open_menu_kind() else { panic!("no menu") };
-    rt.state.menu_items(menu).into_iter().map(|i| i.label).collect()
+pub fn labels(rt: &rune::Runtime<ccm_ui::WindowShell>) -> Vec<String> {
+    let Some(menu) = rt.state.session().open_menu_kind() else { panic!("no menu") };
+    rt.state.session().menu_items(menu).into_iter().map(|i| i.label).collect()
 }
 
 #[test]
 fn the_provider_menu_shows_one_cli_or_both_and_its_glyph_says_which() {
     let mut app = tall(inbox());
-    let (all, agy, claude) = (app.rt.state.rows().len(), listed(&app, Provider::Agy), listed(&app, Provider::Claude));
+    let (all, agy, claude) = (app.rt.state.session().rows().len(), listed(&app, Provider::Agy), listed(&app, Provider::Claude));
     let rt = &mut app.rt;
     assert!(!elements(rt).has("filters-clear"), "no ✕ while nothing filters");
     assert_eq!(elements(rt).label_in("pane-sessions", "filter-provider"), Some("Provider: All providers"));
@@ -55,7 +55,7 @@ fn the_provider_menu_shows_one_cli_or_both_and_its_glyph_says_which() {
     pick_provider(rt, "Claude Code");
     assert!(providers(rt).iter().all(|p| *p == Provider::Claude) && providers(rt).len() == claude);
     pick_provider(rt, "All providers");
-    assert_eq!(rt.state.visible_len(), all);
+    assert_eq!(rt.state.session().visible_len(), all);
     assert!(!elements(rt).has("filters-clear"));
 }
 
@@ -70,13 +70,13 @@ fn the_tag_menu_filters_by_any_of_its_tags_and_offers_archived_ones_on_request()
     assert!(labels(rt).contains(&"q3".to_owned()));
     let bug = menu_item(rt, "bug");
     click(rt, &bug);
-    assert_eq!(rt.state.open_menu_kind(), Some(ccm_ui::state::Menu::Tags), "a tag pick keeps the menu open");
+    assert_eq!(rt.state.session().open_menu_kind(), Some(ccm_ui::state::Menu::Tags), "a tag pick keeps the menu open");
     let feature = menu_item(rt, "feature");
     click(rt, &feature);
     assert_eq!(labels(rt)[..2], ["bug".to_owned(), "feature".to_owned()], "picked tags pinned on top");
     escape(rt);
-    assert_eq!(rt.state.open_menu_kind(), None);
-    let mut rows: Vec<String> = rt.state.visible().map(|r| r.id.to_string()).collect();
+    assert_eq!(rt.state.session().open_menu_kind(), None);
+    let mut rows: Vec<String> = rt.state.session().visible().map(|r| r.id.to_string()).collect();
     rows.sort();
     let mut want: Vec<String> =
         ["inbox/login", "inbox/dark", "inbox/store", "inbox/long-names"].iter().map(|n| app.id(n).to_owned()).collect();
@@ -111,29 +111,29 @@ fn the_tag_menu_rules_off_its_pinned_picks_and_heads_archived_tags_with_their_ow
 /// How many rows each window keeps at the backend's clock, as the filter reads them.
 fn within(app: &TestApp, window: TimeWindow) -> usize {
     let now = app.now_ms();
-    app.rt.state.rows().iter().filter(|r| window.admits(last_turn_ms(r), now)).count()
+    app.rt.state.session().rows().iter().filter(|r| window.admits(last_turn_ms(r), now)).count()
 }
 
 #[test]
 fn the_clock_menu_keeps_sessions_whose_last_turn_falls_within_its_window() {
     let mut app = tall(inbox().clock(NOW_MS + 6 * DAY));
-    let all = app.rt.state.rows().len();
+    let all = app.rt.state.session().rows().len();
     let counts: Vec<usize> = [TimeWindow::Day, TimeWindow::Week, TimeWindow::Month].into_iter().map(|w| within(&app, w)).collect();
     assert!(counts[0] < counts[1], "the fixtures are a few days old, the demo sessions older: {counts:?}");
-    let pick = |rt: &mut rune::Runtime<ccm_ui::State>, label: &str| {
+    let pick = |rt: &mut rune::Runtime<ccm_ui::WindowShell>, label: &str| {
         click(rt, "filter-time");
         let item = menu_item(rt, label);
         click(rt, &item);
     };
     pick(&mut app.rt, "Last 24 hours");
-    assert_eq!((app.rt.state.filters.window, app.rt.state.visible_len()), (Some(TimeWindow::Day), counts[0]));
+    assert_eq!((app.rt.state.session().filters.window, app.rt.state.session().visible_len()), (Some(TimeWindow::Day), counts[0]));
     assert_eq!(elements(&app.rt).label_in("pane-sessions", "filter-time"), Some("Time: Last 24 hours"), "the clock says its window");
     pick(&mut app.rt, "Last 7 days");
-    assert_eq!(app.rt.state.visible_len(), counts[1]);
+    assert_eq!(app.rt.state.session().visible_len(), counts[1]);
     pick(&mut app.rt, "Last 30 days");
-    assert_eq!(app.rt.state.visible_len(), counts[2]);
+    assert_eq!(app.rt.state.session().visible_len(), counts[2]);
     pick(&mut app.rt, "Any time");
-    assert_eq!(app.rt.state.visible_len(), all);
+    assert_eq!(app.rt.state.session().visible_len(), all);
 }
 
 fn last_day() -> TestApp {
@@ -147,44 +147,44 @@ fn last_day() -> TestApp {
 #[test]
 fn pump_until_checks_the_timer_frame_before_the_list_refreshes() {
     let mut app = last_day();
-    let before = app.rt.state.visible_len();
-    let oldest = app.rt.state.visible().map(last_turn_ms).min().expect("a session in the last day");
+    let before = app.rt.state.session().visible_len();
+    let oldest = app.rt.state.session().visible().map(last_turn_ms).min().expect("a session in the last day");
     // The timer frame renders before the backend clock advances. The next poll sees the expiry and drops the row.
     app.pump_until("the oldest row to expire", |rt| {
-        assert_eq!(rt.state.visible_len(), before, "pump_until must check the timer frame before rendering another frame");
+        assert_eq!(rt.state.session().visible_len(), before, "pump_until must check the timer frame before rendering another frame");
         !TimeWindow::Day.admits(oldest, rt.state.shared().now_ms())
     });
     app.rt.frame(0.0);
-    assert!(app.rt.state.visible_len() < before);
+    assert!(app.rt.state.session().visible_len() < before);
 }
 
 #[test]
 fn the_time_filter_lets_a_row_go_once_it_ages_out_of_the_window() {
     let mut app = last_day();
-    let before = app.rt.state.visible_len();
+    let before = app.rt.state.session().visible_len();
     assert_eq!(before, within(&app, TimeWindow::Day));
     app.advance_clock(DAY);
     app.rt.frame(0.0);
     let left = within(&app, TimeWindow::Day);
     assert!(left < before, "a day on, the captured sessions aged out: {left} of {before}");
-    assert_eq!(app.rt.state.visible_len(), left, "the list let them go though nothing else in it changed");
+    assert_eq!(app.rt.state.session().visible_len(), left, "the list let them go though nothing else in it changed");
 }
 
 #[test]
 fn the_sort_header_sorts_by_a_column_and_flips_it_on_a_second_press() {
     let mut app = inbox().start();
     let rt = &mut app.rt;
-    let says = |rt: &rune::Runtime<ccm_ui::State>, column: Column| {
+    let says = |rt: &rune::Runtime<ccm_ui::WindowShell>, column: Column| {
         let tree = elements(rt);
         let label = tree.text_in(column.key(), "label")?;
         Some(tree.text_in(column.key(), "sort-arrow").map_or_else(|| label.to_owned(), |arrow| format!("{label} {arrow}")))
     };
     assert_eq!(says(rt, Column::Updated).as_deref(), Some("Updated ↓"), "newest first");
-    let titles = |rt: &rune::Runtime<ccm_ui::State>| -> Vec<String> {
+    let titles = |rt: &rune::Runtime<ccm_ui::WindowShell>| -> Vec<String> {
         shown(rt).iter().filter_map(|id| elements(rt).text_in(&format!("session:{id}"), "title").map(str::to_lowercase)).collect()
     };
     click(rt, Column::Title.key());
-    assert_eq!(rt.state.sort, Sort { column: Column::Title, descending: true });
+    assert_eq!(rt.state.session().sort, Sort { column: Column::Title, descending: true });
     settle(rt);
     let mut z_to_a = titles(rt);
     z_to_a.sort_by(|a, b| b.cmp(a));
@@ -203,7 +203,7 @@ fn the_sort_header_sorts_by_a_column_and_flips_it_on_a_second_press() {
 #[test]
 fn one_x_clears_every_filter_and_the_name_box() {
     let mut app = tall(inbox());
-    let all = app.rt.state.rows().len();
+    let all = app.rt.state.session().rows().len();
     let rt = &mut app.rt;
     pick_provider(rt, "Claude Code");
     click(rt, "filter-time");
@@ -211,10 +211,10 @@ fn one_x_clears_every_filter_and_the_name_box() {
     click(rt, &day);
     click(rt, "session-filter");
     type_text(rt, "sentence");
-    assert!(rt.state.visible_len() < all);
+    assert!(rt.state.session().visible_len() < all);
     click(rt, "filters-clear");
-    assert!(rt.state.filters.is_empty() && rt.state.filters.text.text.is_empty());
-    assert_eq!(rt.state.visible_len(), all);
+    assert!(rt.state.session().filters.is_empty() && rt.state.session().filters.text.text.is_empty());
+    assert_eq!(rt.state.session().visible_len(), all);
     assert!(!elements(rt).has("filters-clear"));
 }
 
@@ -223,29 +223,29 @@ fn the_name_boxs_x_clears_only_its_text_and_keeps_the_other_filters() {
     let mut app = tall(inbox());
     let rt = &mut app.rt;
     pick_provider(rt, "Claude Code");
-    let claude = rt.state.visible_len();
+    let claude = rt.state.session().visible_len();
     click(rt, "session-filter");
     assert!(!elements(rt).has("session-filter-clear"), "no ✕ in an empty name box");
     let empty = rect(rt, "session-filter-box");
     type_text(rt, "sentence");
-    assert!(rt.state.visible_len() < claude);
+    assert!(rt.state.session().visible_len() < claude);
     let (field, clear) = (rect(rt, "session-filter"), rect(rt, "session-filter-clear"));
     assert!(field[0] + field[2] <= clear[0], "the text ends before the ✕: {field:?} beside {clear:?}");
     let boxed = rect(rt, "session-filter-box");
     assert!(clear[0] + clear[2] <= boxed[0] + boxed[2], "the ✕ sits inside the box: {clear:?} in {boxed:?}");
     assert_eq!(boxed[3], empty[3], "the ✕ leaves the box's height alone");
     click(rt, "session-filter-clear");
-    assert_eq!(rt.state.filters.text.text, "");
-    assert_eq!(rt.state.filters.provider, Some(Provider::Claude), "the provider filter stays");
-    assert_eq!(rt.state.visible_len(), claude, "the list widens back to the provider's sessions");
+    assert_eq!(rt.state.session().filters.text.text, "");
+    assert_eq!(rt.state.session().filters.provider, Some(Provider::Claude), "the provider filter stays");
+    assert_eq!(rt.state.session().visible_len(), claude, "the list widens back to the provider's sessions");
     assert!(!elements(rt).has("session-filter-clear") && elements(rt).has("filters-clear"));
     assert_eq!(focused(rt).as_deref(), Some("session-filter"), "the name box keeps focus");
     type_text(rt, "x");
-    assert_eq!(rt.state.filters.text.text, "x", "typing goes on in the box");
+    assert_eq!(rt.state.session().filters.text.text, "x", "typing goes on in the box");
 }
 
 /// A press and release at `(x, y)`, then a frame past the double-click interval.
-fn press_at(rt: &mut rune::Runtime<ccm_ui::State>, x: f32, y: f32) {
+fn press_at(rt: &mut rune::Runtime<ccm_ui::WindowShell>, x: f32, y: f32) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -268,9 +268,9 @@ fn a_press_on_the_name_boxs_padding_focuses_the_field_and_typing_lands_in_it() {
     let (boxed, clear) = (rect(rt, "session-filter-box"), rect(rt, "session-filter-clear"));
     press_at(rt, clear[0] + clear[2] / 2.0, boxed[1] + 1.0);
     assert_eq!(focused(rt).as_deref(), Some("session-filter"), "a press above the ✕ keeps the filled field focused");
-    assert_eq!(rt.state.filters.text.text, "sen", "and misses the ✕");
+    assert_eq!(rt.state.session().filters.text.text, "sen", "and misses the ✕");
     type_text(rt, "t");
-    assert_eq!(rt.state.filters.text.text, "sent");
+    assert_eq!(rt.state.session().filters.text.text, "sent");
     rt.pointer_move(clear[0] + clear[2] / 2.0, clear[1] + clear[3] / 2.0);
     rt.frame(0.0);
     assert_eq!(rt.cursor(), rune::Cursor::Pointer, "the ✕ shows the pointing hand");
@@ -283,7 +283,7 @@ fn the_two_xs_say_on_hover_what_each_clears() {
     pick_provider(rt, "Claude Code");
     click(rt, "session-filter");
     type_text(rt, "sentence");
-    let help = |rt: &rune::Runtime<ccm_ui::State>, key: &str| {
+    let help = |rt: &rune::Runtime<ccm_ui::WindowShell>, key: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help)
     };
     assert_eq!(help(rt, "session-filter-clear").as_deref(), Some("Clear the name filter"));
@@ -299,7 +299,7 @@ fn every_control_fits_the_narrowest_sidebar() {
     click(rt, &core);
     pick_provider(rt, "Antigravity (agy)");
     crate::support::drag(rt, "sidebar-handle", -400.0);
-    assert_eq!(rt.state.sidebar.width(), ccm_ui::tokens::layout::SIDEBAR_MIN);
+    assert_eq!(rt.state.session().sidebar.width(), ccm_ui::tokens::layout::SIDEBAR_MIN);
     let all = rt.elements();
     let edge = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[0] + e.rect[2]);
     let Some(sidebar) = edge("sidebar") else { panic!("no sidebar") };

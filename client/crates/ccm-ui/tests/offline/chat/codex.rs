@@ -4,7 +4,7 @@
 //! turn shows its notice once; an approval and a question (`codex-wire/ask-*`) are cards answered from the window.
 
 use ccm_domain::Provider;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use super::{box_text, enter, past_dwell};
@@ -31,7 +31,7 @@ pub(crate) fn seed(play: Replay) -> Seed {
 pub(crate) fn first_send(app: &mut TestApp, text: &str) -> ccm_domain::SessionId {
     new_session(&mut app.rt);
     app.pump_until("the new session", |rt| elements(rt).has("start-title"));
-    let minted = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    let minted = app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("no session"));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, text);
     enter(&mut app.rt);
@@ -43,12 +43,12 @@ fn wire(app: &TestApp) -> String {
     std::fs::read_to_string(app.config.path().join("cli/stdin-codex.log")).unwrap_or_default()
 }
 
-fn on(rt: &Runtime<State>, thread: &str) -> bool {
-    rt.state.active_id().is_some_and(|id| id.as_str() == thread)
+fn on(rt: &Runtime<WindowShell>, thread: &str) -> bool {
+    rt.state.session().active_id().is_some_and(|id| id.as_str() == thread)
 }
 
-pub(crate) fn live_tools(rt: &Runtime<State>) -> Vec<String> {
-    let blocks = rt.state.chat().map(|c| c.live.blocks().to_vec()).unwrap_or_default();
+pub(crate) fn live_tools(rt: &Runtime<WindowShell>) -> Vec<String> {
+    let blocks = rt.state.session().chat().map(|c| c.live.blocks().to_vec()).unwrap_or_default();
     blocks.into_iter().filter_map(|b| b.tool_name).collect()
 }
 
@@ -64,8 +64,15 @@ fn a_codex_first_send_follows_its_thread_streams_under_a_composer_and_hands_each
     let mut app = seed(play).start();
     let minted = first_send(&mut app, TOOLS_PROMPT);
     app.pump_until("Codex's thread", |rt| on(rt, TOOLS_THREAD));
-    let provider =
-        app.rt.state.data().created.get(&minted).or_else(|| app.rt.state.data().created.values().last()).and_then(|c| c.provider);
+    let provider = app
+        .rt
+        .state
+        .session()
+        .data()
+        .created
+        .get(&minted)
+        .or_else(|| app.rt.state.session().data().created.values().last())
+        .and_then(|c| c.provider);
     assert_eq!(provider, Some(Provider::Codex), "the first send named Codex to core");
     assert!(wire(&app).contains("\"method\":\"thread/start\""), "{}", wire(&app));
 
@@ -75,7 +82,7 @@ fn a_codex_first_send_follows_its_thread_streams_under_a_composer_and_hands_each
     let tree = elements(&app.rt);
     assert!(tree.has("composer"), "a Codex session is chatted with");
     assert!(!tree.has("read-only-banner"));
-    assert_eq!(app.rt.state.chat_provider(), Some(Provider::Codex));
+    assert_eq!(app.rt.state.session().chat_provider(), Some(Provider::Codex));
 
     crate::support::press_labelled(&mut app.rt, "Show the exec_command call");
     settle(&mut app.rt);
@@ -86,8 +93,8 @@ fn a_codex_first_send_follows_its_thread_streams_under_a_composer_and_hands_each
     assert_eq!(results.iter().filter(|t| t.contains("alpha")).count(), 1, "show the live output under its call: {results:?}");
     app.release("ended");
     app.pump_until("the turn on disk and nothing live", |rt| {
-        rt.state.chat().is_some_and(|c| c.live.blocks().is_empty() && c.live.prompts().is_empty())
-            && !rt.state.transcript_view().turns().is_empty()
+        rt.state.session().chat().is_some_and(|c| c.live.blocks().is_empty() && c.live.prompts().is_empty())
+            && !rt.state.session().transcript_view().turns().is_empty()
     });
     settle(&mut app.rt);
     let tree = elements(&app.rt);
@@ -110,7 +117,7 @@ fn a_stop_interrupts_the_turn_codex_named() {
     assert!(stopped, "Esc asks Codex to interrupt: {}", wire(&app));
     let line = wire(&app).lines().find(|l| l.contains("turn/interrupt")).map(str::to_owned).unwrap_or_default();
     assert!(line.contains("\"turnId\":\"01a25f66-c1a2-7263-8d15-2d8b6a188bfa\""), "the turn Codex named: {line}");
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
     assert_eq!(box_text(&app.rt), "", "a stopped prompt stays in the transcript, not the box");
 }
 
@@ -151,7 +158,7 @@ fn a_codex_approval_is_a_card_whose_allow_reaches_codex_on_its_request_id() {
     let answered =
         ccm_core::timing::poll_until(crate::test_app::NEVER, || wire(&app).contains(r#"{"id":0,"result":{"decision":"accept"}}"#));
     assert!(answered, "Allow is `accept` on request 0: {}", wire(&app));
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
     assert!(app.rt.find("chat-card").is_none(), "the card left");
 }
 
@@ -163,7 +170,7 @@ fn a_codex_question_is_a_card_whose_choice_reaches_codex_by_the_question_s_id() 
     let want = r#"{"id":0,"result":{"answers":{"language":{"answers":["Rust (Recommended)"]}}}}"#;
     let answered = ccm_core::timing::poll_until(crate::test_app::NEVER, || wire(&app).contains(want));
     assert!(answered, "the option's label under the question's id: {}", wire(&app));
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
 }
 
 #[test]
@@ -184,10 +191,10 @@ fn a_live_image_opens_from_the_completed_call_even_if_the_file_is_removed() {
     first_send(&mut app, TOOLS_PROMPT);
     app.hold("ended");
     app.pump_until("the live preview", |rt| {
-        rt.state.chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.result.as_ref().is_some_and(|r| !r.images.is_empty())))
+        rt.state.session().chat().is_some_and(|c| c.live.blocks().iter().any(|b| b.result.as_ref().is_some_and(|r| !r.images.is_empty())))
     });
     std::fs::remove_file(path).unwrap();
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     crate::support::press_labelled(&mut app.rt, "Show the view_image call");
     settle(&mut app.rt);

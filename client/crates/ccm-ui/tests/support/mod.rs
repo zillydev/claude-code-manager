@@ -34,7 +34,7 @@ use ccm_domain::backend::chat::{ChatCommand, PromptId, SendMode};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::{SessionId, SessionRow};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{App, Env, Runtime};
 
 pub use fixtures::{Ids, NOW_MS, lay_out_codex, long_session, messages, session_file};
@@ -60,7 +60,7 @@ const SETTLE_FRAMES: usize = 8;
 pub const SCALE: f32 = 2.0;
 
 pub struct TestApp {
-    pub rt: Runtime<State>,
+    pub rt: Runtime<WindowShell>,
     pub backend: Arc<RealBackend>,
     /// The remote machines a `Seed` added, behind the backend the app runs on.
     pub fleet: Option<Arc<fleet::Fleet>>,
@@ -128,6 +128,7 @@ pub struct Seed {
     late_list: bool,
     update: Option<Arc<dyn ccm_ui::UpdateHost>>,
     /// Windows to reopen on startup, as `--relaunch-windows` asks after an update restart.
+    envelopes: Vec<ccm_ui::RelaunchWindow>,
     relaunch: Vec<SeedRelaunch>,
 }
 
@@ -142,6 +143,15 @@ enum Play {
 }
 
 impl Seed {
+    pub fn envelopes(mut self, windows: Vec<ccm_ui::RelaunchWindow>) -> Self {
+        if let Some(first) = windows.first() {
+            let (w, h) = first.kind.capabilities().default_size;
+            self.size = (w as f32, h as f32);
+        }
+        self.envelopes = windows;
+        self
+    }
+
     /// The window at its opening size, dark, on the shared fixtures, nothing else seeded.
     pub fn new() -> Seed {
         Seed {
@@ -161,6 +171,7 @@ impl Seed {
             fleet: false,
             late_list: false,
             update: None,
+            envelopes: Vec::new(),
             relaunch: Vec::new(),
         }
     }
@@ -393,6 +404,7 @@ impl Seed {
             fleet,
             late_list,
             update,
+            envelopes,
             relaunch,
         } = self;
         let appends = plays.iter().any(|(_, play)| play.appends());
@@ -521,13 +533,14 @@ impl Seed {
                 };
                 let session = w.session.map(to_key);
                 let hosted = w.hosted.into_iter().map(to_key).collect();
-                ccm_ui::RelaunchWindow { session, sidebar: w.sidebar, filters: w.filters, hosted, ..ccm_ui::RelaunchWindow::default() }
+                ccm_ui::SessionSeed { session, sidebar: w.sidebar, filters: w.filters, hosted }.envelope()
             })
+            .chain(envelopes)
             .collect();
         let update = update.unwrap_or_else(|| Arc::new(ccm_ui::NoopUpdateHost));
         let app = match draw {
             Some(draw) => ccm_ui::app_with(serving, draw, update, windows),
-            None => ccm_ui::app_with_update(serving, update, windows),
+            None => ccm_ui::app_with_update(serving, update, windows).app,
         };
         let rt = strict(app, size, dark);
         let mut app = TestApp {
@@ -553,8 +566,11 @@ impl Seed {
         if mounted {
             let empty = app.ids.is_empty();
             // Every answer the mount asked for (`Shared::load_once`), so none lands in a test's first single frame.
-            let loaded = |rt: &Runtime<State>| {
-                let data = rt.state.data();
+            let loaded = |rt: &Runtime<WindowShell>| {
+                if !rt.state.kind().capabilities().hosts_sessions {
+                    return rt.state.shared().todos_since(0).is_some();
+                }
+                let data = rt.state.session().data();
                 let composer = data.versions.composer > 0;
                 data.settings.is_some()
                     && data.versions.meta > 0
@@ -606,7 +622,7 @@ impl TestApp {
     /// Fixture `name`'s listed row.
     pub fn listed(&self, name: &str) -> SessionRow {
         let id = self.id(name);
-        let found = self.rt.state.rows().iter().find(|r| r.id.as_str() == id).cloned();
+        let found = self.rt.state.session().rows().iter().find(|r| r.id.as_str() == id).cloned();
         found.unwrap_or_else(|| panic!("{name} ({id}) is not listed"))
     }
 
@@ -642,8 +658,8 @@ impl TestApp {
     /// Frames until fixture `name`'s host is live and `state`; failing, says how far its start got.
     pub fn until_host(&mut self, name: &str, state: ccm_domain::SessionState) {
         let id = self.sid(name);
-        let live = |rt: &Runtime<State>| {
-            rt.state.activity(&id).is_some_and(|a| a.phase == ccm_domain::backend::chat::HostPhase::Live && a.state == state)
+        let live = |rt: &Runtime<WindowShell>| {
+            rt.state.session().activity(&id).is_some_and(|a| a.phase == ccm_domain::backend::chat::HostPhase::Live && a.state == state)
         };
         if !self.try_pump_until(live) {
             panic!("no {name}'s host {state:?} within {NEVER:?}\n{}", self.host_report(&id));
@@ -656,10 +672,11 @@ impl TestApp {
         let fold = self
             .rt
             .state
+            .session()
             .data()
             .chat_of(id)
             .map(|c| format!("phase {:?}, run {:?}, exit {:?}, failure {:?}", c.phase, c.run, c.exit, c.failure));
-        let mut report = format!("activity: {:?}\nfold: {}", self.rt.state.activity(id), fold.as_deref().unwrap_or("none"));
+        let mut report = format!("activity: {:?}\nfold: {}", self.rt.state.session().activity(id), fold.as_deref().unwrap_or("none"));
         let cli = self.config.path().join("cli");
         let mut logs: Vec<PathBuf> =
             std::fs::read_dir(&cli).map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
@@ -694,7 +711,7 @@ impl TestApp {
         reply["parentUuid"] = parent.into();
         reply["timestamp"] = fixtures::iso(now).into();
         append(&file, &format!("{reply}\n"));
-        let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
+        let last = |rt: &Runtime<WindowShell>| rt.state.session().rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
         self.poll_until(&format!("{name}'s newer turn"), |rt| last(rt) == Some(now));
         self.settle();
     }
@@ -711,10 +728,10 @@ impl TestApp {
         self.advance_clock(60_000);
         let (id, now) = (self.id(name).to_owned(), self.now_ms());
         exchange(&self.root, &id, now, prompt, text);
-        let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
+        let last = |rt: &Runtime<WindowShell>| rt.state.session().rows().iter().find(|r| r.id.as_str() == id).and_then(|r| r.last_event_ms);
         self.poll_until(&format!("{name}'s newer exchange"), |rt| last(rt) == Some(now));
-        let landed = |rt: &Runtime<State>| {
-            let tv = rt.state.transcript_view();
+        let landed = |rt: &Runtime<WindowShell>| {
+            let tv = rt.state.session().transcript_view();
             let open = tv.session().is_some_and(|s| s.as_str() == id);
             !open || tv.transcript().is_none_or(|t| t.branch.is_some() || t.turns.last().is_some_and(|t| t.at_ms == Some(now)))
         };
@@ -749,7 +766,7 @@ impl TestApp {
         std::fs::create_dir_all(file.parent().unwrap_or(&self.root)).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(&file, format!("{prompt}\n{reply}\n")).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         let id = id.clone();
-        self.poll_until("the new session listed", move |rt| rt.state.data().row(&id).is_some());
+        self.poll_until("the new session listed", move |rt| rt.state.session().data().row(&id).is_some());
         self.settle();
     }
 
@@ -776,9 +793,9 @@ impl TestApp {
     /// Frames until session `id` shows whole: its transcript's turns, and its chat fold from the snapshot the same press
     /// asked its host for, which the hosts thread answers apart from the transcript and may send later under load.
     pub fn until_shown(&mut self, id: &SessionId) {
-        let shown = |rt: &Runtime<State>| {
-            let tv = rt.state.transcript_view();
-            tv.session() == Some(id) && !tv.turns().is_empty() && rt.state.data().chat_of(id).is_some()
+        let shown = |rt: &Runtime<WindowShell>| {
+            let tv = rt.state.session().transcript_view();
+            tv.session() == Some(id) && !tv.turns().is_empty() && rt.state.session().data().chat_of(id).is_some()
         };
         self.pump_until(&format!("{id}'s transcript and chat"), shown);
     }
@@ -812,7 +829,7 @@ impl TestApp {
     }
 
     /// Frames as the backend's events arrive until `done` holds, the clocks standing still: for what a timer would undo.
-    pub fn until_heard(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+    pub fn until_heard(&mut self, what: &str, done: impl Fn(&Runtime<WindowShell>) -> bool) {
         let deadline = Instant::now() + NEVER;
         loop {
             self.settle();
@@ -825,21 +842,21 @@ impl TestApp {
 
     /// Checks `done` after every frame. After `QUIET` without a backend event, all windows step to the earliest wake
     /// or wait for the backend if none is scheduled.
-    pub fn pump_until(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+    pub fn pump_until(&mut self, what: &str, done: impl Fn(&Runtime<WindowShell>) -> bool) {
         assert!(self.try_pump_until(done), "no {what} within {NEVER:?}");
     }
 
     /// Like `pump_until`, returning false at `NEVER` so the caller can collect diagnostics before failing.
-    pub fn try_pump_until(&mut self, done: impl Fn(&Runtime<State>) -> bool) -> bool {
+    pub fn try_pump_until(&mut self, done: impl Fn(&Runtime<WindowShell>) -> bool) -> bool {
         self.pump_within(&mut [], |rt, _| done(rt))
     }
 
     /// `pump_until` with `others` (windows over the same shared state) framed beside this one.
     pub fn pump_with(
         &mut self,
-        others: &mut [&mut Runtime<State>],
+        others: &mut [&mut Runtime<WindowShell>],
         what: &str,
-        done: impl Fn(&Runtime<State>, &[&mut Runtime<State>]) -> bool,
+        done: impl Fn(&Runtime<WindowShell>, &[&mut Runtime<WindowShell>]) -> bool,
     ) {
         if !self.pump_within(others, done) {
             panic!("no {what} within {NEVER:?}");
@@ -847,7 +864,11 @@ impl TestApp {
     }
 
     /// `pump_with`'s frames: true once `done` holds, false at `NEVER`.
-    fn pump_within(&mut self, others: &mut [&mut Runtime<State>], done: impl Fn(&Runtime<State>, &[&mut Runtime<State>]) -> bool) -> bool {
+    fn pump_within(
+        &mut self,
+        others: &mut [&mut Runtime<WindowShell>],
+        done: impl Fn(&Runtime<WindowShell>, &[&mut Runtime<WindowShell>]) -> bool,
+    ) -> bool {
         let deadline = Instant::now() + NEVER;
         let mut retried_due = vec![false; 1 + others.len()];
         loop {
@@ -919,15 +940,20 @@ impl TestApp {
     }
 
     /// Re-reads the store now (the poller has no timer here), then runs frames until `done` holds.
-    pub fn poll_until(&mut self, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+    pub fn poll_until(&mut self, what: &str, done: impl Fn(&Runtime<WindowShell>) -> bool) {
         self.backend.poll_now();
         self.pump_until(what, done);
     }
 
     /// A second window over this app's shared state, as ⌘N builds it, run beside it in its own runtime.
-    pub fn second_window(&self, session: Option<SessionId>) -> (ccm_domain::WindowKey, Runtime<State>) {
-        let (key, app) = ccm_ui::another_window(self.rt.state.shared(), session);
-        let mut rt = strict(app, ccm_ui::tokens::WINDOW, true);
+    pub fn second_window(&self, session: Option<SessionId>) -> (ccm_domain::WindowKey, Runtime<WindowShell>) {
+        self.sibling(ccm_ui::WindowSpawn::showing(session))
+    }
+
+    pub fn sibling(&self, spawn: ccm_ui::WindowSpawn) -> (ccm_domain::WindowKey, Runtime<WindowShell>) {
+        let (w, h) = spawn.kind().capabilities().default_size;
+        let (key, app) = ccm_ui::another_kind(self.rt.state.shared(), spawn);
+        let mut rt = strict(app, (w as f32, h as f32), true);
         rt.frame(0.0);
         rt.frame(0.0);
         (key, rt)
@@ -993,7 +1019,7 @@ fn temp_root() -> (tempfile::TempDir, PathBuf) {
 
 /// `app` in a window `size` big whose system appearance is dark or light; a paint a release build would have copied
 /// stale panics, naming the subtree.
-fn strict(app: App<State>, size: (f32, f32), dark: bool) -> Runtime<State> {
+fn strict(app: App<WindowShell>, size: (f32, f32), dark: bool) -> Runtime<WindowShell> {
     let mut rt = app.headless_runtime(size, Env::new(dark, SCALE));
     rt.set_paint_keep_strict(true);
     rt

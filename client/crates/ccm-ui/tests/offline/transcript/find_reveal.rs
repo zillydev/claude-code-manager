@@ -3,7 +3,7 @@
 //! until the active match leaves its row; the ruler's marks, thinned where rows crowd; and the active match scrolled
 //! into view.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::transcript::{Part, RowKind};
 use rune::Runtime;
 
@@ -17,14 +17,14 @@ fn a2() -> String {
 }
 
 /// Whether the card in turn `uuid`'s first block draws its result open.
-fn result_open(rt: &Runtime<State>, uuid: &str) -> bool {
-    let tv = rt.state.transcript_view();
+fn result_open(rt: &Runtime<WindowShell>, uuid: &str) -> bool {
+    let tv = rt.state.session().transcript_view();
     let row = tv.rows().iter().find(|r| r.key == format!("turn:{uuid}"));
     matches!(row.map(|r| &r.kind), Some(RowKind::Turn(tr)) if tr.is_open(Some(0), Part::Output))
 }
 
 /// A press on the card header labelled `label`.
-fn press_header(rt: &mut Runtime<State>, label: &str) {
+fn press_header(rt: &mut Runtime<WindowShell>, label: &str) {
     let Some(e) = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label) && !e.exiting) else { panic!("no {label:?}") };
     let (x, y) = (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0);
     rt.pointer_move(x, y);
@@ -110,7 +110,7 @@ fn the_ruler_marks_rows_with_a_match_never_touching_and_a_press_goes_there() {
     find(rt, "sum_two");
     let (_, n) = count(rt);
     assert!(n > 10, "{n}");
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     let rows: Vec<usize> = tv
         .rows()
         .iter()
@@ -120,7 +120,7 @@ fn the_ruler_marks_rows_with_a_match_never_touching_and_a_press_goes_there() {
         .collect();
     let ticks: Vec<[f32; 4]> =
         rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("ruler-"))).map(|e| e.rect).collect();
-    let marked: Vec<usize> = rt.state.transcript_view().ruler(rect(rt, "find-ruler")[3]).iter().map(|t| t.row).collect();
+    let marked: Vec<usize> = rt.state.session().transcript_view().ruler(rect(rt, "find-ruler")[3]).iter().map(|t| t.row).collect();
     assert_eq!(ticks.len(), marked.len(), "a mark drawn per tick placed");
     assert!(marked.iter().all(|r| rows.contains(r)) && marked.len() > 10, "marks stand for rows holding a match: {}", marked.len());
     let mut by_y = ticks.clone();
@@ -137,8 +137,8 @@ fn the_ruler_marks_rows_with_a_match_never_touching_and_a_press_goes_there() {
     click(rt, &last);
     settle(rt);
     let (active, _) = count(rt);
-    let hit = &rt.state.transcript_view().search().hits()[active - 1];
-    assert_eq!(rt.state.transcript_view().rows()[end].turn, hit.turn, "the press makes that row's match active");
+    let hit = &rt.state.session().transcript_view().search().hits()[active - 1];
+    assert_eq!(rt.state.session().transcript_view().rows()[end].turn, hit.turn, "the press makes that row's match active");
     let Some((_, words)) = active_mark(rt) else { panic!("the active match is mounted") };
     assert_eq!(words, "sum_two");
 }
@@ -178,20 +178,20 @@ fn scrolling_with_the_bar_open_never_builds_the_view() {
     crate::support::press(rt, rune::Key::Enter, rune::Mods::default());
     settle(rt);
     let ticks =
-        |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("ruler-"))).count();
+        |rt: &Runtime<WindowShell>| rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("ruler-"))).count();
     let shown = ticks(rt);
     let [x, y, w, h] = viewport(rt);
     rt.pointer_move(x + w / 2.0, y + h / 2.0);
     settle(rt);
     app.quiet();
     let rt = &mut app.rt;
-    let before = rt.state.view_stats.views();
+    let before = rt.state.session().view_stats.views();
     for step in [-600.0, 600.0] {
         for _ in 0..15 {
             wheel(rt, step);
         }
     }
-    assert_eq!(rt.state.view_stats.views() - before, 0, "rows measured on the way leave the ruler and the view alone");
+    assert_eq!(rt.state.session().view_stats.views() - before, 0, "rows measured on the way leave the ruler and the view alone");
     assert_eq!(ticks(rt), shown, "the ruler stays up");
 }
 

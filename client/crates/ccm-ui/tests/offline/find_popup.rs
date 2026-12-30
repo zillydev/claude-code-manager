@@ -2,7 +2,7 @@
 //! what the app knows, taken with ↑/↓, Tab and Return or a click; Escape closes it before anything else; and the
 //! MiniCalendar for `before:`/`after:`, browsed by month, whose day goes into the query.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::search::calendar::{Day, Month};
 use rune::{Key, Mods, Runtime};
 
@@ -15,17 +15,17 @@ fn inbox() -> TestApp {
 }
 
 /// The popup's suggestions, top to bottom.
-fn offered(rt: &Runtime<State>) -> Vec<String> {
+fn offered(rt: &Runtime<WindowShell>) -> Vec<String> {
     let tree = elements(rt);
     (0..).map_while(|at| tree.text_in(&format!("complete-{at}"), "label").map(str::to_owned)).collect()
 }
 
-fn key(rt: &mut Runtime<State>, k: Key) {
+fn key(rt: &mut Runtime<WindowShell>, k: Key) {
     press(rt, k, Mods::default());
 }
 
-fn clear(rt: &mut Runtime<State>) {
-    rt.update(|s, _| s.find.query.clear());
+fn clear(rt: &mut Runtime<WindowShell>) {
+    rt.update(|s, _| s.session_mut().find.query.clear());
     rt.frame(0.0);
 }
 
@@ -84,7 +84,7 @@ fn arrows_tab_and_return_take_a_suggestion_without_running_the_query() {
     let rt = &mut app.rt;
     type_text(rt, "pro");
     key(rt, Key::Tab);
-    assert_eq!(rt.state.find.query.text, "provider:", "Tab takes the operator, the caret on its value");
+    assert_eq!(rt.state.session().find.query.text, "provider:", "Tab takes the operator, the caret on its value");
     assert_eq!(offered(rt), ["claude", "agy", "codex", "opencode"]);
     // Down past the last suggestion stays on it; Up steps back.
     for _ in 0..4 {
@@ -93,16 +93,16 @@ fn arrows_tab_and_return_take_a_suggestion_without_running_the_query() {
     key(rt, Key::Up);
     key(rt, Key::Up);
     key(rt, Key::Enter);
-    assert_eq!(rt.state.find.query.text, "provider:agy ");
+    assert_eq!(rt.state.session().find.query.text, "provider:agy ");
     assert_eq!(focused(rt).as_deref(), Some("find-field"));
     assert!(!elements(rt).has("find-complete"));
     type_text(rt, "tag:fe");
     click(rt, "complete-0");
-    assert_eq!(rt.state.find.query.text, "provider:agy tag:feature ", "a click takes it too");
+    assert_eq!(rt.state.session().find.query.text, "provider:agy tag:feature ", "a click takes it too");
     assert_eq!(focused(rt).as_deref(), Some("find-field"), "and leaves the field focused");
-    assert_eq!(rt.state.find.submitted(), None, "taking suggestions never ran the query");
+    assert_eq!(rt.state.session().find.submitted(), None, "taking suggestions never ran the query");
     key(rt, Key::Enter);
-    assert_eq!(rt.state.find.submitted(), Some("provider:agy tag:feature"), "Return with no popup runs it");
+    assert_eq!(rt.state.session().find.submitted(), Some("provider:agy tag:feature"), "Return with no popup runs it");
 }
 
 #[test]
@@ -113,7 +113,11 @@ fn escape_closes_the_popup_first_and_the_next_edit_brings_it_back() {
     assert!(elements(rt).has("find-complete"));
     escape(rt);
     assert!(!elements(rt).has("find-complete"));
-    assert_eq!((rt.state.find.query.text.as_str(), focused(rt).as_deref()), ("tag:", Some("find-field")), "the query and focus stay");
+    assert_eq!(
+        (rt.state.session().find.query.text.as_str(), focused(rt).as_deref()),
+        ("tag:", Some("find-field")),
+        "the query and focus stay"
+    );
     type_text(rt, "bu");
     assert_eq!(offered(rt), ["bug"], "typing opens it again");
 }
@@ -123,7 +127,7 @@ fn the_calendar_browses_months_and_puts_the_picked_day_in_the_query() {
     let mut app = inbox();
     let rt = &mut app.rt;
     type_text(rt, "login before:");
-    let Some(today) = rt.state.today() else { panic!("the backend's clock names a day") };
+    let Some(today) = rt.state.session().today() else { panic!("the backend's clock names a day") };
     let month = Month::of(today);
     let tree = elements(rt);
     assert!(tree.has("find-calendar") && !tree.has("find-complete"));
@@ -139,7 +143,7 @@ fn the_calendar_browses_months_and_puts_the_picked_day_in_the_query() {
     assert_eq!(elements(rt).text("cal-month"), Some(month.label().as_str()));
     let first = Day { year: month.year, month: month.month, day: 1 };
     click(rt, &format!("cal-day:{}", first.iso()));
-    assert_eq!(rt.state.find.query.text, format!("login before:{} ", first.iso()));
+    assert_eq!(rt.state.session().find.query.text, format!("login before:{} ", first.iso()));
     assert!(!elements(rt).has("find-calendar"), "the value is done");
 
     type_text(rt, "after:2025-02-10");

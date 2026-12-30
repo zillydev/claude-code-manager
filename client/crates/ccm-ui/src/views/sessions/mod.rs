@@ -3,6 +3,7 @@
 //! the footer offers to delete them; the answer is reported over the list until dismissed. The tab's menus, a
 //! session's actions menu, its editors and the delete confirm draw in the overlay layer.
 
+mod archive_card;
 mod chrome;
 mod confirm;
 mod editors;
@@ -14,6 +15,7 @@ mod row;
 mod row_menu;
 mod tag_editor;
 
+use crate::WindowShell;
 use std::borrow::Cow;
 
 use rune::{El, col, el, row, text};
@@ -29,7 +31,7 @@ pub(super) use confirm::confirm;
 pub(super) use editors::editor;
 pub(super) use filters::{new_button, sidebar_tools, work_filter, work_trigger};
 pub(super) use menu::{check, key_hints, menu, section_head};
-pub(super) use picker::project_actions;
+pub(super) use picker::{alias_hit, inset, label as picker_label, lead, pill, project_actions, row_button};
 pub(super) use row_menu::row_menu;
 
 pub(super) fn pane(s: &State, t: &Theme) -> El {
@@ -41,8 +43,8 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
         .virtual_rows(
             s.visible_len(),
             t.row_h,
-            |s: &State, at| s.visible_row(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(&r.id))),
-            move |s: &State, at| s.visible_row(at).map_or_else(el, |r| row::session_row(s, r, &theme)),
+            |s: &WindowShell, at| s.session().visible_row(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(&r.id))),
+            move |s: &WindowShell, at| s.session().visible_row(at).map_or_else(el, |r| row::session_row(s.session(), r, &theme)),
         )
         .virtual_rows_version(s.list_version());
     let rows = if s.list_scroll.at_top() { rows.no_scroll_anchor() } else { rows };
@@ -64,7 +66,8 @@ fn delete_report(s: &State, report: &Deleted, t: &Theme) -> El {
     };
     let refused = report.refused.iter().map(|(id, why)| line(&format!("Not deleted: {} ({why})", s.data().name_of(id)), Tone::Warning, t));
     let warnings = report.warnings.iter().map(|w| line(w, Tone::Warning, t));
-    let dismiss = tool("delete-report-dismiss", "Dismiss", &CLOSE, t).on_press(State::dismiss_delete_report);
+    let dismiss =
+        tool("delete-report-dismiss", "Dismiss", &CLOSE, t).on_press(|w: &mut WindowShell| w.session_mut().dismiss_delete_report());
     let lines =
         col().grow(size::FILL).min_w(size::ZERO).gap(t.space.xxs).child(line(&gone, Tone::Text, t)).children(refused).children(warnings);
     row().key("delete-report").role("status").w_full().px(t.space.sm).py(t.space.xs).gap(t.space.xs).child(lines).child(dismiss)

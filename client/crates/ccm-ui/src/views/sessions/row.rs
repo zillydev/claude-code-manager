@@ -10,6 +10,7 @@
 //! a Hebrew or Arabic title never mirrors the row around it. A right-click or the ⋯ a hover reveals over the row's
 //! right edge opens the session's actions; the ⋯ takes no width from the row.
 
+use crate::WindowShell;
 use ccm_domain::lineage::parent_of;
 use ccm_domain::{MachineId, SessionId, SessionRow};
 use rune::{El, Tx, col, el, row, text};
@@ -66,8 +67,8 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
         .role("option")
         .hover_group()
         .checked(open || picked)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.press_row(&id, tx.mods()))
-        .on_secondary_press(move |s: &mut State, at, _tx| s.open_row_menu(menu_id.clone(), MenuAnchor::Point(at)))
+        .on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().press_row(&id, tx.mods()))
+        .on_secondary_press(move |s: &mut WindowShell, at, _tx| s.session_mut().open_row_menu(menu_id.clone(), MenuAnchor::Point(at)))
         .child(content)
         .child(hairline(t))
         .child(more(s, r, t));
@@ -155,7 +156,7 @@ fn admitted_line(s: &State, id: &SessionId, says: String, t: &Theme) -> El {
     let query = if named { s.filters.text.text.trim().to_owned() } else { String::new() };
     let id = id.clone();
     let line = row().key("admitted-line").label(says.clone()).gap(t.space.xs).center_y().radius(radii::CONTROL).hover_group();
-    let line = button(line).self_start().on_press(move |s: &mut State, tx: &mut Tx| s.show_workers(&id, &query, tx));
+    let line = button(line).self_start().on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().show_workers(&id, &query, tx));
     line.child(glyph(&WORKERS, size::META_ICON).color(t.p.accent_soft).group_color(t.p.accent))
         .child(name_text(says, "admitted", t.font.detail).color(t.p.accent_soft).group_color(t.p.accent))
 }
@@ -184,7 +185,7 @@ fn more(s: &State, r: &SessionRow, t: &Theme) -> El {
     let open = s.row_menu().is_some_and(|m| m.session == r.id && m.anchor == MenuAnchor::More);
     let more = button(row().key(more_key(&r.id)).label("Session actions").size(size::MORE, size::MORE).center().radius(radii::CONTROL))
         .hover_fill(t.p.hover)
-        .on_press(move |s: &mut State| s.open_row_menu(id.clone(), MenuAnchor::More))
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_row_menu(id.clone(), MenuAnchor::More))
         .child(glyph(&MORE, size::MORE_ICON).color(t.p.muted));
     let more = if open { more } else { more.group_opacity(opacity::HIDDEN, opacity::SHOWN) };
     col().pin(None, Some(size::ZERO), Some(t.space.xs + t.space.xxs), Some(size::ZERO)).center().child(more)
@@ -271,7 +272,7 @@ fn came_from(s: &State, key: &str, parent: &SessionId, name: String, says: Strin
         .min_w(size::ZERO);
     let badge = if listed {
         let parent = parent.clone();
-        button(badge).hover_group().hover_border(t.p.accent).on_press(move |s: &mut State| s.select(&parent))
+        button(badge).hover_group().hover_border(t.p.accent).on_press(move |s: &mut WindowShell| s.session_mut().select(&parent))
     } else {
         badge.opacity(opacity::DISABLED)
     };

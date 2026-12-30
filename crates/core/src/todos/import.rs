@@ -4,9 +4,9 @@ use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::{de::IgnoredAny, Deserialize};
+use serde::Deserialize;
 
-use super::{tags, title, Imported, Kind, Locks, Note, Target, Todo, TodoStore, Views};
+use super::{migrate::Kind, title, Imported, Locks, Note, Target, Todo, TodoStore, Views};
 use crate::store::paths::todos_json;
 
 #[derive(Deserialize)]
@@ -26,8 +26,6 @@ enum Id {
 #[derive(Deserialize)]
 struct Item {
     id: Id,
-    space: Option<IgnoredAny>,
-    created_at: Option<IgnoredAny>,
     #[serde(alias = "type")]
     kind: Kind,
     title: String,
@@ -80,9 +78,9 @@ fn reaches(items: &[Todo], index: &HashMap<String, usize>, start: usize, end: us
 }
 
 impl TodoStore {
-    pub fn import(&self, cwd: &Path, file: &Path, target: Target<'_>) -> Result<Imported> {
+    pub fn import(&self, file: &Path, target: Target) -> Result<Imported> {
         let (result, _) = self.update(Locks::Both, |reg, data, blobs| {
-            let (space, repo, workspace) = target.resolve(reg, cwd)?;
+            let (space, repo, workspace) = target.resolve(reg)?;
             let destination = todos_json(&self.dir);
             if destination.try_exists()? {
                 ensure!(
@@ -95,21 +93,28 @@ impl TodoStore {
                 );
             }
             let raw = fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-            let legacy: Legacy = serde_json::from_slice(&raw)
+            let input: serde_json::Value = serde_json::from_slice(&raw)
+                .with_context(|| format!("parsing {}", file.display()))?;
+            let centralized = ["items", "todos"]
+                .iter()
+                .filter_map(|key| input[*key].as_array())
+                .flatten()
+                .any(|item| item.get("space").is_some() || item.get("created_at").is_some());
+            ensure!(
+                input["version"] != 2 && !centralized,
+                "{} looks like a centralized todos.json. Import expects a legacy .git/todos.json file.",
+                file.display()
+            );
+            let legacy: Legacy = serde_json::from_value(input)
                 .with_context(|| format!("parsing {}", file.display()))?;
             ensure!(
                 legacy.version == 1,
                 "unsupported legacy todos version {}",
                 legacy.version
             );
-            ensure!(
-                legacy.items.iter().all(|item| item.space.is_none() && item.created_at.is_none()),
-                "{} looks like a centralized todos.json. Import expects a legacy .git/todos.json file.",
-                file.display()
-            );
             let mut titles = HashMap::new();
             for (i, t) in data.items.iter().enumerate() {
-                if t.space == space && t.repo == repo && t.workspace==workspace {
+                if t.space == space && t.repo == repo && t.workspace == workspace {
                     titles.entry(key(&t.title)).or_insert(i);
                 }
             }
@@ -135,12 +140,14 @@ impl TodoStore {
                     .into_iter()
                     .filter(|n| !n.text.trim().is_empty())
                     .map(|n| Note {
+                        author: None,
                         at: date(n.date.as_deref()),
                         text: n.text.trim().to_owned(),
                     })
                     .collect();
                 if let Some(branch) = item.wip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     notes.push(Note {
+                        author: None,
                         at: Utc::now(),
                         text: format!("imported: legacy wip branch {branch}"),
                     });
@@ -149,12 +156,20 @@ impl TodoStore {
                 data.items.push(Todo {
                     id: data.mint()?,
                     space: space.clone(),
-                    repo, workspace,
-                    kind: item.kind,
+                    repo,
+                    workspace,
+                    done_at: None,
+                    done_by: None,
+                    completion: None,
+                    updated_at: Utc::now(),
+                    updated_by: None,
+                    ownership: uuid::Uuid::new_v4(),
+                    revision: uuid::Uuid::new_v4(),
                     title: title(&item.title)?,
                     body: item.body,
-                    tags: tags(&item.tags)?,
+                    tags: item.kind.tags(item.tags)?,
                     blocked_by: vec![],
+                    parent: None,
                     claimed_by: None,
                     notes,
                     attachments: vec![],

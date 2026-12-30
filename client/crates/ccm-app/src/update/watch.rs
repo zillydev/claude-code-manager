@@ -322,17 +322,19 @@ printf '%s\n' "$$" "$@" >"$0.tmp" && /bin/mv "$0.tmp" "$0.args"
         fs::rename(exe.with_extension("new"), &exe)?;
         host.force_poll();
         until(|| matches!(host.poll(), UpdateState::Ready { blocked_reason: None, .. }));
-        host.begin_restart(&["--relaunch-session".into(), "a b".into()]).map_err(io::Error::other)?;
+        host.begin_restart(&["--relaunch-windows".into(), r#"[{"kind":"session","state":{"filters":{"text":"one two"}}}]"#.into()])
+            .map_err(io::Error::other)?;
         assert_eq!(host.poll(), UpdateState::Restarting);
         assert!(host.begin_restart(&[]).is_err());
         let args = restart_args(&exe)?;
         assert_eq!(
             args,
             format!(
-                "--apply-update\n--wait\n{}\n--dest\n{}\n--config-dir\n{}\n--relaunch\n--\n--relaunch-session\na b\n",
+                "--apply-update\n--wait\n{}\n--dest\n{}\n--config-dir\n{}\n--relaunch\n--\n--relaunch-windows\n{}\n",
                 std::process::id(),
                 root.display(),
-                tmp.path().display()
+                tmp.path().display(),
+                r#"[{"kind":"session","state":{"filters":{"text":"one two"}}}]"#
             )
         );
         Ok(())

@@ -8,6 +8,7 @@ use ccm_domain::{MachineId, SessionRow};
 use super::{Inline, Refusal};
 use crate::list::registry::Project;
 use crate::state::State;
+use crate::state::board::On;
 use crate::tokens::glyphs::Status;
 
 /// What a finished ask left to say: why it failed, or what an unarchive could not restore.
@@ -61,6 +62,11 @@ pub enum Asked {
     Link {
         workspace: String,
     },
+    CheckArchive {
+        project: String,
+        name: String,
+        sessions: Vec<String>,
+    },
     Archive {
         project: String,
         name: String,
@@ -79,7 +85,7 @@ impl Asked {
             | Asked::RemoveAlias { workspace }
             | Asked::Kind { workspace }
             | Asked::Link { workspace } => workspace,
-            Asked::Archive { project, .. } | Asked::Unarchive { project, .. } => project,
+            Asked::CheckArchive { project, .. } | Asked::Archive { project, .. } | Asked::Unarchive { project, .. } => project,
         }
     }
 }
@@ -89,7 +95,16 @@ impl State {
         self.leave_inline();
         let sessions = self.working_in(project);
         if !sessions.is_empty() {
-            return self.show_refusal(project.to_owned(), &self.called(project), Inline::Working { sessions });
+            if force {
+                return self.show_refusal(project.to_owned(), &self.called(project), Inline::Working { sessions });
+            }
+            if self.moving(project).is_none() {
+                self.ask_project(
+                    ProjectAction::CheckArchive { workspace: project.to_owned() },
+                    Asked::CheckArchive { project: project.to_owned(), name: self.called(project), sessions },
+                );
+            }
+            return;
         }
         let pause = self.pauses(project);
         let archive = |workspace| ProjectAction::Archive { workspace, force, pause };
@@ -143,7 +158,9 @@ impl State {
     /// What `project`'s archive or unarchive says while it is under way.
     pub fn moving(&self, project: &str) -> Option<String> {
         self.projects.asked.values().find_map(|asked| match asked {
-            Asked::Archive { project: id, name } if id == project => Some(format!("Archiving {name}…")),
+            Asked::CheckArchive { project: id, name, .. } | Asked::Archive { project: id, name } if id == project => {
+                Some(format!("Archiving {name}…"))
+            }
             Asked::Unarchive { project: id, name } if id == project => Some(format!("Unarchiving {name}…")),
             _ => None,
         })
@@ -152,7 +169,7 @@ impl State {
     /// The latest archive or unarchive still under way.
     pub fn moving_now(&self) -> Option<String> {
         self.projects.asked.values().rev().find_map(|asked| match asked {
-            Asked::Archive { project, .. } | Asked::Unarchive { project, .. } => self.moving(project),
+            Asked::CheckArchive { project, .. } | Asked::Archive { project, .. } | Asked::Unarchive { project, .. } => self.moving(project),
             _ => None,
         })
     }
@@ -200,13 +217,16 @@ impl State {
         let editing = self.menu.picker.inline.as_ref().is_some_and(|(id, _)| *id != project);
         if self.picker_open() && !editing && listed() {
             self.menu.query.focused = false;
+            if let Inline::Refused { why: Refusal::Todos(blockers), .. } = &refusal {
+                self.open_board(On::Card, &project, blockers);
+            }
             self.menu.picker.inline = Some((project, refusal));
             self.menu.picker.reveal = true;
             return self.seat_inline();
         }
         let blockers: Vec<String> = match refusal {
             Inline::Refused { why: Refusal::Todos(todos), .. } => {
-                todos.iter().map(|t| format!("Open todo [{}] {}", t.id, t.title)).collect()
+                todos.iter().map(|t| format!("{} [{}] {}", t.group(), t.id, t.title)).collect()
             }
             Inline::Refused { why: Refusal::Enabled, .. } => vec!["It is enabled now. Archive it again to pause it first.".to_owned()],
             Inline::Unsafe { copies } => copies.iter().map(|c| format!("{} ({}): {}", c.repo, c.folder, c.reason_there())).collect(),
@@ -270,7 +290,13 @@ impl State {
 
     fn project_answered(&mut self, what: Asked, outcome: ProjectActionOutcome) {
         match (what, outcome) {
-            (Asked::Archive { project, name }, ProjectActionOutcome::ArchiveBlocked { blockers }) => {
+            (Asked::CheckArchive { project, name, sessions }, ProjectActionOutcome::Done) => {
+                self.show_refusal(project, &name, Inline::Working { sessions })
+            }
+            (
+                Asked::CheckArchive { project, name, .. } | Asked::Archive { project, name },
+                ProjectActionOutcome::ArchiveBlocked { blockers },
+            ) => {
                 self.show_refusal(project, &name, Inline::Refused { why: Refusal::Todos(blockers), force: false });
             }
             (Asked::Archive { project, name }, ProjectActionOutcome::AutomationEnabled) => {

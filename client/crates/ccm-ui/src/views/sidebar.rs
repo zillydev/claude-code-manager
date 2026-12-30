@@ -3,6 +3,7 @@
 //! tab's pane, and under it an installed update's notice. Each pane's state lives in the window's state, so it survives a
 //! switch.
 
+use crate::WindowShell;
 use rune::{El, col, el, row, text};
 
 use super::parts::{button, glyph, hairline};
@@ -69,7 +70,7 @@ fn tab_button(s: &State, tab: Tab, selected: bool, t: &Theme) -> El {
         .role("tab")
         .checked(selected)
         .hover_fill(t.p.hover)
-        .on_press(move |s: &mut State| s.show_tab(tab))
+        .on_press(move |s: &mut WindowShell| s.session_mut().show_tab(tab))
         .child(mark);
     if selected { b.fill(t.p.hover) } else { b }
 }

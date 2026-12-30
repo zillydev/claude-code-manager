@@ -12,6 +12,7 @@ pub mod images;
 mod input;
 mod output;
 
+use crate::WindowShell;
 use std::borrow::Cow;
 
 use ccm_domain::appearance::{Height, SCROLL_PX};
@@ -19,7 +20,6 @@ use rune::{El, col, row, text};
 
 use super::ctx::RowCtx;
 use super::embed::Embed;
-use crate::state::State;
 use crate::state::transcript::{FoldKey, Part, Row, TurnRow};
 use crate::tokens::radii;
 use crate::transcript::cards::{Card, Field, files_label};
@@ -142,7 +142,7 @@ impl CardParts<'_> {
         button(row().key(name).label(format!("Show the {says}")).w_full().px(cx.c.row_x).py(cx.t.space.xxs).radius(radii::CONTROL))
             .hover_fill(p.hover)
             .mb(cx.t.space.xs)
-            .on_press(move |s: &mut State| s.set_fold(key.clone(), true))
+            .on_press(move |s: &mut WindowShell| s.session_mut().set_fold(key.clone(), true))
             .child(row().key("chevron").w(cx.c.slot).justify_center().child(text("▸").font(cx.t.font.t.meta).color(p.muted)))
             .child(text(says).font(cx.t.font.t.meta).color(p.muted))
     }

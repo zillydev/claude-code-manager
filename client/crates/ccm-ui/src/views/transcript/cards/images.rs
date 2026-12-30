@@ -3,11 +3,11 @@
 //! bordered and rounded; a press shows it in the lightbox. One still decoding holds a placeholder's room; one that
 //! failed shows the missing-image mark.
 
+use crate::WindowShell;
 use ccm_domain::backend::transcript::ImageSource;
 use rune::{El, SurfaceFit, col, el, row, text};
 
 use super::super::ctx::RowCtx;
-use crate::state::State;
 use crate::state::transcript::Thumb;
 use crate::tokens::glyphs::{ARCHIVE, IMAGE_OFF};
 use crate::tokens::transcript::{ARCHIVE_BADGE_ICON, IMAGE_LOADING, IMAGE_MIN, IMAGE_OFF_ICON, capped};
@@ -86,7 +86,7 @@ pub fn picture_with_source(t: &Thumb, key: String, label: String, max_h: f32, so
                 .padding(size::BORDER)
                 .center()
                 .child(inside)
-                .on_press(move |s: &mut State| s.open_image_with(id, source));
+                .on_press(move |s: &mut WindowShell| s.session_mut().open_image_with(id, source));
             if let Some((_, tip)) = source_note(source) {
                 btn = btn.help(tip);
             }

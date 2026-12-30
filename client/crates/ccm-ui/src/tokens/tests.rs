@@ -6,7 +6,7 @@ use ccm_domain::backend::settings::Config;
 use rune::tok::Family;
 
 use super::glyphs::{AGY, CLAUDE, CODEX, OPENCODE, Status, provider};
-use super::layout::{SIDEBAR_MAX, SIDEBAR_MIN, sidebar_dragged, sidebar_drawn, sidebar_room};
+use super::layout::{LIST, LIST_DEFAULT, SIDEBAR, SIDEBAR_MAX, SIDEBAR_MIN};
 use super::palette::{AA_MARK, AA_TEXT, contrast, drawn_over};
 use super::typography::{mono_family, ui_family};
 use super::{CHROME, Density, color_scheme, is_dark, palette, theme};
@@ -67,16 +67,19 @@ fn font_preferences_name_rune_families() {
 
 #[test]
 fn the_sidebar_fits_the_window_shrinking_before_the_main_pane() {
-    assert_eq!(sidebar_room(None), SIDEBAR_MAX);
-    assert_eq!(sidebar_drawn(320, Some(1280.0)), 320);
+    assert_eq!(SIDEBAR.room(None), SIDEBAR_MAX);
+    assert_eq!(SIDEBAR.drawn(320, Some(1280.0)), 320);
     // 820 wide leaves 820 - 420 - 6 = 394 for the sidebar.
-    assert_eq!(sidebar_room(Some(820.0)), 394);
-    assert_eq!(sidebar_drawn(560, Some(820.0)), 394);
+    assert_eq!(SIDEBAR.room(Some(820.0)), 394);
+    assert_eq!(SIDEBAR.drawn(560, Some(820.0)), 394);
     // Below the sum of the minimums the sidebar holds its minimum and the main pane gives way.
-    assert_eq!(sidebar_drawn(320, Some(560.0)), SIDEBAR_MIN);
-    assert_eq!(sidebar_dragged(320, -500.0, Some(1280.0)), SIDEBAR_MIN);
-    assert_eq!(sidebar_dragged(320, 500.0, Some(1280.0)), SIDEBAR_MAX);
-    assert_eq!(sidebar_dragged(320, 40.4, Some(1280.0)), 360);
+    assert_eq!(SIDEBAR.drawn(320, Some(560.0)), SIDEBAR_MIN);
+    assert_eq!(SIDEBAR.dragged(320, -500.0, Some(1280.0)), SIDEBAR_MIN);
+    assert_eq!(SIDEBAR.dragged(320, 500.0, Some(1280.0)), SIDEBAR_MAX);
+    assert_eq!(SIDEBAR.dragged(320, 40.4, Some(1280.0)), 360);
+    assert_eq!(LIST.drawn(LIST_DEFAULT, Some(1040.0)), 400);
+    assert_eq!(LIST.drawn(LIST_DEFAULT, Some(820.0)), 394, "the todo keeps its 420");
+    assert!(LIST.splits(766.0) && !LIST.splits(765.9), "one pane under 766");
 }
 
 #[test]
@@ -115,6 +118,23 @@ fn text_on_a_filled_button_reads_at_aa_contrast_and_hover_steps_off_the_surface(
         // The hover fill steps away from the surface toward the text, in either appearance.
         let toward_text = (p.hover.luminance() > p.surface.luminance()) == dark;
         assert!(toward_text && contrast(p.hover, p.surface) >= 1.05, "dark: {dark}: {:.3}", contrast(p.hover, p.surface));
+    }
+}
+
+/// A selected todo's title is at full strength and its facts still read, on the pill, under the pointer and at rest.
+#[test]
+fn a_todos_row_reads_at_aa_contrast_selected_or_not() {
+    for dark in [true, false] {
+        let p = palette(dark);
+        for (ground, lit, what) in
+            [(p.surface, false, "at rest"), (drawn_over(p.picked, p.surface), true, "selected"), (p.highlight, true, "under the keys")]
+        {
+            let (title, facts) = (contrast(p.text, ground), contrast(p.muted_on(lit), ground));
+            assert!(facts >= AA_TEXT, "dark: {dark}: a row's facts {what} read at {facts:.2}: draw them in muted_on(lit)");
+            let link = contrast(if lit { p.accent_soft } else { p.accent }, ground);
+            assert!(link >= AA_TEXT, "dark: {dark}: a settled row's Undo {what} reads at {link:.2}: draw it in accent_soft");
+            assert!(title > facts, "dark: {dark}: the title {what} is the loudest thing in its row: {title:.2} over {facts:.2}");
+        }
     }
 }
 

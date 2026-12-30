@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use ccm_domain::backend::meta::{MetaDoc, SessionMeta, TagDef};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Color, Cursor, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 
 pub use crate::test_app::{Ids, Replay, SCALE, Seed, TestApp, messages};
@@ -28,7 +28,7 @@ pub fn snap_path(name: &str) -> Option<PathBuf> {
 }
 
 /// The window drawn offscreen and written as `name` under `CCM_WRITE_SNAPS=1` (`support::snap_path`).
-pub fn snap(rt: &mut Runtime<State>, (w, h): (f32, f32), name: &str) {
+pub fn snap(rt: &mut Runtime<WindowShell>, (w, h): (f32, f32), name: &str) {
     use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
     let Some(path) = snap_path(name) else { return };
     let _slot = gpu_slot::take();
@@ -126,7 +126,7 @@ pub fn busy(seed: Seed, name: &str) -> TestApp {
     app.hold("end");
     let id = app.sid(name);
     app.pump_until(&format!("{name} running"), |rt| {
-        rt.state.rows().iter().any(|r| r.id == id && r.state == ccm_domain::SessionState::Running)
+        rt.state.session().rows().iter().any(|r| r.id == id && r.state == ccm_domain::SessionState::Running)
     });
     app
 }
@@ -155,14 +155,14 @@ pub fn stops_reach(app: &mut TestApp, name: &str, count: usize) {
 }
 
 /// One frame on each runtime, so an event one window routed reaches the other.
-pub fn frames(rts: &mut [&mut Runtime<State>]) {
+pub fn frames(rts: &mut [&mut Runtime<WindowShell>]) {
     for rt in rts.iter_mut() {
         rt.frame(0.0);
     }
 }
 
 /// The runtime's laid-out elements, for the shared lookups.
-pub fn elements(rt: &Runtime<State>) -> Elements {
+pub fn elements(rt: &Runtime<WindowShell>) -> Elements {
     Elements(
         rt.elements()
             .into_iter()
@@ -181,12 +181,12 @@ pub fn elements(rt: &Runtime<State>) -> Elements {
 }
 
 /// The key of the focused element, if any.
-pub fn focused(rt: &Runtime<State>) -> Option<String> {
+pub fn focused(rt: &Runtime<WindowShell>) -> Option<String> {
     rt.elements().into_iter().find(|e| e.focused && !e.exiting).and_then(|e| e.key)
 }
 
 /// Scrolls a session row into the list's view first, as a user does before pressing a row below the fold.
-fn into_view(rt: &mut Runtime<State>, key: &str) {
+fn into_view(rt: &mut Runtime<WindowShell>, key: &str) {
     if key.starts_with("session:") && rt.find("session-rows").is_some() {
         reveal(rt, key);
     }
@@ -195,7 +195,7 @@ fn into_view(rt: &mut Runtime<State>, key: &str) {
 /// A click at the centre of `key` (a session row scrolled into view first), then a frame for its handler's commit.
 /// The frame steps past the double-click interval: presses at one virtual instant count as one multi-click, and the
 /// third drops.
-pub fn click(rt: &mut Runtime<State>, key: &str) {
+pub fn click(rt: &mut Runtime<WindowShell>, key: &str) {
     into_view(rt, key);
     let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to click") };
     rt.pointer_move(x, y);
@@ -206,16 +206,16 @@ pub fn click(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// "+ New", then, when it offers the folders first (All projects), Enter on the highlighted one.
-pub fn new_session(rt: &mut Runtime<State>) {
+pub fn new_session(rt: &mut Runtime<WindowShell>) {
     click(rt, "new-session");
-    if rt.state.open_menu_kind().is_some() {
+    if rt.state.session().open_menu_kind().is_some() {
         press(rt, Key::Enter, Mods::default());
     }
 }
 
 /// Wheels the session list until the row keyed `key` lies whole inside it, as a user scrolls to a row before pressing
 /// it; a row already in view stays put. A row the list has not mounted yet is scrolled towards by its place in the list.
-pub fn reveal(rt: &mut Runtime<State>, key: &str) {
+pub fn reveal(rt: &mut Runtime<WindowShell>, key: &str) {
     for _ in 0..REVEAL_TRIES {
         let [_, ly, _, lh] = rect(rt, "session-rows");
         let mounted = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect);
@@ -224,7 +224,7 @@ pub fn reveal(rt: &mut Runtime<State>, key: &str) {
             Some([_, ry, _, rh]) if ry + rh > ly + lh => ly + lh - (ry + rh),
             Some(_) => return,
             None => {
-                let index = |k: &str| rt.state.visible().position(|r| k.strip_prefix("session:") == Some(r.id.as_str()));
+                let index = |k: &str| rt.state.session().visible().position(|r| k.strip_prefix("session:") == Some(r.id.as_str()));
                 let Some(want) = index(key) else { panic!("{key:?} is not in the list") };
                 let shown = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| index(e.key.as_deref()?)).next();
                 if shown.is_some_and(|at| at > want) { lh * 0.8 } else { -lh * 0.8 }
@@ -241,7 +241,7 @@ pub fn reveal(rt: &mut Runtime<State>, key: &str) {
 const REVEAL_TRIES: usize = 16;
 
 /// A right-click at `x`, `y` (window points), then a frame for its handler's commit.
-pub fn right_click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
+pub fn right_click_at(rt: &mut Runtime<WindowShell>, x: f32, y: f32) {
     rt.pointer_move(x, y);
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
@@ -250,7 +250,7 @@ pub fn right_click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
 
 /// The cursor the window shows with the pointer resting at the centre of `key` (a session row scrolled into view
 /// first).
-pub fn cursor_over(rt: &mut Runtime<State>, key: &str) -> Cursor {
+pub fn cursor_over(rt: &mut Runtime<WindowShell>, key: &str) -> Cursor {
     into_view(rt, key);
     let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to hover") };
     rt.pointer_move(x, y);
@@ -258,28 +258,28 @@ pub fn cursor_over(rt: &mut Runtime<State>, key: &str) -> Cursor {
 }
 
 /// A right-click at the centre of `key`, a session row scrolled into view first.
-pub fn right_click(rt: &mut Runtime<State>, key: &str) {
+pub fn right_click(rt: &mut Runtime<WindowShell>, key: &str) {
     into_view(rt, key);
     let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to right-click") };
     right_click_at(rt, x, y);
 }
 
 /// The reading column's text box (x, y, w, h): its rect less the room it keeps either side for the jump buttons.
-pub fn reading_column(rt: &Runtime<State>) -> [f32; 4] {
+pub fn reading_column(rt: &Runtime<WindowShell>) -> [f32; 4] {
     let [x, y, w, h] = rect(rt, ccm_ui::views::transcript::ROWS);
-    let room = ccm_ui::tokens::theme(rt.state.config(), true).jump_room();
+    let room = ccm_ui::tokens::theme(rt.state.session().config(), true).jump_room();
     [x + room, y, w - 2.0 * room, h]
 }
 
 /// The laid-out rect (x, y, w, h) of the live element keyed `key`.
-pub fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+pub fn rect(rt: &Runtime<WindowShell>, key: &str) -> [f32; 4] {
     let all = rt.elements();
     let found = all.into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting);
     found.map(|e| e.rect).unwrap_or_else(|| panic!("no {key:?}"))
 }
 
 /// `click` with `mods` held, as the keyboard reports them to the window, then released.
-pub fn click_with(rt: &mut Runtime<State>, key: &str, mods: Mods) {
+pub fn click_with(rt: &mut Runtime<WindowShell>, key: &str, mods: Mods) {
     rt.physical_input(PhysicalInput::Modifiers(mods));
     click(rt, key);
     rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
@@ -290,7 +290,7 @@ pub const CMD: Mods = Mods { cmd: true, logo: true, alt: false, ctrl: false, shi
 pub const SHIFT: Mods = Mods { cmd: false, logo: false, alt: false, ctrl: false, shift: true };
 
 /// The laid-out rect (x, y, w, h) of the element keyed `child` under the element keyed `scope`.
-pub fn rect_in(rt: &Runtime<State>, scope: &str, child: &str) -> [f32; 4] {
+pub fn rect_in(rt: &Runtime<WindowShell>, scope: &str, child: &str) -> [f32; 4] {
     let all = rt.elements();
     let Some(outer) = all.iter().find(|e| e.key.as_deref() == Some(scope) && !e.exiting) else { panic!("no {scope:?}") };
     let inside = format!("{}/", outer.path);
@@ -299,16 +299,16 @@ pub fn rect_in(rt: &Runtime<State>, scope: &str, child: &str) -> [f32; 4] {
 }
 
 /// The key of the open menu's item labelled `label`.
-pub fn menu_item(rt: &Runtime<State>, label: &str) -> String {
-    let Some(menu) = rt.state.open_menu_kind() else { panic!("no menu is open") };
-    let items = rt.state.menu_items(menu);
+pub fn menu_item(rt: &Runtime<WindowShell>, label: &str) -> String {
+    let Some(menu) = rt.state.session().open_menu_kind() else { panic!("no menu is open") };
+    let items = rt.state.session().menu_items(menu);
     let at = items.iter().position(|i| i.label == label).unwrap_or_else(|| panic!("no {label:?} in {items:?}"));
     ccm_ui::state::menus::item_key(at)
 }
 
 /// Frames until two in a row animate nothing, at most a few seconds of them: a frame whose layout handler changed state
 /// (the dock's cap from the pane's height) reports nothing moving, and its commit lands only on the next one.
-pub fn settle(rt: &mut Runtime<State>) {
+pub fn settle(rt: &mut Runtime<WindowShell>) {
     settle_with(|dt| rt.frame(dt));
 }
 
@@ -326,19 +326,19 @@ pub fn settle_with(mut frame: impl FnMut(f64) -> bool) {
 const FRAME: f64 = 1.0 / 60.0;
 
 /// Presses the first element in view whose label is `label`, as a reader clicks the first such control they see.
-pub fn press_labelled(rt: &mut Runtime<State>, label: &str) {
+pub fn press_labelled(rt: &mut Runtime<WindowShell>, label: &str) {
     let found = rt.elements().into_iter().find(|e| !e.exiting && e.visible[3] > 0.0 && e.label.as_deref() == Some(label));
     press_found(rt, found, label);
 }
 
 /// Presses the last element in view whose label is `label`: opening a card bottom-up never pushes the next one out of
 /// view.
-pub fn press_last_labelled(rt: &mut Runtime<State>, label: &str) {
+pub fn press_last_labelled(rt: &mut Runtime<WindowShell>, label: &str) {
     let found = rt.elements().into_iter().rfind(|e| !e.exiting && e.visible[3] > 0.0 && e.label.as_deref() == Some(label));
     press_found(rt, found, label);
 }
 
-fn press_found(rt: &mut Runtime<State>, found: Option<rune::ElementInfo>, label: &str) {
+fn press_found(rt: &mut Runtime<WindowShell>, found: Option<rune::ElementInfo>, label: &str) {
     let Some(e) = found else { panic!("nothing labelled {label:?} in view") };
     let (x, y) = (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0);
     rt.pointer_move(x, y);
@@ -348,37 +348,37 @@ fn press_found(rt: &mut Runtime<State>, found: Option<rune::ElementInfo>, label:
     settle(rt);
 }
 
-pub fn press(rt: &mut Runtime<State>, key: Key, mods: Mods) {
+pub fn press(rt: &mut Runtime<WindowShell>, key: Key, mods: Mods) {
     rt.key(KeyEvent { key, mods });
     rt.frame(0.0);
 }
 
 /// `key` pressed at `code`, as a native host delivers it: a fresh press, or one of a held key's auto-repeats.
-pub fn key_down(rt: &mut Runtime<State>, code: PhysicalKeyCode, key: Key, repeat: bool) {
+pub fn key_down(rt: &mut Runtime<WindowShell>, code: PhysicalKeyCode, key: Key, repeat: bool) {
     let mods = Mods::default();
     let input = PhysicalInput::Key { key: code, mods, pressed: true, repeat, text: None, consumed_mods: Mods::default() };
     rt.physical_key_input(input, KeyEvent { key, mods }, None);
     rt.frame(0.0);
 }
 
-pub fn cmd(rt: &mut Runtime<State>, c: char) {
+pub fn cmd(rt: &mut Runtime<WindowShell>, c: char) {
     press(rt, Key::Command(c), Mods { cmd: true, ..Mods::default() });
 }
 
-pub fn cmd_shift(rt: &mut Runtime<State>, c: char) {
+pub fn cmd_shift(rt: &mut Runtime<WindowShell>, c: char) {
     press(rt, Key::Command(c), Mods { cmd: true, shift: true, ..Mods::default() });
 }
 
-pub fn escape(rt: &mut Runtime<State>) {
+pub fn escape(rt: &mut Runtime<WindowShell>) {
     press(rt, Key::Escape, Mods::default());
 }
 
-pub fn type_text(rt: &mut Runtime<State>, s: &str) {
+pub fn type_text(rt: &mut Runtime<WindowShell>, s: &str) {
     press(rt, Key::Text(s.to_owned()), Mods::default());
 }
 
 /// A press on `key`'s centre, a move `dx` points across in steps, and the release.
-pub fn drag(rt: &mut Runtime<State>, key: &str, dx: f32) {
+pub fn drag(rt: &mut Runtime<WindowShell>, key: &str, dx: f32) {
     let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to drag") };
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -393,19 +393,19 @@ pub fn drag(rt: &mut Runtime<State>, key: &str, dx: f32) {
 }
 
 /// The width `key` lays out at.
-pub fn width(rt: &Runtime<State>, key: &str) -> f64 {
+pub fn width(rt: &Runtime<WindowShell>, key: &str) -> f64 {
     elements(rt).width(key).unwrap_or_else(|| panic!("no {key:?}"))
 }
 
 /// The colour `key`'s text inside `scope` draws in.
-pub fn text_color_in(rt: &Runtime<State>, scope: &str, key: &str) -> Option<Color> {
+pub fn text_color_in(rt: &Runtime<WindowShell>, scope: &str, key: &str) -> Option<Color> {
     let all = rt.elements();
     let outer = all.iter().find(|e| e.key.as_deref() == Some(scope) && !e.exiting)?.path.clone();
     all.into_iter().find(|e| e.path.starts_with(&format!("{outer}/")) && e.key.as_deref() == Some(key) && !e.exiting)?.text_color
 }
 
 /// Whether the last frame drew a fill of `color`, at full opacity, inside the element keyed `key`.
-pub fn paints_in(rt: &Runtime<State>, key: &str, color: Color) -> bool {
+pub fn paints_in(rt: &Runtime<WindowShell>, key: &str, color: Color) -> bool {
     let Some([x, y, w, h]) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect.map(|v| v * SCALE)) else {
         panic!("no {key}")
     };
@@ -415,7 +415,7 @@ pub fn paints_in(rt: &Runtime<State>, key: &str, color: Color) -> bool {
 }
 
 /// Whether the last frame drew a fill of `color`, at full opacity.
-pub fn paints(rt: &Runtime<State>, color: Color) -> bool {
+pub fn paints(rt: &Runtime<WindowShell>, color: Color) -> bool {
     let want = if rt.srgb_blend() { color.premul_srgb(1.0) } else { color.premul(1.0) };
     rt.instances.iter().any(|i| i.fill.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.002))
 }
@@ -444,7 +444,7 @@ pub fn stored_settings(app: &TestApp) -> ccm_domain::backend::settings::Config {
 
 /// Wheels the transcript until the turn row keyed `key` lies in view, as a reader scrolls to it; one the list has not
 /// mounted is scrolled towards by its place in the transcript.
-pub fn reveal_turn(rt: &mut Runtime<State>, key: &str) {
+pub fn reveal_turn(rt: &mut Runtime<WindowShell>, key: &str) {
     const SCROLL: &str = "transcript-scroll";
     for _ in 0..64 {
         let [_, vy, _, vh] = rect(rt, SCROLL);
@@ -454,7 +454,7 @@ pub fn reveal_turn(rt: &mut Runtime<State>, key: &str) {
             Some([_, ry, ..]) if ry < vy => (vy - ry).min(vh),
             Some(_) => return,
             None => {
-                let tv = rt.state.transcript_view();
+                let tv = rt.state.session().transcript_view();
                 let index = |k: &str| tv.rows().iter().position(|r| r.key == k);
                 let Some(want) = index(key) else { panic!("{key:?} is not in the transcript") };
                 let shown = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| index(e.key.as_deref()?)).next();

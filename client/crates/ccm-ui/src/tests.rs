@@ -76,6 +76,24 @@ fn every_selectable_text_names_its_selection_colour() {
 /// would have no way to open one from the keyboard.
 #[test]
 fn the_new_window_item_carries_cmd_n() {
-    let key = crate::NEW_WINDOW_KEY.parse::<rune::Shortcut>();
+    let key = ccm_domain::window::SESSION_CAPS.menu_item.unwrap().shortcut.parse::<rune::Shortcut>();
     assert_eq!(key.map(|k| k.to_string()).ok().as_deref(), Some("super+n"));
+}
+
+#[test]
+fn rune_callbacks_use_the_shell_even_when_el_erases_the_root_type() {
+    for path in sources("views").into_iter().chain(sources("windows")) {
+        let text = read(&path);
+        for line in text.lines().filter(|line| !line.trim_start().starts_with("//")) {
+            for ty in ["State", "SessionState", "TodosState", "Inspector"] {
+                let body_closure = line.contains('|') && (line.contains(&format!(": &mut {ty}")) || line.contains(&format!(": &{ty},")));
+                let method = line.contains(".on_") && line.contains(&format!("({ty}::"));
+                assert!(
+                    !body_closure && !method && !line.contains(&format!("Cx<{ty}>")),
+                    "{}: bind Rune handlers to WindowShell and project the controller inside the callback: {line}",
+                    path.display()
+                );
+            }
+        }
+    }
 }

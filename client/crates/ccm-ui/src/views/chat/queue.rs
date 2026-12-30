@@ -4,6 +4,7 @@
 //! reads `Steering…` with no buttons on every CLI: it is never given back on request. Each row is a focus stop
 //! Shift+Tab reaches, whose keys are the queue layer's (`chat::keys::row_key`).
 
+use crate::WindowShell;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Icon, KeyEvent, Tx, col, row, text};
 
@@ -46,22 +47,30 @@ fn queued(s: &State, q: Queued, send_now: bool, raised: bool, t: &Theme) -> El {
         .key("queued-body")
         .grow(size::FILL)
         .min_w(size::ZERO)
-        .on_press(move |s: &mut State| s.toggle_queued(&toggled))
+        .on_press(move |s: &mut WindowShell| s.session_mut().toggle_queued(&toggled))
         .child(text(label).key("queued-label").font(t.font.t.meta).color(p.muted))
         .child(says);
     let mut actions = row().key("queued-actions").gap(t.space.xxs).pt(t.space.xxs).center_y();
     // A row asked back waits for the host, dimmed, its buttons off.
-    let live = |b: El, press: Box<dyn Fn(&mut State)>| if q.taking { b.disabled(true) } else { b.on_press(move |s: &mut State| press(s)) };
+    let live = |b: El, press: Box<dyn Fn(&mut WindowShell)>| {
+        if q.taking { b.disabled(true) } else { b.on_press(move |s: &mut WindowShell| press(s)) }
+    };
     if send_now {
         actions = actions.child(live(
             ghost("queued-send-now", "Interrupt and send now (⌃Enter)", &CORNER_DOWN_LEFT, t),
-            Box::new(State::queue_send_now),
+            Box::new(|w: &mut WindowShell| w.session_mut().queue_send_now()),
         ));
     }
     let (edit, withdraw, keyed) = (q.prompt.clone(), q.prompt.clone(), q.prompt.clone());
     actions = actions
-        .child(live(ghost("queued-edit", "Edit in the box (Enter)", &PENCIL, t), Box::new(move |s| s.queue_edit(edit.clone()))))
-        .child(live(ghost("queued-withdraw", "Withdraw (Backspace)", &CLOSE, t), Box::new(move |s| s.queue_withdraw(withdraw.clone()))));
+        .child(live(
+            ghost("queued-edit", "Edit in the box (Enter)", &PENCIL, t),
+            Box::new(move |s| s.session_mut().queue_edit(edit.clone())),
+        ))
+        .child(live(
+            ghost("queued-withdraw", "Withdraw (Backspace)", &CLOSE, t),
+            Box::new(move |s| s.session_mut().queue_withdraw(withdraw.clone())),
+        ));
     let preview: String = q.text.chars().take(QUEUE_LABEL_CHARS).collect();
     let row_ = row()
         .key(queue_row(&q.prompt))
@@ -78,8 +87,8 @@ fn queued(s: &State, q: Queued, send_now: bool, raised: bool, t: &Theme) -> El {
         .focusable(true)
         .no_focus_ring()
         .focus_border(p.muted)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Dock, focused))
-        .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| s.queue_row_press(&keyed, ev, tx))
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Dock, focused))
+        .on_key(move |s: &mut WindowShell, ev: &KeyEvent, tx: &mut Tx| s.session_mut().queue_row_press(&keyed, ev, tx))
         .child(body)
         .children((!q.sending && !q.steering).then_some(actions));
     if q.taking { row_.opacity(opacity::DISABLED_SOFT) } else { row_ }

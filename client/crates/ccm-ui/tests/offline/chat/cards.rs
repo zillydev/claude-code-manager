@@ -5,7 +5,7 @@
 //! answers with its option and leaves the keys in the box; and two windows answering at once answer once. The recorded
 //! `question` and `perm-bash` traces wait at their card until the CLI is sent the answer.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
@@ -133,7 +133,7 @@ fn a_card_answered_in_one_window_is_refused_in_the_other() {
 }
 
 /// A press on `key` delivered without a frame, so it lands in the same frame as keys queued before it.
-fn press_queued(rt: &mut Runtime<State>, key: &str) {
+fn press_queued(rt: &mut Runtime<WindowShell>, key: &str) {
     let Some((x, y)) = rt.find(key) else { panic!("no {key}") };
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -201,7 +201,11 @@ fn a_stepwise_resize_keeps_both_descriptions_in_their_rows() {
         let rt = &mut app.rt;
         rt.set_viewport(size, SCALE);
         painter.settle(rt, size, Some(&format!("chat-ink-stepwise-{width}")));
-        assert_eq!(rt.state.chat().and_then(|c| c.lock.head()).map(|(_, s)| s.highlight), Some(1), "Down highlights the second option");
+        assert_eq!(
+            rt.state.session().chat().and_then(|c| c.lock.head()).map(|(_, s)| s.highlight),
+            Some(1),
+            "Down highlights the second option"
+        );
         assert_eq!(rt.paint_keep_mismatches(), 0, "{size:?}: a kept paint differed");
         for (row, next) in [(card_option(0), card_option(1)), (card_option(1), CARD_OWN.to_owned())] {
             fills_its_row(rt, &row, size);
@@ -252,8 +256,8 @@ fn a_rows_texts_fill_its_room_and_a_long_description_wraps_inside_it() {
 }
 
 /// `row`'s texts reach its right padding and the row is its texts' height and its own padding.
-fn fills_its_row(rt: &Runtime<State>, row: &str, size: (f32, f32)) {
-    let t = ccm_ui::tokens::theme(rt.state.config(), true);
+fn fills_its_row(rt: &Runtime<WindowShell>, row: &str, size: (f32, f32)) {
+    let t = ccm_ui::tokens::theme(rt.state.session().config(), true);
     let [rx, _, rw, rh] = rect(rt, row);
     let [wx, _, ww, wh] = rect_in(rt, row, "words");
     let room = rx + rw - t.space.sm;
@@ -262,7 +266,7 @@ fn fills_its_row(rt: &Runtime<State>, row: &str, size: (f32, f32)) {
 }
 
 /// The live element keyed `child` under `scope`.
-fn found(rt: &Runtime<State>, scope: &str, child: &str) -> rune::ElementInfo {
+fn found(rt: &Runtime<WindowShell>, scope: &str, child: &str) -> rune::ElementInfo {
     let all = rt.elements();
     let Some(outer) = all.iter().find(|e| e.key.as_deref() == Some(scope) && !e.exiting) else { panic!("no {scope:?}") };
     let inside = format!("{}/", outer.path);
@@ -284,7 +288,7 @@ impl Painter {
         Self { gpu, renderer }
     }
 
-    fn settle(&mut self, rt: &mut Runtime<State>, size: (f32, f32), name: Option<&str>) {
+    fn settle(&mut self, rt: &mut Runtime<WindowShell>, size: (f32, f32), name: Option<&str>) {
         settle_with(|dt| {
             let moving = rt.frame(dt);
             self.draw(rt, size, None);
@@ -295,7 +299,7 @@ impl Painter {
         }
     }
 
-    fn draw(&mut self, rt: &mut Runtime<State>, (w, h): (f32, f32), path: Option<&std::path::Path>) {
+    fn draw(&mut self, rt: &mut Runtime<WindowShell>, (w, h): (f32, f32), path: Option<&std::path::Path>) {
         let _slot = gpu_slot::take();
         let gpu = &self.gpu;
         let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
@@ -364,7 +368,7 @@ pub(crate) fn question_naming_images() -> Replay {
 /// Pumps until the waiting card's `n` thumbnails are read, decoded and drawn.
 pub(crate) fn card_images(app: &mut TestApp, n: usize) {
     app.pump_until("the question's images", |rt| {
-        rt.state.transcript_view().images.wait();
+        rt.state.session().transcript_view().images.wait();
         (0..n).all(|i| {
             rt.elements().iter().any(|e| !e.exiting && e.path.ends_with(&format!("/chat-card/{ROWS}/question-images/image-{i}/#0")))
         })
@@ -413,7 +417,7 @@ fn images_a_question_names_draw_over_its_options_and_open_whole_leaving_the_card
 fn a_question_whose_images_cannot_be_read_draws_its_text_alone() {
     let mut app = playing_to_card(Seed::new(), question_naming_images());
     app.pump_until("the reads to fail", |rt| {
-        let read = rt.state.data().pictures.values().flat_map(|m| m.values()).collect::<Vec<_>>();
+        let read = rt.state.session().data().pictures.values().flat_map(|m| m.values()).collect::<Vec<_>>();
         read.len() == 3 && read.iter().all(|p| matches!(p, ccm_ui::state::catalog::Picture::Missing(_)))
     });
     settle(&mut app.rt);

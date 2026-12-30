@@ -2,6 +2,7 @@
 //! window registry). Backend events reach the UI thread through `setup`'s waker and `poll`'s drain.
 
 pub mod automations;
+pub mod board;
 mod bookmarks;
 pub mod capture;
 pub mod catalog;
@@ -16,6 +17,7 @@ mod guard;
 mod hooks;
 pub mod hosts;
 pub mod keys;
+mod leaving;
 pub mod lightbox;
 pub mod lineage;
 mod listing;
@@ -28,11 +30,14 @@ mod reading;
 pub mod rename;
 pub mod row_menu;
 pub mod session_list;
+pub mod session_todos;
 mod sessions;
 pub mod settings;
 mod shared;
 pub mod sidebar;
+mod split;
 mod stats;
+pub mod todos;
 pub mod transcript;
 pub mod turn_menu;
 pub mod update;
@@ -51,15 +56,15 @@ use ccm_domain::backend::meta::MetaCommand;
 use ccm_domain::backend::settings::Config;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::{SessionId, SessionRow, WindowKey};
-use rune::ColorScheme;
 
 pub use catalog::{Data, Deleted, Failure, Preview, Versions};
 pub use editors::{Edit, Editor, EditorState};
 pub use find::{FindState, ResultRow};
 pub use find_bar::{FindBar, Toggle};
 pub use guard::{Closing, Guard};
-pub use hooks::{close_request, new_window, on_close, on_focus, on_quit, open_url, quit_request};
+pub use hooks::{close_request, on_close, on_focus, on_quit, on_reopen, open_url, poll, quit_request, setup};
 pub use hosts::OpenHost;
+pub use leaving::Leaving;
 pub use lightbox::{Lightbox, LightboxLayout};
 pub use menus::{Menu, MenuItem, MenuState, Pick};
 pub use names::{
@@ -70,13 +75,15 @@ pub use rename::Renaming;
 pub use row_menu::{MenuAnchor, RowAction, RowMenu};
 use sessions::PendingNew;
 pub use settings::{FontKind, SettingsDrafts, TextSetting};
-pub use shared::{Shared, WindowEvent};
+pub use shared::{Named, Shared, TodoCatalog, WindowEvent};
 pub use sidebar::{Sidebar, Tab};
+pub use split::Split;
 pub use stats::ViewStats;
+pub use todos::TodosState;
 pub use transcript::TranscriptView;
 pub use turn_menu::{TurnAction, TurnMenu};
 pub use update::{Holdup, Update};
-pub use windows::{poll, setup};
+pub(crate) use windows::{poll as session_poll, setup as session_setup};
 
 use crate::list::{Filters, Sort};
 
@@ -86,8 +93,6 @@ pub const ZED_FAILURE: &str = "open in zed";
 pub struct State {
     shared: Arc<Shared>,
     key: WindowKey,
-    /// The native window's number as last announced to the backend.
-    window_number: Option<u32>,
     /// The native window has focus: only then is what it shows being read.
     window_focused: bool,
     /// The user is reading the open session: this window has focus and shows its bottom.
@@ -102,12 +107,8 @@ pub struct State {
     filters_restored: bool,
     /// When the time filter next lets a listed row go, by the backend's clock.
     relist_at: Option<i64>,
-    /// The native chrome last asked for, from Settings' theme.
-    scheme: Option<ColorScheme>,
     /// The shared window registry's version this window last drew.
     seen_windows: u64,
-    /// The view mounted and `WindowListening` went out.
-    listening: bool,
     seen: Versions,
     data: Data,
     active: Option<SessionId>,
@@ -174,14 +175,14 @@ pub struct State {
     links: BTreeMap<ccm_domain::MachineId, catalog::Link>,
     /// The installed update as of this window's last poll.
     update: Update,
-    /// Additional windows to reopen once the first window mounts after an update restart.
-    relaunch_extras: Vec<crate::update::RelaunchWindow>,
     /// The sidebar's Usage popover.
     usage: usage::UsagePeek,
     /// Live hosted sessions to re-claim for this window once its machine's capabilities arrive.
     relaunch_hosted: Vec<ccm_domain::SessionKey>,
     /// The Automations tab and the page of it the main pane shows.
     pub automations: automations::Automations,
+    /// The shown workspace's todos, in the header's popover or on the archive card.
+    boards: board::Boards,
     /// Who spawned whom, what each owner's workers do, and the Workers popover.
     pub workers: workers::Workers,
 }
@@ -189,31 +190,26 @@ pub struct State {
 impl State {
     /// The window keyed `key` (already open in `shared`), showing `session` once it mounts.
     pub fn new(shared: Arc<Shared>, key: WindowKey, session: Option<SessionId>) -> State {
-        Self::new_restored(shared, key, session, None, None, Vec::new(), Vec::new())
+        Self::new_restored(shared, key, session, None, None, Vec::new())
     }
 
-    /// `new`, with a restored sidebar, filters, hosted sessions to re-claim, and any sibling windows left to reopen.
+    /// Hosted sessions wait for the daemon to announce its capabilities.
     pub(crate) fn new_restored(
         shared: Arc<Shared>,
         key: WindowKey,
         session: Option<SessionId>,
         sidebar: Option<crate::update::RelaunchSidebar>,
         restored_filters: Option<crate::update::RelaunchFilters>,
-        relaunch_extras: Vec<crate::update::RelaunchWindow>,
         relaunch_hosted: Vec<ccm_domain::SessionKey>,
     ) -> State {
         let defaults = Config::default();
         let sidebar = match sidebar {
-            Some(restored) => {
-                shared.sidebar(&key, restored);
-                Sidebar::restored(restored)
-            }
+            Some(restored) => Sidebar::restored(restored),
             None => Sidebar::new(&defaults.ui),
         };
         let filters_restored = restored_filters.is_some();
         let (filters, sort) = match restored_filters {
             Some(restored) => {
-                shared.filters(&key, restored.clone());
                 let filters = Filters {
                     text: rune::TextEdit::new(restored.text),
                     project: restored.project,
@@ -232,7 +228,6 @@ impl State {
         let mut state = State {
             shared,
             key,
-            window_number: None,
             window_focused: false,
             reading: false,
             reported: None,
@@ -240,9 +235,7 @@ impl State {
             default_pending: None,
             filters_restored,
             relist_at: None,
-            scheme: None,
             seen_windows: 0,
-            listening: false,
             seen: Versions::default(),
             data: Data::default(),
             active: session,
@@ -282,10 +275,11 @@ impl State {
             chat: chat::ChatPane::default(),
             links: BTreeMap::new(),
             update: Update::default(),
-            relaunch_extras,
+
             usage: usage::UsagePeek::default(),
             relaunch_hosted,
             workers: workers::Workers::default(),
+            boards: board::Boards::default(),
             automations: automations::Automations::default(),
         };
         state.refresh();
@@ -403,11 +397,6 @@ impl State {
         &self.selection
     }
 
-    /// The native chrome this window asked for.
-    pub fn color_scheme(&self) -> Option<ColorScheme> {
-        self.scheme
-    }
-
     pub fn focus(&self) -> KeyFocus {
         self.focus
     }
@@ -436,8 +425,9 @@ impl State {
             self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
-            let of_session =
-                |s: &Surface| matches!(s, Surface::Details | Surface::Workers | Surface::Menu(Menu::Zed | Menu::Kind | Menu::Place));
+            let of_session = |s: &Surface| {
+                matches!(s, Surface::Details | Surface::Workers | Surface::Todos | Surface::Menu(Menu::Zed | Menu::Kind | Menu::Place))
+            };
             self.overlays.close_where(of_session);
             self.scroll_target = None;
             self.link_refused = None;
@@ -450,12 +440,9 @@ impl State {
             }
             self.chat_shown(was);
             self.held = None;
+            self.recount_todos();
             self.follow_reading();
             self.regroup();
         }
-    }
-
-    pub fn shutdown(&mut self) {
-        self.shared.backend().shutdown();
     }
 }

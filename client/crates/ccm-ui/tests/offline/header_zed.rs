@@ -35,7 +35,7 @@ pub fn link(app: &mut TestApp, name: &str, links: &[(&str, &str)]) {
 /// Shows `session-<at>`.
 pub fn show(app: &mut TestApp, at: usize) {
     let id = app.sid(&format!("session-{at}"));
-    app.rt.update(|s, _| s.select(&id));
+    app.rt.update(|s, _| s.session_mut().select(&id));
     app.until_shown(&id);
     settle(&mut app.rt);
 }
@@ -51,7 +51,7 @@ fn opened(app: &mut TestApp, there: &std::path::Path, count: usize) {
 
 /// Each item of the open menu: its section, label and muted detail.
 fn items(app: &TestApp) -> Vec<(Option<String>, String, Option<String>)> {
-    app.rt.state.menu_items(Menu::Zed).into_iter().map(|i| (i.section, i.label, i.detail)).collect()
+    app.rt.state.session().menu_items(Menu::Zed).into_iter().map(|i| (i.section, i.label, i.detail)).collect()
 }
 
 fn plain(app: &TestApp) -> bool {
@@ -81,7 +81,7 @@ fn a_workspace_with_no_worktrees_opens_with_one_press_whatever_the_sidebar_lists
     let there = folder(&app.root, "rune");
     let filters = [None, Some(in_personal()), Some(ProjectPick::Space("acme".into())), Some(project("cm")), Some(project("rune"))];
     for (at, filter) in filters.into_iter().enumerate() {
-        app.rt.update(|s, _| s.set_project(filter.clone()));
+        app.rt.update(|s, _| s.session_mut().set_project(filter.clone()));
         settle(&mut app.rt);
         assert!(plain(&app), "{filter:?}");
         assert!(elements(&app.rt).label("open-in-zed").unwrap().contains(&pid("rune")), "it names what opens");
@@ -148,7 +148,7 @@ fn the_menu_lists_every_worktree_and_names_the_repo_of_one_under_another_name() 
     opened(&mut app, &there, 3);
     click(&mut app.rt, "header-zed-menu");
     escape(&mut app.rt);
-    assert!(!has(&app, "menu") && app.rt.state.open_menu_kind().is_none());
+    assert!(!has(&app, "menu") && app.rt.state.session().open_menu_kind().is_none());
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn a_long_menu_scrolls_and_the_keys_reach_its_last_worktree() {
         key(&mut app, Key::Down);
     }
     let ([_, y, _, h], [_, ry, _, rh]) = (rect(&app.rt, "menu-items"), rect(&app.rt, &item_key(21)));
-    assert!(h <= ccm_ui::tokens::theme(app.rt.state.config(), true).em(ems::MENU_LIST) + 0.5, "capped: {h}");
+    assert!(h <= ccm_ui::tokens::theme(app.rt.state.session().config(), true).em(ems::MENU_LIST) + 0.5, "capped: {h}");
     assert!(ry >= y - 0.5 && ry + rh <= y + h + 0.5, "the last one is in view");
     key(&mut app, Key::Enter);
     let last = folder(&app.root, "uuid").join("worktrees/cm-21");
@@ -193,16 +193,16 @@ fn the_menu_keeps_its_highlight_as_worktrees_go_and_goes_with_the_last_one_or_th
 
     click(&mut app.rt, "header-zed-menu");
     link(&mut app, "uuid", &[]);
-    assert!(plain(&app) && app.rt.state.open_menu_kind().is_none(), "no menu is left without its trigger");
+    assert!(plain(&app) && app.rt.state.session().open_menu_kind().is_none(), "no menu is left without its trigger");
     link(&mut app, "uuid", &LINKS);
     click(&mut app.rt, "header-zed-menu");
     show(&mut app, 4);
-    assert!(app.rt.state.open_menu_kind().is_none(), "another session's folders are not under the pointer");
+    assert!(app.rt.state.session().open_menu_kind().is_none(), "another session's folders are not under the pointer");
 }
 
 /// What Find's `in:` knows `name`'s workspace by.
 fn found_by(app: &TestApp, name: &str) -> Vec<String> {
-    let doc = &app.rt.state.data().projects;
+    let doc = &app.rt.state.session().data().projects;
     doc.found_by(doc.workspace(&pid(name)).unwrap()).map(|r| r.name.clone()).collect()
 }
 
@@ -228,10 +228,10 @@ fn a_landed_repo_leaves_the_menu_and_still_finds_the_workspace() {
     let labels: Vec<String> = items(&app).into_iter().map(|(_, label, _)| label).collect();
     assert_eq!(labels, ["Workspace", "workbench"]);
     land(&mut app, "workbench", "wb");
-    assert!(plain(&app) && app.rt.state.open_menu_kind().is_none(), "no worktree is left to pick");
+    assert!(plain(&app) && app.rt.state.session().open_menu_kind().is_none(), "no worktree is left to pick");
     assert_eq!(found_by(&app, "hooks"), ["claude-manager", "workbench"]);
     let row = app.listed("session-21");
-    assert!(app.rt.state.data().projects.named(&row, "workbench"), "in:workbench finds its sessions");
+    assert!(app.rt.state.session().data().projects.named(&row, "workbench"), "in:workbench finds its sessions");
 }
 
 #[test]
@@ -244,8 +244,8 @@ fn a_worktree_deleted_outside_ccm_leaves_the_open_menu_and_comes_back_with_its_f
     settle(&mut app.rt);
     let registry = all_stored(&app);
     let until = |app: &mut TestApp, want: &[&str]| {
-        let labels = |rt: &rune::Runtime<ccm_ui::state::State>| -> Vec<String> {
-            rt.state.menu_items(Menu::Zed).into_iter().map(|i| i.label).collect()
+        let labels = |rt: &rune::Runtime<ccm_ui::WindowShell>| -> Vec<String> {
+            rt.state.session().menu_items(Menu::Zed).into_iter().map(|i| i.label).collect()
         };
         app.poll_until("the worktrees on disk", |rt| labels(rt) == want);
         app.settle();
@@ -259,7 +259,7 @@ fn a_worktree_deleted_outside_ccm_leaves_the_open_menu_and_comes_back_with_its_f
     until(&mut app, &["Workspace", "claude-manager", "cm-guard", "workbench"]);
     std::fs::remove_dir_all(&worktrees).unwrap();
     until(&mut app, &["Workspace"]);
-    assert!(plain(&app) && app.rt.state.open_menu_kind().is_none(), "the menu goes with the last one");
+    assert!(plain(&app) && app.rt.state.session().open_menu_kind().is_none(), "the menu goes with the last one");
     assert_eq!(all_stored(&app), registry, "nothing wrote the registry");
 }
 
@@ -271,7 +271,7 @@ fn an_archived_workspace_offers_its_root_alone() {
             put_away(&mut app, name);
         }
         show(&mut app, at);
-        let links = &app.rt.state.data().projects.workspace(&pid(name)).unwrap().repos;
+        let links = &app.rt.state.session().data().projects.workspace(&pid(name)).unwrap().repos;
         assert!(!links.is_empty(), "{name} keeps its links to restore them by");
         assert!(plain(&app), "{name}");
         click(&mut app.rt, "open-in-zed");
@@ -297,28 +297,28 @@ fn a_session_with_no_folder_or_on_a_remote_with_no_ssh_destination_has_no_button
     let mut app = fleet().start();
     app.settle();
     let fleet = app.fleet.clone().unwrap();
-    let local = app.rt.state.rows().iter().find(|r| r.machine == MachineId::Local && r.cwd.is_some()).unwrap().id.clone();
+    let local = app.rt.state.session().rows().iter().find(|r| r.machine == MachineId::Local && r.cwd.is_some()).unwrap().id.clone();
     let show = |app: &mut TestApp, id: &SessionId| {
-        app.rt.update(|s, _| s.select(id));
+        app.rt.update(|s, _| s.session_mut().select(id));
         app.settle();
         assert!(has(app, "session-header"));
     };
     show(&mut app, &local);
     assert!(plain(&app));
-    let mut rows: Vec<_> = app.rt.state.rows().iter().filter(|r| r.machine == MachineId::Local).cloned().collect();
+    let mut rows: Vec<_> = app.rt.state.session().rows().iter().filter(|r| r.machine == MachineId::Local).cloned().collect();
     rows.iter_mut().for_each(|r| r.cwd = None);
     fleet.push_local(Event::Sessions(rows));
-    app.pump_until("the rows without folders", |rt| rt.state.active().is_some_and(|r| r.cwd.is_none()));
+    app.pump_until("the rows without folders", |rt| rt.state.session().active().is_some_and(|r| r.cwd.is_none()));
     app.settle();
     assert!(!has(&app, "open-in-zed"), "no folder");
 
     let remote = fleet.session("omarchy", 0);
     show(&mut app, &remote);
     assert!(plain(&app));
-    let mut config = app.rt.state.config().clone();
+    let mut config = app.rt.state.session().config().clone();
     config.device.machines.clear();
     fleet.push_local(Event::Settings(config));
-    app.pump_until("no destination", |rt| rt.state.data().ssh_target(&fleet.id_of("omarchy")).is_none());
+    app.pump_until("no destination", |rt| rt.state.session().data().ssh_target(&fleet.id_of("omarchy")).is_none());
     app.settle();
     assert!(!has(&app, "open-in-zed"), "no SSH destination");
 }
@@ -330,7 +330,7 @@ fn a_new_session_has_the_button_once_it_has_a_folder() {
     start_on(&mut app, project("rune"));
     click(&mut app.rt, "new-session");
     let path = there.display().to_string();
-    app.pump_until("the start screen", move |rt| rt.state.fresh_session() == Some(path.as_str()));
+    app.pump_until("the start screen", move |rt| rt.state.session().fresh_session() == Some(path.as_str()));
     settle(&mut app.rt);
     assert!(has(&app, "new-session-header") && plain(&app));
     click(&mut app.rt, "open-in-zed");
@@ -392,23 +392,23 @@ fn a_remote_file_zed_cannot_open_is_copied_and_says_so_once() {
     let fleet = app.fleet.clone().unwrap();
     let fail = |error: &str| fleet.push_local(Event::Failed { what: ZED_FAILURE.into(), error: error.into() });
     let id = fleet.session("omarchy", 0);
-    app.rt.update(|s, _| s.select(&id));
-    app.pump_until("the remote transcript", |rt| !rt.state.transcript_view().turns().is_empty());
+    app.rt.update(|s, _| s.session_mut().select(&id));
+    app.pump_until("the remote transcript", |rt| !rt.state.session().transcript_view().turns().is_empty());
     fail("An earlier one.");
     app.pump_until("the earlier failure", |rt| elements(rt).has("zed-error"));
 
-    app.rt.update(|s, tx| s.open_link("src/store.rs:42", tx));
+    app.rt.update(|s, tx| s.session_mut().open_link("src/store.rs:42", tx));
     app.settle();
     assert_eq!(zed_targets(&fleet).len(), 1);
     assert!(!has(&app, "zed-error") && !has(&app, "deep-link"), "the earlier failure is not this open's answer");
     assert_eq!(board.text(), None);
 
     fail("Zed isn't installed.");
-    app.pump_until("the fallback", |rt| rt.state.link_refused().is_some());
+    app.pump_until("the fallback", |rt| rt.state.session().link_refused().is_some());
     app.settle();
     let copied = board.text().map(|t| t.to_string()).unwrap();
     assert!(copied.starts_with("omarchy:/") && copied.ends_with("/src/store.rs"), "{copied}");
-    assert_eq!(app.rt.state.link_refused(), Some(format!("Zed isn't installed. Copied {copied} instead.").as_str()));
+    assert_eq!(app.rt.state.session().link_refused(), Some(format!("Zed isn't installed. Copied {copied} instead.").as_str()));
     assert!(!has(&app, "zed-error"), "one notice says it");
 }
 
@@ -421,7 +421,7 @@ fn a_session_refresh_or_another_failure_leaves_the_failed_open_up() {
     fail(ZED_FAILURE, "Zed isn't installed.");
     fail("delete", "gone");
     app.pump_until("both failures", |rt| elements(rt).has("zed-error") && elements(rt).has("load-error"));
-    let rows = app.rt.state.rows().iter().filter(|r| r.machine == MachineId::Local).cloned().collect();
+    let rows = app.rt.state.session().rows().iter().filter(|r| r.machine == MachineId::Local).cloned().collect();
     fleet.push_local(Event::Sessions(rows));
     app.pump_until("the fresh list", |rt| !elements(rt).has("load-error"));
     app.settle();
@@ -438,9 +438,9 @@ fn a_remote_files_fallback_leaves_another_windows_failed_open_alone() {
     let (remote, local) = (fleet.session("omarchy", 0), app.sid("inbox/login"));
     let gone = app.listed("inbox/login").cwd.unwrap();
     std::fs::remove_dir_all(&gone).ok();
-    app.rt.update(|s, _| s.select(&remote));
-    app.pump_until("the remote transcript", |rt| !rt.state.transcript_view().turns().is_empty());
-    app.rt.update(|s, tx| s.open_link("src/store.rs:42", tx));
+    app.rt.update(|s, _| s.session_mut().select(&remote));
+    app.pump_until("the remote transcript", |rt| !rt.state.session().transcript_view().turns().is_empty());
+    app.rt.update(|s, tx| s.session_mut().open_link("src/store.rs:42", tx));
     app.settle();
     assert_eq!(zed_targets(&fleet).len(), 1);
 
@@ -453,7 +453,7 @@ fn a_remote_files_fallback_leaves_another_windows_failed_open_alone() {
         settle(&mut other);
     }
     assert_eq!(elements(&other).texts_under("zed-error"), [format!("{gone} no longer exists").as_str()]);
-    assert_eq!((app.rt.state.link_refused(), board.text()), (None, None), "the file's own open never failed");
+    assert_eq!((app.rt.state.session().link_refused(), board.text()), (None, None), "the file's own open never failed");
 }
 
 #[test]

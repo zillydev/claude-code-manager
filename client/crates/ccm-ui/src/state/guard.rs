@@ -23,20 +23,50 @@ pub struct Guard {
     pub stop_failed: bool,
 }
 
-impl State {
-    /// ⌘Q: true when the app may quit now; otherwise the window focused last (this one when none was) asks.
+impl crate::WindowShell {
+    /// Rune stops at the first deferral, so all windows elect one prompt owner.
     pub fn may_quit(&mut self, remotes: &[String]) -> bool {
         let CloseDecision::Block(reason) = self.shared.backend().guard(None) else { return true };
-        match self.shared.last_focused().filter(|k| *k != self.key) {
+        match self.shared.claim_quit_guard().filter(|k| *k != self.key) {
             Some(other) => {
                 self.shared.deliver(&other, WindowEvent::AskQuit(reason, remotes.to_vec()));
                 self.shared.focus(&other);
             }
-            None => self.ask(Closing::App(remotes.to_vec()), reason),
+            None => self.dispatch(WindowEvent::AskQuit(reason, remotes.to_vec())),
         }
         false
     }
 
+    pub fn guard(&self) -> Option<&Guard> {
+        self.guard.as_ref()
+    }
+    pub fn cancel_guard(&mut self) {
+        if self.guard.take().is_some() {
+            self.shared.release_quit_guard(&self.key);
+        }
+    }
+
+    pub fn confirm_guard(&mut self, tx: &mut Tx) {
+        if self.guard.is_some() {
+            self.cancel_guard();
+            tx.quit();
+        }
+    }
+    pub fn stop_and_quit(&mut self, tx: &mut Tx) {
+        let Some(mut guard) = self.guard().filter(|g| matches!(g.closing, Closing::App(_))).cloned() else { return };
+        let reason = &guard.reason;
+        let sessions: Vec<_> = reason.running.iter().chain(&reason.awaiting_input).cloned().collect();
+        if let Err(error) = self.shared.backend().stop_sessions(&sessions) {
+            eprintln!("ccm-ui: stopping local sessions: {error}");
+            guard.stop_failed = true;
+            self.guard = Some(guard);
+            return;
+        }
+        self.confirm_guard(tx);
+    }
+}
+
+impl State {
     /// Shows the dialog for `closing`, replacing any it showed.
     pub(super) fn ask(&mut self, closing: Closing, reason: BlockReason) {
         self.overlays.close_where(|s| matches!(s, Surface::Guard(_)));
@@ -58,20 +88,6 @@ impl State {
             Closing::App(_) => tx.quit(),
             Closing::Host(session) => self.close_host_now(session, true),
         }
-    }
-
-    pub fn stop_and_quit(&mut self, tx: &mut Tx) {
-        let Some(mut guard) = self.guard().filter(|g| matches!(g.closing, Closing::App(_))).cloned() else { return };
-        let reason = &guard.reason;
-        let sessions: Vec<_> = reason.running.iter().chain(&reason.awaiting_input).cloned().collect();
-        if let Err(error) = self.shared.backend().stop_sessions(&sessions) {
-            eprintln!("ccm-ui: stopping local sessions: {error}");
-            guard.stop_failed = true;
-            self.cancel_guard();
-            self.overlays.open(Surface::Guard(guard));
-            return;
-        }
-        self.confirm_guard(tx);
     }
 
     pub fn cancel_guard(&mut self) {

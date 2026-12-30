@@ -17,13 +17,13 @@ fn app() -> TestApp {
 }
 
 /// The footer reply `line`'s row draws, if any.
-fn footer(rt: &rune::Runtime<ccm_ui::State>, line: u32) -> Option<String> {
+fn footer(rt: &rune::Runtime<ccm_ui::WindowShell>, line: u32) -> Option<String> {
     let row = format!("turn:{}", uuid(line));
     let drawn = rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains(&row) && e.path.ends_with("context-tokens"));
     drawn.filter_map(|e| e.text).next()
 }
 
-fn text_rect(rt: &rune::Runtime<ccm_ui::State>, says: &str) -> [f32; 4] {
+fn text_rect(rt: &rune::Runtime<ccm_ui::WindowShell>, says: &str) -> [f32; 4] {
     let found = rt
         .elements()
         .into_iter()
@@ -72,13 +72,13 @@ fn a_delta_settling_the_last_replys_usage_redraws_its_footer() {
     let mut app = app();
     let rt = &mut app.rt;
     let (at, mut last) = {
-        let turns = rt.state.transcript_view().turns();
+        let turns = rt.state.session().transcript_view().turns();
         let at = turns.len() - 1;
         (at, turns[at].clone())
     };
     let TurnKind::Assistant { context_tokens, .. } = &mut last.kind else { panic!("the last turn is a reply") };
     *context_tokens = Some(40_100);
-    let view = rt.state.transcript_view().view().unwrap_or_else(|| panic!("a view"));
+    let view = rt.state.session().transcript_view().view().unwrap_or_else(|| panic!("a view"));
     let delta = TranscriptDelta { from: u32::try_from(at).unwrap_or(u32::MAX), turns: vec![last], ..TranscriptDelta::default() };
     let (key, shared) = (rt.state.key().clone(), std::sync::Arc::clone(rt.state.shared()));
     shared.deliver(&key, WindowEvent::TranscriptDelta { view, delta });
@@ -112,7 +112,7 @@ fn settled_tool_calls_show_inline_context_token_chips_before_right_aligned_chang
 #[test]
 fn multi_message_reply_shows_in_turn_timestamps_by_rule_1_and_skips_them_on_copy() {
     let mut app = opened(with_reply_timestamps(Seed::new()), reply_timestamps::NAME);
-    let stamps = |rt: &rune::Runtime<ccm_ui::State>| -> Vec<String> {
+    let stamps = |rt: &rune::Runtime<ccm_ui::WindowShell>| -> Vec<String> {
         rt.elements().into_iter().filter(|e| !e.exiting && e.path.ends_with("block-time")).filter_map(|e| e.text).collect()
     };
     assert_eq!(
@@ -144,7 +144,7 @@ fn multi_message_reply_shows_in_turn_timestamps_by_rule_1_and_skips_them_on_copy
     }
 
     // In Conversation mode (tool calls hidden), subsequent text messages still receive their timestamps.
-    rt.update(|s, _| s.set_mode("conversation"));
+    rt.update(|s, _| s.session_mut().set_mode("conversation"));
     settle(rt);
     assert_eq!(stamps(rt), ["10:00 AM", "10:05 AM"]);
 }

@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 use crate::support::{CMD, TALL, TestApp, click, cmd, settle, type_text};
@@ -56,14 +56,14 @@ fn global() -> Report<String> {
     cmd(&mut app.rt, '3');
     let (mut times, mut hits, mut waits) = (Vec::with_capacity(QUERIES), 0, Vec::with_capacity(QUERIES));
     for query in WORDS {
-        if !app.rt.state.find.query.text.is_empty() {
+        if !app.rt.state.session().find.query.text.is_empty() {
             click(&mut app.rt, "find-clear");
         }
         type_text(&mut app.rt, query);
         let start = Instant::now();
         app.rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
-        let answered = |rt: &Runtime<State>| {
-            let find = &rt.state.find;
+        let answered = |rt: &Runtime<WindowShell>| {
+            let find = &rt.state.session().find;
             find.submitted() == Some(query) && find.pending().is_none() && !find.hits().is_empty()
         };
         let mut ms = timed_frame(&mut app.rt, FRAME_120);
@@ -74,7 +74,7 @@ fn global() -> Report<String> {
         }
         times.push(ms);
         waits.push(start.elapsed().as_secs_f64() * 1_000.0);
-        hits += app.rt.state.find.hits().len();
+        hits += app.rt.state.session().find.hits().len();
     }
     waits.sort_by(f64::total_cmp);
     Report::new(
@@ -84,18 +84,18 @@ fn global() -> Report<String> {
 }
 
 /// The search's first match and how many there are, which moves only when a search ran.
-fn found(rt: &Runtime<State>) -> (usize, Option<usize>) {
-    let search = rt.state.transcript_view().search();
+fn found(rt: &Runtime<WindowShell>) -> (usize, Option<usize>) {
+    let search = rt.state.session().transcript_view().search();
     (search.hits().len(), search.hits().first().map(|h| h.turn))
 }
 
 /// ⌘F (which selects the bar's query), `query` typed over it, then frames at 1/120 s until the one that crosses the
 /// typing pause and searches; that frame's time.
-fn search(rt: &mut Runtime<State>, query: &str) -> f64 {
+fn search(rt: &mut Runtime<WindowShell>, query: &str) -> f64 {
     cmd(rt, 'f');
     let before = found(rt);
     type_text(rt, query);
-    assert_eq!(rt.state.find_bar.query.text, query, "the query replaced the last");
+    assert_eq!(rt.state.session().find_bar.query.text, query, "the query replaced the last");
     for _ in 0..MAX_FRAMES {
         let ms = timed_frame(rt, FRAME_120);
         if found(rt) != before {
@@ -117,7 +117,7 @@ fn steps() -> Report<String> {
     let mut app = opened(LONG, WINDOW);
     let rt = &mut app.rt;
     search(rt, STEPPED);
-    let active = |rt: &Runtime<State>| rt.state.transcript_view().search().active();
+    let active = |rt: &Runtime<WindowShell>| rt.state.session().transcript_view().search().active();
     let (mut times, mut moved) = (Vec::with_capacity(STEPS), 0);
     for _ in 0..STEPS {
         let was = active(rt);

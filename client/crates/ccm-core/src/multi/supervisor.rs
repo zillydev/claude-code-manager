@@ -136,12 +136,15 @@ impl ConnectionSupervisor {
             ServerFrame::Welcome(_) | ServerFrame::Detached => return false,
             // Only this process says how its connections stand.
             ServerFrame::Event { event, .. } if matches!(event.0, Event::Machine(_) | Event::MachineEvent { .. }) => {}
+            ServerFrame::Event { event, .. }
+                if !self.local_preferences && matches!(event.0, Event::Todos(_) | Event::TodoResult { .. }) => {}
             ServerFrame::Event { event, operation } => {
                 if s.events.len() >= 8192 {
                     s.events.retain(|(_, e)| {
                         matches!(
                             e,
-                            Event::SessionCreated { .. }
+                            Event::TodoResult { .. }
+                                | Event::SessionCreated { .. }
                                 | Event::ImageRead { .. }
                                 | Event::TurnImageRead { .. }
                                 | Event::AttachmentRead { .. }
@@ -309,6 +312,7 @@ impl ConnectionSupervisor {
                         | Command::OpenTranscript { .. }
                         | Command::CloseTranscript { .. }
                         | Command::Automations(_)
+                        | Command::LoadTodos
                         | Command::LoadSessions => {}
                         // It is asked again on reconnect, if one is still to come.
                         Command::NewSession { .. } if !s.ended && !s.refused => {}
@@ -397,6 +401,12 @@ impl DaemonBackend {
         // Kept for the replay: the daemon may be a newer one after a reconnect.
         if matches!(command, Command::WindowReading { .. }) && !self.offers(READ_AT_BOTTOM) {
             lock(&self.shared.state).replay.observe(&command);
+            return op_id;
+        }
+        if matches!(command, Command::Todo { .. } | Command::LoadTodos) && (!self.shared.local_preferences || !self.offers(TODOS)) {
+            if let Some(ask) = Ask::from(&command) {
+                self.answer(ask.refusal("Local todos unavailable"));
+            }
             return op_id;
         }
         if let Command::Projects(projects) = &command {

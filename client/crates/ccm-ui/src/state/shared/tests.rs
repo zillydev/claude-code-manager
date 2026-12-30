@@ -312,3 +312,135 @@ fn restored_sibling_focus_is_suppressed_until_placement_and_refocus_settle() {
     clock.fetch_add(super::RELAUNCH_FOCUS_SETTLE_MS, Ordering::Relaxed);
     assert!(shared.accept_focus(&sib3, true), "user focus after settle window is accepted");
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn typed_restart_orders_by_active_key_and_keeps_an_unmounted_seed() {
+    use crate::{WindowSpawn, relaunch_windows, relaunch_windows_args};
+    use ccm_domain::window::WindowKind;
+    let dir = temp();
+    let s = shared_on(dir.path());
+    let seed = serde_json::json!({"query":"needle"});
+    let session = s.open_window("main", Some(sid("chat")));
+    let probe = s.register("inspector", &WindowSpawn::decode(WindowKind::Inspector, &seed).unwrap());
+    let saved = relaunch_windows(&relaunch_windows_args(&s.relaunch_windows(&probe)));
+    assert_eq!(saved[0].state, seed);
+    assert_eq!(saved[0].kind, WindowKind::Inspector);
+    assert_eq!(saved[1].state["session"], "chat");
+    assert_eq!(s.session_window_keys(), vec![session.clone()]);
+    s.close_window(&session);
+    assert!(s.session_window_keys().is_empty());
+    s.backend().shutdown();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn routing_validates_named_targets_and_carries_refusals_to_new_hosts() {
+    use ccm_domain::{Event, window::WindowKind};
+    let dir = temp();
+    let s = shared_on(dir.path());
+    let probe = s.register("main", &crate::WindowSpawn::default_for(WindowKind::Inspector));
+    let host = s.open_window("window", None);
+    let session = sid("chat");
+    s.fold(vec![Event::OpenSession { window: Some(probe.to_string()), session: session.clone() }]);
+    assert!(s.take_inbox(&probe).is_empty());
+    assert_eq!(s.take_inbox(&host), [WindowEvent::OpenSession { session, new_window: false }]);
+    s.close_window(&host);
+    s.fold(vec![Event::LinkRefused { url: "ccm://session/chat".into(), reason: "unknown".into() }]);
+    let events = s.take_inbox(&probe);
+    assert!(
+        matches!(&events[..],[WindowEvent::SpawnWindow{spawn,then:Some(next)}] if spawn.kind().capabilities().hosts_sessions && matches!(**next,WindowEvent::LinkRefused{..}))
+    );
+    s.backend().shutdown();
+}
+
+#[test]
+fn remote_todo_data_and_late_answers_cannot_take_another_windows_undo() {
+    use ccm_domain::{
+        Event, MachineId,
+        backend::{todos::*, wire::WireEvent},
+    };
+    let dir = temp();
+    let s = shared_on(dir.path());
+    let a = s.open_window("main", None);
+    let b = s.open_window("window", None);
+    let receipt = UndoReceipt("proof".into());
+    let ask = s.ask_todo(&a, Default::default(), TodoCommand::Rm { id: "abcdef".into() });
+    let outcome = TodoOutcome::Saved { id: "abcdef".into(), receipt: Some(receipt.clone()), skipped_claim: false };
+    let answer = Event::TodoResult { ask, outcome: outcome.clone() };
+    let remote = |event| Event::MachineEvent {
+        machine: MachineId::Remote("elsewhere".into()),
+        operation: None,
+        payload: Box::new(WireEvent(event)),
+    };
+    s.fold(vec![remote(Event::Todos(TodosDoc::default())), remote(answer.clone())]);
+    assert!(s.todos_since(0).is_none());
+    assert!(s.todo_undo(&a).is_none());
+    s.fold(vec![answer.clone(), answer]);
+    assert_eq!(s.take_inbox(&a), [WindowEvent::TodoResult { ask, outcome }]);
+    assert!(s.take_inbox(&b).is_empty());
+    assert!(s.todo_undo(&b).is_none());
+    assert_eq!(s.todo_undo(&a), Some(receipt.clone()));
+    let undo = s.ask_todo(&a, Default::default(), TodoCommand::Undo(receipt.clone()));
+    assert_eq!(s.todo_undo(&a), Some(receipt));
+    s.fold(vec![Event::TodoResult { ask: undo, outcome: TodoOutcome::Saved { id: "abcdef".into(), receipt: None, skipped_claim: false } }]);
+    assert!(s.todo_undo(&a).is_none());
+    s.backend().shutdown();
+}
+
+#[test]
+fn stale_undo_exposes_the_older_receipt_but_a_read_failure_keeps_the_top() {
+    use ccm_domain::backend::todos::{TodoCommand as Command, TodoOutcome as Outcome};
+    let dir = temp();
+    let s = shared_on(dir.path());
+    let a = s.open_window("main", None);
+    let b = s.open_window("window", None);
+    let path = dir.path().join("config/todos.json");
+    std::fs::create_dir_all(dir.path().join("config")).unwrap();
+    let id = || "abcdef".to_owned();
+    let item = serde_json::json!({
+        "id":id(),"space":"dev","title":"Work","created_at":"2026-12-20T00:00:00Z","updated_at":"2026-12-20T00:00:00Z",
+        "ownership":"019b3f2a-7c41-7000-8000-000001abcdef","revision":"019b3f2a-7c41-7000-8000-000000abcdef"
+    });
+    std::fs::write(&path, serde_json::json!({"version":2,"items":[item]}).to_string()).unwrap();
+    let run = |window, command| {
+        let request = s.ask_todo(window, Default::default(), command);
+        let mut result = None;
+        assert!(poll_until(NEVER, || {
+            s.absorb();
+            for event in s.take_inbox(window) {
+                if let WindowEvent::TodoResult { ask, outcome } = event {
+                    assert_eq!(ask, request);
+                    result = Some(outcome);
+                }
+            }
+            result.is_some()
+        }));
+        result.unwrap()
+    };
+    let revision = || s.todos_since(0).unwrap().1.items[0].revision.clone();
+    assert!(matches!(run(&a, Command::SetTags { id: id(), base: vec![], tags: vec!["bug".into()] }), Outcome::Saved { .. }));
+    let older = s.todo_undo(&a).unwrap();
+    assert!(matches!(run(&a, Command::Done { id: id(), revision: revision() }), Outcome::Saved { .. }));
+    let top = s.todo_undo(&a).unwrap();
+    assert_ne!(top, older);
+
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    assert!(matches!(run(&a, Command::Undo(top.clone())), Outcome::Failed { .. }));
+    assert_eq!(s.todo_undo(&a).as_ref(), Some(&top));
+    std::fs::write(&path, bytes).unwrap();
+
+    assert!(matches!(run(&b, Command::Reopen { id: id(), revision: revision() }), Outcome::Saved { .. }));
+    assert!(matches!(run(&b, Command::Done { id: id(), revision: revision() }), Outcome::Saved { .. }));
+    let other = s.todo_undo(&b).unwrap();
+    let rejected = run(&a, Command::Undo(top));
+    assert_eq!(rejected, Outcome::UndoStale { id: id() });
+    assert_eq!(s.todo_undo(&a), Some(older.clone()), "a superseded completion must not trap older Undo receipts: {rejected:?}");
+    assert_eq!(s.todo_undo(&b), Some(other));
+    assert!(matches!(run(&a, Command::Undo(older)), Outcome::Saved { .. }));
+    assert!(s.todo_undo(&a).is_none());
+    let doc = s.todos_since(0).unwrap().1;
+    assert!(doc.items[0].tags.is_empty() && doc.items[0].done_at_ms.is_some());
+    s.backend().shutdown();
+}

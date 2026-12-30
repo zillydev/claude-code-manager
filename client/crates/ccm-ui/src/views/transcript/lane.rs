@@ -3,10 +3,10 @@
 //! accent tick with their count, dashed when the mode hides every message it stands for. A press jumps to the row it
 //! sits on. The lane dims while the find bar is open.
 
+use crate::WindowShell;
 use rune::{El, Icon, Tx, col, el, row, text};
 
 use super::ctx::{RowCtx, count_label};
-use crate::state::State;
 use crate::state::transcript::{LaneMark, LaneTick, TranscriptView};
 use crate::tokens::glyphs::{FLAG, FORK_LANE, UNDO};
 use crate::tokens::transcript::{LANE_DASH, LANE_DOT, LANE_DOT_OUT, LANE_ICON, LANE_RIGHT, LANE_TICK, LANE_TICK_LEFT, LANE_W};
@@ -27,7 +27,7 @@ pub fn lane(tv: &TranscriptView, dimmed: bool, cx: &RowCtx) -> Option<El> {
         .w(LANE_W)
         .pin(None, Some(inset), Some(LANE_RIGHT), Some(inset))
         .opacity(if dimmed { opacity::LANE_DIMMED } else { opacity::SHOWN })
-        .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.lane_laid_out(rect, tx))
+        .on_layout_tx(|s: &mut WindowShell, rect, tx: &mut Tx| s.session_mut().lane_laid_out(rect, tx))
         .children(ticks);
     Some(strip)
 }
@@ -74,7 +74,7 @@ fn tick(tv: &TranscriptView, i: usize, tick: &LaneTick, cx: &RowCtx) -> El {
         b = b.child(frame.pin(Some(out), Some(out), Some(out), Some(out)));
     }
     match tv.tick_target(&tick.marks).map(str::to_owned) {
-        Some(target) => b.on_press(move |s: &mut State| s.jump_to_mark(target.clone())),
+        Some(target) => b.on_press(move |s: &mut WindowShell| s.session_mut().jump_to_mark(target.clone())),
         None => b,
     }
 }

@@ -7,6 +7,7 @@
 
 mod vendors;
 
+use crate::WindowShell;
 use ccm_domain::Provider;
 use rune::{Cx, El, PointerButton, PointerEvent, Tx, col, el, row, text};
 
@@ -27,13 +28,13 @@ use crate::tokens::{Theme, Tone, radii, size};
 use crate::views::parts::{glyph, padded_scrolling, provider_glyph};
 
 /// The open model panel.
-pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
+pub(super) fn menu(s: &State, cx: &Cx<WindowShell>, t: &Theme) -> Option<El> {
     let menu = s.chat.model.clone()?;
     let provider = s.chat_provider()?;
     let (rows, ticked, shown) = s.model_panel();
     // Inset by the border, so a lit row's fill stays inside the outline.
     let surface = surface(MODEL_MENU, MODEL_CHIP, s, cx, t).role("menu").label("Model").padding(size::BORDER);
-    let surface = surface.on_any_press(close_outside(cx.layout(MODEL_CHIP), State::close_model_menu));
+    let surface = surface.on_any_press(close_outside(cx.layout(MODEL_CHIP), |w: &mut WindowShell| w.session_mut().close_model_menu()));
     let w = surface_w(MODEL_CHIP, rune::Align::Start, s, cx, t);
     let by_vendor = searched(&rows);
     let max_h = room(s, cx, MODEL_CHIP).map(|room| if by_vendor { t.model_search_h(room) } else { t.model_menu_h(room) });
@@ -61,7 +62,7 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
         let h = s.chat.model_h.into_iter().chain(max_h).reduce(f32::min).filter(|h| h.is_finite());
         return Some(h.into_iter().fold(surface, El::h));
     }
-    let surface = surface.on_layout(move |s: &mut State, [_, _, _, h]| s.model_laid(h, max_h));
+    let surface = surface.on_layout(move |s: &mut WindowShell, [_, _, _, h]| s.session_mut().model_laid(h, max_h));
     let current = ticked.and_then(|at| rows.get(at));
     let label = current.map_or_else(|| shown_name(s.chat_models(), &shown), |r| r.label.clone());
     let efforts = current.map(|r| r.efforts.as_slice()).unwrap_or_default();
@@ -115,9 +116,9 @@ pub(super) fn menu(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
 /// closed.
 pub(super) fn close_outside(
     chip: Option<[f32; 4]>,
-    close: fn(&mut State) -> bool,
-) -> impl Fn(&mut State, PointerButton, PointerEvent, &mut Tx) {
-    move |s, _, p, _| {
+    close: fn(&mut WindowShell) -> bool,
+) -> impl Fn(&mut WindowShell, PointerButton, PointerEvent, &mut Tx) {
+    move |s: &mut WindowShell, _, p, _| {
         let inside = (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y);
         let on_chip = chip.is_some_and(|[x, y, w, h]| (x..=x + w).contains(&p.window_x) && (y..=y + h).contains(&p.window_y));
         if !inside && !on_chip {
@@ -144,7 +145,7 @@ fn tabs(offered: &[Provider], on: Provider, w: f32, t: &Theme) -> El {
             .radius(radii::CONTROL)
             .hover_fill(p.hover)
             .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State| s.model_tab(provider))
+            .on_press(move |s: &mut WindowShell| s.session_mut().model_tab(provider))
             .child(provider_glyph(provider, t.font.detail.size, mark, t))
             .child(text(provider.who()).font(t.font.detail).color(p.tone(ink)));
         if chosen { chip.fill(p.hover).border(size::BORDER, p.border) } else { chip }
@@ -176,7 +177,7 @@ fn line(i: usize, ticked: bool, active: bool, h: f32, t: &Theme) -> El {
         .px(t.space.md)
         .gap(t.space.sm)
         .center_y()
-        .on_press(move |s: &mut State| s.model_action(MenuAction::Pick(i)))
+        .on_press(move |s: &mut WindowShell| s.session_mut().model_action(MenuAction::Pick(i)))
         .child(tick);
     if active { line.fill(p.highlight) } else { line.hover_fill(p.hover) }
 }
@@ -201,7 +202,7 @@ fn more(active: bool, hidden: usize, t: &Theme) -> El {
         .pl(t.model_more_pad())
         .pr(t.space.md)
         .center_y()
-        .on_press(|s: &mut State| s.model_action(MenuAction::More))
+        .on_press(|s: &mut WindowShell| s.session_mut().model_action(MenuAction::More))
         .child(text(more_label(hidden)).font(t.font.detail).color(t.p.muted_on(active)));
     if active { line.fill(t.p.highlight) } else { line.hover_fill(t.p.hover) }
 }
@@ -243,7 +244,7 @@ fn strip(efforts: &[String], none: String, shown: &Shown, compact: bool, t: &The
             .radius(radii::CONTROL)
             .hover_fill(p.hover)
             .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State| s.model_action(MenuAction::Effort(level.clone())))
+            .on_press(move |s: &mut WindowShell| s.session_mut().model_action(MenuAction::Effort(level.clone())))
             .children(mark)
             .child(text(l.clone()).key("level").font(t.font.detail).color(if chosen { p.text } else { p.muted }));
         let chip = if l == DEFAULT_LEVEL { chip.help(DEFAULT_LEVEL_ABOUT) } else { chip };
@@ -294,7 +295,7 @@ fn toggle_row(spec: ToggleRow<'_>, t: &Theme) -> El {
         .center_y()
         .hover_fill(p.hover)
         .preserve_focus_on_press(true)
-        .on_press(move |s: &mut State| s.model_action(action.clone()));
+        .on_press(move |s: &mut WindowShell| s.session_mut().model_action(action.clone()));
     if spec.compact {
         line.child(mark).child(name).child(about)
     } else {
@@ -318,7 +319,7 @@ fn save(says: &'static str, shown: &Shown, t: &Theme) -> El {
         .border(size::BORDER, p.border)
         .hover_border(p.accent)
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut State| s.model_action(MenuAction::SaveDefault))
+        .on_press(|s: &mut WindowShell| s.session_mut().model_action(MenuAction::SaveDefault))
         .child(text(says).font(t.font.t.meta).color(p.text))
         .child(hint("⌘↵", t))
 }

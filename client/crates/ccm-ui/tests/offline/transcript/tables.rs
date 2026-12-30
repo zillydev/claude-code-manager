@@ -7,7 +7,7 @@ use super::opened;
 use crate::support::{Seed, settle};
 
 /// The on-screen width of the live text `needle` under `row`, and its whole laid-out width.
-fn shown_w(rt: &rune::Runtime<ccm_ui::State>, row: &str, needle: &str) -> (f32, f32) {
+fn shown_w(rt: &rune::Runtime<ccm_ui::WindowShell>, row: &str, needle: &str) -> (f32, f32) {
     rt.elements()
         .into_iter()
         .filter(|e| !e.exiting && e.path.contains(row) && e.text.as_deref() == Some(needle))

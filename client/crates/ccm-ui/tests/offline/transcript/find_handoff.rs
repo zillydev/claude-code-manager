@@ -14,23 +14,23 @@ fn a_global_find_hit_opens_the_bar_on_its_term_at_the_hits_turn() {
     cmd(&mut app.rt, '3');
     type_text(&mut app.rt, "from:assistant alpha");
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("the hits", |rt| rt.state.find.hits().iter().any(|h| h.message_uuid == a1));
+    app.pump_until("the hits", |rt| rt.state.session().find.hits().iter().any(|h| h.message_uuid == a1));
     let rt = &mut app.rt;
-    let hits = rt.state.find.hits().to_vec();
+    let hits = rt.state.session().find.hits().to_vec();
     let Some(at) = hits.iter().position(|h| h.message_uuid == a1) else { panic!("a hit in the first reply: {hits:?}") };
     click(rt, &format!("hit:{at}"));
     app.pump_until("the session's transcript", |rt| {
-        rt.state.active_id().is_some_and(|s| s.as_str() == id) && !rt.state.transcript_view().turns().is_empty()
+        rt.state.session().active_id().is_some_and(|s| s.as_str() == id) && !rt.state.session().transcript_view().turns().is_empty()
     });
     let rt = &mut app.rt;
     settle(rt);
-    let bar = &rt.state.find_bar;
+    let bar = &rt.state.session().find_bar;
     assert!(bar.is_open(), "the bar opened with the transcript");
     assert_eq!(bar.query.text, "alpha", "the query's free text, its operators left out");
     assert_eq!(focused(rt).as_deref(), Some(FIELD));
     // The first prompt's three matches come first; the reply's two follow, and the hit's turn starts at its first.
     assert_eq!(count(rt), (4, ALPHAS));
-    let active = rt.state.transcript_view().search().active_hit().map(|h| h.turn);
+    let active = rt.state.session().transcript_view().search().active_hit().map(|h| h.turn);
     assert_eq!(active, Some(1), "on the hit's turn");
 }
 
@@ -38,20 +38,21 @@ fn a_global_find_hit_opens_the_bar_on_its_term_at_the_hits_turn() {
 fn a_hit_in_the_open_session_opens_the_bar_there_too_and_escapes_a_regex() {
     let mut app = window(alphas());
     let u3 = prompt(alphas(), 2);
-    app.rt.update(|s, _| s.find_toggle(ccm_ui::state::Toggle::Regex));
+    app.rt.update(|s, _| s.session_mut().find_toggle(ccm_ui::state::Toggle::Regex));
     app.rt.update(|s, tx| {
+        let s = s.session_mut();
         s.close_find(tx);
     });
     cmd(&mut app.rt, '3');
     type_text(&mut app.rt, "alpha.");
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("the hits", |rt| rt.state.find.hits().iter().any(|h| h.message_uuid == u3));
+    app.pump_until("the hits", |rt| rt.state.session().find.hits().iter().any(|h| h.message_uuid == u3));
     let rt = &mut app.rt;
-    let hits = rt.state.find.hits().to_vec();
+    let hits = rt.state.session().find.hits().to_vec();
     let Some(at) = hits.iter().position(|h| h.message_uuid == u3) else { panic!("a hit in the third prompt: {hits:?}") };
     click(rt, &format!("hit:{at}"));
     settle(rt);
-    assert_eq!(rt.state.find_bar.query.text, r"alpha\.", "a literal term under the regex toggle");
+    assert_eq!(rt.state.session().find_bar.query.text, r"alpha\.", "a literal term under the regex toggle");
     assert_eq!(count(rt), (3, 3), "the first prompt, its reply and the third prompt hold `alpha.`, and the hit is the third prompt");
 }
 

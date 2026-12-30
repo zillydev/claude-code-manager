@@ -40,18 +40,17 @@ impl State {
     }
 
     pub(super) fn sync_relaunch_filters(&self) {
-        self.shared.filters(
-            &self.key,
-            crate::update::RelaunchFilters {
-                text: self.filters.text.text.clone(),
-                project: self.filters.project.clone(),
-                provider: self.filters.provider,
-                machine: self.filters.machine.clone(),
-                tags: self.filters.tags.clone(),
-                window: self.filters.window,
-                sort: self.sort,
-            },
-        );
+        let filters = crate::update::RelaunchFilters {
+            text: self.filters.text.text.clone(),
+            project: self.filters.project.clone(),
+            provider: self.filters.provider,
+            machine: self.filters.machine.clone(),
+            tags: self.filters.tags.clone(),
+            window: self.filters.window,
+            sort: self.sort,
+        };
+        let seed = crate::SessionSeed { sidebar: Some(self.sidebar.snapshot()), filters: Some(filters), ..Default::default() };
+        self.shared.set_relaunch_state(&self.key, seed.encode());
     }
 
     fn list(&mut self, always: bool) {

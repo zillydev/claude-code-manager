@@ -275,9 +275,25 @@ impl CopyBlocker {
 
 /// An open todo that keeps a workspace from being archived.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Held {
+    Scoped,
+    Claimed { repo: Option<String>, session: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveBlocker {
+    pub held: Held,
     pub id: String,
     pub title: String,
+}
+
+impl ArchiveBlocker {
+    pub fn group(&self) -> &'static str {
+        match self.held {
+            Held::Scoped => "IN THIS WORKSPACE",
+            Held::Claimed { .. } => "CLAIMED FROM ELSEWHERE",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +362,9 @@ pub enum ProjectAction {
     RemoveAlias {
         workspace: String,
         alias: String,
+    },
+    CheckArchive {
+        workspace: String,
     },
     /// Force bypasses open todos, never unsafe checkouts.
     Archive {

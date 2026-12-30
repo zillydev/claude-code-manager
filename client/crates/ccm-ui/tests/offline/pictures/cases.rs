@@ -196,7 +196,7 @@ fn bookmarks(app: &mut TestApp, _: (f32, f32)) {
     cmd(&mut app.rt, '2');
     // Asked previews are entries too, so wait for answers, not asks.
     app.pump_until("the bookmarks' previews", |rt| {
-        let previews = &rt.state.data().previews;
+        let previews = &rt.state.session().data().previews;
         previews.len() >= 2 && previews.values().flat_map(|p| p.values()).all(|p| !matches!(p, ccm_ui::state::Preview::Asked))
     });
 }
@@ -210,9 +210,9 @@ fn search(app: &mut TestApp, query: &str) {
 fn find_results(app: &mut TestApp, _: (f32, f32)) {
     search(app, "the");
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("the hits", |rt| rt.state.find.hits().len() > 1);
+    app.pump_until("the hits", |rt| rt.state.session().find.hits().len() > 1);
     click(&mut app.rt, "hit:1");
-    app.pump_until("the opened hit's transcript", |rt| !rt.state.transcript_view().turns().is_empty());
+    app.pump_until("the opened hit's transcript", |rt| !rt.state.session().transcript_view().turns().is_empty());
     crate::support::settle(&mut app.rt);
 }
 

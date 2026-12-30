@@ -2,6 +2,7 @@
 
 mod popover;
 
+use crate::WindowShell;
 use ccm_domain::SessionId;
 use ccm_domain::workers::WorkerTally;
 use rune::{El, Tx, row, text};
@@ -50,7 +51,7 @@ pub(super) fn badge(id: &SessionId, tally: &WorkerTally, tight: bool, t: &Theme)
     button(shape)
         .hover_fill(t.p.bg)
         .hover_border(t.p.border)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.show_workers(&id, "", tx))
+        .on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().show_workers(&id, "", tx))
         .child(glyph(&WORKERS, size::META_ICON).color(ink))
         .child(says)
 }
@@ -66,7 +67,7 @@ pub(super) fn header_button(s: &State, t: &Theme) -> Option<El> {
     let b = button(shape.radius(radii::CONTROL).border(size::BORDER, edge))
         .checked(open)
         .hover_border(t.p.accent)
-        .on_press(|s: &mut State, tx: &mut Tx| _ = s.toggle_workers(tx))
+        .on_press(|s: &mut WindowShell, tx: &mut Tx| _ = s.session_mut().toggle_workers(tx))
         .child(glyph(&WORKERS, size::META_ICON).color(ink))
         .child(text(count(tally)).key("value").font(t.font.control).color(ink));
     Some(if open { b.fill(t.p.selection) } else { b })

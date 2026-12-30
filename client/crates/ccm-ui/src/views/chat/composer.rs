@@ -3,6 +3,7 @@
 //! figure and the action buttons (Interrupt and Queue beside Steer mid-turn). Every control beside the field keeps the
 //! caret where it is.
 
+use crate::WindowShell;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Icon, SurfaceFit, Tx, auto_grow, col, el, row, text, text_input};
 
@@ -40,12 +41,12 @@ pub(super) fn composer(s: &State, (narrow, compact): (bool, bool), max_h: f32, f
         .caret(ink, p.composer_selection)
         .selection_color(p.composer_selection)
         .placeholder(s.chat_placeholder(), p.muted)
-        .on_edit(|s: &mut State| &mut s.chat.draft)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.composer_changed())
-        .on_submit(|s: &mut State, _tx: &mut Tx| drop(s.submit(false)))
-        .on_input_key(on_composer_key)
-        .on_input_paste(on_composer_paste)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Composer, focused));
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().chat.draft)
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().composer_changed())
+        .on_submit(|s: &mut WindowShell, _tx: &mut Tx| drop(s.session_mut().submit(false)))
+        .on_input_key(|w: &mut WindowShell, ev, tx| on_composer_key(w.session_mut(), ev, tx))
+        .on_input_paste(|w: &mut WindowShell, ev, tx| on_composer_paste(w.session_mut(), ev, tx))
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Composer, focused));
     // A secret draws one bullet a character on one line, as a password field does (`state::chat::secret`).
     let field = if s.chat.draft.is_secure() { field.single_line().label("Secret answer") } else { field };
     let field = col()
@@ -68,12 +69,13 @@ pub(super) fn composer(s: &State, (narrow, compact): (bool, bool), max_h: f32, f
         .fill(if raised { p.inset } else { p.surface })
         .border(size::BORDER, if s.chat.drop_hover { p.accent } else { p.border })
         .focus_within_ring(size::BORDER, -size::BORDER, p.muted)
-        .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _tx: &mut Tx| {
+        .on_drop_files(|s: &mut WindowShell, paths: &[std::path::PathBuf], _tx: &mut Tx| {
+            let s = s.session_mut();
             s.chat_drop_hover(false);
             s.attach_files(paths.to_vec());
         })
         .accepts_files(is_image_path)
-        .on_drop_hover(|s: &mut State, over: bool, _tx: &mut Tx| s.chat_drop_hover(over));
+        .on_drop_hover(|s: &mut WindowShell, over: bool, _tx: &mut Tx| s.session_mut().chat_drop_hover(over));
     // Keyed so a script can wait for the turn to settle before it quits (the quit guard asks while one runs).
     let idle = (!s.chat().is_some_and(|c| c.busy())).then(|| marker("chat-idle"));
     card.children(attachments(s, t)).child(field).child(toolbar(s, narrow, compact, t)).children(idle)
@@ -94,7 +96,7 @@ fn attachments(s: &State, t: &Theme) -> Option<El> {
             .radius(radii::CONTROL)
             .hover_fill(t.p.hover)
             .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State| s.remove_attachment(at))
+            .on_press(move |s: &mut WindowShell| s.session_mut().remove_attachment(at))
             .child(glyph(&CLOSE, size::CHIP_CLOSE_ICON).color(t.p.muted));
         row()
             .key(format!("attachment-{at}"))
@@ -132,7 +134,7 @@ fn toolbar(s: &State, narrow: bool, compact: bool, t: &Theme) -> El {
         .hover_fill(p.hover)
         .hover_group()
         .preserve_focus_on_press(true)
-        .on_press(State::toggle_model_menu)
+        .on_press(|w: &mut WindowShell| w.session_mut().toggle_model_menu())
         .children(mark)
         .child(text(s.chat_chip(narrow)).key("chip-text").shrink().truncate().font(t.font.t.meta).color(p.muted).group_color(p.text));
     let clip = button(row().key("attach").label("Attach images").help(ATTACH_TOOLTIP).h(size::TOOL).px(t.space.sm).center_y())
@@ -140,7 +142,7 @@ fn toolbar(s: &State, narrow: bool, compact: bool, t: &Theme) -> El {
         .hover_fill(p.hover)
         .hover_group()
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut State, tx: &mut Tx| s.pick_images(tx))
+        .on_press(|s: &mut WindowShell, tx: &mut Tx| s.session_mut().pick_images(tx))
         .child(glyph(&PAPERCLIP, PAPERCLIP_ICON).color(p.muted).group_color(p.text));
     let stash = stash_chip(s, narrow, t);
     let hint = stash_hint(s, narrow, t);
@@ -210,7 +212,7 @@ fn stash_chip(s: &State, narrow: bool, t: &Theme) -> Option<El> {
         .hover_border(p.accent)
         .hover_group()
         .preserve_focus_on_press(true)
-        .on_press(State::toggle_stash)
+        .on_press(|w: &mut WindowShell| w.session_mut().toggle_stash())
         .child(glyph(&ARCHIVE, PAPERCLIP_ICON).color(icon_ink).group_color(p.text))
         .children(label)
         .child(count_badge)
@@ -289,7 +291,11 @@ fn action_button(b: Button, key: &str, t: &Theme) -> El {
             }
         }
     };
-    if b.enabled { shell.on_press(move |s: &mut State| s.press_chat_button(role)) } else { shell.opacity(opacity::DISABLED).disabled(true) }
+    if b.enabled {
+        shell.on_press(move |s: &mut WindowShell| s.session_mut().press_chat_button(role))
+    } else {
+        shell.opacity(opacity::DISABLED).disabled(true)
+    }
 }
 
 fn icon(g: Glyph) -> &'static Icon {

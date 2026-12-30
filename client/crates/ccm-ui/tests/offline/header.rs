@@ -5,7 +5,7 @@
 //! which the trigger then names in the accent.
 
 use ccm_domain::SessionRow;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::display_name;
 use ccm_ui::tokens::palette;
 use rune::Runtime;
@@ -18,7 +18,7 @@ fn inbox() -> TestApp {
 
 /// The first listed session with both a folder and a branch, opened by a click on its row.
 fn open_one(app: &mut TestApp) -> SessionRow {
-    let Some(r) = app.rt.state.visible().find(|r| r.cwd.is_some() && r.git_branch.is_some()).cloned() else {
+    let Some(r) = app.rt.state.session().visible().find(|r| r.cwd.is_some() && r.git_branch.is_some()).cloned() else {
         panic!("no session with a branch")
     };
     click(&mut app.rt, &format!("session:{}", r.id));
@@ -26,8 +26,8 @@ fn open_one(app: &mut TestApp) -> SessionRow {
     r
 }
 
-fn details_open(rt: &Runtime<State>) -> bool {
-    rt.state.details_open() && elements(rt).has("details")
+fn details_open(rt: &Runtime<WindowShell>) -> bool {
+    rt.state.session().details_open() && elements(rt).has("details")
 }
 
 #[test]
@@ -73,24 +73,27 @@ fn a_press_outside_or_on_details_again_or_another_session_closes_the_popover() {
     click(&mut app.rt, "header-details");
     assert!(!details_open(&app.rt), "a second press on Details");
     click(&mut app.rt, "header-details");
-    let Some(other) = app.rt.state.visible().find(|r| Some(&r.id) != app.rt.state.active_id()).map(|r| r.id.clone()) else {
+    let Some(other) = app.rt.state.session().visible().find(|r| Some(&r.id) != app.rt.state.session().active_id()).map(|r| r.id.clone())
+    else {
         panic!("one session")
     };
     click(&mut app.rt, &format!("session:{other}"));
-    if app.rt.state.active_id() != Some(&other) {
+    if app.rt.state.session().active_id() != Some(&other) {
         assert!(!details_open(&app.rt), "the first press outside dismisses the popover");
         click(&mut app.rt, &format!("session:{other}"));
     }
-    assert_eq!(app.rt.state.active_id(), Some(&other), "the pressed row opens");
+    assert_eq!(app.rt.state.session().active_id(), Some(&other), "the pressed row opens");
     assert!(!details_open(&app.rt), "another session shows");
 }
 
 #[test]
 fn the_header_says_the_latest_prompt_after_the_name_when_it_says_more() {
     let mut app = inbox();
-    let meta = app.rt.state.data().meta.sessions.clone();
+    let meta = app.rt.state.session().data().meta.sessions.clone();
     let named = |r: &SessionRow| display_name(r, meta.get(r.id.as_str()));
-    let Some((r, prompt)) = app.rt.state.visible().find_map(|r| named(r).1.map(|p| (r.clone(), p))) else { panic!("a row with a prompt") };
+    let Some((r, prompt)) = app.rt.state.session().visible().find_map(|r| named(r).1.map(|p| (r.clone(), p))) else {
+        panic!("a row with a prompt")
+    };
     click(&mut app.rt, &format!("session:{}", r.id));
     let tree = elements(&app.rt);
     assert_eq!(tree.text_in("session-header", "session-name"), Some(named(&r).0.as_str()));
@@ -121,7 +124,7 @@ fn the_mode_trigger_picks_the_sessions_appearance_mode() {
     assert!(my >= ty + th && (mx + mw - (tx + tw)).abs() < 1.0, "hangs leftward under the trigger");
     let item = menu_item(&app.rt, "Conversation");
     click(&mut app.rt, &item);
-    assert_eq!(app.rt.state.mode().name, "Conversation");
+    assert_eq!(app.rt.state.session().mode().name, "Conversation");
     assert!(!elements(&app.rt).has("menu"), "picking closes the menu");
     assert_eq!(elements(&app.rt).text_in("header-mode", "value"), Some("Conversation"), "the trigger names the mode");
     settle(&mut app.rt);

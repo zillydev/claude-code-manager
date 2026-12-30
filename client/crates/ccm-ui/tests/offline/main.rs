@@ -54,6 +54,7 @@ mod support;
 mod test_app;
 mod theme;
 mod titlebar;
+mod todos;
 mod transcript;
 mod transcript_gates;
 mod update;

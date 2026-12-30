@@ -37,7 +37,7 @@ mod up_recall;
 use ccm_domain::SessionState;
 use ccm_domain::backend::chat::RunState;
 use ccm_domain::machines::focus::escape::TurnActivity;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 use crate::support::{BEFORE_RUNNING, Replay, Seed, TestApp, click, press, settle, type_text};
@@ -69,7 +69,7 @@ pub fn sent(seed: Seed, play: Replay, text: &str, state: SessionState) -> TestAp
         SessionState::AwaitingInput => TurnActivity::AwaitingInput,
         _ => TurnActivity::Idle,
     };
-    app.pump_until(&format!("the box to see the turn {turn:?}"), |rt| rt.state.turn() == turn);
+    app.pump_until(&format!("the box to see the turn {turn:?}"), |rt| rt.state.session().turn() == turn);
     app
 }
 
@@ -82,7 +82,7 @@ pub fn on_its_way(trace: &str, text: &str) -> TestApp {
     enter(&mut app.rt);
     app.hold("running");
     app.rt.frame(0.0);
-    assert_eq!(app.rt.state.chat().map(|c| c.run), Some(RunState::Idle), "the box has not heard the turn run");
+    assert_eq!(app.rt.state.session().chat().map(|c| c.run), Some(RunState::Idle), "the box has not heard the turn run");
     app
 }
 
@@ -93,13 +93,13 @@ pub fn on_wire(app: &mut TestApp, name: &str, what: &str) -> usize {
 }
 
 /// The text of the element keyed `key`, as drawn now.
-pub fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+pub fn text_of(rt: &Runtime<WindowShell>, key: &str) -> Option<String> {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).and_then(|e| e.text)
 }
 
 /// The texts of the prompts queued behind the shown session's turn, oldest first.
-pub fn queued_texts(rt: &Runtime<State>) -> Vec<String> {
-    rt.state.chat().map(|c| c.queued().map(|p| p.text.clone()).collect()).unwrap_or_default()
+pub fn queued_texts(rt: &Runtime<WindowShell>) -> Vec<String> {
+    rt.state.session().chat().map(|c| c.queued().map(|p| p.text.clone()).collect()).unwrap_or_default()
 }
 
 /// `n` prompts queued behind `HOSTED`'s turn, in the box and in its host, which writes each one it holds ahead of its
@@ -121,29 +121,29 @@ pub fn show(app: &mut TestApp, name: &str) {
     settle(&mut app.rt);
 }
 
-pub fn box_text(rt: &Runtime<State>) -> String {
-    rt.state.chat.draft.text.clone()
+pub fn box_text(rt: &Runtime<WindowShell>) -> String {
+    rt.state.session().chat.draft.text.clone()
 }
 
-pub fn enter(rt: &mut Runtime<State>) {
+pub fn enter(rt: &mut Runtime<WindowShell>) {
     press(rt, Key::Enter, Mods::default());
 }
 
 /// ⌘Enter: queue behind the running turn.
-pub fn queue(rt: &mut Runtime<State>) {
+pub fn queue(rt: &mut Runtime<WindowShell>) {
     press(rt, Key::Enter, Mods { cmd: true, ..Mods::default() });
 }
 
 /// A key as Rune delivers it, without running a frame: several in a row land in one frame.
-pub fn queue_key(rt: &mut Runtime<State>, key: Key) {
+pub fn queue_key(rt: &mut Runtime<WindowShell>, key: Key) {
     rt.key(KeyEvent { key, mods: Mods::default() });
 }
 
 /// What `on_quit` does before the backend stops (`on_quit` itself also arms Rune's exit deadline, which outside a
 /// headless run would end this test binary).
-pub fn quit(rt: &mut Runtime<State>) {
+pub fn quit(rt: &mut Runtime<WindowShell>) {
     rt.update(|s, _| {
-        s.chat_closing();
+        s.session_mut().chat_closing();
         s.shutdown();
     });
 }

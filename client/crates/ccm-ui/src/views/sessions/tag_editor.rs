@@ -2,6 +2,7 @@
 //! never the ×); a field whose Return adds what it holds or the highlighted suggestion; and the registered tags it
 //! suggests, archived ones on request. Presses on the chips keep the field focused.
 
+use crate::WindowShell;
 use ccm_domain::backend::meta::TagDef;
 use rune::{El, Tx, col, el, row, text};
 
@@ -21,10 +22,10 @@ pub(super) fn body(s: &State, t: &Theme) -> El {
         chips.children(on.iter().map(|name| removable(name, s.data().tag_color(name), t)))
     };
     let field = draft(parts::field(&s.editing.draft, t.font.control, "tag-field", "Add a tag", "Add a tag (Return creates a new one)", t))
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.add_typed_tag())
-        .on_input_key(on_tag_key)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.tag_query_changed());
-    let done = filled_button("tags-done", "Done", Tone::Accent, t).on_press(State::close_editor);
+        .on_submit(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().add_typed_tag())
+        .on_input_key(|w: &mut WindowShell, ev, tx| on_tag_key(w.session_mut(), ev, tx))
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().tag_query_changed());
+    let done = filled_button("tags-done", "Done", Tone::Accent, t).on_press(|w: &mut WindowShell| w.session_mut().close_editor());
     let foot = row().w_full().center_y().gap(t.space.sm).children(archived_toggle(s, t)).child(el().grow(size::FILL)).child(done);
     col().w_full().gap(t.space.sm).child(chips).child(field).children(suggestions(s, t)).child(foot)
 }
@@ -37,7 +38,7 @@ fn removable(name: &str, stored: &str, t: &Theme) -> El {
         row().key("remove").label(format!("Remove tag {name}")).size(size::CHIP_CLOSE, size::CHIP_CLOSE).center().radius(radii::PILL),
     )
     .hover_fill(t.p.hover)
-    .on_press(move |s: &mut State| s.remove_tag(&tag))
+    .on_press(move |s: &mut WindowShell| s.session_mut().remove_tag(&tag))
     .child(glyph(&CLOSE, size::CHIP_CLOSE_ICON).color(c));
     chip_shell(format!("chip:{name}"), name, stored, t)
         .shrink()
@@ -76,7 +77,7 @@ fn suggestion(tag: &TagDef, highlighted: bool, t: &Theme) -> El {
     let chip = button(if highlighted { shell.border(size::BORDER, t.p.accent) } else { shell })
         .role("option")
         .checked(highlighted)
-        .on_press(move |s: &mut State| s.add_tag(&name))
+        .on_press(move |s: &mut WindowShell| s.session_mut().add_tag(&name))
         .child(name_text(tag.name.clone(), "name", t.font.caption).color(c));
     if tag.archived { chip.child(text("archived").font(t.font.caption).color(t.p.muted)) } else { chip }
 }
@@ -91,7 +92,7 @@ fn archived_toggle(s: &State, t: &Theme) -> Option<El> {
             .role("checkbox")
             .checked(s.editing.show_archived)
             .preserve_focus_on_press(true)
-            .on_press(State::toggle_archived_suggestions)
+            .on_press(|w: &mut WindowShell| w.session_mut().toggle_archived_suggestions())
             .child(text(says).font(t.font.caption).color(t.p.muted))
     })
 }

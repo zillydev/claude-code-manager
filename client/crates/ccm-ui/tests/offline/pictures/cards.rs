@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::transcript::RowKind;
 use rune::Runtime;
 
@@ -88,8 +88,8 @@ pub const CASES: [Case; 3] = [
 /// Fixture `name` open in mode `mode`, its images decoded, wheeled back to `prompt`.
 fn at(app: &mut TestApp, name: &str, mode: &str, prompt: &str) {
     open(app, name);
-    app.rt.update(|s, _| s.set_mode(mode));
-    app.rt.state.transcript_view().images.wait();
+    app.rt.update(|s, _| s.session_mut().set_mode(mode));
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     to_text(app, prompt);
 }
@@ -128,9 +128,9 @@ pub fn coverage(case: &Case) -> Option<&'static str> {
 }
 
 /// Adds what `rt` shows of each card its open session draws.
-pub fn gather(rt: &Runtime<State>, seen: &mut Seen) {
+pub fn gather(rt: &Runtime<WindowShell>, seen: &mut Seen) {
     let all: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
-    for row in rt.state.transcript_view().rows() {
+    for row in rt.state.session().transcript_view().rows() {
         let RowKind::Turn(tr) = &row.kind else { continue };
         for (b, card) in &tr.cards {
             let id = format!("{}/b{b}", row.key);

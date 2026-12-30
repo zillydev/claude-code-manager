@@ -5,7 +5,7 @@
 //! Escape and ⌘. leave that turn running.
 
 use ccm_domain::backend::meta::SessionMeta;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use super::{open, opened};
@@ -26,8 +26,8 @@ fn bookmarked() -> Seed {
 }
 
 /// The view draws the session's live turn: rows of its own, or blocks continuing the last settled row.
-fn draws_live(rt: &Runtime<State>) -> bool {
-    let tv = rt.state.transcript_view();
+fn draws_live(rt: &Runtime<WindowShell>) -> bool {
+    let tv = rt.state.session().transcript_view();
     !tv.live_rows().is_empty() || tv.rows().iter().any(|r| tv.extension(&r.key).is_some())
 }
 
@@ -41,7 +41,7 @@ fn running_on_branch() -> TestApp {
     open(&mut app, SESSION);
     app.pump_until("the live reply at the tip", |rt| rt.find("dock").is_some() && draws_live(rt));
     let id = app.sid(SESSION);
-    app.rt.state.open_at(&id, prompt(SESSION, 1));
+    app.rt.state.session_mut().open_at(&id, prompt(SESSION, 1));
     settle(&mut app.rt);
     click(&mut app.rt, "miss-branch");
     on_branch(&mut app, true);
@@ -51,7 +51,7 @@ fn running_on_branch() -> TestApp {
 /// Frames until the view shows the session on the branch it names (`None`: the tip), with its turns.
 fn on_branch(app: &mut TestApp, branch: bool) {
     app.pump_until("the reopened view", |rt| {
-        let tv = rt.state.transcript_view();
+        let tv = rt.state.session().transcript_view();
         tv.branch().is_some() == branch && !tv.turns().is_empty()
     });
     settle(&mut app.rt);
@@ -59,7 +59,7 @@ fn on_branch(app: &mut TestApp, branch: bool) {
 
 /// The message the view flashed after landing.
 fn landed(app: &TestApp) -> Option<String> {
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     tv.rows().iter().find(|r| Some(r.key.as_str()) == tv.flashing()).map(|r| tv.turns()[r.turn].uuid.clone())
 }
 
@@ -68,7 +68,7 @@ fn an_off_path_jump_shows_its_branch_frozen_and_back_to_current_reopens_the_tip(
     let (mut app, off) = rewound();
     let id = app.sid(SESSION);
     assert!(elements(&app.rt).has("mark-lane"), "the tip draws its bookmark's tick");
-    app.rt.state.open_at(&id, off.clone());
+    app.rt.state.session_mut().open_at(&id, off.clone());
     settle(&mut app.rt);
     let tree = elements(&app.rt);
     assert_eq!(tree.text_in("miss-banner", "text"), Some("That message is on a branch this session rewound away from."));
@@ -94,7 +94,7 @@ fn an_off_path_jump_shows_its_branch_frozen_and_back_to_current_reopens_the_tip(
 fn a_missed_jumps_banner_dismisses() {
     let (mut app, off) = rewound();
     let id = app.sid(SESSION);
-    app.rt.state.open_at(&id, off);
+    app.rt.state.session_mut().open_at(&id, off);
     settle(&mut app.rt);
     click(&mut app.rt, "miss-dismiss");
     assert!(!elements(&app.rt).has("miss-banner"));
@@ -104,15 +104,15 @@ fn a_missed_jumps_banner_dismisses() {
 fn a_jump_from_a_branch_view_to_a_message_on_the_current_branch_lands_there_at_the_tip() {
     let (mut app, off) = rewound();
     let id = app.sid(SESSION);
-    let Some(tip) = app.rt.state.transcript_view().turns().last().map(|t| t.uuid.clone()) else { panic!("no turns") };
-    app.rt.state.open_at(&id, off);
+    let Some(tip) = app.rt.state.session().transcript_view().turns().last().map(|t| t.uuid.clone()) else { panic!("no turns") };
+    app.rt.state.session_mut().open_at(&id, off);
     settle(&mut app.rt);
     click(&mut app.rt, "miss-branch");
     on_branch(&mut app, true);
 
-    app.rt.state.open_at(&id, tip.clone());
+    app.rt.state.session_mut().open_at(&id, tip.clone());
     on_branch(&mut app, false);
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     assert_eq!(tv.miss(), None, "the message is on the current branch: no banner");
     assert_eq!(landed(&app), Some(tip), "it lands on the message");
     assert!(!elements(&app.rt).has("miss-banner") && !elements(&app.rt).has("branch-banner"));
@@ -122,9 +122,9 @@ fn a_jump_from_a_branch_view_to_a_message_on_the_current_branch_lands_there_at_t
 fn a_branch_view_of_a_running_session_offers_no_box_and_draws_no_live_tail() {
     let mut app = running_on_branch();
     assert!(!elements(&app.rt).has("dock"), "nothing sent from a branch could show on it");
-    assert!(!draws_live(&app.rt) && !app.rt.state.transcript_view().running(), "the tip's turn is not this branch's");
-    app.rt.state.chat.draft.replace_text("Sent from the branch.".to_owned());
-    assert_eq!(app.rt.state.submit(false), None, "Enter sends nothing to the tip");
+    assert!(!draws_live(&app.rt) && !app.rt.state.session().transcript_view().running(), "the tip's turn is not this branch's");
+    app.rt.state.session_mut().chat.draft.replace_text("Sent from the branch.".to_owned());
+    assert_eq!(app.rt.state.session_mut().submit(false), None, "Enter sends nothing to the tip");
 
     click(&mut app.rt, "branch-back");
     on_branch(&mut app, false);

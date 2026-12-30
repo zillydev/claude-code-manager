@@ -3,6 +3,7 @@
 //! the folder's latest sessions, each opening on a press. The first send moves the box to the bottom under the live
 //! transcript. A new workspace's screen says what its first send makes instead.
 
+use crate::WindowShell;
 use ccm_domain::SessionId;
 use rune::{El, Icon, col, row, text};
 
@@ -18,21 +19,23 @@ use crate::views::parts::{button, glyph, hard_scrolling, project_label};
 use crate::views::sessions::work_trigger;
 
 /// The start screen while the shown session waits for its first prompt.
-pub fn start(s: &State, t: &Theme) -> Option<El> {
+pub fn start(root: &WindowShell, t: &Theme) -> Option<El> {
+    let s = root.session();
     let facts = s.chat_start()?;
     let rows = facts.recent.iter().map(|(id, name, ago)| (id.clone(), name.clone(), None, ago.clone())).collect();
-    Some(screen(s, heading(s, &facts, t), recent("Recent in this folder", rows, t), t))
+    Some(screen(root, heading(s, &facts, t), recent("Recent in this folder", rows, t), t))
 }
 
 /// The start screen of a workspace its first send makes.
-pub fn lazy(s: &State, t: &Theme) -> Option<El> {
+pub fn lazy(root: &WindowShell, t: &Theme) -> Option<El> {
+    let s = root.session();
     let facts = s.lazy_start_facts()?;
     let rows = facts.recent.iter().map(|(id, name, at, ago)| (id.clone(), name.clone(), Some(at.clone()), ago.clone())).collect();
-    Some(screen(s, lazy_heading(s, &facts, t), recent(&format!("Recent in {}", facts.place), rows, t), t))
+    Some(screen(root, lazy_heading(s, &facts, t), recent(&format!("Recent in {}", facts.place), rows, t), t))
 }
 
 /// `heading` over the dock, `recent` under it.
-fn screen(s: &State, heading: El, recent: Option<El>, t: &Theme) -> El {
+fn screen(s: &WindowShell, heading: El, recent: Option<El>, t: &Theme) -> El {
     let top = col()
         .key("start-top")
         .w_full()
@@ -128,7 +131,7 @@ fn kind_chip(f: &LazyStart, t: &Theme) -> Option<El> {
     }
     let does = "Change type";
     let chip = button(shape.label(format!("Type: {kind}. {does}"))).preserve_focus_on_press(true).help(does);
-    let chip = chip.fill(p.surface).hover_fill(p.hover).focus_border(p.accent).on_press(State::press_kind);
+    let chip = chip.fill(p.surface).hover_fill(p.hover).focus_border(p.accent).on_press(|w: &mut WindowShell| w.session_mut().press_kind());
     Some(chip.child(says(p.text)).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(p.muted)))
 }
 
@@ -145,7 +148,7 @@ fn recent(says: &str, rows: Vec<(SessionId, String, Option<String>, String)>, t:
         button(row().key(format!("recent:{id}")).label(name.clone()).w_full().gap(t.space.md).px(t.space.xs).py(t.space.xs).center_y())
             .radius(radii::CONTROL)
             .hover_fill(p.hover)
-            .on_press(move |s: &mut State| s.open_recent(&open))
+            .on_press(move |s: &mut WindowShell| s.session_mut().open_recent(&open))
             .child(text(name).key("recent-name").grow(size::FILL).min_w(size::ZERO).truncate().font(t.font.t.bubble).color(p.text))
             .children(at.map(|at| quiet(at, "recent-workspace").max_w(size::HEADER_PROJECT_MAX_W).truncate()))
             .child(quiet(ago, "recent-ago"))

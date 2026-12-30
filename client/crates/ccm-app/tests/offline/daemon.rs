@@ -9,7 +9,8 @@ use crate::{
 use ccm_core::{Backend, MultiBackend, persist::ReturnedStore};
 use ccm_domain::{SessionId, SessionState, backend::chat::ReturnedPrompt};
 use ccm_ui::{
-    State,
+    WindowShell,
+    state::State,
     state::{on_quit, quit_request},
 };
 use rune::{Env, Key, KeyEvent, QuitResponse, Runtime, Shell};
@@ -75,7 +76,7 @@ impl Sandbox {
         assert!(out.status.success(), "{args:?}: {out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
     }
-    fn app(&self) -> (Arc<MultiBackend>, Runtime<State>) {
+    fn app(&self) -> (Arc<MultiBackend>, Runtime<WindowShell>) {
         let backend = Arc::new(local::attach(self.command(), self.dir.path().join("cache"), Default::default()).unwrap());
         let mut rt = ccm_ui::app(backend.clone()).headless_runtime((1280., 2000.), Env::new(true, 2.));
         until(&mut rt, |s| !s.rows().is_empty() && s.data().settings.is_some());
@@ -103,36 +104,36 @@ impl Sandbox {
     }
 }
 
-fn until(rt: &mut Runtime<State>, ready: impl Fn(&State) -> bool) {
+fn until(rt: &mut Runtime<WindowShell>, ready: impl Fn(&State) -> bool) {
     assert!(
         ccm_core::timing::poll_until(NEVER, || {
             rt.frame(0.01);
-            ready(&rt.state)
+            ready(rt.state.session())
         }),
         "UI did not settle: {:?}",
-        rt.state.load_error()
+        rt.state.session().load_error()
     );
 }
-fn tap(rt: &mut Runtime<State>, key: &str) {
+fn tap(rt: &mut Runtime<WindowShell>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(rt.double_click_interval + 0.01);
 }
-fn key(rt: &mut Runtime<State>, key: Key) {
+fn key(rt: &mut Runtime<WindowShell>, key: Key) {
     rt.key(KeyEvent::from(key));
     rt.frame(0.);
 }
-fn quit(rt: &mut Runtime<State>) {
+fn quit(rt: &mut Runtime<WindowShell>) {
     rt.update(|s, tx| assert_eq!(quit_request(s, tx), QuitResponse::Defer));
     rt.frame(0.);
 }
-fn finish(rt: &mut Runtime<State>) {
+fn finish(rt: &mut Runtime<WindowShell>) {
     assert_eq!(rt.shell_request, Some(Shell::Quit));
     rt.update(on_quit);
 }
-fn busy(rt: &mut Runtime<State>, id: &SessionId) {
+fn busy(rt: &mut Runtime<WindowShell>, id: &SessionId) {
     until(rt, |s| s.activity(id).is_some_and(|a| a.state == SessionState::Running));
 }
 
@@ -141,7 +142,7 @@ fn keep_detaches_and_the_reply_is_unread_on_relaunch() {
     let sandbox = Sandbox::new();
     let id = sandbox.id("inbox/login");
     let (first, mut rt) = sandbox.app();
-    rt.update(|s, _| s.save_settings(|settings| settings.theme = "light".into()));
+    rt.update(|s, _| s.session_mut().save_settings(|settings| settings.theme = "light".into()));
     tap(&mut rt, &format!("session:{id}"));
     until(&mut rt, |s| s.active_id() == Some(&id) && !s.transcript_view().turns().is_empty());
     tap(&mut rt, "composer");
@@ -154,7 +155,7 @@ fn keep_detaches_and_the_reply_is_unread_on_relaunch() {
     finish(&mut rt);
     let list = sandbox.cli(&["ls"]);
     assert_eq!(list["sessions"][0]["state"], "running", "{list}");
-    let row = rt.state.data().row(&id).unwrap();
+    let row = rt.state.session().data().row(&id).unwrap();
     let time = fixtures::iso(first.now_ms() + 1000);
     let reply = serde_json::json!({"type":"assistant","sessionId":id,"cwd":row.cwd,"uuid":"aabbccdd-0000-4000-8000-000000000011","timestamp":time,"isSidechain":false,"message":{"id":"detached","role":"assistant","model":"m","content":[{"type":"text","text":"Finished while detached"}]}});
     append::append(Path::new(&row.file_path), &format!("{reply}\n"));
@@ -162,8 +163,8 @@ fn keep_detaches_and_the_reply_is_unread_on_relaunch() {
     sandbox.cli(&["wait", id.as_str(), "--timeout", "10s"]);
     let (second, mut rt) = sandbox.app();
     assert_eq!(first.local().welcome().daemon_epoch, second.local().welcome().daemon_epoch);
-    assert_eq!(rt.state.config().theme, "light", "desktop preferences survive a daemon attachment");
-    let data = rt.state.data();
+    assert_eq!(rt.state.session().config().theme, "light", "desktop preferences survive a daemon attachment");
+    let data = rt.state.session().data();
     assert!(data.unread(data.row(&id).unwrap()), "read the durable watermark before seeding the first list");
     let returned = ReturnedStore::new(sandbox.dir.path().join("config/returned.json"));
     returned.keep(&id, vec![ReturnedPrompt::from("recover me".to_owned())]).unwrap();
@@ -207,13 +208,13 @@ fn a_restarted_daemon_restores_the_open_view_and_window_without_relaunch() {
     tap(&mut rt, &format!("session:{id}"));
     until(&mut rt, |s| s.active_id() == Some(&id) && !s.transcript_view().turns().is_empty() && s.chat().is_some());
     let old = backend.local().welcome().daemon_epoch;
-    let before = rt.state.transcript_view().version();
-    let rev = rt.state.chat().unwrap().rev;
+    let before = rt.state.session().transcript_view().version();
+    let rev = rt.state.session().chat().unwrap().rev;
     sandbox.terminate();
     until(&mut rt, |s| {
         backend.local().welcome().daemon_epoch != old && s.transcript_view().version() > before && s.chat().is_some_and(|c| c.rev > rev)
     });
-    assert_eq!(rt.state.active_id(), Some(&id));
+    assert_eq!(rt.state.session().active_id(), Some(&id));
     tap(&mut rt, "composer");
     key(&mut rt, Key::Text("after restart".into()));
     key(&mut rt, Key::Enter);

@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, PathBuf};
 use uuid::Uuid;
 
-pub use file::{ArchiveBlocker, ArchiveOptions, ArchiveResult, RegistryStore};
+pub use file::{Held,ArchiveBlocker, ArchiveOptions, ArchiveResult, RegistryStore};
 use labels::{aliases, label};
 pub use mutate::{AliasConflict, Edit};
 pub use sessions::{Selection, SessionIndex, Work, WorkFilter};

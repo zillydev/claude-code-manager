@@ -3,7 +3,7 @@
 
 use ccm_domain::backend::chat::RunState;
 use ccm_domain::{SessionRow, SessionState};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::list::filter::last_turn_ms;
 use ccm_ui::list::{Column, Sort};
 use rune::Runtime;
@@ -15,7 +15,7 @@ use crate::test_app::Replay;
 const WAITING: &str = "waiting for you";
 
 /// Each drawn row's id and status label, top to bottom; `TALL` draws every listed row.
-fn drawn(rt: &Runtime<State>) -> Vec<(String, String)> {
+fn drawn(rt: &Runtime<WindowShell>) -> Vec<(String, String)> {
     let tree = elements(rt);
     let label = |id: &str| tree.label_in(&format!("session:{id}"), "status").unwrap_or_default().to_owned();
     tree.session_rows().into_iter().map(|id| (id.clone(), label(&id))).collect()
@@ -37,9 +37,9 @@ fn status_of(app: &TestApp, name: &str) -> String {
 }
 
 /// The idle rows' ids as drawn, and as `key` orders them.
-fn idle_order<K: Ord>(rt: &Runtime<State>, key: impl Fn(&SessionRow) -> K) -> (Vec<String>, Vec<String>) {
+fn idle_order<K: Ord>(rt: &Runtime<WindowShell>, key: impl Fn(&SessionRow) -> K) -> (Vec<String>, Vec<String>) {
     let idle: Vec<String> = drawn(rt).into_iter().filter(|(_, s)| s == "idle").map(|(id, _)| id).collect();
-    let mut by_key: Vec<&SessionRow> = rt.state.rows().iter().filter(|r| idle.contains(&r.id.to_string())).collect();
+    let mut by_key: Vec<&SessionRow> = rt.state.session().rows().iter().filter(|r| idle.contains(&r.id.to_string())).collect();
     by_key.sort_by_key(|r| key(r));
     (idle, by_key.into_iter().map(|r| r.id.to_string()).collect())
 }
@@ -58,11 +58,11 @@ fn rows_run_waiting_unread_running_then_the_rest_each_in_the_sorts_order() {
     assert_eq!(idle, newest_first, "the rest, newest first");
     for descending in [true, false] {
         click(&mut app.rt, Column::Title.key());
-        if app.rt.state.sort.descending != descending {
+        if app.rt.state.session().sort.descending != descending {
             click(&mut app.rt, Column::Title.key());
         }
         settle(&mut app.rt);
-        assert_eq!(app.rt.state.sort, Sort { column: Column::Title, descending });
+        assert_eq!(app.rt.state.session().sort, Sort { column: Column::Title, descending });
         let rows = drawn(&app.rt);
         assert!(rows.iter().map(|(_, s)| rank(s)).is_sorted(), "still grouped under a title sort: {rows:?}");
         let tree = elements(&app.rt);
@@ -144,9 +144,9 @@ fn a_session_read_in_another_window_leaves_the_unread_group_here() {
     let (_, mut other) = app.second_window(None);
     other.frame(0.0);
     let notes = app.id("inbox/notes").to_owned();
-    let place = |rt: &Runtime<State>| drawn(rt).iter().position(|(id, _)| *id == notes);
+    let place = |rt: &Runtime<WindowShell>| drawn(rt).iter().position(|(id, _)| *id == notes);
     let login = app.id("inbox/login").to_owned();
-    let login_at = |rt: &Runtime<State>| drawn(rt).iter().position(|(id, _)| *id == login);
+    let login_at = |rt: &Runtime<WindowShell>| drawn(rt).iter().position(|(id, _)| *id == login);
     assert!(place(&other) < login_at(&other), "unread above the running row in the other window");
     let row = app.row("inbox/notes");
     click(&mut app.rt, &row);
@@ -251,7 +251,7 @@ fn a_turn_entirely_between_frames_also_releases_the_open_unread_session() {
 fn a_turn_another_window_sends_between_frames_releases_the_unread_session_held_here() {
     let mut app = draft_in_open_unread_session();
     let (_, mut other) = app.second_window(Some(app.sid("inbox/notes")));
-    let opened = |rt: &Runtime<State>| rt.state.transcript_view().rows().len() > 1;
+    let opened = |rt: &Runtime<WindowShell>| rt.state.session().transcript_view().rows().len() > 1;
     app.pump_with(&mut [&mut other], "notes open in the other window", |_, others| opened(others[0]));
     settle(&mut other);
     click(&mut other, "composer");
@@ -274,7 +274,7 @@ fn a_turn_from_outside_the_app_releases_the_open_unread_session() {
 
 /// `send` presses Enter, then the whole replayed turn folds before `app`'s window draws again, so it never sees a
 /// running host.
-fn between_frames(app: &mut TestApp, send: impl FnOnce(&mut Runtime<State>)) {
+fn between_frames(app: &mut TestApp, send: impl FnOnce(&mut Runtime<WindowShell>)) {
     let notes = app.sid("inbox/notes");
     let shared = std::sync::Arc::clone(app.rt.state.shared());
     shared.hold_events_for_test(true);

@@ -1,11 +1,12 @@
+use anyhow::{bail, ensure, Result};
 use clap::{Args, Subcommand};
-use claude_code_manager_core::todos::{Kind, Query, Scope, Target};
-use std::path::PathBuf;
+use claude_code_manager_core::registry::Registry;
+use claude_code_manager_core::todos::{Query, Scope, Target};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Subcommand)]
 pub enum Op {
-    /// List open todos in the current scope.
-    #[command(visible_alias = "list")]
+    /// List open or finished todos in an explicit scope.
     Ls {
         #[command(flatten)]
         list: List,
@@ -13,6 +14,8 @@ pub enum Op {
         wip: bool,
         #[arg(long)]
         blocked: bool,
+        #[arg(long,conflicts_with_all=["blocked","wip"])]
+        done: bool,
     },
     /// List unblocked todos without a live claim.
     Ready(List),
@@ -23,11 +26,9 @@ pub enum Op {
         #[arg(long)]
         json: bool,
     },
-    /// Add a bug to the selected scope.
-    Bug(New),
-    /// Add a feature to the selected scope.
-    Feature(New),
-    /// Update the title, body, kind or tags.
+    /// Add a todo with --space, --repo, --workspace or --parent.
+    Add(New),
+    /// Update the title, body or tags.
     Edit {
         #[command(flatten)]
         item: Item,
@@ -36,14 +37,22 @@ pub enum Op {
         #[arg(long)]
         body: Option<String>,
         #[arg(long)]
-        kind: Option<Kind>,
-        #[arg(long)]
         add_tag: Vec<String>,
         #[arg(long)]
         rm_tag: Vec<String>,
     },
-    /// Change scope without clearing a claim.
-    #[command(group(clap::ArgGroup::new("destination").required(true).args(["repo", "space", "workspace", "here"])))]
+    /// Attach a subtree under another todo, or detach it without changing scope.
+    #[command(override_usage = "ccm todo reparent [OPTIONS] <REF> (<PARENT-REF> | --root)")]
+    Reparent {
+        #[command(flatten)]
+        item: Item,
+        #[arg(value_name = "PARENT-REF", required_unless_present = "root")]
+        parent: Option<String>,
+        /// Detach from the parent and keep the current scope.
+        #[arg(long, visible_alias = "none", conflicts_with = "parent")]
+        root: bool,
+    },
+    /// Move a subtree to an explicit scope, releasing incompatible claims.
     Move {
         #[command(flatten)]
         item: Item,
@@ -74,7 +83,8 @@ pub enum Op {
     Claim {
         #[command(flatten)]
         item: Item,
-        workspace_ref: Option<String>,
+        #[arg(short='w',long,num_args=0..=1)]
+        workspace: Option<Option<String>>,
         #[arg(long)]
         force: bool,
     },
@@ -93,15 +103,28 @@ pub enum Op {
         item: Item,
         blob: String,
     },
-    /// Remove a todo and its links from all dependents.
-    Done(Item),
+    /// Record completion and keep the todo and its files.
+    Done {
+        #[command(flatten)]
+        item: Item,
+        #[arg(short='w',long,num_args=0..=1)]
+        workspace: Option<Option<String>>,
+    },
+    /// Return to Open without restoring a claim.
+    Reopen(Item),
+    /// Permanently delete a todo by exact six-digit ID.
+    Rm(Item),
+    /// Back up and convert the local v1 store.
+    MigrateV2 {
+        #[arg(long)]
+        json: bool,
+    },
     /// Clear stale claims, dangling blockers and unused attachments.
     Gc {
         #[arg(long)]
         json: bool,
     },
     /// Import legacy v1 todos from a file.
-    #[command(group(clap::ArgGroup::new("destination").required(true).args(["repo", "space", "workspace", "here"])))]
     Import {
         file: PathBuf,
         #[command(flatten)]
@@ -116,11 +139,12 @@ impl Op {
         match self {
             Self::Path { json } => *json,
             Self::Ls { list, .. } | Self::Ready(list) => list.json,
-            Self::Bug(new) | Self::Feature(new) => new.json,
-            Self::Gc { json } | Self::Import { json, .. } => *json,
+            Self::Add(new) => new.json,
+            Self::MigrateV2 { json } | Self::Gc { json } | Self::Import { json, .. } => *json,
             Self::Show(item)
             | Self::Edit { item, .. }
             | Self::Move { item, .. }
+            | Self::Reparent { item, .. }
             | Self::Note { item, .. }
             | Self::Block { item, .. }
             | Self::Unblock { item, .. }
@@ -128,7 +152,9 @@ impl Op {
             | Self::Unclaim(item)
             | Self::Attach { item, .. }
             | Self::Detach { item, .. }
-            | Self::Done(item) => item.json,
+            | Self::Done { item, .. }
+            | Self::Reopen(item)
+            | Self::Rm(item) => item.json,
         }
     }
 }
@@ -138,37 +164,75 @@ pub struct Item {
     #[arg(value_name = "REF")]
     pub reference: String,
     #[arg(long)]
+    pub session: Option<String>,
+    #[arg(long)]
     json: bool,
 }
 
 #[derive(Debug, Args)]
-#[group(multiple = false)]
-pub struct Destination {
+struct RepoSpace {
     #[arg(long)]
     repo: Option<String>,
     #[arg(long)]
     space: Option<String>,
-    /// Target the workspace containing the current directory.
-    #[arg(short = 'w')]
+}
+
+impl RepoSpace {
+    fn resolve(
+        &self,
+        reg: &Registry,
+        workspace: Option<Option<&str>>,
+        alternatives: &str,
+    ) -> Result<Target> {
+        let cwd = Path::new(".");
+        if let Some(reference) = workspace {
+            return Ok(Target::Workspace(reg.resolve(cwd, reference)?));
+        }
+        if let Some(r) = &self.repo {
+            return Ok(Target::Repo(reg.resolve_repo(
+                cwd,
+                r,
+                self.space.as_deref(),
+            )?));
+        }
+        if let Some(s) = &self.space {
+            return Ok(Target::Space(s.clone()));
+        }
+        bail!("specify --repo R [--space S], --space S, {alternatives}")
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct Destination {
+    #[command(flatten)]
+    place: RepoSpace,
+    /// Target the current workspace. Use --workspace REF to name another.
+    #[arg(short = 'w', conflicts_with_all = ["repo", "space", "workspace"])]
     here: bool,
     /// Target a workspace by reference, defaulting to the current one.
-    #[arg(long, num_args = 0..=1, value_name = "REF")]
+    #[arg(long, num_args = 0..=1, value_name = "REF", conflicts_with_all = ["repo", "space"])]
     workspace: Option<Option<String>>,
 }
 
 impl Destination {
-    pub fn target(&self) -> Target<'_> {
-        if let Some(s) = &self.space {
-            Target::Space(s)
-        } else if let Some(r) = &self.repo {
-            Target::Repo(r)
-        } else if self.here {
-            Target::Workspace(None)
-        } else if let Some(r) = &self.workspace {
-            Target::Workspace(r.as_deref())
-        } else {
-            Target::Auto
-        }
+    pub fn specified(&self) -> bool {
+        self.here
+            || self.workspace.is_some()
+            || self.place.repo.is_some()
+            || self.place.space.is_some()
+    }
+
+    pub fn target(&self, reg: &Registry) -> Result<Target> {
+        let workspace = self
+            .workspace
+            .as_ref()
+            .map(|w| w.as_deref())
+            .or(self.here.then_some(None));
+        self.place.resolve(
+            reg,
+            workspace,
+            "-w (current workspace) or --workspace [REF]",
+        )
     }
 }
 
@@ -176,6 +240,9 @@ impl Destination {
 pub struct New {
     #[arg(required = true)]
     pub title: Vec<String>,
+    /// Inherit the scope of this todo.
+    #[arg(long, value_name = "REF")]
+    pub parent: Option<String>,
     #[command(flatten)]
     pub target: Destination,
     #[arg(long)]
@@ -189,27 +256,24 @@ pub struct New {
     #[arg(long)]
     pub claim: bool,
     #[arg(long)]
+    pub session: Option<String>,
+    #[arg(long)]
     json: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct List {
-    #[arg(long, conflicts_with_all = ["space", "repo", "only_space", "only_repo", "workspace"])]
+    #[arg(long, conflicts_with_all = ["space", "repo", "workspace"])]
     all: bool,
-    #[arg(long)]
-    space: Option<String>,
-    #[arg(long)]
-    repo: Option<String>,
-    #[arg(long, conflicts_with_all = ["repo", "only_repo"])]
-    only_space: bool,
-    #[arg(long)]
-    only_repo: bool,
-    #[arg(short = 'w', long, num_args = 0..=1, value_name = "REF", conflicts_with_all = ["repo", "space", "only_space", "only_repo"])]
+    #[command(flatten)]
+    place: RepoSpace,
+    /// List a named workspace or the current workspace when REF is omitted.
+    #[arg(short = 'w', long, num_args = 0..=1, value_name = "REF", conflicts_with_all = ["repo", "space"])]
     workspace: Option<Option<String>>,
-    #[arg(long)]
-    bug: bool,
-    #[arg(long)]
-    feature: bool,
+    #[arg(long, requires = "space", conflicts_with = "repo")]
+    only_space: bool,
+    #[arg(long, requires = "repo")]
+    only_repo: bool,
     #[arg(long)]
     tag: Vec<String>,
     #[arg(long = "match")]
@@ -221,24 +285,28 @@ pub struct List {
 }
 
 impl List {
-    pub fn query(&self) -> Query<'_> {
-        Query {
-            scope: Scope {
-                all: self.all,
-                space: self.space.as_deref(),
-                repo: self.repo.as_deref(),
-                only_space: self.only_space,
-                only_repo: self.only_repo,
-                workspace: self.workspace.as_ref().map(|r| r.as_deref()),
-            },
-            kind: match (self.bug, self.feature) {
-                (true, false) => Some(Kind::Bug),
-                (false, true) => Some(Kind::Feature),
-                _ => None,
-            },
+    pub fn query(&self, reg: &Registry) -> Result<Query<'_>> {
+        let scope = if self.all {
+            Scope::All
+        } else {
+            let workspace = self.workspace.as_ref().map(|w| w.as_deref());
+            match self
+                .place
+                .resolve(reg, workspace, "-w [REF], --workspace [REF] or --all")?
+            {
+                Target::Space(s) => {
+                    ensure!(reg.spaces.contains_key(&s), "unknown space {s:?}");
+                    Scope::Space(s)
+                }
+                Target::Workspace(w) => Scope::Workspace(w),
+                Target::Repo(r) => Scope::Repo(r),
+            }
+        };
+        Ok(Query {
+            only: self.only_space || self.only_repo,
             tags: &self.tag,
             text: self.text.as_deref(),
-            ..Query::default()
-        }
+            ..Query::new(scope)
+        })
     }
 }

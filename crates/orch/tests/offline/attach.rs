@@ -913,6 +913,8 @@ fn older_desktop(rig: &Rig) -> std::os::unix::net::UnixStream {
     let ServerFrame::Welcome(welcome) = framing::read(&mut s).unwrap() else {
         panic!("no Welcome")
     };
+    assert_eq!(PROJECTS, "projects_v2");
+    assert!(!welcome.capabilities.iter().any(|c| c == "projects"));
     for offered in [USAGE, PROJECTS] {
         assert!(
             welcome.capabilities.iter().any(|c| c == offered),

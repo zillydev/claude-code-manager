@@ -21,18 +21,18 @@ fn personal(app: &mut TestApp) {
 
 /// The names the open list offers, in order, and which one is highlighted.
 fn offered(app: &TestApp) -> (Vec<String>, usize) {
-    let Some((id, Inline::Repos { cursor })) = &app.rt.state.menu.picker.inline else { panic!("no list of repos is open") };
-    (app.rt.state.repo_choices(id).iter().map(|c| c.repo.name.clone()).collect(), *cursor)
+    let Some((id, Inline::Repos { cursor })) = &app.rt.state.session().menu.picker.inline else { panic!("no list of repos is open") };
+    (app.rt.state.session().repo_choices(id).iter().map(|c| c.repo.name.clone()).collect(), *cursor)
 }
 
 fn lit(app: &TestApp) -> ccm_ui::list::registry::PickerRow {
-    rows(app)[app.rt.state.menu.cursor].clone()
+    rows(app)[app.rt.state.session().menu.cursor].clone()
 }
 
 /// Whether the highlighted row lies whole in the list.
 fn in_view(app: &TestApp) -> bool {
     let ([_, y, _, h], [_, top, _, all]) =
-        (rect(&app.rt, &ccm_ui::state::menus::item_key(app.rt.state.menu.cursor)), rect(&app.rt, "menu-items"));
+        (rect(&app.rt, &ccm_ui::state::menus::item_key(app.rt.state.session().menu.cursor)), rect(&app.rt, "menu-items"));
     y >= top - 0.5 && y + h <= top + all + 0.5
 }
 
@@ -107,7 +107,7 @@ fn the_list_puts_open_repos_first_and_finds_by_name_and_alias() {
 
     escape(&mut app.rt);
     settle(&mut app.rt);
-    assert_eq!((app.rt.state.open_menu_kind(), has(&app, "project-repos")), (Some(Menu::Project), false));
+    assert_eq!((app.rt.state.session().open_menu_kind(), has(&app, "project-repos")), (Some(Menu::Project), false));
     assert!(focused(&app.rt).is_some_and(|k| k.contains("menu-query")), "the query has the keys again");
     assert_eq!((linked(&app, "hooks"), lit(&app).label.name.as_str()), (Value::Null, "Shared Hooks"));
 }
@@ -139,7 +139,9 @@ fn linking_by_keys_moves_the_row_its_labels_and_its_sessions_under_the_repo_and_
     }
     type_text(&mut app.rt, "bench");
     key(&mut app, Key::Enter);
-    app.pump_until("the row under its repo", |rt| rt.state.picker_rows().iter().any(|r| r.child && r.label.name == "Shared Hooks"));
+    app.pump_until("the row under its repo", |rt| {
+        rt.state.session().picker_rows().iter().any(|r| r.child && r.label.name == "Shared Hooks")
+    });
     settle(&mut app.rt);
     assert_eq!(linked(&app, "hooks"), json!(pid("wb")));
     assert_eq!(stored(&app, "hooks")["repos"].as_array().unwrap().len(), 2, "its worktrees stay");
@@ -148,24 +150,25 @@ fn linking_by_keys_moves_the_row_its_labels_and_its_sessions_under_the_repo_and_
 
     // What the repo's filter lists is what it counted, each named without the repo the filter says.
     let shown = |app: &TestApp| -> Vec<String> {
-        let mut shown: Vec<String> = app.rt.state.visible().map(|r| app.rt.state.project_label(r).text()).collect();
+        let mut shown: Vec<String> = app.rt.state.session().visible().map(|r| app.rt.state.session().project_label(r).text()).collect();
         shown.sort_unstable();
         shown
     };
-    let names = |app: &TestApp| app.rt.state.data().rows.iter().map(|r| app.rt.state.project_name(r)).collect::<Vec<_>>();
+    let names =
+        |app: &TestApp| app.rt.state.session().data().rows.iter().map(|r| app.rt.state.session().project_name(r)).collect::<Vec<_>>();
     assert!(names(&app).contains(&"workbench · Shared Hooks".to_owned()));
-    app.rt.update(|s, _| s.set_project(Some(project("wb"))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(project("wb"))));
     assert_eq!(shown(&app), ["Proj Backlog", "Proj KB Audit", "Shared Hooks"]);
-    app.rt.update(|s, _| s.set_project(Some(project("cm"))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(project("cm"))));
     assert!(!shown(&app).contains(&"Shared Hooks".to_owned()), "though it has that one open too");
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     settle(&mut app.rt);
 
     unfold(&mut app, "workbench");
     act(&mut app, "Shared Hooks");
     assert_eq!(elements(&app.rt).label("project-unlink"), Some("Unlink from repo"));
     click(&mut app.rt, "project-unlink");
-    app.pump_until("the row on its own", |rt| rt.state.picker_rows().iter().any(|r| !r.child && r.label.name == "Shared Hooks"));
+    app.pump_until("the row on its own", |rt| rt.state.session().picker_rows().iter().any(|r| !r.child && r.label.name == "Shared Hooks"));
     settle(&mut app.rt);
     assert!(linked(&app, "hooks").is_null() && in_view(&app));
     assert_eq!((lit(&app).label.name.as_str(), count(&app).as_deref()), ("Shared Hooks", Some("2 sessions")));
@@ -187,7 +190,7 @@ fn a_press_on_a_repo_far_down_a_long_list_links_to_it() {
         let ([_, y, _, h], [_, top, _, all]) = (rect(&app.rt, k), rect(&app.rt, "project-repo-items"));
         y >= top - 0.5 && y + h <= top + all + 0.5
     };
-    let item = |app: &TestApp, at: usize| repo_key(&app.rt.state.repo_choices(&pid("selector"))[at].repo.id);
+    let item = |app: &TestApp, at: usize| repo_key(&app.rt.state.session().repo_choices(&pid("selector"))[at].repo.id);
     for _ in 0..30 {
         press(&mut app.rt, Key::Down, Mods::default());
     }
@@ -205,7 +208,7 @@ fn a_press_on_a_repo_far_down_a_long_list_links_to_it() {
     let name = offered(&app).0[0].clone();
     click(&mut app.rt, &first);
     app.pump_until("the row under the other repo", |rt| {
-        let rows = rt.state.picker_rows();
+        let rows = rt.state.session().picker_rows();
         let at = rows.iter().position(|r| r.label.name == "Selector Redesign");
         at.is_some_and(|at| rows[..at].iter().rev().find(|r| !r.child).is_some_and(|r| r.label.name == name))
     });
@@ -233,9 +236,9 @@ fn moved_in_one_refresh(label: &str, edits: &[&str]) {
     // Only the other window draws until the answer, which comes after the registry, is in.
     let answered = ccm_core::timing::poll_until(crate::test_app::NEVER, || {
         other.frame(0.0);
-        !other.state.data().answers.is_empty()
+        !other.state.session().data().answers.is_empty()
     });
-    assert!(answered && app.rt.state.data().answers.is_empty(), "this window has yet to see either");
+    assert!(answered && app.rt.state.session().data().answers.is_empty(), "this window has yet to see either");
     settle(&mut app.rt);
     let row = lit(&app);
     assert_eq!((row.label.name.as_str(), row.child, workbench(&app).open), (label, true, Some(true)));
@@ -258,14 +261,14 @@ fn a_refused_link_is_said_under_the_rows_and_a_workspace_the_cli_links_keeps_the
     let mut app = start(registry_seed());
     personal(&mut app);
     // Listed when it was picked, the repo no longer takes workspaces.
-    app.rt.update(|s, _| s.set_linked_repo(&pid("hooks"), Some(&pid("tauri"))));
+    app.rt.update(|s, _| s.session_mut().set_linked_repo(&pid("hooks"), Some(&pid("tauri"))));
     app.pump_until("the refusal", |rt| elements(rt).has("project-report"));
     assert!(says(&app, "project-report").contains("ccm repo unarchive legacy-tauri"), "{}", says(&app, "project-report"));
     assert!(linked(&app, "hooks").is_null());
 
     let hooks = row_key(&app, "Shared Hooks");
     scroll_to(&mut app.rt, &hooks);
-    app.rt.state.menu.cursor = labels(&app).iter().position(|l| l == "Shared Hooks").unwrap();
+    app.rt.state.session_mut().menu.cursor = labels(&app).iter().position(|l| l == "Shared Hooks").unwrap();
     edit_entry(&mut app, "hooks", |w| w["linked_repo"] = json!(pid("wb")));
     settle(&mut app.rt);
     assert_eq!((lit(&app).label.name.as_str(), lit(&app).child), ("Shared Hooks", true), "its repo unfolded around it");

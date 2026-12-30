@@ -133,6 +133,11 @@ pub static ZED: Icon = Icon::svg(
     r#"<svg viewBox="-2 -2 28 28"><path fill="currentColor" d="M2.25 1.5a.75.75 0 0 0-.75.75v16.5H0V2.25A2.25 2.25 0 0 1 2.25 0h20.095c1.002 0 1.504 1.212.795 1.92L10.764 14.298h3.486V12.75h1.5v1.922a1.125 1.125 0 0 1-1.125 1.125H9.264l-2.578 2.578h11.689V9h1.5v9.375a1.5 1.5 0 0 1-1.5 1.5H5.185L2.562 22.5H21.75a.75.75 0 0 0 .75-.75V5.25H24v16.5A2.25 2.25 0 0 1 21.75 24H1.655C.653 24 .151 22.788.86 22.08L13.19 9.75H9.75v1.5h-1.5V9.375A1.125 1.125 0 0 1 9.375 8.25h5.314l2.625-2.625H5.625V15h-1.5V5.625a1.5 1.5 0 0 1 1.5-1.5h13.19L21.438 1.5z"/></svg>"#,
 );
 
+/// A todo another one holds up.
+pub static BAN: Icon = line_icon!("ban", r#"<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>"#);
+/// What opens a window of its own.
+pub static ARROW_UP_RIGHT: Icon = line_icon!("arrow-up-right", r#"<path d="M7 7h10v10"/><path d="M7 17 17 7"/>"#);
+
 /// The transcript's ↑/↓ jump buttons and find's previous/next.
 pub static ARROW_UP: Icon = thin_icon!("arrow-up", r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#);
 pub static ARROW_DOWN: Icon = thin_icon!("arrow-down", r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#);

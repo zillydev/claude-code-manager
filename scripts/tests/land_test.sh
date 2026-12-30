@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# scripts/land.sh against a scratch repo with a bare origin and a stub `proj` that logs its calls, so no real todo store
+# scripts/land.sh against a scratch repo with a bare origin and a stub `ccm` that logs its calls, so no real todo store
 # or hook is touched.
 set -euo pipefail
 
 LAND_SRC="$(cd "$(dirname "$0")/.." && pwd)/land.sh"
 TMPS=()
 
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_CEILING_DIRECTORIES PROJ \
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_CEILING_DIRECTORIES CCM \
   GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
@@ -39,9 +39,9 @@ fixture() {
   BR="fix/thing"
   WT="$REPO/worktrees/$BR"
   mkdir -p "$ROOT/bin" "$ROOT/hooks"
-  cat >"$ROOT/bin/proj" <<EOF
+  cat >"$ROOT/bin/ccm" <<EOF
 #!/bin/sh
-printf '%s|proj %s\n' "\$(pwd -P)" "\$*" >>"$LOG"
+printf '%s|ccm %s\n' "\$(pwd -P)" "\$*" >>"$LOG"
 case "\$1" in todo) [ -z "\${STUB_TODO_FAILS:-}" ] || exit 1 ;; esac
 EOF
   cat >"$ROOT/bin/cargo" <<EOF
@@ -49,8 +49,8 @@ EOF
 printf '%s|cargo %s\n' "\$(pwd -P)" "\$*" >>"$LOG"
 [ -z "\${STUB_CARGO_FAILS:-}" ] || exit 1
 EOF
-  chmod +x "$ROOT/bin/proj" "$ROOT/bin/cargo"
-  export PROJ="$ROOT/bin/proj"
+  chmod +x "$ROOT/bin/ccm" "$ROOT/bin/cargo"
+  export CCM="$ROOT/bin/ccm"
   cp "$LAND_SRC" "$ROOT/land.sh"
   LAND="$ROOT/land.sh"
 
@@ -96,7 +96,7 @@ state() {
   if [[ -d "$WT" ]]; then git -C "$WT" status --porcelain --untracked-files=all; fi
 }
 
-# A refusal exits with $1, changes nothing and never reaches `proj`.
+# A refusal exits with $1, changes nothing and never reaches `ccm`.
 refuses() {
   local want="$1" dir="$2" before after
   shift 2
@@ -105,7 +105,7 @@ refuses() {
   after="$(state)"
   [[ "$RC" == "$want" ]] || fail "exit $RC, want $want: $OUT"
   [[ "$before" == "$after" ]] || fail "state changed: $OUT"
-  [[ ! -s "$LOG" ]] || fail "proj ran: $(cat "$LOG")"
+  [[ ! -s "$LOG" ]] || fail "ccm ran: $(cat "$LOG")"
   [[ "$OUT" == *land:* || "$OUT" == usage:* ]] || fail "no reason given: $OUT"
 }
 
@@ -126,7 +126,7 @@ squashes_one_commit_and_removes_the_worktree_branch_and_todos() {
   [[ -d "$REPO/worktrees" ]] || fail "removed worktrees/ itself"
   if git -C "$REPO" show-ref -q --verify "refs/heads/$BR"; then fail "branch not deleted"; fi
   [[ "$(git -C "$REPO" worktree list --porcelain | grep -c '^worktree ')" == 1 ]] || fail "worktree still registered"
-  [[ "$(cat "$LOG")" == "$REPO|proj todo done ab12"$'\n'"$REPO|proj todo done cd34" ]] ||
+  [[ "$(cat "$LOG")" == "$REPO|ccm todo done ab12"$'\n'"$REPO|ccm todo done cd34" ]] ||
     fail "calls: $(cat "$LOG")"
   [[ "$OUT" == *"pushed main to origin/main"* ]] || fail "no push confirmation: $OUT"
   [[ "$OUT" != *"WIP cap"* ]] || fail "warned with no other worktrees: $OUT"
@@ -333,7 +333,7 @@ an_interrupt_during_the_commit_hook_leaves_main_as_it_was() {
   [[ "$(state)" == "$before" ]] || fail "an interrupted land changed main: $(git -C "$REPO" status --short) $(cat "$ROOT/land.out")"
   [[ ! -e "$REPO/.git/SQUASH_MSG" ]] || fail "squash message left behind"
   no_lock
-  [[ ! -s "$LOG" ]] || fail "proj ran: $(cat "$LOG")"
+  [[ ! -s "$LOG" ]] || fail "ccm ran: $(cat "$LOG")"
   echo "ok an_interrupt_during_the_commit_hook_leaves_main_as_it_was"
 }
 
@@ -509,7 +509,7 @@ a_space_lands_through_ccm_and_installs_the_whole_batch() {
   commit "$WT" "touch cli"
   land_in "$REPO" "$BR" "Land cli" --todo ab12 --no-ship
   [[ "$RC" == 0 ]] || fail "exit $RC: $OUT"
-  [[ "$(cat "$LOG")" == "$work|ccm repo land app -m Land cli"$'\n'"$REPO|ccm todo done ab12" ]] || fail "calls: $(cat "$LOG")"
+  [[ "$(cat "$LOG")" == "$work|ccm repo land app -m Land cli"$'\n'"$work|ccm todo done ab12" ]] || fail "calls: $(cat "$LOG")"
   [[ "$OUT" == *"installs deferred with --no-ship"* ]] || fail "no deferral note: $OUT"
   [[ "$(git -C "$REPO" rev-parse refs/land/ship-base)" == "$base" ]] || fail "lost where the batch began"
 
@@ -546,7 +546,7 @@ a_space_lands_through_ccm_and_installs_the_whole_batch() {
   : >"$LOG"
   land_in "$REPO" fix/last "Land last" --todo cd34
   [[ "$RC" == 0 ]] || fail "exit $RC on the retry: $OUT"
-  [[ "$(cat "$LOG")" == "$work|ccm repo land app -m Land last"$'\n'"$REPO|ccm todo done cd34"$'\n'"$REPO|cargo install --path $REPO/crates/cli --locked" ]] ||
+  [[ "$(cat "$LOG")" == "$work|ccm repo land app -m Land last"$'\n'"$work|ccm todo done cd34"$'\n'"$REPO|cargo install --path $REPO/crates/cli --locked" ]] ||
     fail "the retry did not finish the landing: $(cat "$LOG")"
   [[ "$(git -C "$REPO" log --format=%s | grep -c '^Land last$')" == 1 ]] || fail "landed twice"
   no_lock

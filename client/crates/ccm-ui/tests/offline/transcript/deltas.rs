@@ -10,8 +10,8 @@ use super::{drawn_rows, open, opened};
 use crate::support::{Seed, settle};
 use crate::test_app::{append, session_file};
 
-fn result_text(rt: &rune::Runtime<ccm_ui::State>, at: usize) -> Option<String> {
-    let t = rt.state.transcript()?;
+fn result_text(rt: &rune::Runtime<ccm_ui::WindowShell>, at: usize) -> Option<String> {
+    let t = rt.state.session().transcript()?;
     let TurnKind::Assistant { blocks, .. } = &t.turns.get(at)?.kind else { return None };
     blocks.iter().find_map(|b| match b {
         Block::ToolCall { result, .. } => result.as_ref().map(|r| r.text.clone()),
@@ -25,7 +25,7 @@ fn a_late_result_settles_the_call_already_drawn_and_twice_changes_nothing() {
     let mut app = opened(Seed::new(), "claude-unhosted-bg");
     let rt = &mut app.rt;
     let (at, id) = {
-        let turns = rt.state.transcript_view().turns();
+        let turns = rt.state.session().transcript_view().turns();
         let calling = turns.iter().position(|t| matches!(&t.kind, TurnKind::Assistant { blocks, .. } if blocks.iter().any(|b| matches!(b, Block::ToolCall { result: None, .. }))));
         let Some(at) = calling else { panic!("no unresolved call") };
         let TurnKind::Assistant { blocks, .. } = &turns[at].kind else { unreachable!() };
@@ -33,18 +33,18 @@ fn a_late_result_settles_the_call_already_drawn_and_twice_changes_nothing() {
         (at, id)
     };
     assert_eq!(result_text(rt, at), None);
-    let view = rt.state.transcript_view().view().unwrap_or_else(|| panic!("a view"));
+    let view = rt.state.session().transcript_view().view().unwrap_or_else(|| panic!("a view"));
     let late = ToolResult::text(id.as_str(), "done after 150s", false);
     let delta = TranscriptDelta { from: u32::try_from(at + 1).unwrap_or(u32::MAX), results: vec![late], ..TranscriptDelta::default() };
     let (key, shared) = (rt.state.key().clone(), std::sync::Arc::clone(rt.state.shared()));
     shared.deliver(&key, WindowEvent::TranscriptDelta { view, delta: delta.clone() });
     settle(rt);
     assert_eq!(result_text(rt, at).as_deref(), Some("done after 150s"));
-    let (rows, version) = (rt.state.transcript_view().rows().to_vec(), rt.state.transcript_view().version());
+    let (rows, version) = (rt.state.session().transcript_view().rows().to_vec(), rt.state.session().transcript_view().version());
     shared.deliver(&key, WindowEvent::TranscriptDelta { view, delta });
     settle(rt);
-    assert_eq!(rt.state.transcript_view().rows(), rows, "folding it again draws the same rows");
-    assert_eq!(rt.state.transcript_view().version(), version, "nor does the list reread its keys");
+    assert_eq!(rt.state.session().transcript_view().rows(), rows, "folding it again draws the same rows");
+    assert_eq!(rt.state.session().transcript_view().version(), version, "nor does the list reread its keys");
 }
 
 /// Claude Code writes a reply's next content block as another line of the same message, then the next prompt.

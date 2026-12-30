@@ -65,7 +65,8 @@ impl State {
         let hold = relisted && !self.list_scroll.at_top();
         match (reveal, hold) {
             (Some(id), false) => tx.scroll_into_view_in(LIST, row_key(&id)),
-            (reveal, true) => tx.read_elements(move |s: &mut State, elements, tx| {
+            (reveal, true) => tx.read_elements(move |shell: &mut crate::WindowShell, elements, tx| {
+                let s = shell.session_mut();
                 let held = s.held_row(elements).filter(|&held| reveal.as_ref().is_none_or(|id| s.stays_in_view(elements, held, id)));
                 match (held.and_then(|(place, at)| Some((row_key(&s.visible_row(place)?.id), at))), reveal) {
                     (Some((key, at)), _) => tx.scroll_key_to(key, at),

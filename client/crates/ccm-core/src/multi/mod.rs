@@ -213,6 +213,8 @@ impl Backend for MultiBackend {
             Command::ReadAttachment { .. }
                 | Command::SaveDevice(_)
                 | Command::PinMachine { .. }
+                | Command::Todo { .. }
+                | Command::LoadTodos
                 | Command::Projects(_)
                 | Command::Automations(_)
         ) {

@@ -131,7 +131,7 @@ fn lines(doc: &ProjectsDoc, show: &Show) -> Vec<String> {
         folds,
         places: &places,
         now_ms: NOW,
-        counts: "session",
+        counts: Counts::Sessions,
     };
     let rows = picker_rows(doc, &tallies(), scope);
     let mut section = None;
@@ -212,8 +212,16 @@ fn a_repo_s_count_pick_and_labels_cover_the_same_workspaces() {
     t.workspaces.entry("old".into()).or_default().add(NOW - MINUTE_MS, Status::Idle);
     t.all += 1;
     let (folds, places) = (Folds::default(), Places::default());
-    let scope =
-        Scope { space: None, query: "", archived: false, picked: None, folds: &folds, places: &places, now_ms: NOW, counts: "session" };
+    let scope = Scope {
+        space: None,
+        query: "",
+        archived: false,
+        picked: None,
+        folds: &folds,
+        places: &places,
+        now_ms: NOW,
+        counts: Counts::Sessions,
+    };
     let rows = picker_rows(&doc, &t, scope);
     assert_eq!(rows[0].when.as_deref(), Some("9 sessions"), "All spaces excludes archived workspace sessions");
     for (repo, active, labelled_ids, count, when) in [
@@ -333,8 +341,16 @@ fn three_or_more_repos_without_workspaces_fold_under_one_row() {
     bare.workspaces.push(workspace("loose", "home", "feature", "Loose", &[]));
     assert_eq!(projects(&bare, shown(false, &[]))[..2], ["Loose | no sessions", "▸ 5 more repos | "]);
     let (folds, places) = (Folds::default(), Places::default());
-    let scope =
-        Scope { space: None, query: "", archived: false, picked: None, folds: &folds, places: &places, now_ms: NOW, counts: "session" };
+    let scope = Scope {
+        space: None,
+        query: "",
+        archived: false,
+        picked: None,
+        folds: &folds,
+        places: &places,
+        now_ms: NOW,
+        counts: Counts::Sessions,
+    };
     let quiet: Vec<String> = picker_rows(&crowded(3), &tallies(), scope).into_iter().filter(|r| r.idle).map(|r| r.label.name).collect();
     assert_eq!(quiet, ["zeta", "Alpha"], "only a repo with nothing to show is muted");
     assert_eq!(lines(&crowded(4), &searching("mid")), ["mid | no sessions"], "a search stays flat");
@@ -353,7 +369,7 @@ fn the_fold_of_repos_opens_by_itself_around_the_pick() {
             folds,
             places: &places,
             now_ms: NOW,
-            counts: "session",
+            counts: Counts::Sessions,
         };
         picker_rows(&crowded(4), &tallies(), scope)
     };
@@ -387,8 +403,16 @@ fn an_archived_repo_takes_the_workspaces_linked_to_it_and_leaves_those_that_only
     assert_eq!((&shown[3..7], shown[7].as_str()), (&cm.map(str::to_owned)[..], "Shared Hooks | 3h"), "each is listed once: {shown:#?}");
 
     let places = Places::default();
-    let scope =
-        Scope { space: None, query: "", archived: true, picked: None, folds: &all.folds, places: &places, now_ms: NOW, counts: "session" };
+    let scope = Scope {
+        space: None,
+        query: "",
+        archived: true,
+        picked: None,
+        folds: &all.folds,
+        places: &places,
+        now_ms: NOW,
+        counts: Counts::Sessions,
+    };
     let rows = picker_rows(&doc, &tallies(), scope);
     let dim = |name: &str| rows.iter().find(|r| r.label.name == name).map(|r| r.archived);
     assert_eq!((dim("UUID Projects"), dim("wb"), dim("Shared Hooks")), (Some(true), Some(false), Some(false)));
@@ -432,8 +456,16 @@ fn a_search_lists_matches_by_name_alias_or_path_and_folds_the_archived_ones() {
     assert_eq!(lines(&doc(), &Show { query: "rune", ..browsing("work") }), Vec::<String>::new(), "another space's");
 
     let (folds, places) = (Folds::default(), Places::default());
-    let scope =
-        Scope { space: None, query: "uuid", archived: false, picked: None, folds: &folds, places: &places, now_ms: NOW, counts: "session" };
+    let scope = Scope {
+        space: None,
+        query: "uuid",
+        archived: false,
+        picked: None,
+        folds: &folds,
+        places: &places,
+        now_ms: NOW,
+        counts: Counts::Sessions,
+    };
     let rows = picker_rows(&doc(), &tallies(), scope);
     assert_eq!(rows[0].hit.clone().and_then(|hit| rows[0].label.name.get(hit)), Some("UUID"));
     let rows = picker_rows(&doc(), &tallies(), Scope { query: "todo", ..scope });
@@ -482,7 +514,7 @@ fn the_pick_is_checked_and_its_repo_or_folder_list_opens() {
             folds: &folds,
             places: &places,
             now_ms: NOW,
-            counts: "session",
+            counts: Counts::Sessions,
         };
         let rows = picker_rows(&doc(), &tallies(), scope);
         rows.into_iter().filter(|r| r.checked).map(|r| (r.label.text(), r.child)).collect::<Vec<_>>()

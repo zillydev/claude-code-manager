@@ -54,7 +54,7 @@ fn models() -> Seed {
 }
 
 fn models_listed(app: &mut TestApp, _: (f32, f32)) {
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == ccm_domain::Provider::ALL.len());
+    app.pump_until("every provider's models", |rt| rt.state.session().data().infos.len() == ccm_domain::Provider::ALL.len());
 }
 
 fn empty() -> Seed {
@@ -123,11 +123,11 @@ fn new_projects(app: &mut TestApp, _: (f32, f32)) {
 /// "+ New" under All projects with docs-site the default project: the folders, its highlight on docs-site's row.
 fn new_folder(app: &mut TestApp, size: (f32, f32)) {
     let docs = app.listed("inbox/links").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     new_projects(app, size);
     let rt = &app.rt;
-    let items = rt.state.menu_items(Menu::NewSession);
-    let at = rt.state.menu.cursor;
+    let items = rt.state.session().menu_items(Menu::NewSession);
+    let at = rt.state.session().menu.cursor;
     assert!(at > 0, "the default project, not merely the first folder");
     assert_eq!(items.get(at).map(|i| &i.pick), Some(&Pick::Folder(ccm_ui::list::projects::Folder::local(docs))));
     assert_eq!(items.get(at).map(|i| i.label.as_str()), Some("docs-site"));
@@ -140,7 +140,7 @@ fn new_typed(app: &mut TestApp, size: (f32, f32)) {
     new_projects(app, size);
     let rt = &mut app.rt;
     type_text(rt, "/tmp");
-    let first = rt.state.open_menu_kind().and_then(|m| rt.state.menu_items(m).into_iter().next()).map(|i| i.label);
+    let first = rt.state.session().open_menu_kind().and_then(|m| rt.state.session().menu_items(m).into_iter().next()).map(|i| i.label);
     assert_eq!(first.as_deref(), Some("Start in /tmp"));
 }
 

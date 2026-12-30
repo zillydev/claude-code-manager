@@ -1,6 +1,7 @@
 //! The header's Open in Zed: one icon button for the open session's folder, or, while its workspace has worktrees open,
 //! a split one whose ▾ lists them.
 
+use crate::WindowShell;
 use rune::{El, el, row};
 
 use super::header::edged;
@@ -21,7 +22,8 @@ pub(super) fn control(s: &State, t: &Theme) -> Option<El> {
     let open = s.open_menu_kind() == Some(Menu::Zed);
     let ink = if open { t.p.accent } else { t.p.muted };
     let pick = half(Menu::Zed.anchor(), "Open workspace or worktree in Zed", t).px(t.space.xs);
-    let pick = pick.on_press(|s: &mut State| s.open_menu(Menu::Zed)).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(ink));
+    let pick =
+        pick.on_press(|s: &mut WindowShell| s.session_mut().open_menu(Menu::Zed)).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(ink));
     // Short of the control's edges, whose border it would draw over.
     let divider = el().w(size::BORDER).h(height(t) - 2.0 * size::BORDER).fill(t.p.border);
     let split = row().key("header-zed").center_y().child(opener("Open workspace in Zed", folder, t)).child(divider).child(pick);
@@ -31,7 +33,7 @@ pub(super) fn control(s: &State, t: &Theme) -> Option<El> {
 fn opener(label: &str, folder: Folder, t: &Theme) -> El {
     half("open-in-zed", label, t)
         .px(t.space.sm)
-        .on_press(move |s: &mut State| s.open_in_zed(&folder))
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_in_zed(&folder))
         .child(glyph(&ZED, size::FILTER_ICON).color(t.p.muted))
 }
 

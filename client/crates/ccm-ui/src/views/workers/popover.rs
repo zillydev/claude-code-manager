@@ -2,6 +2,7 @@
 //! `Delete finished` pill over a hairline, uppercase section heads when live, full-bleed rows on vertical guide lines
 //! with overlaid fold chevrons and a check on the viewed worker, and the key legend under a hairline.
 
+use crate::WindowShell;
 use ccm_domain::{SessionId, SessionRow, SessionState};
 use rune::{El, Tx, col, el, row, text};
 
@@ -44,7 +45,7 @@ pub(in crate::views) fn popover(s: &State, t: &Theme) -> Option<El> {
     let list = hard_scrolling(col().key("worker-lines").w_full().shrink().min_h(size::ZERO).children(rows), t);
     let surface = col().key(WORKERS_POPOVER).role("dialog").label("Workers").w(hung_w(s)).shrink().min_h(size::ZERO);
     let surface = menu_surface(surface, t)
-        .on_key_preview(on_workers_key)
+        .on_key_preview(|w: &mut WindowShell, ev, tx| on_workers_key(w.session_mut(), ev, tx))
         .child(head(s, &owner, t))
         .child(hairline(t))
         .child(list.max_h(t.em(ems::PICKER_LIST)))
@@ -115,7 +116,11 @@ fn delete_pill(s: &State, t: &Theme) -> El {
         .border(size::BORDER, t.p.border);
     let text_el = text(label).font(t.font.control).color(if enabled { t.p.danger } else { t.p.muted });
     if enabled {
-        button(shape).hover_fill(t.p.hover).hover_border(t.p.danger).on_press(State::ask_delete_finished).child(text_el)
+        button(shape)
+            .hover_fill(t.p.hover)
+            .hover_border(t.p.danger)
+            .on_press(|w: &mut WindowShell| w.session_mut().ask_delete_finished())
+            .child(text_el)
     } else {
         shape.role("button").disabled(true).opacity(opacity::DISABLED).child(text_el)
     }
@@ -157,7 +162,7 @@ fn worker_row(s: &State, entry: &Entry, r: &SessionRow, lit: bool, t: &Theme) ->
     let fold = entry.open.map(|open| {
         let (key, label) = (entry.key.clone(), if open { "Fold its workers" } else { "Show its workers" });
         let chevron = glyph(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, size::META_ICON).color(muted);
-        row_button("fold", label, t).on_press(move |s: &mut State| s.fold_workers(&key, !open)).child(chevron)
+        row_button("fold", label, t).on_press(move |s: &mut WindowShell| s.session_mut().fold_workers(&key, !open)).child(chevron)
     });
     let mut content =
         row().grow(size::FILL).min_w(size::ZERO).pl(inset).py(t.space.xs + t.space.xxs).gap(t.space.xs + t.space.xxs).center_y();
@@ -190,7 +195,7 @@ fn worker_row(s: &State, entry: &Entry, r: &SessionRow, lit: bool, t: &Theme) ->
         .checked(viewed)
         .preserve_focus_on_press(true)
         .hover_fill(t.p.hover)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.take_worker(&taken))
+        .on_press(move |s: &mut WindowShell, _tx: &mut Tx| s.session_mut().take_worker(&taken))
         .child(lead)
         .child(content);
     if let Some(fold) = overlay_fold {
@@ -230,7 +235,7 @@ fn finished_row(s: &State, entry: &Entry, under: Option<&SessionId>, lit: bool, 
         .role("menuitem")
         .preserve_focus_on_press(true)
         .hover_fill(t.p.hover)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.take_worker(&taken))
+        .on_press(move |s: &mut WindowShell, _tx: &mut Tx| s.session_mut().take_worker(&taken))
         .child(lead)
         .child(content);
     if let Some(chevron) = overlay_chevron {

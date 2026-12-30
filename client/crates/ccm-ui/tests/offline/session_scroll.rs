@@ -2,7 +2,7 @@
 //! hold still through a poll, filter, sort or pick; a session the window comes to show scrolls into view.
 
 use ccm_domain::{Provider, SessionState};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::list::filter::last_turn_ms;
 use ccm_ui::list::{Column, TimeWindow};
 use rune::Runtime;
@@ -11,19 +11,19 @@ use crate::support::{Seed, TestApp, click, menu_item, new_session, rect, rect_in
 use crate::test_app::Replay;
 
 /// How far the list is scrolled.
-fn offset(rt: &Runtime<State>) -> f32 {
+fn offset(rt: &Runtime<WindowShell>) -> f32 {
     rect(rt, "session-rows")[1] - rect(rt, "session-list")[1]
 }
 
 /// The row drawn first in the list's viewport, and where it sits.
-fn first_shown(rt: &Runtime<State>) -> (String, f32) {
+fn first_shown(rt: &Runtime<WindowShell>) -> (String, f32) {
     let [_, top, ..] = rect(rt, "session-rows");
     let rows = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("session:")));
     let shown = rows.filter(|e| e.rect[1] + e.rect[3] > top + 1.0).map(|e| (e.key.unwrap_or_default(), e.rect[1]));
     shown.min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_else(|| panic!("no row shows"))
 }
 
-fn wheel_list(rt: &mut Runtime<State>, by: f32) {
+fn wheel_list(rt: &mut Runtime<WindowShell>, by: f32) {
     let Some((x, y)) = rt.find("session-rows") else { panic!("no session list") };
     rt.pointer_move(x, y);
     rt.wheel(x, y, by);
@@ -32,7 +32,7 @@ fn wheel_list(rt: &mut Runtime<State>, by: f32) {
 
 /// The lowest-listed Claude fixture, which a turn landing in raises to the head of the list sorted by last turn.
 fn lowest(app: &TestApp) -> String {
-    let claude = app.rt.state.visible().filter(|r| r.provider == Provider::Claude).map(|r| r.id.to_string()).collect::<Vec<_>>();
+    let claude = app.rt.state.session().visible().filter(|r| r.provider == Provider::Claude).map(|r| r.id.to_string()).collect::<Vec<_>>();
     let name = |id: &String| app.ids.iter().find(|(_, v)| *v == id).map(|(name, _)| name.clone());
     claude.iter().rev().find_map(name).unwrap_or_else(|| panic!("no Claude fixture listed"))
 }
@@ -46,14 +46,18 @@ fn raise_lowest(scroll: f32) -> ((f32, String, f32), (f32, String, f32), String)
     }
     let name = lowest(&app);
     let raised = app.row(&name);
-    let at = |rt: &Runtime<State>| {
+    let at = |rt: &Runtime<WindowShell>| {
         let (row, y) = first_shown(rt);
         (offset(rt), row, y)
     };
     let before = at(&app.rt);
     app.land_turn(&name);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible().next().map(|r| format!("session:{}", r.id)), Some(raised.clone()), "{name} rose to the head");
+    assert_eq!(
+        app.rt.state.session().visible().next().map(|r| format!("session:{}", r.id)),
+        Some(raised.clone()),
+        "{name} rose to the head"
+    );
     (before, at(&app.rt), raised)
 }
 
@@ -76,7 +80,7 @@ fn scrolled_down_the_rows_being_read_hold_still_as_a_session_moves_above_them() 
 type Placed = Vec<(String, f32)>;
 
 /// The rows drawn in the list's viewport, top to bottom, and where each sits below the viewport's top.
-fn shown(rt: &Runtime<State>) -> Placed {
+fn shown(rt: &Runtime<WindowShell>) -> Placed {
     let [_, top, _, h] = rect(rt, "session-rows");
     let rows = rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("session:")));
     let mut shown: Placed = rows
@@ -92,7 +96,8 @@ fn shown(rt: &Runtime<State>) -> Placed {
 fn scrolled_to_a_claude_row(app: &mut TestApp) -> (String, String) {
     settle(&mut app.rt);
     wheel_list(&mut app.rt, -300.0);
-    let claude: Vec<String> = app.rt.state.visible().filter(|r| r.provider == Provider::Claude).map(|r| r.id.to_string()).collect();
+    let claude: Vec<String> =
+        app.rt.state.session().visible().filter(|r| r.provider == Provider::Claude).map(|r| r.id.to_string()).collect();
     let named = |key: &str| {
         let id = key.strip_prefix("session:").unwrap_or_default();
         let name = app.ids.iter().find(|(_, v)| *v == id).map(|(name, _)| name.clone());
@@ -116,7 +121,7 @@ fn promote_first_shown(mut app: TestApp, promote: impl FnOnce(&mut TestApp, &str
     assert!(before.len() >= 3, "rows under {name}: {before:?}");
     promote(&mut app, &name);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible().next().map(|r| format!("session:{}", r.id)), Some(key), "{name} rose to the head");
+    assert_eq!(app.rt.state.session().visible().next().map(|r| format!("session:{}", r.id)), Some(key), "{name} rose to the head");
     let after = shown(&app.rt);
     let held = before.iter().map(|(k, _)| after.iter().find(|(a, _)| a == k).cloned().unwrap_or_else(|| (k.clone(), f32::NAN))).collect();
     (before, held)
@@ -151,7 +156,7 @@ fn open_unread(app: &mut TestApp, name: &str) -> String {
     let key = app.row(name);
     click(&mut app.rt, &key);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.active_id(), Some(&app.sid(name)));
+    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid(name)));
     key
 }
 
@@ -171,12 +176,12 @@ fn held_open_row_first_shown(app: &mut TestApp) -> (String, Placed) {
 }
 
 /// Where `key`'s row is listed.
-fn place(rt: &Runtime<State>, key: &str) -> Option<usize> {
-    rt.state.visible().position(|r| key.strip_prefix("session:") == Some(r.id.as_str()))
+fn place(rt: &Runtime<WindowShell>, key: &str) -> Option<usize> {
+    rt.state.session().visible().position(|r| key.strip_prefix("session:") == Some(r.id.as_str()))
 }
 
 /// Where each of `before`'s rows is drawn now.
-fn placed_now(rt: &Runtime<State>, before: &Placed) -> Placed {
+fn placed_now(rt: &Runtime<WindowShell>, before: &Placed) -> Placed {
     let after = shown(rt);
     before.iter().map(|(k, _)| after.iter().find(|(a, _)| a == k).cloned().unwrap_or_else(|| (k.clone(), f32::NAN))).collect()
 }
@@ -188,7 +193,7 @@ fn scrolled_down_the_rows_being_read_hold_still_as_opening_one_of_them_lets_the_
     let (other, _) = before[1].clone();
     click(&mut app.rt, &other);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.active_id().map(|id| format!("session:{id}")), Some(other), "the picked row opens");
+    assert_eq!(app.rt.state.session().active_id().map(|id| format!("session:{id}")), Some(other), "the picked row opens");
     assert!(place(&app.rt, &held) > place(&app.rt, &before[0].0), "the row once open settles among the rest");
     assert_eq!(placed_now(&app.rt, &before), before, "the rows under it hold their places");
 }
@@ -198,18 +203,18 @@ fn scrolled_down_the_rows_being_read_hold_still_as_a_filter_lets_the_held_row_se
     let mut app = Seed::new().copied().start();
     let (held, before) = held_open_row_first_shown(&mut app);
     let now = app.now_ms();
-    assert!(app.rt.state.rows().iter().all(|r| TimeWindow::Month.admits(last_turn_ms(r), now)), "the month keeps every row");
+    assert!(app.rt.state.session().rows().iter().all(|r| TimeWindow::Month.admits(last_turn_ms(r), now)), "the month keeps every row");
     click(&mut app.rt, "filter-time");
     let month = menu_item(&app.rt, "Last 30 days");
     click(&mut app.rt, &month);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.filters.window, Some(TimeWindow::Month));
+    assert_eq!(app.rt.state.session().filters.window, Some(TimeWindow::Month));
     assert!(place(&app.rt, &held) > place(&app.rt, &before[0].0), "the filter lets the open row settle among the rest");
     assert_eq!(placed_now(&app.rt, &before), before, "the rows under it hold their places");
 }
 
 /// Whether `key`'s row lies whole inside the list's viewport.
-fn in_view(rt: &Runtime<State>, key: &str) -> bool {
+fn in_view(rt: &Runtime<WindowShell>, key: &str) -> bool {
     let [_, top, _, h] = rect(rt, "session-rows");
     let row = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect);
     row.is_some_and(|[_, y, _, rh]| y >= top - 0.5 && y + rh <= top + h + 0.5)
@@ -238,10 +243,11 @@ fn a_row_opened_at_the_views_foot_stays_whole_as_the_held_row_settles_just_above
     let mut app = Seed::new().copied().start();
     click(&mut app.rt, Column::Title.key());
     let inbox = ["inbox/store", "inbox/notes", "inbox/login", "inbox/dark"].map(|n| app.row(n));
-    let order: Vec<String> = app.rt.state.visible().map(|r| format!("session:{}", r.id)).filter(|k| !inbox.contains(k)).collect();
+    let order: Vec<String> = app.rt.state.session().visible().map(|r| format!("session:{}", r.id)).filter(|k| !inbox.contains(k)).collect();
     let named = |key: &str| app.ids.iter().find(|(_, id)| key.strip_prefix("session:") == Some(id.as_str())).map(|(n, _)| n.clone());
-    let claude =
-        |key: &str| app.rt.state.visible().any(|r| r.provider == Provider::Claude && key.strip_prefix("session:") == Some(r.id.as_str()));
+    let claude = |key: &str| {
+        app.rt.state.session().visible().any(|r| r.provider == Provider::Claude && key.strip_prefix("session:") == Some(r.id.as_str()))
+    };
     let pick = order.windows(2).skip(12).find_map(|w| Some((named(&w[0]).filter(|_| claude(&w[0]))?, w[1].clone())));
     let Some((name, foot)) = pick else { panic!("no Claude fixture with a row after it, far enough down: {order:?}") };
     let held = open_unread(&mut app, &name);
@@ -262,7 +268,8 @@ fn scrolled_down_a_projects_rows_hold_still_as_the_sort_reverses() {
     settle(&mut app.rt);
     click(&mut app.rt, Column::Project.key());
     settle(&mut app.rt);
-    let listed: Vec<(String, String)> = app.rt.state.visible().map(|r| (format!("session:{}", r.id), r.project.clone())).collect();
+    let listed: Vec<(String, String)> =
+        app.rt.state.session().visible().map(|r| (format!("session:{}", r.id), r.project.clone())).collect();
     let block: Vec<String> = listed
         .chunk_by(|a, b| a.1 == b.1)
         .max_by_key(|block| block.len())
@@ -278,7 +285,7 @@ fn scrolled_down_a_projects_rows_hold_still_as_the_sort_reverses() {
     assert!(before.len() >= 2, "the project's rows in view: {before:?}");
     click(&mut app.rt, Column::Project.key());
     settle(&mut app.rt);
-    assert!(!app.rt.state.sort.descending, "the second press reverses the sort");
+    assert!(!app.rt.state.session().sort.descending, "the second press reverses the sort");
     assert_eq!(placed_now(&app.rt, &before), before, "the project's rows hold their places");
 }
 
@@ -289,14 +296,14 @@ fn a_new_session_scrolled_away_from_shows_once_its_first_turn_lists_it() {
     wheel_list(&mut app.rt, -600.0);
     assert!(offset(&app.rt) > 0.0);
     new_session(&mut app.rt);
-    app.pump_until("the new session", |rt| rt.state.fresh_session().is_some());
-    let made = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no new session"));
-    let cwd = app.rt.state.fresh_session().map(str::to_owned).unwrap_or_default();
+    app.pump_until("the new session", |rt| rt.state.session().fresh_session().is_some());
+    let made = app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("no new session"));
+    let cwd = app.rt.state.session().fresh_session().map(str::to_owned).unwrap_or_default();
     app.advance_clock(1_000);
     app.land_first_turn(&made, &cwd);
     settle(&mut app.rt);
     let key = format!("session:{made}");
-    assert_eq!(app.rt.state.visible().next().map(|r| &r.id), Some(&made), "listed at the head");
+    assert_eq!(app.rt.state.session().visible().next().map(|r| &r.id), Some(&made), "listed at the head");
     assert!(in_view(&app.rt, &key), "the list scrolls to the new session's row");
 }
 
@@ -326,6 +333,6 @@ fn a_parent_opened_from_its_forks_origin_badge_scrolls_into_view() {
     app.rt.pointer_down(x, y);
     app.rt.pointer_up(x, y);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.active_id(), Some(&app.sid("lineage-family/root")));
+    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid("lineage-family/root")));
     assert!(in_view(&app.rt, &root), "the parent's row scrolls into view");
 }

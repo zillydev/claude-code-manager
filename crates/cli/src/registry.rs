@@ -7,7 +7,7 @@ mod repo;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use claude_code_manager_core::{
-    registry::{ArchiveOptions, ArchiveResult, Edit, RegistryStore, Space, Workspace},
+    registry::{ArchiveOptions, ArchiveResult, Edit, Held, RegistryStore, Space, Workspace},
     store::{opencode, paths},
 };
 use serde_json::Value;
@@ -433,12 +433,29 @@ impl Workspaces {
                         )
                     }
                     ArchiveResult::Blocked(todos) => {
-                        let lines = todos
-                            .into_iter()
-                            .map(|t| format!("[{}] {}", t.id, t.title))
-                            .collect::<Vec<_>>();
-                        let list = lines.join("\n");
-                        bail!("open todos prevent archiving {id}. Use ccm todo move, ccm todo done or --force:\n{list}")
+                        let mut lines = vec![];
+                        for (scoped, label) in [
+                            (true, "IN THIS WORKSPACE"),
+                            (false, "CLAIMED FROM ELSEWHERE"),
+                        ] {
+                            let group = todos
+                                .iter()
+                                .filter(|t| matches!(t.held, Held::Scoped) == scoped)
+                                .collect::<Vec<_>>();
+                            if !group.is_empty() {
+                                lines.push(label.to_owned());
+                            }
+                            for t in group {
+                                let mut line = format!("[{}] {}", t.id, t.title);
+                                if let Held::Claimed { repo, session } = &t.held {
+                                    for detail in [repo, session].into_iter().flatten() {
+                                        line.push_str(&format!(" · {detail}"));
+                                    }
+                                }
+                                lines.push(line);
+                            }
+                        }
+                        bail!("open todos prevent archiving {id}. Use ccm todo move, ccm todo unclaim or ccm todo done. --force releases claims and leaves scoped todos open.\n{}",lines.join("\n"))
                     }
                 }
             }

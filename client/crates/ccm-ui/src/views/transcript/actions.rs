@@ -4,6 +4,7 @@
 //! the row's live hover opacity, and an element at none takes no press. They show whole, and take keyboard focus, only
 //! while their menu is open, their fork or copy runs, or a copy's outcome or `copied ✓` shows.
 
+use crate::WindowShell;
 use rune::{El, Tx, el, row, text};
 
 use super::ctx::RowCtx;
@@ -48,7 +49,9 @@ pub fn actions(s: &State, row_: &Row, cx: &RowCtx) -> Option<El> {
     } else {
         // The row's body outlives a width change, so the menu reads the column's width when it opens.
         let (key, dark) = (row_.key.clone(), p.dark);
-        more = more.hover_border(p.accent).on_press(move |s: &mut State| s.open_turn_menu(key.clone(), MenuAnchor::More, dark));
+        more = more
+            .hover_border(p.accent)
+            .on_press(move |s: &mut WindowShell| s.session_mut().open_turn_menu(key.clone(), MenuAnchor::More, dark));
     }
     let status = s.captured(&row_.key).map(|went| match went {
         Ok(()) => text("image copied ✓").key("capture-status").font(cx.t.font.caption).color(p.muted),
@@ -56,7 +59,7 @@ pub fn actions(s: &State, row_: &Row, cx: &RowCtx) -> Option<El> {
     });
     let key = row_.key.clone();
     let mut copy = small_button("copy-id", if copied { "copied ✓" } else { "copy id" }, &format!("Copy message id: {uuid}"), &cx.t)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.copy_message_id(&key, tx));
+        .on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().copy_message_id(&key, tx));
     let held = menu || busy || outcome.is_some() || copied;
     if !held {
         // Shown only by the pointer's hover, which runs no view: out of the Tab order and Rune's focus rescue, so no

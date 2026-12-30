@@ -16,8 +16,8 @@ fn offline_session(app: &mut TestApp) {
     past_grace(app);
     let id = app.fleet.clone().unwrap().session("build-box", 1);
     let key = id.to_string();
-    app.pump_until("build-box's stored draft", |rt| !rt.state.data().composer.draft(&key).is_empty());
-    app.rt.update(|s, _| s.select(&id));
+    app.pump_until("build-box's stored draft", |rt| !rt.state.session().data().composer.draft(&key).is_empty());
+    app.rt.update(|s, _| s.session_mut().select(&id));
     settle(&mut app.rt);
 }
 
@@ -25,19 +25,23 @@ fn offline_session(app: &mut TestApp) {
 fn offline_the_box_keeps_its_draft_and_takes_typing_but_sends_nothing_until_the_machine_is_back() {
     let mut app = fleet().start();
     offline_session(&mut app);
-    assert_eq!(app.rt.state.chat.draft.text, "When it comes back, re-run the matrix container build");
+    assert_eq!(app.rt.state.session().chat.draft.text, "When it comes back, re-run the matrix container build");
     let tree = elements(&app.rt);
     assert_eq!(
         tree.text_in("machine-offline", "text"),
         Some("build-box is offline. Your draft is kept, and its agents may still be running.")
     );
-    assert!(!app.rt.state.chat_button().enabled, "Send waits for the machine");
+    assert!(!app.rt.state.session().chat_button().enabled, "Send waits for the machine");
     click(&mut app.rt, "composer");
     press(&mut app.rt, Key::End, Mods { cmd: true, ..Mods::default() });
     type_text(&mut app.rt, " now");
     press(&mut app.rt, Key::Enter, Mods::default());
     settle(&mut app.rt);
-    assert!(app.rt.state.chat.draft.text.ends_with("build now"), "Return sends nothing: {:?}", app.rt.state.chat.draft.text);
+    assert!(
+        app.rt.state.session().chat.draft.text.ends_with("build now"),
+        "Return sends nothing: {:?}",
+        app.rt.state.session().chat.draft.text
+    );
     let fleet = app.fleet.clone().unwrap();
     click(&mut app.rt, "machine-retry");
     assert!(fleet.sent_to("build-box").iter().any(|c| matches!(c, Command::LoadSessions)), "Retry reconnects now");
@@ -53,7 +57,7 @@ fn offline_the_box_keeps_its_draft_and_takes_typing_but_sends_nothing_until_the_
             .any(|c| matches!(c, Command::Composer(ComposerCommand::SetDraft { text, .. }) if text.ends_with("build now")))
     });
     assert_eq!(sends(&fleet), 0, "the draft goes back, never as a prompt");
-    assert!(app.rt.state.chat_button().enabled);
+    assert!(app.rt.state.session().chat_button().enabled);
     assert!(!elements(&app.rt).has("machine-offline"));
 }
 
@@ -63,7 +67,7 @@ fn a_short_drop_says_nothing_and_a_longer_one_says_it_is_reconnecting() {
     app.settle();
     let fleet = app.fleet.clone().unwrap();
     let id = fleet.session("omarchy", 1);
-    app.rt.update(|s, _| s.select(&id));
+    app.rt.update(|s, _| s.session_mut().select(&id));
     settle(&mut app.rt);
     fleet.set_online("omarchy", false);
     app.settle();

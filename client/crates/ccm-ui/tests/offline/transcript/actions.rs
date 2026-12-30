@@ -7,7 +7,7 @@ use ccm_core::Command;
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::backend::transcript::TurnKind;
 use ccm_domain::machines::focus::escape::OverlayKind;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::turn_menu::more_key;
 use rune::Runtime;
 
@@ -30,7 +30,7 @@ fn rows() -> (String, String) {
 }
 
 /// The actions' drawn opacity in row `row`.
-fn shown(rt: &Runtime<State>, row: &str) -> f32 {
+fn shown(rt: &Runtime<WindowShell>, row: &str) -> f32 {
     let all = rt.elements();
     let Some(scope) = all.iter().find(|e| e.key.as_deref() == Some(row) && !e.exiting) else { panic!("no {row}") };
     let inside = format!("{}/", scope.path);
@@ -40,14 +40,14 @@ fn shown(rt: &Runtime<State>, row: &str) -> f32 {
 }
 
 /// Moves the pointer over row `row`'s head and lets its hover land.
-fn hover(rt: &mut Runtime<State>, row: &str) {
+fn hover(rt: &mut Runtime<WindowShell>, row: &str) {
     let [x, y, w, _] = rect_in(rt, row, "head");
     rt.pointer_move(x + w / 2.0, y + 2.0);
     rt.frame(0.0);
 }
 
 /// The open turn menu's item keys and labels.
-fn items(rt: &Runtime<State>) -> Vec<String> {
+fn items(rt: &Runtime<WindowShell>) -> Vec<String> {
     elements(rt).texts_under("turn-menu").into_iter().map(str::to_owned).collect()
 }
 
@@ -61,7 +61,7 @@ fn the_more_button_shows_only_while_its_turn_is_hovered_and_takes_no_press_hidde
     rt.pointer_down(x + w / 2.0, y + h / 2.0);
     rt.pointer_up(x + w / 2.0, y + h / 2.0);
     rt.frame(0.0);
-    assert!(rt.state.turn_menu().is_none(), "a hidden ⋯ takes no press");
+    assert!(rt.state.session().turn_menu().is_none(), "a hidden ⋯ takes no press");
     hover(rt, &a1);
     assert_eq!(shown(rt, &a1), 1.0, "shown while its row is hovered");
     assert_eq!(shown(rt, &u1), 0.0, "and no other row's");
@@ -78,7 +78,7 @@ fn hover_actions_sit_in_their_head_a_gap_over_the_body_and_move_nothing() {
     let mut app = window();
     let (u1, a1) = rows();
     let rt = &mut app.rt;
-    let gap = ccm_ui::tokens::theme(rt.state.config(), true).chat().head;
+    let gap = ccm_ui::tokens::theme(rt.state.session().config(), true).chat().head;
     for (row, body) in [(u1.as_str(), "bubble"), (a1.as_str(), "blocks")] {
         let rest = rect_in(rt, row, body);
         hover(rt, row);
@@ -104,7 +104,7 @@ fn a_right_click_opens_a_turns_menu_and_a_system_line_has_no_actions() {
     assert!(!elements(&app.rt).has("turn-menu"));
     open(&mut app, "rich");
     let neither = |k: &TurnKind| !matches!(k, TurnKind::User { .. } | TurnKind::Assistant { .. });
-    let system = app.rt.state.transcript_view().turns().iter().find(|t| neither(&t.kind)).map(|t| t.uuid.clone());
+    let system = app.rt.state.session().transcript_view().turns().iter().find(|t| neither(&t.kind)).map(|t| t.uuid.clone());
     let Some(system) = system else { panic!("rich holds a compaction") };
     let key = format!("turn:{system}");
     crate::support::reveal_turn(&mut app.rt, &key);
@@ -117,21 +117,21 @@ fn bookmark_and_remove_bookmark_round_trip_through_the_head_and_the_lane() {
     let mut app = window();
     let (_, a1) = rows();
     let session = app.sid(SESSION);
-    let Some(turn) = app.rt.state.transcript_view().turns().iter().find(|t| format!("turn:{}", t.uuid) == a1).cloned() else {
+    let Some(turn) = app.rt.state.session().transcript_view().turns().iter().find(|t| format!("turn:{}", t.uuid) == a1).cloned() else {
         panic!("no reply")
     };
     let (head, line) = (turn.uuid.clone(), turn.uuids.iter().find(|u| **u != turn.uuid).cloned().unwrap_or_default());
     right_click(&mut app.rt, &a1);
     click(&mut app.rt, "turn-bookmark");
-    let marks = |rt: &Runtime<State>| {
-        let all = rt.state.data().meta.sessions.get(session.as_str()).map(|m| m.bookmarks.clone()).unwrap_or_default();
+    let marks = |rt: &Runtime<WindowShell>| {
+        let all = rt.state.session().data().meta.sessions.get(session.as_str()).map(|m| m.bookmarks.clone()).unwrap_or_default();
         all.into_iter().filter(|b| turn.uuids.contains(b)).collect::<Vec<_>>()
     };
     app.pump_until("the bookmark", |rt| !marks(rt).is_empty());
     settle(&mut app.rt);
     assert_eq!(marks(&app.rt), [head], "the head uuid");
     assert!(elements(&app.rt).has("mark-lane"), "a ⚑ tick at once");
-    assert_eq!(app.rt.state.transcript_view().lane().iter().filter(|m| m.bookmarked).count(), 1);
+    assert_eq!(app.rt.state.session().transcript_view().lane().iter().filter(|m| m.bookmarked).count(), 1);
     assert!(elements(&app.rt).texts_under(&a1).contains(&"⚑"), "and a ⚑ in its head");
     app.rt.state.shared().send(Command::Meta(ccm_domain::backend::MetaCommand::ToggleBookmark { session: session.clone(), message: line }));
     app.pump_until("the second line's bookmark", |rt| marks(rt).len() == 2);
@@ -149,7 +149,7 @@ fn copy_id_draws_in_the_accent_under_the_pointer() {
     let (_, a2) = rows();
     let rt = &mut app.rt;
     hover(rt, &a2);
-    let says = |rt: &Runtime<State>| {
+    let says = |rt: &Runtime<WindowShell>| {
         let all = rt.elements();
         let under = |e: &&rune::ElementInfo| !e.exiting && e.path.contains(&format!("/{a2}/")) && e.path.contains("/copy-id/");
         all.iter().filter(under).find(|e| e.text.is_some()).and_then(|e| e.text_color)
@@ -180,17 +180,17 @@ fn copy_id_copies_the_head_uuid() {
 }
 
 /// Frames both windows until the asking one shows a session other than `from`: the fork it asked for.
-fn forked(app: &mut TestApp, other: &mut Runtime<State>, from: &str) -> ccm_domain::SessionId {
+fn forked(app: &mut TestApp, other: &mut Runtime<WindowShell>, from: &str) -> ccm_domain::SessionId {
     app.pump_with(&mut [other], "the fork", |rt, _| {
-        rt.state.active_id().is_some_and(|s| s.as_str() != from) && !rt.state.transcript_view().turns().is_empty()
+        rt.state.session().active_id().is_some_and(|s| s.as_str() != from) && !rt.state.session().transcript_view().turns().is_empty()
     });
     settle(&mut app.rt);
-    app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("nothing open"))
+    app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("nothing open"))
 }
 
 /// Fork from here on the reply, its menu opened by `menu`, in one of two windows on the session: the fork opens in the
 /// asking window alone, tagged as its source, cut at the reply's fork line, with no notice over its rows.
-fn fork_in_one_of_two_windows(menu: fn(&mut Runtime<State>, &str)) {
+fn fork_in_one_of_two_windows(menu: fn(&mut Runtime<WindowShell>, &str)) {
     let tags = vec!["infra".to_owned()];
     let tagged = tags.clone();
     let seed = Seed::new().copied().meta(move |m, ids| {
@@ -199,16 +199,18 @@ fn fork_in_one_of_two_windows(menu: fn(&mut Runtime<State>, &str)) {
     let mut app = opened(seed, SESSION);
     let (from, (_, a1)) = (app.id(SESSION).to_owned(), rows());
     let (_, mut other) = app.second_window(Some(app.sid(SESSION)));
-    app.pump_with(&mut [&mut other], "the second window's transcript", |_, others| !others[0].state.transcript_view().turns().is_empty());
+    app.pump_with(&mut [&mut other], "the second window's transcript", |_, others| {
+        !others[0].state.session().transcript_view().turns().is_empty()
+    });
     settle(&mut other);
     menu(&mut app.rt, &a1);
     click(&mut app.rt, "turn-fork");
     let made = forked(&mut app, &mut other, &from);
-    let cut = app.rt.state.transcript().map(|t| t.turns.len());
+    let cut = app.rt.state.session().transcript().map(|t| t.turns.len());
     assert_eq!(cut, Some(2), "at the reply's fork line: the prompt and the whole reply");
-    assert_eq!(other.state.active_id().map(|s| s.as_str()), Some(from.as_str()), "the other window stays");
+    assert_eq!(other.state.session().active_id().map(|s| s.as_str()), Some(from.as_str()), "the other window stays");
     let config = app.config.clone();
-    let has_tags = |_: &Runtime<State>| {
+    let has_tags = |_: &Runtime<WindowShell>| {
         let doc = ccm_core::persist::MetaStore::new(config.meta_json()).load().map(|s| s.doc).unwrap_or_default();
         doc.sessions.get(made.as_str()).is_some_and(|m| m.tags == tags)
     };
@@ -239,19 +241,22 @@ fn two_windows_forking_one_session_at_once_each_open_their_own_fork() {
     let mut app = opened(Seed::new().copied(), SESSION);
     let (from, (u1, a1)) = (app.id(SESSION).to_owned(), rows());
     let (_, mut other) = app.second_window(Some(app.sid(SESSION)));
-    app.pump_with(&mut [&mut other], "the second window's transcript", |_, others| !others[0].state.transcript_view().turns().is_empty());
+    app.pump_with(&mut [&mut other], "the second window's transcript", |_, others| {
+        !others[0].state.session().transcript_view().turns().is_empty()
+    });
     settle(&mut other);
     // Both ask before either hears an answer, so both answers land in one drain.
-    app.rt.update(|s, _| s.fork_from(&a1));
-    other.update(|s, _| s.fork_from(&u1));
-    let opened_fork =
-        |rt: &Runtime<State>| rt.state.active_id().is_some_and(|s| s.as_str() != from) && !rt.state.transcript_view().turns().is_empty();
+    app.rt.update(|s, _| s.session_mut().fork_from(&a1));
+    other.update(|s, _| s.session_mut().fork_from(&u1));
+    let opened_fork = |rt: &Runtime<WindowShell>| {
+        rt.state.session().active_id().is_some_and(|s| s.as_str() != from) && !rt.state.session().transcript_view().turns().is_empty()
+    };
     app.pump_with(&mut [&mut other], "both forks", |rt, others| opened_fork(rt) && opened_fork(others[0]));
     settle(&mut app.rt);
     settle(&mut other);
-    let (mine, theirs) = (app.rt.state.active_id().cloned(), other.state.active_id().cloned());
+    let (mine, theirs) = (app.rt.state.session().active_id().cloned(), other.state.session().active_id().cloned());
     assert_ne!(mine, theirs, "each window opened the fork it asked for");
-    let cut = |rt: &Runtime<State>| rt.state.transcript().map(|t| t.turns.len());
+    let cut = |rt: &Runtime<WindowShell>| rt.state.session().transcript().map(|t| t.turns.len());
     assert_eq!((cut(&app.rt), cut(&other)), (Some(2), Some(1)), "the reply's fork ends at its reply, the prompt's at the prompt");
 }
 
@@ -272,7 +277,7 @@ fn a_forks_failure_shows_in_the_asking_window_alone() {
     }
     let says = elements(&app.rt).text("fork-error").map(str::to_owned);
     assert!(says.as_deref().is_some_and(|s| !s.is_empty()), "{says:?}");
-    assert_eq!(app.rt.state.active_id().map(|s| s.as_str()), Some(from.as_str()), "nothing opened");
+    assert_eq!(app.rt.state.session().active_id().map(|s| s.as_str()), Some(from.as_str()), "nothing opened");
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
     let tree = elements(&other);
     assert!(!tree.has("fork-error") && !tree.has("load-error"), "the other window shows nothing of it");
@@ -289,10 +294,10 @@ fn the_more_menu_after_a_width_change_copies_at_the_columns_width_now() {
     settle(rt);
     hover(rt, &a1);
     click(rt, &more_key(&a1));
-    let Some(more) = rt.state.turn_menu().map(|m| m.look) else { panic!("no menu") };
+    let Some(more) = rt.state.session().turn_menu().map(|m| m.look) else { panic!("no menu") };
     escape(rt);
     right_click(rt, &a1);
-    let Some(point) = rt.state.turn_menu().map(|m| m.look) else { panic!("no menu") };
+    let Some(point) = rt.state.session().turn_menu().map(|m| m.look) else { panic!("no menu") };
     assert_eq!(more, point, "both menus copy in the look the transcript draws in now");
     let column = reading_column(rt)[2];
     assert!((more.text_w - column).abs() < 0.5, "the copy is {} wide where the column is {column}", more.text_w);
@@ -306,17 +311,17 @@ fn showing_another_session_closes_the_turn_menu_and_the_lightbox() {
     let ((_, a1), here, there) = (rows(), app.sid(SESSION), app.sid("inbox/login"));
     let rt = &mut app.rt;
     right_click(rt, &a1);
-    assert!(rt.state.turn_menu().is_some());
-    rt.state.select(&there);
+    assert!(rt.state.session().turn_menu().is_some());
+    rt.state.session_mut().select(&there);
     settle(rt);
-    assert!(rt.state.turn_menu().is_none(), "the menu closed with its transcript");
+    assert!(rt.state.session().turn_menu().is_none(), "the menu closed with its transcript");
 
-    rt.state.select(&here);
+    rt.state.session_mut().select(&here);
     settle(rt);
-    rt.state.open_image(1);
-    rt.state.select(&there);
+    rt.state.session_mut().open_image(1);
+    rt.state.session_mut().select(&there);
     settle(rt);
     assert!(!elements(rt).has("lightbox-scrim"));
-    let modal = rt.state.esc_snapshot().overlays.into_iter().any(|o| o.kind == OverlayKind::Modal);
+    let modal = rt.state.session().esc_snapshot().overlays.into_iter().any(|o| o.kind == OverlayKind::Modal);
     assert!(!modal, "nothing modal is left to take Escape");
 }

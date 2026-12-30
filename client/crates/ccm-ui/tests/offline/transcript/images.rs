@@ -13,7 +13,7 @@
 //! thumbnail focused from the keyboard, flush with the row's right edge and its bottom, draws its whole focus ring, and
 //! Tab or Shift-Tab onto one the viewport cuts brings it clear of the edge.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::catalog::TurnPicture;
 use ccm_ui::tokens::transcript::{BOTTOM_FADE_H, FOCUS_RING_ROOM, IMAGE_MIN, INLINE_THUMB_MAX_H, THUMB_MAX_H};
 use rune::{ElementInfo, Key, Mods, Runtime};
@@ -33,21 +33,21 @@ const BORDER: f32 = 1.0;
 fn shots_open(size: (f32, f32)) -> TestApp {
     let mut app = with_screenshots(Seed::new().size(size)).start();
     open(&mut app, NAME);
-    app.rt.update(|s, _| s.set_mode("everything"));
-    app.rt.state.transcript_view().images.wait();
+    app.rt.update(|s, _| s.session_mut().set_mode("everything"));
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     app
 }
 
 /// The live element at a path ending `end`.
-fn at(rt: &Runtime<State>, end: &str) -> ElementInfo {
+fn at(rt: &Runtime<WindowShell>, end: &str) -> ElementInfo {
     let found = rt.elements().into_iter().find(|e| !e.exiting && e.path.ends_with(end));
     found.unwrap_or_else(|| panic!("nothing drawn at …{end}"))
 }
 
 /// Checks the thumbnail of a `px` image at `…/<strip>/image-<i>` against the room its strip's parent gives it: its
 /// frame inside the room, its picture at the image's ratio and as large as the room and the height cap allow.
-fn sized(rt: &Runtime<State>, strip: &str, i: usize, px: (u32, u32), at_size: (f32, f32)) {
+fn sized(rt: &Runtime<WindowShell>, strip: &str, i: usize, px: (u32, u32), at_size: (f32, f32)) {
     let frame = at(rt, &format!("/{strip}/image-{i}"));
     let [_, _, pw, ph] = at(rt, &format!("{}/#0", frame.path)).rect;
     let room_path = frame.path.rsplit_once('/').and_then(|(strip, _)| strip.rsplit_once('/')).map_or("", |(p, _)| p);
@@ -84,13 +84,13 @@ fn wide_tall_square_and_small_screenshots_draw_as_large_as_their_column_and_cap_
 }
 
 /// The live element keyed `key` under the element keyed `scope`, if one is drawn.
-fn under(rt: &Runtime<State>, scope: &str, key: &str) -> Option<ElementInfo> {
+fn under(rt: &Runtime<WindowShell>, scope: &str, key: &str) -> Option<ElementInfo> {
     let all = rt.elements();
     let outer = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(scope)).map(|e| format!("{}/", e.path))?;
     all.into_iter().find(|e| !e.exiting && e.path.starts_with(&outer) && e.key.as_deref() == Some(key))
 }
 
-fn rect_under(rt: &Runtime<State>, scope: &str, key: &str) -> Option<[f32; 4]> {
+fn rect_under(rt: &Runtime<WindowShell>, scope: &str, key: &str) -> Option<[f32; 4]> {
     under(rt, scope, key).map(|e| e.rect)
 }
 
@@ -98,7 +98,7 @@ fn rect_under(rt: &Runtime<State>, scope: &str, key: &str) -> Option<[f32; 4]> {
 fn an_image_only_prompt_draws_its_images_under_its_head_with_no_empty_bubble() {
     let mut app = with_image_only(Seed::new()).start();
     open(&mut app, IMAGE_ONLY);
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     let rt = &mut app.rt;
     let [alone, blank, worded] = IMAGE_ONLY_PROMPTS.map(|n| format!("turn:{}", uuid(n)));
@@ -123,20 +123,20 @@ fn an_image_only_prompt_draws_its_images_under_its_head_with_no_empty_bubble() {
 /// Pumps until every image file the open transcript asked for came back, then lets their pictures decode and draw.
 pub fn read_named(app: &mut TestApp) {
     app.pump_until("the named image files' reads", |rt| {
-        rt.state.data().turn_pictures.values().flat_map(|m| m.values()).all(|p| !matches!(p, TurnPicture::Asked))
+        rt.state.session().data().turn_pictures.values().flat_map(|m| m.values()).all(|p| !matches!(p, TurnPicture::Asked))
     });
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
 }
 
 /// The live text element starting `start`.
-fn text_at(rt: &Runtime<State>, start: &str) -> ElementInfo {
+fn text_at(rt: &Runtime<WindowShell>, start: &str) -> ElementInfo {
     let found = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with(start)));
     found.unwrap_or_else(|| panic!("no text starting {start:?} is drawn"))
 }
 
 /// The thumbnail strips drawn in the reply holding the text starting `start`, top to bottom.
-fn reply_strips(rt: &Runtime<State>, start: &str) -> Vec<ElementInfo> {
+fn reply_strips(rt: &Runtime<WindowShell>, start: &str) -> Vec<ElementInfo> {
     let text = text_at(rt, start);
     let reply = text.path.split_once("/blocks/").map_or(text.path.as_str(), |(reply, _)| reply).to_owned();
     let mut strips: Vec<ElementInfo> =
@@ -146,7 +146,7 @@ fn reply_strips(rt: &Runtime<State>, start: &str) -> Vec<ElementInfo> {
 }
 
 /// Wheels the transcript so the element at `path` sits near its top.
-fn scroll_to(rt: &mut Runtime<State>, path: &str) {
+fn scroll_to(rt: &mut Runtime<WindowShell>, path: &str) {
     let [x, top, w, h] = rect(rt, "transcript-scroll");
     let y = at(rt, path).rect[1];
     rt.pointer_move(x + w / 2.0, top + h / 2.0);
@@ -160,8 +160,16 @@ fn image_files_a_reply_lists_draw_as_thumbnails_under_the_list_above_the_next_pa
     open(&mut app, LINKS);
     read_named(&mut app);
     let rt = &mut app.rt;
-    let read: Vec<&String> =
-        rt.state.data().turn_pictures.values().flatten().filter(|(_, p)| matches!(p, TurnPicture::Read(_))).map(|(k, _)| &k.path).collect();
+    let read: Vec<&String> = rt
+        .state
+        .session()
+        .data()
+        .turn_pictures
+        .values()
+        .flatten()
+        .filter(|(_, p)| matches!(p, TurnPicture::Read(_)))
+        .map(|(k, _)| &k.path)
+        .collect();
     let mut names: Vec<&str> = read.iter().filter_map(|p| p.rsplit_once('/')).map(|(_, name)| name).collect();
     names.sort_unstable();
     names.dedup();
@@ -241,7 +249,7 @@ fn relative_image_paths_draw_their_files_and_example_paths_stay_text() {
     open(&mut app, RELATIVE);
     read_named(&mut app);
     let rt = &mut app.rt;
-    let pictures = &rt.state.data().turn_pictures[&ccm_domain::MachineId::Local];
+    let pictures = &rt.state.session().data().turn_pictures[&ccm_domain::MachineId::Local];
     let read = |file: &str| pictures.iter().find(|(k, _)| k.path.ends_with(&format!("/work/{file}"))).map(|(_, pic)| pic);
     for file in ["shots/bare.png", "shots/link shot.png"] {
         assert!(matches!(read(file), Some(TurnPicture::Read(_))), "{file} read in the session's folder: {:?}", pictures.keys());
@@ -281,8 +289,8 @@ fn archived_snapshots_survive_overwrite_and_deletion_and_missing_files_draw_once
     open(&mut app, RELATIVE);
     read_named(&mut app);
     let local = ccm_domain::MachineId::Local;
-    let path = |rt: &Runtime<State>, file: &str| {
-        let pictures = &rt.state.data().turn_pictures[&local];
+    let path = |rt: &Runtime<WindowShell>, file: &str| {
+        let pictures = &rt.state.session().data().turn_pictures[&local];
         let found = pictures.keys().find(|k| k.path.ends_with(&format!("/work/{file}"))).map(|k| k.path.clone());
         found.unwrap_or_else(|| panic!("{file} was never read: {:?}", pictures.keys()))
     };
@@ -296,12 +304,12 @@ fn archived_snapshots_survive_overwrite_and_deletion_and_missing_files_draw_once
     open(&mut app, "inbox/dark");
     open(&mut app, RELATIVE);
     app.pump_until("reopen reports snapshot for overwritten bare.png and reads created file", |rt| {
-        let pictures = &rt.state.data().turn_pictures[&local];
+        let pictures = &rt.state.session().data().turn_pictures[&local];
         let snap = pictures.iter().any(|(k, v)| k.path == bare && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Snapshot));
         let created = pictures.iter().any(|(k, v)| k.path == next && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Live));
         snap && created
     });
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     let rt = &mut app.rt;
     let strip = reply_strips(rt, RELATIVE_REPLY).swap_remove(0);
@@ -322,12 +330,12 @@ fn archived_snapshots_survive_overwrite_and_deletion_and_missing_files_draw_once
     open(&mut app, "inbox/dark");
     open(&mut app, RELATIVE);
     app.pump_until("reopen reports archived for deleted bare.png", |rt| {
-        let pictures = &rt.state.data().turn_pictures[&local];
+        let pictures = &rt.state.session().data().turn_pictures[&local];
         pictures.iter().any(|(k, v)| k.path == bare && matches!(v, TurnPicture::Read(ti) if ti.source == ImageSource::Archived))
     });
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
-    app.rt.update(|s, tx| s.open_link("shots/bare.png", tx));
+    app.rt.update(|s, tx| s.session_mut().open_link("shots/bare.png", tx));
     settle(&mut app.rt);
     assert!(
         app.rt.elements().iter().any(|e| !e.exiting && e.path.ends_with("/lightbox-scrim")),
@@ -372,7 +380,7 @@ fn a_prompts_thumbnails_line_up_on_its_right_edge_and_a_results_on_its_left() {
 
     let mut app = with_image_only(Seed::new()).start();
     open(&mut app, IMAGE_ONLY);
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     let rt = &mut app.rt;
     let [alone, _, worded] = IMAGE_ONLY_PROMPTS.map(|n| format!("turn:{}", uuid(n)));
@@ -390,7 +398,7 @@ fn a_prompts_thumbnails_line_up_on_its_right_edge_and_a_results_on_its_left() {
 }
 
 /// The painted outer ring round the frame at `frame` (points), with the clip it draws under, both in device pixels.
-fn focus_ring(rt: &Runtime<State>, frame: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
+fn focus_ring(rt: &Runtime<WindowShell>, frame: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
     let [x, y, w, h] = frame.map(|v| v * SCALE);
     let rings = rt.instances().iter().filter(|i| i.fill == [0.0; 4] && i.border[3] > 0.0 && i.params[0] > 0.0);
     let round = rings.filter(|i| {
@@ -406,12 +414,12 @@ fn tab_brings_a_thumbnail_cut_by_the_viewport_clear_of_its_edges_and_fade() {
     // Short enough that the first turn's second thumbnail runs past the bottom edge with the transcript at its top.
     let mut app = with_image_only(Seed::new().size((NARROW.0, 480.0))).start();
     open(&mut app, IMAGE_ONLY);
-    app.rt.state.transcript_view().images.wait();
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     let rt = &mut app.rt;
     let turn = format!("turn:{}", uuid(alone));
     let [first, second] = [0, 1].map(|i| format!("/images/image-{i}"));
-    let frame = |rt: &Runtime<State>, end: &str| {
+    let frame = |rt: &Runtime<WindowShell>, end: &str| {
         let found = rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&turn) && e.path.ends_with(end));
         found.unwrap_or_else(|| panic!("{turn} draws no {end}"))
     };
@@ -454,7 +462,7 @@ fn a_keyboard_focused_prompt_thumbnail_draws_its_whole_focus_ring() {
     for size in [ccm_ui::tokens::WINDOW, NARROW] {
         let mut app = with_image_only(Seed::new().size(size)).start();
         open(&mut app, IMAGE_ONLY);
-        app.rt.state.transcript_view().images.wait();
+        app.rt.state.session().transcript_view().images.wait();
         settle(&mut app.rt);
         let rt = &mut app.rt;
         for (n, i) in thumbs {
@@ -468,7 +476,7 @@ fn a_keyboard_focused_prompt_thumbnail_draws_its_whole_focus_ring() {
                 settle(rt);
             }
             let what = format!("at {size:?} prompt {n}'s image-{i}");
-            let focused = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.focused && !e.exiting);
+            let focused = |rt: &Runtime<WindowShell>| rt.elements().into_iter().find(|e| e.focused && !e.exiting);
             let frame = focused(rt).filter(|e| e.path.contains(&turn) && e.path.ends_with(&format!("/images/image-{i}")));
             let Some(frame) = frame else { panic!("{what} takes the keyboard's focus") };
             // Clear of the scroll's own edges, which rightly cut what lies past them.
@@ -492,7 +500,7 @@ fn an_answered_question_keeps_the_images_it_named_after_their_files_are_gone() {
     let mut app = with_question_images(Seed::new(), "inbox/dark").start();
     open(&mut app, ASKED);
     read_named(&mut app);
-    let drawn = |rt: &Runtime<State>| -> Vec<(u32, u32)> {
+    let drawn = |rt: &Runtime<WindowShell>| -> Vec<(u32, u32)> {
         let all = rt.elements();
         let pictures = all.iter().filter(|e| !e.exiting && e.path.contains("/question-images/") && e.path.ends_with("/#0"));
         pictures.filter(|e| !e.path.contains("-note/")).map(|e| (e.rect[2].round() as u32, e.rect[3].round() as u32)).collect()
@@ -501,7 +509,7 @@ fn an_answered_question_keeps_the_images_it_named_after_their_files_are_gone() {
     let want: Vec<(u32, u32)> = MOCKS.iter().map(|(_, (w, h))| ((cap * *w as f32 / *h as f32).round() as u32, cap as u32)).collect();
     assert_eq!(drawn(&app.rt), want, "the question's and its option's mockups, small, and none for a path no file is at");
 
-    let folder = app.rt.state.data().row(&app.sid(ASKED)).and_then(|r| r.cwd.clone()).unwrap_or_default();
+    let folder = app.rt.state.session().data().row(&app.sid(ASKED)).and_then(|r| r.cwd.clone()).unwrap_or_default();
     for (name, _) in MOCKS {
         std::fs::remove_file(std::path::Path::new(&folder).join(name)).unwrap_or_else(|e| panic!("{folder}/{name}: {e}"));
     }
@@ -509,7 +517,7 @@ fn an_answered_question_keeps_the_images_it_named_after_their_files_are_gone() {
     open(&mut app, ASKED);
     app.pump_until("both read from the archive", |rt| {
         use ccm_domain::backend::transcript::ImageSource;
-        let read = rt.state.data().turn_pictures.values().flat_map(|m| m.values());
+        let read = rt.state.session().data().turn_pictures.values().flat_map(|m| m.values());
         read.filter(|p| matches!(p, TurnPicture::Read(i) if i.source == ImageSource::Archived)).count() == 2
     });
     read_named(&mut app);

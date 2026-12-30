@@ -23,6 +23,7 @@ type Reserve = Box<dyn Fn(String) -> Result<Box<dyn Send>, String> + Send + Sync
 pub(super) struct Projects {
     reserve: std::sync::OnceLock<Reserve>,
     store: RegistryStore,
+    todos: claude_code_manager_core::todos::TodoStore,
     path: PathBuf,
     seen: Mutex<Seen>,
     /// The actions waiting behind the one that runs on each workspace or repo, by its id.
@@ -65,6 +66,7 @@ impl Projects {
         Projects {
             reserve: Default::default(),
             store: RegistryStore::new(dir.path()),
+            todos: claude_code_manager_core::todos::TodoStore::new(dir.path()),
             path: dir.registry_json(),
             seen: Mutex::default(),
             lanes: Mutex::default(),
@@ -96,7 +98,14 @@ impl Projects {
                 None => Err(format!("{e:#}")),
             },
         };
+        if let ProjectAction::CheckArchive { workspace } | ProjectAction::Archive { workspace, force: false, .. } = &action {
+            let todos = self.todos.archive_blockers(id(workspace)?).map_err(|e| format!("{e:#}"))?;
+            if !todos.is_empty() {
+                return Ok(ProjectActionOutcome::ArchiveBlocked { blockers: convert::blockers(todos) });
+            }
+        }
         match action {
+            ProjectAction::CheckArchive { .. } => Ok(ProjectActionOutcome::Done),
             ProjectAction::CreateWorkspace { space, repo, kind, automation } => {
                 let (id, w) = match repo {
                     repo if automation => self.store.init_automation(&space, "", repo.as_deref()),
@@ -171,6 +180,7 @@ fn lane(action: &ProjectAction) -> Option<&str> {
         | ProjectAction::Rename { workspace, .. }
         | ProjectAction::AddAlias { workspace, .. }
         | ProjectAction::RemoveAlias { workspace, .. }
+        | ProjectAction::CheckArchive { workspace }
         | ProjectAction::Archive { workspace, .. }
         | ProjectAction::Unarchive { workspace } => Some(workspace),
         ProjectAction::SetRepoArchived { repo, .. } => Some(repo),
@@ -239,8 +249,12 @@ impl Shared {
     }
 
     fn apply_workspace_action(&self, ask: u64, action: ProjectAction) {
+        let archive = matches!(action, ProjectAction::Archive { .. });
         let outcome = self.projects.apply(&self.hosts, action).unwrap_or_else(|error| ProjectActionOutcome::Failed { error });
         self.sync_projects();
+        if archive {
+            self.sync_todos(false);
+        }
         self.push([Event::ProjectAction { ask, outcome }]);
     }
 

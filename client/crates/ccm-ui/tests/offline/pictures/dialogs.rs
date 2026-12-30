@@ -2,7 +2,7 @@
 //! confirm over a pick of two Claude sessions and an Agy one and its report (the running session refused), the list after
 //! a clean delete (no report), the report of a refused delete and a partly refused one confirmed before it was answered, the note and tag editors, Settings at its sessions and About sections, and its pickers' menus.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::quit_request;
 use rune::{Key, Mods, Runtime};
 
@@ -143,7 +143,9 @@ fn delete_clean(app: &mut TestApp, _: (f32, f32)) {
     }
     click(&mut app.rt, "bulk-delete");
     click(&mut app.rt, "delete-confirm");
-    app.pump_until("the delete's answer", |rt| rt.state.data().deleted.iter().any(|(_, d)| ids.iter().all(|id| d.sessions.contains(id))));
+    app.pump_until("the delete's answer", |rt| {
+        rt.state.session().data().deleted.iter().any(|(_, d)| ids.iter().all(|id| d.sessions.contains(id)))
+    });
     settle(&mut app.rt);
     assert!(!crate::support::elements(&app.rt).has("delete-report"), "a clean delete reports nothing");
 }
@@ -165,9 +167,9 @@ fn delete_overlap(app: &mut TestApp, _: (f32, f32)) {
     }
     app.rt.state.shared().hold_events_for_test(false);
     app.pump_until("both answers and the report", |rt| {
-        rt.state.data().deleted.len() == 2
-            && rt.state.delete_report().is_some_and(|r| r.refused.len() == 2 && r.sessions.len() == 1)
-            && !rt.state.rows().iter().any(|r| r.id.as_str() == discovery)
+        rt.state.session().data().deleted.len() == 2
+            && rt.state.session().delete_report().is_some_and(|r| r.refused.len() == 2 && r.sessions.len() == 1)
+            && !rt.state.session().rows().iter().any(|r| r.id.as_str() == discovery)
     });
     settle(&mut app.rt);
 }
@@ -201,7 +203,7 @@ fn tags_suggested(app: &mut TestApp, _: (f32, f32)) {
 const WHEELS: usize = 4;
 
 /// Opens Settings and wheels its body until `key`'s top meets the body's, or the body can scroll no further.
-fn settings_at(rt: &mut Runtime<State>, key: &str) {
+fn settings_at(rt: &mut Runtime<WindowShell>, key: &str) {
     cmd(rt, ',');
     settle(rt);
     for _ in 0..WHEELS {
@@ -224,7 +226,7 @@ fn settings_at(rt: &mut Runtime<State>, key: &str) {
 
 /// Lets the overlay scroll bar a wheel or a reveal showed fade once its hold has passed, as it would before anyone
 /// looks: the hold is a deadline no frame is asked for.
-fn rest_scroll_bar(rt: &mut Runtime<State>) {
+fn rest_scroll_bar(rt: &mut Runtime<WindowShell>) {
     rt.frame(SCROLL_BAR_HOLD);
     settle(rt);
 }
@@ -241,7 +243,7 @@ fn settings_about(app: &mut TestApp, _: (f32, f32)) {
 }
 
 /// Settings wheeled to `key`'s picker, then its menu open.
-fn picker(rt: &mut Runtime<State>, key: &str) {
+fn picker(rt: &mut Runtime<WindowShell>, key: &str) {
     settings_at(rt, key);
     click(rt, key);
     rest_scroll_bar(rt);

@@ -370,6 +370,7 @@ impl Pending {
 
 /// A numbered request one window waits on, answered by an event under its `ask`: refused when no answer can come.
 pub(super) enum Ask {
+    Todo { ask: u64 },
     Project(ProjectsCommand),
     Automation { ask: u64 },
     Fork { from: SessionId, ask: u64 },
@@ -379,6 +380,7 @@ pub(super) enum Ask {
 impl Ask {
     pub(super) fn from(cmd: &Command) -> Option<Self> {
         match cmd {
+            Command::Todo { ask, .. } => Some(Self::Todo { ask: *ask }),
             Command::Projects(command @ ProjectsCommand::Act { .. }) => Some(Self::Project(command.clone())),
             Command::Automations(AutomationsCommand::Act { ask, .. }) => Some(Self::Automation { ask: *ask }),
             Command::Fork { session, ask, .. } => Some(Self::Fork { from: session.clone(), ask: *ask }),
@@ -397,7 +399,8 @@ impl Ask {
 
     pub(super) fn answered_by(&self, event: &Event) -> bool {
         match (self, event) {
-            (Self::Project(ProjectsCommand::Act { ask, .. }), Event::ProjectAction { ask: got, .. })
+            (Self::Todo { ask }, Event::TodoResult { ask: got, .. })
+            | (Self::Project(ProjectsCommand::Act { ask, .. }), Event::ProjectAction { ask: got, .. })
             | (Self::Automation { ask }, Event::AutomationAction { ask: got, .. })
             | (Self::Fork { ask, .. }, Event::Forked { ask: got, .. })
             | (Self::Title { ask, .. }, Event::TitleRegenerated { ask: got, .. }) => ask == got,
@@ -407,6 +410,10 @@ impl Ask {
 
     pub(super) fn refusal(self, why: &str) -> Event {
         match self {
+            Self::Todo { ask } => Event::TodoResult {
+                ask,
+                outcome: ccm_domain::backend::TodoOutcome::Failed { error: format!("{why}. Check the refreshed backlog before retrying.") },
+            },
             Self::Project(command) => command.refusal(why),
             Self::Automation { ask } => refused(ask, why),
             Self::Fork { from, ask } => Event::Forked { from, ask, made: Err(why.to_owned()) },

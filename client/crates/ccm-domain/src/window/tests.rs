@@ -110,3 +110,38 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn every_kind_has_one_identity_and_exactly_one_dock_default() {
+    use super::*;
+    let mut slugs = BTreeSet::new();
+    let mut menu = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    for &kind in WindowKind::ALL {
+        let caps = kind.capabilities();
+        assert!(slugs.insert(caps.slug));
+        assert_eq!(serde_json::to_value(kind).unwrap(), caps.slug);
+        if let Some(spec) = caps.menu_item {
+            assert!(menu.insert(spec.id) && keys.insert(spec.shortcut));
+        }
+        assert!(caps.deep_link_target.is_none() || caps.hosts_sessions);
+        assert!(caps.keeps_app_alive);
+        let envelope = RelaunchWindow { kind, placement: Some(42_u32), space: Some(33), state: serde_json::json!({"q":"two words"}) };
+        assert_eq!(
+            serde_json::from_value::<RelaunchWindow<u32, serde_json::Value>>(serde_json::to_value(&envelope).unwrap()).unwrap(),
+            envelope
+        );
+    }
+    assert_eq!(WindowKind::ALL.iter().filter(|k| k.capabilities().dock_reopen_default).count(), 1);
+    assert_eq!(WindowKind::for_deep_link(&crate::DeepLink::Session(SessionId::new("one").unwrap())), Some(WindowKind::Session));
+}
+
+#[cfg(debug_assertions)]
+proptest::proptest! {
+    #[test]
+    fn guard_precedence_is_independent_of_focus_frequency(a:u64,b:u64){
+        use super::WindowKind::*;
+        proptest::prop_assert!(Session.guard_rank(a)>Inspector.guard_rank(b));
+        proptest::prop_assert_eq!(Session.guard_rank(a).cmp(&Session.guard_rank(b)),a.cmp(&b));
+    }
+}

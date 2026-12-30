@@ -6,19 +6,19 @@
 use ccm_domain::SessionState::Running;
 use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, StashEntry, session_key};
 use ccm_domain::machines::focus::escape::{KeyFocus, TurnActivity};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, PhysicalKeyCode, Runtime};
 
 use super::images::{attached, paste};
 use super::{HOSTED, box_text, hosting, on_wire, sent, show};
 use crate::support::{BEFORE_RESULT, CMD, INTERRUPT, Replay, Seed, click, cmd, elements, escape, key_down, press, settle, type_text};
 
-fn cmd_s(rt: &mut Runtime<State>) {
+fn cmd_s(rt: &mut Runtime<WindowShell>) {
     cmd(rt, 's');
 }
 
 /// Each of `drafts` stashed in turn, the box left empty.
-fn stash_all(rt: &mut Runtime<State>, drafts: &[&str]) {
+fn stash_all(rt: &mut Runtime<WindowShell>, drafts: &[&str]) {
     for draft in drafts {
         type_text(rt, draft);
         cmd_s(rt);
@@ -26,7 +26,7 @@ fn stash_all(rt: &mut Runtime<State>, drafts: &[&str]) {
     }
 }
 
-fn stash_rows(rt: &Runtime<State>) -> Vec<String> {
+fn stash_rows(rt: &Runtime<WindowShell>) -> Vec<String> {
     let mut rows: Vec<(f64, String)> = elements(rt)
         .0
         .iter()
@@ -52,13 +52,13 @@ fn cmd_s_stashes_text_and_images_shows_brief_hint_and_instant_pops_when_one() {
     type_text(&mut app.rt, "Check multi-machine merge_composer");
     paste(&mut app, 4);
     attached(&mut app, 1);
-    let orig_image = app.rt.state.chat.attachments[0].image.clone();
+    let orig_image = app.rt.state.session().chat.attachments[0].image.clone();
 
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
     assert_eq!(box_text(&app.rt), "", "box cleared after stash");
-    assert!(app.rt.state.chat.attachments.is_empty(), "attachments cleared after stash");
-    assert_eq!(app.rt.state.focus(), KeyFocus::Composer, "composer keeps focus");
+    assert!(app.rt.state.session().chat.attachments.is_empty(), "attachments cleared after stash");
+    assert_eq!(app.rt.state.session().focus(), KeyFocus::Composer, "composer keeps focus");
     assert_eq!(elements(&app.rt).text("stash-count"), Some("1"));
     assert!(elements(&app.rt).has("stash-hint"), "inline confirmation hint shown");
 
@@ -72,8 +72,8 @@ fn cmd_s_stashes_text_and_images_shows_brief_hint_and_instant_pops_when_one() {
     settle(&mut app.rt);
     assert!(!elements(&app.rt).has("stash-popover"), "lone stash pops directly");
     assert_eq!(box_text(&app.rt), "Check multi-machine merge_composer");
-    assert_eq!(app.rt.state.chat.attachments.len(), 1);
-    assert_eq!(app.rt.state.chat.attachments[0].image, orig_image);
+    assert_eq!(app.rt.state.session().chat.attachments.len(), 1);
+    assert_eq!(app.rt.state.session().chat.attachments[0].image, orig_image);
     assert!(!elements(&app.rt).has("stash-chip"), "chip hides again once stack empties");
 }
 
@@ -92,20 +92,20 @@ fn popover_opens_for_two_or_more_supports_nav_pop_drop_and_clear_all() {
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
     assert!(elements(&app.rt).has("stash-popover"));
-    assert_eq!(app.rt.state.focus(), KeyFocus::Composer);
+    assert_eq!(app.rt.state.session().focus(), KeyFocus::Composer);
     let ids = stash_rows(&app.rt);
     assert_eq!(ids.len(), 3);
-    assert_eq!(app.rt.state.chat.stash.as_ref().and_then(|p| p.active()), Some(ids[0].as_str()));
+    assert_eq!(app.rt.state.session().chat.stash.as_ref().and_then(|p| p.active()), Some(ids[0].as_str()));
 
     // Move down to row 1 ("second prompt") and drop with Backspace (box is empty).
     press(&mut app.rt, Key::Down, Mods::default());
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.chat.stash.as_ref().and_then(|p| p.active()), Some(ids[1].as_str()));
+    assert_eq!(app.rt.state.session().chat.stash.as_ref().and_then(|p| p.active()), Some(ids[1].as_str()));
     press(&mut app.rt, Key::Backspace, Mods::default());
     settle(&mut app.rt);
     assert_eq!(elements(&app.rt).text("stash-count"), Some("2"));
     assert!(elements(&app.rt).has("stash-popover"), "popover stays open while entries remain");
-    assert_eq!(app.rt.state.chat.stash.as_ref().and_then(|p| p.active()), Some(ids[2].as_str()), "selection moves to neighbor");
+    assert_eq!(app.rt.state.session().chat.stash.as_ref().and_then(|p| p.active()), Some(ids[2].as_str()), "selection moves to neighbor");
 
     // Press Enter to pop "first prompt" into composer.
     press(&mut app.rt, Key::Enter, Mods::default());
@@ -146,15 +146,15 @@ fn restoring_into_non_empty_box_swaps_current_draft_onto_stack() {
     press(&mut app.rt, Key::Enter, Mods::default());
     settle(&mut app.rt);
     assert_eq!(box_text(&app.rt), "saved idea");
-    assert_eq!(app.rt.state.stashes().len(), 1);
-    assert_eq!(app.rt.state.stashes()[0].text, "quick question", "active draft safely parked on stack");
+    assert_eq!(app.rt.state.session().stashes().len(), 1);
+    assert_eq!(app.rt.state.session().stashes()[0].text, "quick question", "active draft safely parked on stack");
 
     // ⌘⌫ drops the highlighted stash even while the composer holds text.
     click(&mut app.rt, "stash-chip");
     settle(&mut app.rt);
     press(&mut app.rt, Key::Backspace, CMD);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.stash_count(), 0);
+    assert_eq!(app.rt.state.session().stash_count(), 0);
     assert_eq!(box_text(&app.rt), "saved idea", "box draft untouched by ⌘⌫");
 }
 
@@ -163,7 +163,7 @@ fn escape_closes_stash_popover_before_stopping_running_turn() {
     let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT);
     let mut app = sent(Seed::new(), play, "run long task", Running);
     app.hold("end");
-    assert_eq!(app.rt.state.turn(), TurnActivity::Running);
+    assert_eq!(app.rt.state.session().turn(), TurnActivity::Running);
 
     for draft in ["follow-up A", "follow-up B"] {
         type_text(&mut app.rt, draft);
@@ -178,7 +178,7 @@ fn escape_closes_stash_popover_before_stopping_running_turn() {
     settle(&mut app.rt);
     assert!(!elements(&app.rt).has("stash-popover"), "first Esc closes stash popover");
     assert_eq!(on_wire(&mut app, HOSTED, INTERRUPT), 0, "does not stop running turn");
-    assert_eq!(app.rt.state.focus(), KeyFocus::Composer);
+    assert_eq!(app.rt.state.session().focus(), KeyFocus::Composer);
 
     app.release("end");
 }
@@ -194,7 +194,7 @@ fn cmd_s_is_ignored_in_modals_and_sidebar_fields() {
     settle(&mut app.rt);
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.stash_count(), 0, "modal blocks ⌘S");
+    assert_eq!(app.rt.state.session().stash_count(), 0, "modal blocks ⌘S");
     escape(&mut app.rt);
     settle(&mut app.rt);
 
@@ -203,7 +203,7 @@ fn cmd_s_is_ignored_in_modals_and_sidebar_fields() {
     settle(&mut app.rt);
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.stash_count(), 0, "find field blocks ⌘S");
+    assert_eq!(app.rt.state.session().stash_count(), 0, "find field blocks ⌘S");
     assert_eq!(box_text(&app.rt), "stay in box");
 }
 
@@ -224,13 +224,13 @@ fn missing_blob_degrades_gracefully_preserving_text_and_showing_warning() {
         at_ms: 1,
     };
     app.rt.update(|s, _| s.shared().compose_for_test(ComposerCommand::PushStash { key, entry }));
-    app.pump_until("stash seeded", |rt| rt.state.stash_count() == 1);
+    app.pump_until("stash seeded", |rt| rt.state.session().stash_count() == 1);
 
     // Pop the lone entry: text restores immediately, missing blob settles with a warning line.
     cmd_s(&mut app.rt);
-    app.pump_until("missing blob warning", |rt| rt.state.chat.line.is_some());
+    app.pump_until("missing blob warning", |rt| rt.state.session().chat.line.is_some());
     assert_eq!(box_text(&app.rt), "Keep this important text");
-    let line = app.rt.state.chat.line.as_ref().map(|l| l.text.as_str()).unwrap_or_default();
+    let line = app.rt.state.session().chat.line.as_ref().map(|l| l.text.as_str()).unwrap_or_default();
     assert!(line.contains("broken-shot.png"), "names missing attachment: {line}");
 }
 
@@ -257,11 +257,11 @@ fn secret_card_blocks_cmd_s_so_secrets_are_never_stashed() {
     let mut app = seed(secret_question()).start();
     first_send(&mut app, QUESTION_PROMPT);
     app.pump_until("Codex's secret card", |rt| rt.find("card-own").is_some());
-    assert!(app.rt.state.chat.draft.is_secure());
+    assert!(app.rt.state.session().chat.draft.is_secure());
     type_text(&mut app.rt, SECRET);
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.stash_count(), 0, "secret answer must never be stashed");
+    assert_eq!(app.rt.state.session().stash_count(), 0, "secret answer must never be stashed");
     assert_eq!(box_text(&app.rt), SECRET, "secret stays in secure box");
 }
 
@@ -279,7 +279,7 @@ fn holding_enter_in_the_popover_pops_once_and_never_sends_the_popped_draft() {
     settle(&mut app.rt);
     // A send would have emptied the box, and a second pop swapped it.
     assert_eq!(box_text(&app.rt), "second prompt", "the repeats neither send it nor pop again");
-    assert_eq!(app.rt.state.stash_count(), 1);
+    assert_eq!(app.rt.state.session().stash_count(), 1);
 }
 
 #[test]
@@ -296,11 +296,11 @@ fn holding_backspace_through_a_draft_stops_at_the_empty_box_and_drops_no_stash()
     }
     settle(&mut app.rt);
     assert_eq!(box_text(&app.rt), "");
-    assert_eq!(app.rt.state.stash_count(), 2, "the repeats past the draft's last character drop nothing");
+    assert_eq!(app.rt.state.session().stash_count(), 2, "the repeats past the draft's last character drop nothing");
     // A fresh press on the empty box is the drop.
     key_down(&mut app.rt, PhysicalKeyCode::Backspace, Key::Backspace, false);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.stash_count(), 1);
+    assert_eq!(app.rt.state.session().stash_count(), 1);
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn backspace_in_a_whitespace_only_draft_edits_it_rather_than_dropping_a_stash() 
     press(&mut app.rt, Key::Backspace, Mods::default());
     settle(&mut app.rt);
     assert_eq!(box_text(&app.rt), " ", "the box loses a space");
-    assert_eq!(app.rt.state.stash_count(), 2);
+    assert_eq!(app.rt.state.session().stash_count(), 2);
 }
 
 #[test]
@@ -325,8 +325,8 @@ fn stash_thumbnails_draw_again_after_switching_sessions_and_back() {
     attached(&mut app, 1);
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
-    let blob = app.rt.state.stashes()[0].attachments[0].blob.clone();
-    let drawn = |rt: &Runtime<State>| rt.state.stash_thumb(&blob).is_some_and(|t| t.image.is_some());
+    let blob = app.rt.state.session().stashes()[0].attachments[0].blob.clone();
+    let drawn = |rt: &Runtime<WindowShell>| rt.state.session().stash_thumb(&blob).is_some_and(|t| t.image.is_some());
     assert!(drawn(&app.rt), "the stashed image's thumbnail");
     show(&mut app, "inbox/login");
     show(&mut app, HOSTED);
@@ -340,15 +340,15 @@ fn a_remote_whose_ccm_predates_the_stash_refuses_it_on_the_line_and_keeps_the_dr
     app.settle();
     let fleet = app.fleet.clone().unwrap_or_else(|| panic!("no fleet"));
     let id = fleet.session("omarchy", 1);
-    app.rt.update(|s, _| s.select(&id));
+    app.rt.update(|s, _| s.session_mut().select(&id));
     settle(&mut app.rt);
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "keep this here");
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
     assert_eq!(box_text(&app.rt), "keep this here");
-    assert_eq!(app.rt.state.stash_count(), 0);
-    let line = app.rt.state.chat.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+    assert_eq!(app.rt.state.session().stash_count(), 0);
+    let line = app.rt.state.session().chat.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
     assert_eq!(line, "omarchy runs an older ccm without Prompt Stash. Update ccm there to stash prompts.");
     let stashed = |c: &ccm_core::Command| {
         matches!(c, ccm_core::Command::WriteStashBlob { .. } | ccm_core::Command::Composer(ComposerCommand::PushStash { .. }))
@@ -361,7 +361,7 @@ fn an_older_local_daemon_refuses_the_stash_on_the_line_and_keeps_the_draft() {
     let mut app = Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply")).remotes(vec![crate::remote::omarchy()]).start();
     let fleet = app.fleet.clone().unwrap_or_else(|| panic!("no fleet"));
     fleet.local_offers(&["attach", "barrier"]);
-    app.pump_until("This Mac's capabilities", |rt| rt.state.data().takes_stashes(&ccm_domain::MachineId::Local) == Some(false));
+    app.pump_until("This Mac's capabilities", |rt| rt.state.session().data().takes_stashes(&ccm_domain::MachineId::Local) == Some(false));
     show(&mut app, HOSTED);
     type_text(&mut app.rt, "keep this local draft");
     paste(&mut app, 4);
@@ -369,9 +369,9 @@ fn an_older_local_daemon_refuses_the_stash_on_the_line_and_keeps_the_draft() {
     cmd_s(&mut app.rt);
     settle(&mut app.rt);
     assert_eq!(box_text(&app.rt), "keep this local draft");
-    assert_eq!(app.rt.state.chat.attachments.len(), 1, "the image stays too");
-    assert_eq!(app.rt.state.stash_count(), 0);
-    let line = app.rt.state.chat.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+    assert_eq!(app.rt.state.session().chat.attachments.len(), 1, "the image stays too");
+    assert_eq!(app.rt.state.session().stash_count(), 0);
+    let line = app.rt.state.session().chat.line.as_ref().map(|l| l.text.clone()).unwrap_or_default();
     assert_eq!(line, "This Mac runs an older ccm without Prompt Stash. Update ccm there to stash prompts.");
     let stashed = |c: &ccm_core::Command| {
         matches!(c, ccm_core::Command::WriteStashBlob { .. } | ccm_core::Command::Composer(ComposerCommand::PushStash { .. }))
@@ -383,8 +383,9 @@ fn an_older_local_daemon_refuses_the_stash_on_the_line_and_keeps_the_draft() {
 fn the_drop_buttons_tooltip_names_the_key_that_drops_with_or_without_a_draft() {
     let mut app = hosting(Seed::new(), "claude-wire/turn-reply");
     stash_all(&mut app.rt, &["first prompt", "second prompt"]);
-    let help =
-        |rt: &Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("stash-drop")).and_then(|e| e.help);
+    let help = |rt: &Runtime<WindowShell>| {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("stash-drop")).and_then(|e| e.help)
+    };
     click(&mut app.rt, "stash-chip");
     settle(&mut app.rt);
     assert_eq!(help(&app.rt).as_deref(), Some("Delete stashed prompt (⌫)"));

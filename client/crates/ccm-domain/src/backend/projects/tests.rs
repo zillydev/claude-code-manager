@@ -68,6 +68,7 @@ fn every_action_and_outcome_survives_both_encodings() {
         ProjectAction::Rename { workspace: project.clone(), name: name.clone() },
         ProjectAction::AddAlias { workspace: project.clone(), alias: name.clone() },
         ProjectAction::RemoveAlias { workspace: project.clone(), alias: name.clone() },
+        ProjectAction::CheckArchive { workspace: project.clone() },
         ProjectAction::Archive { workspace: project.clone(), force: false, pause: true },
         ProjectAction::Unarchive { workspace: project.clone() },
         ProjectAction::SetRepoArchived { repo: project.clone(), archived: true },
@@ -87,7 +88,16 @@ fn every_action_and_outcome_survives_both_encodings() {
         ProjectActionOutcome::Prepared { workspace: WorkspacePrep { id: project, path: "/w/id".into() } },
         ProjectActionOutcome::Done,
         ProjectActionOutcome::AutomationEnabled,
-        ProjectActionOutcome::ArchiveBlocked { blockers: vec![ArchiveBlocker { id: "a1b2c3".into(), title: "Fix it".into() }] },
+        ProjectActionOutcome::ArchiveBlocked {
+            blockers: vec![
+                ArchiveBlocker { held: Held::Scoped, id: "a1b2c3".into(), title: "Fix it".into() },
+                ArchiveBlocker {
+                    held: Held::Claimed { repo: None, session: Some("s".into()) },
+                    id: "abc123".into(),
+                    title: "Investigate".into(),
+                },
+            ],
+        },
         ProjectActionOutcome::UnsafeCopies {
             blockers: vec![CopyBlocker { repo: "app".into(), folder: "/w/id/worktrees/app".into(), reason: "uncommitted changes".into() }],
         },

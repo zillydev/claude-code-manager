@@ -119,6 +119,16 @@ fn the_native_new_window_item_opens_a_window_with_no_window_key() {
     assert_eq!(run.tree.label("open-head"), Some("0 open, 2 windows"), "the menu item opened a second window");
 }
 
+/// File ▸ New Todos Window opens a window of the other kind, on every todo where no session is shown, with no picker up.
+#[test]
+fn the_todos_menu_item_opens_its_window_on_its_list() {
+    let job = Job { window: Some("todos#2"), ..Job::shot("menu-new-todos", Seed::FIXTURES, "menu-new-todos-window.json", None) };
+    let opened = render(&job);
+    assert!(opened.tree.has("todos-list-pane") && !opened.tree.has("scope-picker"));
+    assert!(png_size(&opened.png).is_some());
+    assert_eq!(opened.tree.text_in("todos-scope", "value"), Some("All todos"));
+}
+
 #[test]
 fn a_walk_finds_in_the_open_transcript_and_steps_the_mode() {
     let [run] = <[_; 1]>::try_from(render_all(&[Job::walk_tall("transcript-walk", Seed::FIXTURES, "transcript-walk.json")]))
@@ -241,4 +251,20 @@ fn every_script_is_run_by_a_test() {
         unrun.is_empty(),
         "{unrun:?} in tests/scripts: no test runs them, so run each from a Job (Job::walk, walk_tall, shot) that asserts on its result, or delete it"
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn mixed_window_menu_opens_a_real_session_sibling() {
+    let job = |name, window| Job {
+        window: Some(window),
+        relaunch: Some(r#"[{"kind":"inspector","state":{"query":"probe"}}]"#),
+        ..Job::shot(name, Seed::FIXTURES, "mixed-windows.json", None)
+    };
+    let probe = render(&job("mixed-main", "main"));
+    assert!(probe.tree.has("query"));
+    assert!(png_size(&probe.png).is_some());
+    let session = render(&job("mixed-session", "window#2"));
+    assert_eq!(session.tree.label("open-head"), Some("0 open, 1 window"));
+    assert!(png_size(&session.png).is_some());
 }

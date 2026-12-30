@@ -5,7 +5,7 @@
 
 use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::{Preview, Tab};
 use rune::Runtime;
 
@@ -14,7 +14,7 @@ use rune::{Key, Mods};
 use crate::support::{Seed, TALL, TestApp, click, cmd, elements, inbox, press, prompt, rect, reply, right_click, said, type_text};
 
 /// The groups on screen, top to bottom, by their session ids.
-fn groups(rt: &Runtime<State>) -> Vec<String> {
+fn groups(rt: &Runtime<WindowShell>) -> Vec<String> {
     let mut found: Vec<(f32, String)> = rt
         .elements()
         .into_iter()
@@ -25,7 +25,7 @@ fn groups(rt: &Runtime<State>) -> Vec<String> {
     found.into_iter().map(|(_, id)| id).collect()
 }
 
-fn snippet(rt: &Runtime<State>, message: &str) -> Option<String> {
+fn snippet(rt: &Runtime<WindowShell>, message: &str) -> Option<String> {
     elements(rt).text_in(&format!("bookmark:{message}"), "snippet").map(str::to_owned)
 }
 
@@ -80,8 +80,8 @@ fn a_bookmark_toggled_anywhere_shows_and_leaves_at_once() {
     toggle(&app, "inbox/discovery", cache.clone());
     let discovery = app.id("inbox/discovery").to_owned();
     app.pump_until("the discovery group to go", |rt| !groups(rt).contains(&discovery));
-    assert_eq!(app.rt.state.data().preview(&app.sid("inbox/discovery"), &cache), None, "its preview went with it");
-    assert!(matches!(app.rt.state.data().preview(&app.sid("inbox/login"), &login), Some(Preview::Ready(_))));
+    assert_eq!(app.rt.state.session().data().preview(&app.sid("inbox/discovery"), &cache), None, "its preview went with it");
+    assert!(matches!(app.rt.state.session().data().preview(&app.sid("inbox/login"), &login), Some(Preview::Ready(_))));
 
     toggle(&app, "inbox/login", "00000000-0000-4000-8000-000000000099".into());
     shown(&mut app, "00000000-0000-4000-8000-000000000099", |s| s == "This message is no longer in the session.");
@@ -102,7 +102,7 @@ fn a_failed_load_notice_sits_a_gap_under_the_windows_top_and_none_leaves_no_band
     press(&mut app.rt, Key::Enter, Mods::default());
     app.pump_until("the load error", |rt| elements(rt).has("load-error"));
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let t = ccm_ui::tokens::theme(app.rt.state.config(), true);
+    let t = ccm_ui::tokens::theme(app.rt.state.session().config(), true);
     let (notice, main) = (rect(&app.rt, "load-error"), rect(&app.rt, "main"));
     assert!((notice[1] - main[1] - t.space.sm).abs() < 0.5, "its border clears the top edge: {notice:?} in {main:?}");
     assert!((notice[0] - main[0] - t.space.lg).abs() < 0.5, "and stands in from the side: {notice:?} in {main:?}");
@@ -115,16 +115,16 @@ fn a_click_opens_the_session_at_the_message_and_the_pane_stays() {
     let message = prompt("inbox/store", 0);
     click(&mut app.rt, &format!("bookmark:{message}"));
     let store = app.sid("inbox/store");
-    assert_eq!(app.rt.state.active_id(), Some(&store));
-    assert_eq!(app.rt.state.scroll_target(), Some((&store, message.as_str())), "the transcript scrolls there once drawn");
-    assert_eq!(app.rt.state.sidebar.tab, Tab::Bookmarks);
+    assert_eq!(app.rt.state.session().active_id(), Some(&store));
+    assert_eq!(app.rt.state.session().scroll_target(), Some((&store, message.as_str())), "the transcript scrolls there once drawn");
+    assert_eq!(app.rt.state.session().sidebar.tab, Tab::Bookmarks);
     let tree = elements(&app.rt);
     assert!(tree.has("pane-bookmarks"));
     assert_eq!(tree.text("session-name"), Some(said("inbox/store", &message).as_str()));
     click(&mut app.rt, "tab-sessions");
     let login = app.row("inbox/login");
     click(&mut app.rt, &login);
-    assert_eq!(app.rt.state.scroll_target(), None, "another session drops the target");
+    assert_eq!(app.rt.state.session().scroll_target(), None, "another session drops the target");
 }
 
 #[test]

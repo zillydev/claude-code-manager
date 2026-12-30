@@ -32,7 +32,7 @@ mod tables;
 pub mod unread;
 mod widths;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use crate::support::{Seed, TestApp, click, elements, reveal, settle};
@@ -67,7 +67,7 @@ pub fn long() -> TestApp {
 }
 
 /// The drawn rows' keys, top to bottom.
-pub fn drawn_rows(rt: &Runtime<State>) -> Vec<(String, [f32; 4])> {
+pub fn drawn_rows(rt: &Runtime<WindowShell>) -> Vec<(String, [f32; 4])> {
     let mut rows: Vec<(String, [f32; 4])> = rt
         .elements()
         .into_iter()
@@ -81,12 +81,12 @@ pub fn drawn_rows(rt: &Runtime<State>) -> Vec<(String, [f32; 4])> {
 }
 
 /// The viewport's rect.
-pub fn viewport(rt: &Runtime<State>) -> [f32; 4] {
+pub fn viewport(rt: &Runtime<WindowShell>) -> [f32; 4] {
     crate::support::rect(rt, SCROLL)
 }
 
 /// Wheels the transcript by `dy` (positive scrolls up, towards older turns) and lets it rest.
-pub fn wheel(rt: &mut Runtime<State>, dy: f32) {
+pub fn wheel(rt: &mut Runtime<WindowShell>, dy: f32) {
     let [x, y, w, h] = viewport(rt);
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     rt.pointer_move(cx, cy);
@@ -94,11 +94,11 @@ pub fn wheel(rt: &mut Runtime<State>, dy: f32) {
     settle(rt);
 }
 
-pub fn at_bottom(rt: &Runtime<State>) -> bool {
+pub fn at_bottom(rt: &Runtime<WindowShell>) -> bool {
     rt.scroll_at_bottom(SCROLL) == Some(true)
 }
 
 /// The texts drawn under the element keyed `key`.
-pub fn texts_under(rt: &Runtime<State>, key: &str) -> Vec<String> {
+pub fn texts_under(rt: &Runtime<WindowShell>, key: &str) -> Vec<String> {
     elements(rt).texts_under(key).into_iter().map(str::to_owned).collect()
 }

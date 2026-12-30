@@ -5,7 +5,7 @@
 //! the bottom in view.
 
 use ccm_domain::backend::transcript::TurnKind;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::tokens::WINDOW;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
@@ -14,7 +14,7 @@ use crate::support::{NARROW, SCALE, drag, rect, settle};
 use crate::transcript::{FRAME, SCROLL, at_bottom, drawn_rows, long};
 
 /// Every width change the gate makes, the first block checked on every frame of each.
-fn width_changes_hold(rt: &mut Runtime<State>, what: &str) {
+fn width_changes_hold(rt: &mut Runtime<WindowShell>, what: &str) {
     let was: Shown = first_shown(rt);
     for size in [NARROW, WINDOW] {
         rt.set_viewport(size, SCALE);
@@ -53,7 +53,7 @@ fn the_reader_keeps_their_place_in_the_torture_session_through_every_width_chang
 fn the_reader_keeps_their_place_among_every_card_through_every_width_change() {
     for name in ["claude-tool-cards", "agy-tool-cards"] {
         let mut app = session(name, WINDOW);
-        app.rt.update(|s, _| s.set_mode("everything"));
+        app.rt.update(|s, _| s.session_mut().set_mode("everything"));
         settle(&mut app.rt);
         to_fraction(&mut app.rt, CARDS_AT);
         width_changes_hold(&mut app.rt, &format!("{name} in Everything"));
@@ -70,11 +70,11 @@ fn part_way_into_a_turn_taller_than_the_view_the_reader_keeps_their_place() {
 
 /// The view moved into the middle of the reply to `prompt` (a turn taller than the view, its rows above and below out
 /// of view); the reply's key.
-fn part_way_into(rt: &mut Runtime<State>, prompt: &str) -> String {
+fn part_way_into(rt: &mut Runtime<WindowShell>, prompt: &str) -> String {
     to_top(rt);
     let key = reply_to(rt, prompt);
     let [_, top, _, h] = rect(rt, SCROLL);
-    let drawn = |rt: &Runtime<State>| drawn_rows(rt).into_iter().find(|(k, _)| *k == key).map(|(_, r)| r);
+    let drawn = |rt: &Runtime<WindowShell>| drawn_rows(rt).into_iter().find(|(k, _)| *k == key).map(|(_, r)| r);
     // Past the huge code block and the wide tables above it by the landing a jump makes, then by the wheel.
     let to = key.clone();
     rt.update(move |_, tx| tx.scroll_key_to(to, 0.0));
@@ -88,8 +88,8 @@ fn part_way_into(rt: &mut Runtime<State>, prompt: &str) -> String {
 }
 
 /// The key of the row replying to the prompt that says `prompt`.
-fn reply_to(rt: &Runtime<State>, prompt: &str) -> String {
-    let tv = rt.state.transcript_view();
+fn reply_to(rt: &Runtime<WindowShell>, prompt: &str) -> String {
+    let tv = rt.state.session().transcript_view();
     let asks = |turn: usize| matches!(&tv.turns()[turn].kind, TurnKind::User { text, .. } if text == prompt);
     let Some(at) = tv.rows().iter().position(|r| asks(r.turn)) else { panic!("no prompt {prompt:?}") };
     tv.rows().get(at + 1).map(|r| r.key.clone()).unwrap_or_else(|| panic!("nothing replies to {prompt:?}"))

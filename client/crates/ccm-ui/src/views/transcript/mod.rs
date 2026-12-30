@@ -31,6 +31,7 @@ mod shots;
 pub mod turn_menu;
 mod user;
 
+use crate::WindowShell;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -68,14 +69,14 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .virtual_rows(
             tv.count(),
             estimate::ROW,
-            |s: &State, at| Cow::Borrowed(s.transcript_view().row_key(at)),
-            move |s: &State, at| row_at(s, at, &build),
+            |s: &WindowShell, at| Cow::Borrowed(s.session().transcript_view().row_key(at)),
+            move |s: &WindowShell, at| row_at(s, at, &build),
         )
         .virtual_rows_version(tv.version())
-        .virtual_row_estimates(|s: &State, at| s.transcript_view().row_estimate(at))
+        .virtual_row_estimates(|s: &WindowShell, at| s.session().transcript_view().row_estimate(at))
         .virtual_row_estimates_version(tv.estimates_version())
-        .on_visible_rows(|s: &mut State, rows| s.transcript_showing(rows))
-        .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_content(rect, tx));
+        .on_visible_rows(|s: &mut WindowShell, rows| s.session_mut().transcript_showing(rows))
+        .on_layout_tx(|s: &mut WindowShell, rect, tx: &mut Tx| s.session_mut().transcript_content(rect, tx));
     if let Some(w) = t.reading_w {
         rows = rows.max_w(w + 2.0 * t.jump_room());
     }
@@ -92,8 +93,8 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
         .scroll_fade(ScrollFade::strength(BOTTOM_FADE_H).end_only().full_at(BOTTOM_FADE_FULL_AT).blur(BOTTOM_FADE_BLUR))
         // What Tab or a ⇧-arrow selection brings into view stops clear of the fade, a focus ring whole.
         .scroll_margin(BOTTOM_FADE_H)
-        .on_at_bottom_if(|s: &mut State, at| s.transcript_at_bottom(at))
-        .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| s.transcript_viewport(rect, tx))
+        .on_at_bottom_if(|s: &mut WindowShell, at| s.session_mut().transcript_at_bottom(at))
+        .on_layout_tx(|s: &mut WindowShell, rect, tx: &mut Tx| s.session_mut().transcript_viewport(rect, tx))
         .children(banners::fork_failed(s, t).map(|b| fork_slot(b, t)))
         .child(rows);
     let pane_w = tv.scroll.viewport().map_or(size::ZERO, |v| v[2]);
@@ -116,7 +117,7 @@ pub(super) fn transcript(s: &State, t: &Theme) -> El {
 /// leaves where they stood report nothing.
 fn landing_mark(landing: u64) -> El {
     let mark = el().key(format!("landing:{landing}")).size(size::ZERO, size::ZERO).absolute(size::ZERO, size::ZERO);
-    mark.on_layout_tx(move |s: &mut State, _, tx: &mut Tx| s.transcript_landed(landing, tx))
+    mark.on_layout_tx(move |s: &mut WindowShell, _, tx: &mut Tx| s.session_mut().transcript_landed(landing, tx))
 }
 
 /// The fork's failure as the reading column's first piece, above the rows' own top padding.
@@ -130,10 +131,11 @@ fn fork_slot(banner: El, t: &Theme) -> El {
 
 /// Row `at` in its gap, ringed while a jump flashes it, reporting its height to the cache; its body is memoised on
 /// `RowCtx::version`.
-fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
+fn row_at(root: &crate::WindowShell, at: usize, cx: &RowCtx) -> El {
+    let s = root.session();
     let tv = s.transcript_view();
     if let Some(row) = tv.entry(at).filter(|r| matches!(r.kind, RowKind::Live(_))) {
-        return live_at(s, row, cx);
+        return live_at(root, row, cx);
     }
     let Some((row, turn)) = tv.row(at).and_then(|r| Some((r, tv.turns().get(r.turn)?))) else { return col() };
     // The memo keys the root it wraps, so the builder's own root keeps its key one level down.
@@ -142,8 +144,8 @@ fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
     let version = (cx.version(row), actions::chrome(s, &row.key), extension.map(|e| e.rev));
     let body = memo(format!("body:{}", row.key), version, || {
         s.view_stats.row_built();
-        let live = extension.map(|e| live::continued(row, turn, e, cx, s));
-        clipped().child(row::build(row, turn, cx, s)).children(live)
+        let live = extension.map(|e| live::continued(row, turn, e, cx, root));
+        clipped().child(row::build(row, turn, cx, root)).children(live)
     });
     let ring = col().key("ring").w_full().radius(radii::CONTROL).child(body);
     let ring = if tv.flashing() == Some(row.key.as_str()) { ring.outline(FLASH_RING, size::ZERO, cx.t.p.accent) } else { ring };
@@ -151,8 +153,9 @@ fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
     let wrapper = col()
         .w_full()
         .pt(row::gap(row.gap, &cx.c))
-        .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.row_measured(&key, rect, tx))
-        .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
+        .on_layout_tx(move |s: &mut WindowShell, rect, tx: &mut Tx| s.session_mut().row_measured(&key, rect, tx))
+        .on_secondary_press(move |s: &mut WindowShell, at: PointerPress, _tx: &mut Tx| {
+            let s = s.session_mut();
             s.open_turn_menu(menu_key.clone(), MenuAnchor::Point(at), dark);
         })
         .child(ring);
@@ -167,17 +170,18 @@ fn row_at(s: &State, at: usize, cx: &RowCtx) -> El {
 }
 
 /// A live tail row in its gap, measured like any row; its body rebuilds only when its revision moves.
-fn live_at(s: &State, row: &Row, cx: &RowCtx) -> El {
+fn live_at(root: &crate::WindowShell, row: &Row, cx: &RowCtx) -> El {
+    let s = root.session();
     let RowKind::Live(live) = &row.kind else { return col() };
     let body = memo(format!("body:{}", row.key), cx.version(row), || {
         s.view_stats.row_built();
-        clipped().child(live::row(row, live, cx, s))
+        clipped().child(live::row(row, live, cx, root))
     });
     let key = row.key.clone();
     col()
         .w_full()
         .pt(row::gap(row.gap, &cx.c))
-        .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.row_measured(&key, rect, tx))
+        .on_layout_tx(move |s: &mut WindowShell, rect, tx: &mut Tx| s.session_mut().row_measured(&key, rect, tx))
         .child(body)
 }
 

@@ -5,7 +5,7 @@
 
 use ccm_core::Command;
 use ccm_domain::backend::transcript::TurnKind;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::Preview;
 use ccm_ui::state::transcript::RowKind;
 use ccm_ui::state::turn_menu::TurnAction;
@@ -28,7 +28,7 @@ fn row(n: u32) -> String {
 }
 
 /// The elements drawn inside row `row`, brought into view first.
-fn inside(rt: &mut Runtime<State>, row: &str) -> Vec<ElementInfo> {
+fn inside(rt: &mut Runtime<WindowShell>, row: &str) -> Vec<ElementInfo> {
     reveal_turn(rt, row);
     let all = rt.elements();
     let Some(scope) = all.iter().find(|e| e.key.as_deref() == Some(row) && !e.exiting) else { panic!("no {row}") };
@@ -116,7 +116,7 @@ fn every_commands_menu_offers_fork_from_here() {
     let app = window();
     let [swarm, model, compact, plan] = LINES;
     for n in [swarm, model, compact, plan, LONG_COMPACT_LINE] {
-        let offered = app.rt.state.turn_actions(&row(n));
+        let offered = app.rt.state.session().turn_actions(&row(n));
         assert!(offered.contains(&TurnAction::Fork) && offered.contains(&TurnAction::CopyImage), "line {n}: {offered:?}");
     }
 }
@@ -136,14 +136,16 @@ fn forked_at(n: u32) -> Forked {
     reveal_turn(&mut app.rt, &row(n));
     right_click(&mut app.rt, &row(n));
     click(&mut app.rt, "turn-fork");
-    let opened = |rt: &Runtime<State>| rt.state.active_id().is_some_and(|s| *s != from) && !rt.state.transcript_view().turns().is_empty();
+    let opened = |rt: &Runtime<WindowShell>| {
+        rt.state.session().active_id().is_some_and(|s| *s != from) && !rt.state.session().transcript_view().turns().is_empty()
+    };
     app.pump_until("the fork", opened);
     settle(&mut app.rt);
-    let made = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("nothing open"));
+    let made = app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("nothing open"));
     let text = std::fs::read_to_string(session_file(&app.root, made.as_str())).unwrap_or_else(|e| panic!("the fork's file: {e}"));
     let uuids =
         text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?.get("uuid")?.as_str().map(str::to_owned)).collect();
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let last = tv.turns().last().map(|t| t.kind.clone()).unwrap_or_else(|| panic!("the fork shows no turn"));
 
     let rows = tv.rows();
@@ -154,9 +156,11 @@ fn forked_at(n: u32) -> Forked {
 
     let message = message.clone();
     app.rt.state.shared().send(Command::MessagePreviews { session: from.clone(), messages: vec![message.clone()] });
-    let ready = |rt: &Runtime<State>| matches!(rt.state.data().previews.get(&from).and_then(|p| p.get(&message)), Some(Preview::Ready(_)));
+    let ready = |rt: &Runtime<WindowShell>| {
+        matches!(rt.state.session().data().previews.get(&from).and_then(|p| p.get(&message)), Some(Preview::Ready(_)))
+    };
     app.pump_until("the origin's preview", ready);
-    let Some(Preview::Ready(preview)) = app.rt.state.data().previews.get(&from).and_then(|p| p.get(&message)).cloned() else {
+    let Some(Preview::Ready(preview)) = app.rt.state.session().data().previews.get(&from).and_then(|p| p.get(&message)).cloned() else {
         panic!("no preview of {message}")
     };
     Forked { uuids, last, origin: preview.text }

@@ -83,7 +83,7 @@ fn one() -> Seed {
 
 fn one_between(app: &mut TestApp) {
     send_until(app, "task", 1);
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| !c.busy()));
     settle(&mut app.rt);
 }
 
@@ -97,7 +97,7 @@ fn between() -> Seed {
 
 fn panel(app: &mut TestApp) {
     send_until(app, "task", 3);
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| !c.busy()));
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| !c.busy()));
     opt_j(&mut app.rt);
     settle(&mut app.rt);
 }
@@ -117,7 +117,7 @@ fn agy() -> Seed {
 
 fn agy_waiting(app: &mut TestApp) {
     new_session(&mut app.rt);
-    app.pump_until("the new session's pane", |rt| rt.state.active_id().is_some());
+    app.pump_until("the new session's pane", |rt| rt.state.session().active_id().is_some());
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Run the workspace tests, watch CI and research the codebase.");
     press(&mut app.rt, Key::Enter, Mods::default());
@@ -136,5 +136,7 @@ fn agy_waiting(app: &mut TestApp) {
     agy_background(&store, AGY_SESSION, &app.root, &items, app.now_ms() - 192_000).unwrap_or_else(|e| panic!("{e}"));
     app.release("chunk");
     app.hold("reply");
-    app.pump_until("agy waiting after usage", |rt| rt.state.chat_row_line().is_some_and(|line| line.phrase == "Waiting on 2 tasks"));
+    app.pump_until("agy waiting after usage", |rt| {
+        rt.state.session().chat_row_line().is_some_and(|line| line.phrase == "Waiting on 2 tasks")
+    });
 }

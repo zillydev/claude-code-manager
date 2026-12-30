@@ -227,6 +227,8 @@ fn every_client_enforces_all_boundaries_without_logging_protected_input() {
             (read.join("file"), "ccm space doctor"),
             (s.root.join("config/registry.json"), "ccm workspace"),
             (s.root.join("config/todos.json"), "ccm todo"),
+            (s.root.join("config/todos.v1.json"), "ccm todo migrate-v2"),
+            (s.root.join("config/todos.archive.json"), "ccm workspace archive"),
             (PathBuf::from("/tmp/.private-demo"), "Ask the user"),
         ] {
             s.refuse(client, edit(client, &s.cwd, &path), hint);
@@ -261,9 +263,9 @@ fn every_client_enforces_all_boundaries_without_logging_protected_input() {
     let log = s.ok(&["hook", "log", "--days", "1"]);
     assert_eq!(
         log["counts"],
-        json!({"main-edit":4,"read-edit":8,"store-edit":8,"protected-file":8,"agent-cwd":4})
+        json!({"main-edit":4,"read-edit":8,"store-edit":16,"protected-file":8,"agent-cwd":4})
     );
-    assert_eq!(log["entries"].as_array().unwrap().len(), 32);
+    assert_eq!(log["entries"].as_array().unwrap().len(), 40);
     let text = fs::read_to_string(s.root.join("config/hooks.jsonl")).unwrap();
     assert!(!text.contains("private-demo") && !text.contains("secret-contents"));
     fs::write(main.join(".git/MERGE_HEAD"), "merging").unwrap();

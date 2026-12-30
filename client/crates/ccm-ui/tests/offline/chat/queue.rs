@@ -6,21 +6,21 @@
 
 use ccm_domain::SessionState::Running;
 use ccm_domain::backend::chat::PromptId;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 
 use super::{HOSTED, PROMPT, enter, on_its_way, on_wire, queue, sent};
 use crate::support::{Replay, SHIFT, Seed, focused, press, settle, type_text};
 
-fn queued(rt: &Runtime<State>) -> Vec<(PromptId, String)> {
-    rt.state.chat().map(|c| c.queued().map(|p| (p.prompt.clone(), p.text.clone())).collect()).unwrap_or_default()
+fn queued(rt: &Runtime<WindowShell>) -> Vec<(PromptId, String)> {
+    rt.state.session().chat().map(|c| c.queued().map(|p| (p.prompt.clone(), p.text.clone())).collect()).unwrap_or_default()
 }
 
 fn row(prompt: &PromptId) -> String {
     ccm_ui::state::chat::queue_row(prompt)
 }
 
-fn key(rt: &mut Runtime<State>, k: Key) {
+fn key(rt: &mut Runtime<WindowShell>, k: Key) {
     press(rt, k, Mods::default());
 }
 
@@ -31,7 +31,7 @@ fn after_a_withdraw_focus_stays_on_the_next_prompt_as_the_withdrawn_row_leaves()
         type_text(&mut app.rt, text);
         queue(&mut app.rt);
     }
-    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
+    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.session().chat_queued().iter().all(|q| !q.sending));
     let rows = queued(&app.rt);
     let [(first, _), (second, _), _] = rows.as_slice() else { panic!("three queued: {rows:?}") };
     press(&mut app.rt, Key::Tab, SHIFT);
@@ -67,8 +67,8 @@ fn keys_on_a_steer_s_row_leave_it_be() {
         enter(&mut app.rt);
     }
     app.hold("queued");
-    app.pump_until("three sending", |rt| rt.state.chat_queued().len() == 3);
-    assert!(app.rt.state.chat_queued().iter().all(|q| q.sending), "Claude has read none of them");
+    app.pump_until("three sending", |rt| rt.state.session().chat_queued().len() == 3);
+    assert!(app.rt.state.session().chat_queued().iter().all(|q| q.sending), "Claude has read none of them");
     let first = queued(&app.rt)[0].0.clone();
     press(&mut app.rt, Key::Tab, SHIFT);
     key(&mut app.rt, Key::Up);
@@ -78,9 +78,13 @@ fn keys_on_a_steer_s_row_leave_it_be() {
     key(&mut app.rt, Key::Enter);
     settle(&mut app.rt);
     assert_eq!(focused(&app.rt), Some(row(&first)), "focus stays on the row the keys did nothing to");
-    assert!(app.rt.state.chat_queued().iter().all(|q| !q.taking), "no row waits dimmed: {:?}", app.rt.state.chat_queued());
+    assert!(
+        app.rt.state.session().chat_queued().iter().all(|q| !q.taking),
+        "no row waits dimmed: {:?}",
+        app.rt.state.session().chat_queued()
+    );
     app.release("queued");
-    app.pump_until("three steering", |rt| rt.state.chat_queued().iter().all(|q| q.steering));
+    app.pump_until("three steering", |rt| rt.state.session().chat_queued().iter().all(|q| q.steering));
     key(&mut app.rt, Key::Backspace);
     settle(&mut app.rt);
     assert_eq!(queued(&app.rt).len(), 3, "a steer is never withdrawn");
@@ -117,8 +121,8 @@ fn follow_ups_sent_before_the_cli_says_it_runs_wait_in_the_tray() {
     // The CLI is held, so this is the box's own verdict, before Claude says anything of them.
     app.pump_until("three in the tray as they are sent", |rt| queued(rt).len() == 3);
     app.release("running");
-    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
-    let withdrawable = app.rt.state.chat().map_or(0, |c| c.withdrawable().len());
+    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.session().chat_queued().iter().all(|q| !q.sending));
+    let withdrawable = app.rt.state.session().chat().map_or(0, |c| c.withdrawable().len());
     assert_eq!(withdrawable, 3, "the host's queue and the tray agree");
 }
 
@@ -131,16 +135,16 @@ fn a_second_windows_withdraw_never_redirects_an_edit_in_flight() {
         type_text(&mut app.rt, text);
         queue(&mut app.rt);
     }
-    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.chat_queued().iter().all(|q| !q.sending));
+    app.pump_until("three queued", |rt| queued(rt).len() == 3 && rt.state.session().chat_queued().iter().all(|q| !q.sending));
     let (first, text) = queued(&app.rt)[0].clone();
     let (_, mut other) = app.second_window(Some(app.sid(HOSTED)));
-    app.rt.state.queue_edit(first.clone());
-    other.state.queue_withdraw(first.clone());
-    app.pump_with(&mut [&mut other], "the prompt back in the box that asked", |rt, _| rt.state.chat.draft.text.contains(&text));
-    let recalled = app.rt.state.chat().map_or(0, |c| c.timed.len());
+    app.rt.state.session_mut().queue_edit(first.clone());
+    other.state.session_mut().queue_withdraw(first.clone());
+    app.pump_with(&mut [&mut other], "the prompt back in the box that asked", |rt, _| rt.state.session().chat.draft.text.contains(&text));
+    let recalled = app.rt.state.session().chat().map_or(0, |c| c.timed.len());
     assert_eq!(recalled, 0, "nothing went to recall");
-    let back = app.rt.state.chat.draft.text.matches(text.as_str()).count();
-    assert_eq!(back, 1, "given back once: {:?}", app.rt.state.chat.draft.text);
+    let back = app.rt.state.session().chat.draft.text.matches(text.as_str()).count();
+    assert_eq!(back, 1, "given back once: {:?}", app.rt.state.session().chat.draft.text);
 }
 
 /// A steer ahead of a queued prompt: Send now sits on the queued row, the one it runs next, never on the steer's.
@@ -151,8 +155,8 @@ fn send_now_sits_on_the_oldest_queued_row_past_a_steer() {
     enter(&mut app.rt);
     type_text(&mut app.rt, "Then the docs.");
     queue(&mut app.rt);
-    let both = |rt: &Runtime<State>| {
-        let rows = rt.state.chat_queued();
+    let both = |rt: &Runtime<WindowShell>| {
+        let rows = rt.state.session().chat_queued();
         rows.len() == 2 && rows[0].steering && !rows[1].sending && !rows[1].steering
     };
     app.pump_until("a steering row over a queued one", both);

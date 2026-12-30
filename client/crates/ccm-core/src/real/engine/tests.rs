@@ -122,3 +122,79 @@ fn only_the_desktop_beside_the_registry_reads_or_changes_it() {
     assert_eq!(engine.shared.sync_projects().workspace(&id).map(|p| p.name.as_str()), Some("Mine"));
     engine.shutdown();
 }
+
+#[test]
+fn todo_lane_orders_writes_and_reloads_both_files_without_losing_good_rows() {
+    use ccm_domain::backend::todos::*;
+    use claude_code_manager_core::registry::{Edit, RegistryStore};
+    use claude_code_manager_core::todos::{Change, TodoStore};
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, workspace, _) = with_workspace(dir.path());
+    let config = dir.path().join("config");
+    let mut local = engine.attach(1);
+    local.use_local_preferences();
+    let mut remote = engine.attach(2);
+    let command = |ask, command| Command::Todo { ask, actor: Default::default(), command: Box::new(command) };
+    let add = command(
+        1,
+        TodoCommand::Add {
+            parent: None,
+            scope: TodoScope::Workspace(workspace.clone()),
+            title: "alpha".into(),
+            body: None,
+            tags: vec![],
+            after: vec![],
+            claim: false,
+        },
+    );
+    remote.send(add.clone());
+    assert!(matches!(remote.drain().as_slice(), [Event::Failed { .. }]));
+    local.send(add);
+    let wait = |client: &super::super::EngineClient, ask| {
+        let mut events = vec![];
+        assert!(timing::poll_until(Duration::from_secs(10), || {
+            events.extend(client.drain());
+            events.iter().any(|e| matches!(e,Event::TodoResult{ask:n,..} if *n==ask))
+        }));
+        events
+    };
+    let events = wait(&local, 1);
+    let Event::Todos(d) = &events[0] else { panic!("{events:?}") };
+    let id = d.items[0].id.clone();
+    for (ask, base) in [(2, "alpha"), (3, "alpha")] {
+        local.send(command(ask, TodoCommand::EditTitle { id: id.clone(), base: base.into(), title: format!("title {ask}") }));
+    }
+    let events = wait(&local, 3);
+    assert!(matches!(events.last(),Some(Event::TodoResult{outcome:TodoOutcome::Conflict{current},..}) if current.title=="title 2"));
+    let store = TodoStore::new(&config);
+    store.change(&id, Default::default(), Change::Note("external")).unwrap();
+    let poll = || {
+        let mut latest = None;
+        assert!(timing::poll_until(Duration::from_secs(10), || {
+            engine.shared.poll_todos();
+            latest = local.drain().into_iter().rev().find_map(|e| if let Event::Todos(doc) = e { Some(doc) } else { None });
+            latest.is_some()
+        }));
+        latest.unwrap()
+    };
+    assert_eq!(poll().items[0].notes[0].text, "external");
+    RegistryStore::new(&config).edit(workspace.parse().unwrap(), Edit::Rename("Renamed")).unwrap();
+    let valid = poll();
+    assert_eq!(valid.items[0].workspace_name.as_deref(), Some("Renamed"));
+    let path = config.join("todos.json");
+    let bytes = std::fs::read(&path).unwrap();
+    // An in-place rewrite can publish an extra empty-file error to the asynchronous reader.
+    let replace = |data: &[u8]| {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, data).unwrap();
+        std::fs::rename(tmp, &path).unwrap();
+    };
+    replace(b"not json");
+    let bad = poll();
+    assert!(bad.error.is_some());
+    assert_eq!(bad.items, valid.items);
+    replace(&bytes);
+    assert_eq!(poll(), valid);
+    assert!(remote.drain().is_empty());
+    engine.shutdown();
+}

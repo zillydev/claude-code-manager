@@ -8,7 +8,7 @@ mod popover;
 mod view;
 
 use ccm_domain::SessionState;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 
 use crate::support::{BEFORE_RESULT, Replay, Seed, TALL, TestApp, click, elements, press, rect, rect_in, reveal, settle, text_color_in};
@@ -31,8 +31,8 @@ pub fn prompt(app: &mut TestApp, name: &str, state: SessionState) {
     settle(&mut app.rt);
 }
 
-pub fn listed(rt: &Runtime<State>, id: &str) -> bool {
-    rt.state.visible().any(|r| r.id.as_str() == id)
+pub fn listed(rt: &Runtime<WindowShell>, id: &str) -> bool {
+    rt.state.session().visible().any(|r| r.id.as_str() == id)
 }
 
 /// What `row` says of its workers.
@@ -55,7 +55,7 @@ pub fn click_in(app: &mut TestApp, name: &str, child: &str) {
     settle(&mut app.rt);
 }
 
-pub fn key(rt: &mut Runtime<State>, key: Key) {
+pub fn key(rt: &mut Runtime<WindowShell>, key: Key) {
     press(rt, key, Mods::default());
     settle(rt);
 }
@@ -67,7 +67,7 @@ fn only_owners_list_and_the_footer_counts_the_workers_apart() {
         assert!(!listed(&app.rt, app.id(&w.name)), "{} is under its owner", w.name);
     }
     assert_eq!((count(&app, ROOT).as_deref(), status(&app, ROOT).as_deref()), (Some("5"), Some("idle")));
-    let sessions = app.rt.state.rows().len() - 5;
+    let sessions = app.rt.state.session().rows().len() - 5;
     let says = |app: &TestApp| elements(&app.rt).text("count").map(str::to_owned);
     assert_eq!(says(&app), Some(format!("{sessions}/{sessions} sessions · 5 workers")));
     app.advance_clock(MIN);
@@ -96,7 +96,7 @@ fn an_idle_owner_reads_as_background_while_a_worker_runs_and_an_unread_reply_sti
     app.land_turn(ROOT);
     assert_eq!(status(&app, ROOT).as_deref(), Some("unread"));
     let row = app.row(ROOT);
-    let place = |app: &TestApp| app.rt.state.visible().position(|r| r.id == app.sid(ROOT));
+    let place = |app: &TestApp| app.rt.state.session().visible().position(|r| r.id == app.sid(ROOT));
     let before = place(&app);
     click(&mut app.rt, &row);
     settle(&mut app.rt);
@@ -112,7 +112,7 @@ fn an_idle_owner_reads_as_background_while_a_worker_runs_and_an_unread_reply_sti
 fn a_count_draws_in_one_colour_on_the_row_and_in_the_header() {
     let mut app = asking(running(family(small()).size(TALL), "Build phase", "end"), "Rows").start();
     let root = app.sid(ROOT);
-    app.rt.update(|s, _| s.select(&root));
+    app.rt.update(|s, _| s.session_mut().select(&root));
     settle(&mut app.rt);
     let p = ccm_ui::tokens::palette(true);
     let inks = |app: &TestApp| (text_color_in(&app.rt, &app.row(ROOT), "workers-count"), text_color_in(&app.rt, "header-workers", "value"));
@@ -136,7 +136,7 @@ fn a_worker_waiting_on_a_running_supervisor_escalates_after_two_minutes_without_
     let waited = app.now_ms() - asked;
     assert!((119_000..125_000).contains(&waited), "woken by its own timer after {waited} ms");
     assert_eq!(count(&app, ROOT).as_deref(), Some("1 waiting"));
-    assert_eq!(app.rt.state.visible().next().map(|r| r.id.clone()), Some(app.sid(ROOT)), "above everything else");
+    assert_eq!(app.rt.state.session().visible().next().map(|r| r.id.clone()), Some(app.sid(ROOT)), "above everything else");
 }
 
 #[test]
@@ -145,8 +145,8 @@ fn a_worker_waiting_on_an_idle_supervisor_escalates_at_once_and_its_badge_opens_
     prompt(&mut app, "Rows", SessionState::AwaitingInput);
     assert_eq!((count(&app, ROOT).as_deref(), status(&app, ROOT).as_deref()), (Some("1 waiting"), Some("waiting for you")));
     click_in(&mut app, ROOT, "workers");
-    assert_eq!(app.rt.state.active_id(), Some(&app.sid(ROOT)));
-    let first = app.rt.state.worker_entries().into_iter().next().map(|e| e.key);
+    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid(ROOT)));
+    let first = app.rt.state.session().worker_entries().into_iter().next().map(|e| e.key);
     assert_eq!(first, Some(ccm_ui::list::workers::Key::Worker(app.sid("Rows"))));
     let line = format!("worker:{}", app.id("Rows"));
     assert!(elements(&app.rt).text_in(&line, "waiting").is_some_and(|t| t.starts_with("waiting")));
@@ -163,9 +163,9 @@ fn a_deleted_parents_workers_stay_hidden_from_the_sidebar_until_kept() {
     assert!(!elements(&app.rt).text("count").unwrap_or_default().contains("worker"), "footer counts only listed owners' workers");
     // Still reachable by direct id (deep link or Find), and Keep in sidebar via the header menu promotes it.
     let rows = app.sid("Rows");
-    app.rt.update(|s, _| s.select(&rows));
+    app.rt.update(|s, _| s.session_mut().select(&rows));
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.active_id(), Some(&rows));
+    assert_eq!(app.rt.state.session().active_id(), Some(&rows));
     crate::support::right_click(&mut app.rt, "session-header");
     click(&mut app.rt, "action-keep");
     assert!(listed(&app.rt, app.id("Rows")), "kept orphan enters the sidebar");
@@ -185,7 +185,7 @@ fn the_narrowest_sidebar_keeps_the_workers_inside_the_row() {
 #[test]
 fn hovering_an_unselected_rows_workers_badge_paints_a_distinct_highlight() {
     let mut app = family(small()).size(TALL).start();
-    assert_ne!(app.rt.state.active_id(), Some(&app.sid(ROOT)));
+    assert_ne!(app.rt.state.session().active_id(), Some(&app.sid(ROOT)));
     let row = app.row(ROOT);
     let b = rect_in(&app.rt, &row, "workers");
     app.rt.pointer_move(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);

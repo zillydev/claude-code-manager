@@ -316,6 +316,14 @@ impl Daemon {
             }
             ClientFrame::Command { op_id, command } => {
                 let mut command = command.0;
+                if matches!(command, Command::Todo { .. } | Command::LoadTodos)
+                    && !peer.accepts_todos()
+                {
+                    return peer.fail(op_id, "todo actions require todos".into());
+                }
+                if matches!(command, Command::Projects(_)) && !peer.accepts_projects() {
+                    return peer.fail(op_id, "project actions require projects_v2".into());
+                }
                 if !peer.resolve(&mut command) {
                     return peer.fail(op_id, "stale request".into());
                 }

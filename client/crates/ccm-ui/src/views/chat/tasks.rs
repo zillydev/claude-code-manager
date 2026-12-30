@@ -3,6 +3,7 @@
 //! in mono or its progress, its clock and, where the CLI can, Stop), and the keys in its foot. Like the model panel it
 //! never takes focus: the box keeps the caret and routes ↑/↓ and ⌘⌫ (`State::tasks_press`).
 
+use crate::WindowShell;
 use ccm_domain::backend::chat::BackgroundTaskKind;
 use rune::{Align, Cx, El, Icon, col, el, row, text};
 
@@ -72,19 +73,19 @@ fn chip(c: &Chip, open: bool, t: &Theme) -> El {
         .border(size::BORDER, if open { p.accent } else { p.hover })
         .hover_border(p.accent)
         .preserve_focus_on_press(true)
-        .on_press(State::toggle_tasks)
+        .on_press(|w: &mut WindowShell| w.session_mut().toggle_tasks())
         .child(mark)
         .child(says)
         .child(glyph(&CHEVRON_DOWN, TASK_STOP_ICON + size::BORDER).color(p.muted))
 }
 
 /// The open panel over the chip.
-pub(super) fn panel(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
+pub(super) fn panel(s: &State, cx: &Cx<WindowShell>, t: &Theme) -> Option<El> {
     let open = s.chat.tasks.as_ref()?;
     cx.layout(TASKS_SLOT)?;
     let p = t.p;
     let surface = surface_at(TASKS_PANEL, TASKS_SLOT, Align::End, s, cx, t).role("dialog").label("Background tasks").padding(size::BORDER);
-    let surface = surface.on_any_press(close_outside(cx.layout(TASKS_SLOT), State::close_tasks));
+    let surface = surface.on_any_press(close_outside(cx.layout(TASKS_SLOT), |w: &mut WindowShell| w.session_mut().close_tasks()));
     let surface = match room(s, cx, TASKS_SLOT) {
         Some(room) => surface.max_h(t.model_menu_h(room)),
         None => surface,
@@ -118,7 +119,7 @@ fn task_row(r: Row, t: &Theme) -> El {
         .py(t.space.sm)
         .gap(t.space.sm)
         .items_start()
-        .on_hover(move |s: &mut State| s.hover_task(&hover))
+        .on_hover(move |s: &mut WindowShell| s.session_mut().hover_task(&hover))
         .child(row().key("task-kind").pt(t.space.xxs).child(kind_glyph(r.kind, t)))
         .child(words)
         .children(clock)
@@ -152,7 +153,7 @@ fn stop(r: &Row, t: &Theme) -> Option<El> {
                 .hover_border(p.danger)
                 .hover_group()
                 .preserve_focus_on_press(true)
-                .on_press(move |s: &mut State| s.stop_task(&id))
+                .on_press(move |s: &mut WindowShell| s.session_mut().stop_task(&id))
                 .child(mark);
             Some(stop)
         }

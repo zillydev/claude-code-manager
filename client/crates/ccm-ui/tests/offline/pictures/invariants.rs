@@ -4,7 +4,7 @@
 //! - overlap: no two elements that draw content (a text's ink, a control, an icon, or a leaf that paints such as a
 //!   status dot, clipped as drawn) cross unless one holds the other, they sit in different surfaces of the overlay
 //!   stack under `app-root`, one floats over a pane on purpose (`FLOATS`: the transcript's jump buttons and find's
-//!   ruler over the scroll bar; a hovered session row's ⋯ over its lines), one is on a painted header stuck over what
+//!   ruler over the scroll bar; a hovered session row's ⋯ and a todo row's button), one is on a painted header stuck over what
 //!   scrolls under it, or both are inline runs of one text and one wraps (Rune reports a wrapped link as its lines' union);
 //! - collapse: every text where it would draw is at least one glyph wide and has height, and a truncated one keeps
 //!   room for a glyph and its ellipsis, so a name squeezed to nothing (whose box draws nothing) still counts; a name
@@ -234,7 +234,7 @@ pub fn violations(nodes: &[Node], size: (f32, f32), ids: &[String]) -> Vec<Strin
 /// The root whose children are the shell and the surfaces stacked over it on purpose.
 const STACK: &str = "app-root";
 /// Elements that float over a pane's content on purpose.
-const FLOATS: [&str; 2] = ["transcript-jump", "find-ruler"];
+const FLOATS: [&str; 3] = ["transcript-jump", "find-ruler", "row-act"];
 /// A session row's ⋯ (`more:<id>`), which a hover reveals over the row's right edge without taking width from it.
 const ROW_MORE: &str = "more:";
 

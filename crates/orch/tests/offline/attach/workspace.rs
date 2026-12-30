@@ -190,3 +190,129 @@ fn a_link_inside_an_active_workspace_cannot_start_a_host_in_a_reserved_or_archiv
     );
     assert!(rig.started.try_recv().is_err());
 }
+
+#[test]
+fn undo_of_a_removed_todo_reports_its_id_over_the_socket() {
+    use ccm_domain::backend::todos::{TodoCommand, TodoOutcome, UndoReceipt};
+    use claude_code_manager_core::todos::{Actor, NewTodo, Target, TodoStore};
+    let (rig, _) = workspace();
+    let mut ui = local(&rig);
+    let store = TodoStore::new(&rig.cfg.config_dir);
+    let item = store
+        .add(NewTodo {
+            title: "Work",
+            target: Some(Target::Space("dev".into())),
+            parent: None,
+            actor: Actor::default(),
+            body: None,
+            tags: &[],
+            after: &[],
+            attachments: &[],
+            claim: false,
+        })
+        .unwrap();
+    let receipt = store
+        .done(&item.id, Actor::default())
+        .unwrap()
+        .receipt
+        .unwrap();
+    store.rm(&item.id).unwrap();
+    ui.backend.send(Command::Todo {
+        ask: 17,
+        actor: Default::default(),
+        command: Box::new(TodoCommand::Undo(UndoReceipt(
+            serde_json::to_string(&receipt).unwrap(),
+        ))),
+    });
+    assert_eq!(
+        ui.until(|e| matches!(e, Event::TodoResult { ask: 17, .. })),
+        Event::TodoResult {
+            ask: 17,
+            outcome: TodoOutcome::UndoStale { id: item.id }
+        }
+    );
+    ui.backend.detach();
+}
+
+#[test]
+fn nested_todos_round_trip_over_the_local_socket() {
+    use ccm_domain::backend::todos::*;
+    let (rig, workspace) = workspace();
+    let mut ui = local(&rig);
+    let mut ask = 0;
+    let mut request = |command| {
+        ask += 1;
+        ui.backend.send(Command::Todo {
+            ask,
+            actor: Default::default(),
+            command: Box::new(command),
+        });
+        let Event::TodoResult { outcome, .. } =
+            ui.until(|e| matches!(e, Event::TodoResult { ask: n, .. } if *n == ask))
+        else {
+            panic!()
+        };
+        let doc = ui
+            .queue
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::Todos(doc) => Some(doc.clone()),
+                _ => None,
+            })
+            .unwrap();
+        (outcome, doc.items)
+    };
+    let add = |title: &str, scope, parent| TodoCommand::Add {
+        title: title.into(),
+        scope,
+        parent,
+        tags: vec![],
+        body: None,
+        after: vec![],
+        claim: false,
+    };
+    let (_, roots) = request(add("root", TodoScope::Space("dev".into()), None));
+    let root = roots[0].id.clone();
+    let (_, rows) = request(add("child", TodoScope::All, Some(root.clone())));
+    assert_eq!(rows[1].parent.as_ref(), Some(&root));
+    let child = rows[1].id.clone();
+    let (_, rows) = request(add("target", TodoScope::Workspace(workspace.clone()), None));
+    let attach = TodoCommand::Reparent {
+        id: root.clone(),
+        parent: Some(rows[2].id.clone()),
+    };
+    let (saved, moved) = request(attach);
+    assert_eq!(moved[1].workspace.as_ref(), Some(&workspace));
+    assert_eq!(moved[0].parent.as_ref(), Some(&rows[2].id));
+    let TodoOutcome::Saved {
+        receipt: Some(receipt),
+        ..
+    } = saved
+    else {
+        panic!("{saved:?}")
+    };
+    let (_, restored) = request(TodoCommand::Undo(receipt));
+    assert!(restored[0].parent.is_none() && restored[1].workspace.is_none());
+    let (saved, _) = request(TodoCommand::Move {
+        id: root.clone(),
+        revision: restored[0].revision.clone(),
+        scope: TodoScope::Workspace(workspace),
+    });
+    let TodoOutcome::Saved {
+        receipt: Some(receipt),
+        ..
+    } = saved
+    else {
+        panic!("{saved:?}")
+    };
+    let (_, detached) = request(TodoCommand::Reparent {
+        id: child,
+        parent: None,
+    });
+    assert!(detached[1].parent.is_none());
+    assert_eq!(
+        request(TodoCommand::Undo(receipt)).0,
+        TodoOutcome::UndoStale { id: root }
+    );
+}

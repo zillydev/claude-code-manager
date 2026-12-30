@@ -64,7 +64,7 @@ pub fn named(app: &mut TestApp) {
     let Some(fleet) = app.fleet.clone() else { return };
     let ids: Vec<_> = ["omarchy", "build-box"].iter().flat_map(|label| (0..2).map(|at| fleet.session(label, at))).collect();
     app.pump_until("every remote session by name", |rt| {
-        let data = rt.state.data();
+        let data = rt.state.session().data();
         ids.iter().all(|id| data.row(id).is_some() && data.meta.sessions.get(id.as_str()).is_some_and(|m| m.alias.is_some()))
     });
 }

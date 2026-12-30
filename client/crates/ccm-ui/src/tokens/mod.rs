@@ -25,8 +25,13 @@ pub use transcript::Chat;
 pub use typography::{Density, Fonts, Space, TranscriptFonts};
 
 /// The window's opening and smallest sizes, in points.
-pub const WINDOW: (f32, f32) = (1280.0, 800.0);
-pub const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
+pub const WINDOW: (f32, f32) = points(ccm_domain::window::SESSION_CAPS.default_size);
+pub const MIN_WINDOW: (f32, f32) = points(ccm_domain::window::SESSION_CAPS.min_size);
+
+pub(crate) const fn points((width, height): (u32, u32)) -> (f32, f32) {
+    (width as f32, height as f32)
+}
+
 /// A standard titled macOS window: the content starts below the titlebar, so the traffic lights never cover the
 /// sidebar's tab strip. Rune's default draws the content under a transparent titlebar.
 pub const CHROME: Chrome = Chrome { full_size_content: false, ..Chrome::DEFAULT };
@@ -126,6 +131,15 @@ pub mod size {
     pub const CAL_TIME_W: f32 = 72.0;
     /// How far a scrolling pane fades its edge while content is hidden past it.
     pub const SCROLL_FADE: f32 = 24.0;
+    /// A todo's picture: its height, and the narrowest and widest its own proportions make it.
+    pub const TODO_THUMB_H: f32 = 96.0;
+    pub const TODO_THUMB_W: (f32, f32) = (64.0, 208.0);
+    /// A todo's ring's edge, the dot in it while it is claimed, and the check in it once it is done.
+    pub const TODO_RING: f32 = 1.5;
+    pub const TODO_RING_DOT: f32 = 6.0;
+    pub const TODO_RING_CHECK: f32 = 9.0;
+    /// The room a conflict's words keep before its buttons wrap under them.
+    pub const TODO_CONFLICT_W: f32 = 232.0;
 }
 
 /// Widths in ems of the body size (`Theme::em`), named by their Tailwind classes.
@@ -148,6 +162,11 @@ pub mod ems {
     pub const STEP: f32 = 1.5;
     pub const STEP_VALUE: f32 = 2.5;
     pub const STEP_VALUE_WIDE: f32 = 3.5;
+    /// A todo's text column, and the labels beside its facts.
+    pub const TODO_READING: f32 = 44.0;
+    pub const TODO_LABEL: f32 = 6.5;
+    /// The sheet a new todo is typed in.
+    pub const TODO_SHEET: f32 = 36.0;
 }
 
 /// The most lines a find hit's snippet wraps to.
@@ -172,6 +191,13 @@ pub mod opacity {
 /// The note editor's height in lines, before it scrolls.
 pub const NOTE_LINES: (usize, usize) = (5, 12);
 
+/// A todo's title and text fields in lines, before they scroll.
+pub const TODO_LINES: (usize, usize) = (8, 24);
+/// The tags a todo's row names before it says "+N".
+pub const TODO_ROW_TAGS: usize = 2;
+/// The todos the archive card shows of each group before it says "+ N more".
+pub const ARCHIVE_ROWS: usize = 3;
+
 /// The most tag chips a row draws before it says "+N".
 pub const ROW_TAGS: usize = 3;
 /// The narrowest a long tag or project name in a row's facts truncates to, in ems of the small style: a few letters
@@ -191,6 +217,8 @@ const READING_EMS: f32 = 56.0;
 
 /// Comfortable heights, which the compact density scales.
 const SESSION_ROW: f32 = 84.0;
+/// A line of title over one of facts.
+const TODO_ROW: f32 = 52.0;
 const TAB_STRIP: f32 = 36.0;
 const HEADER: f32 = 44.0;
 
@@ -203,6 +231,8 @@ pub struct Theme {
     pub space: Space,
     /// A session row's height estimate for the virtual list.
     pub row_h: f32,
+    /// A todo row's.
+    pub todo_row_h: f32,
     pub tab_strip_h: f32,
     /// The session header's bar.
     pub header_h: f32,
@@ -237,6 +267,16 @@ impl Theme {
     /// The narrowest a long tag or project name truncates to.
     pub fn min_text_w(&self) -> f32 {
         MIN_TEXT_EMS * self.font.small.size
+    }
+
+    /// One of a todo's facts, its label on the value's first line.
+    pub fn todo_fact_h(&self) -> f32 {
+        self.space.xl + self.space.xs
+    }
+
+    /// The left edge a Todos list's headings and rings share: a row's inset from the pane, then its padding.
+    pub fn todo_edge(&self) -> f32 {
+        self.space.sm + self.space.md
     }
 
     /// A tag chip's padding either side of its name (`px-1.5`).
@@ -304,6 +344,7 @@ pub fn theme(config: &Config, system_dark: bool) -> Theme {
         font: typography::fonts(t),
         space: typography::space(density),
         row_h: dense(SESSION_ROW),
+        todo_row_h: dense(TODO_ROW),
         tab_strip_h: dense(TAB_STRIP),
         header_h: dense(HEADER),
         reading_w: (config.ui.reading_column != "wide").then(|| READING_EMS * typography::base_size(t)),

@@ -1,6 +1,7 @@
 //! A card's header line: `▸ Name: summary`, then a task's status chip, the chips saying how it runs or whom it
 //! messages, and at the right edge the files a shell command changed; a press opens or closes every part.
 
+use crate::WindowShell;
 use ccm_domain::backend::transcript::ToolTokens;
 use ccm_domain::details::{ToolTokenTier, tool_token_tier, tool_tokens_label};
 use rune::{El, Span, rich, row, text};
@@ -8,7 +9,6 @@ use rune::{El, Span, rich, row, text};
 use super::super::body::{chevron, chip, label};
 use super::super::ctx::RowCtx;
 use super::super::marks::paint;
-use crate::state::State;
 use crate::state::transcript::{FoldKey, Found};
 use crate::tokens::ink::ChipTone;
 use crate::tokens::{Tone, radii, size};
@@ -48,7 +48,7 @@ pub fn line(card: &Card, open: bool, keys: Vec<FoldKey>, found: [Option<&Found>;
     if let Some(ch) = &card.changes {
         head = head.child(badge(ch, cx).pl(cx.c.bubble_x));
     }
-    button(head).hover_fill(p.hover).on_press(move |s: &mut State| s.set_folds(keys.clone(), !open))
+    button(head).hover_fill(p.hover).on_press(move |s: &mut WindowShell| s.session_mut().set_folds(keys.clone(), !open))
 }
 
 /// Inline bordered `+4.2k` / `~6.8k` chip immediately after the summary and metadata chips.

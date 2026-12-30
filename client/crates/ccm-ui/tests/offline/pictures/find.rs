@@ -3,7 +3,7 @@
 //! Details popover with the transcript's figures for a Claude and an Agy session; the lineage tree from the captured
 //! family's root and from a fork of a fork; and a match running from a slash command's `/name` pill into its bubble.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 use super::transcript::{AGY, CLAUDE, at_top, commands_seed, long_seed, open};
@@ -36,7 +36,7 @@ pub const CASES: [Case; 9] = [
 ];
 
 /// ⌘F, `query`, and the typing pause.
-fn find(rt: &mut Runtime<State>, query: &str) {
+fn find(rt: &mut Runtime<WindowShell>, query: &str) {
     rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, ..Mods::default() } });
     rt.frame(0.0);
     rt.key(KeyEvent { key: Key::Text(query.to_owned()), mods: Mods::default() });
@@ -44,7 +44,7 @@ fn find(rt: &mut Runtime<State>, query: &str) {
     settle(rt);
 }
 
-fn next(rt: &mut Runtime<State>, n: usize) {
+fn next(rt: &mut Runtime<WindowShell>, n: usize) {
     for _ in 0..n {
         rt.key(KeyEvent { key: Key::Command('g'), mods: Mods { cmd: true, ..Mods::default() } });
         rt.frame(0.0);

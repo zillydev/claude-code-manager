@@ -5,7 +5,7 @@
 //! switched off in the CLIs' login environment nothing is asked, and Regenerate title still asks.
 
 use ccm_domain::{SessionId, SessionState};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 use serde_json::json;
 
@@ -34,15 +34,17 @@ fn fork(app: &mut TestApp) -> SessionId {
     let from = app.sid(SESSION);
     right_click(&mut app.rt, &format!("turn:{}", reply(SESSION, 0)));
     click(&mut app.rt, "turn-fork");
-    app.pump_until("the fork", |rt| rt.state.active_id().is_some_and(|s| *s != from) && !rt.state.transcript_view().turns().is_empty());
+    app.pump_until("the fork", |rt| {
+        rt.state.session().active_id().is_some_and(|s| *s != from) && !rt.state.session().transcript_view().turns().is_empty()
+    });
     settle(&mut app.rt);
-    app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("nothing open"))
+    app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("nothing open"))
 }
 
 /// The fork's own turn as its CLI writes it, chained on from the fork's last line, to `lines`; then `OWN_PROMPT` sent
 /// from the fork's box.
 fn own_turn(app: &mut TestApp, fork: &SessionId, lines: &std::path::Path) {
-    let row = app.rt.state.data().row(fork).cloned().unwrap_or_else(|| panic!("{fork} is not listed"));
+    let row = app.rt.state.session().data().row(fork).cloned().unwrap_or_else(|| panic!("{fork} is not listed"));
     let stored = std::fs::read_to_string(&row.file_path).unwrap_or_else(|e| panic!("{}: {e}", row.file_path));
     let last = stored.lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["uuid"].as_str().map(str::to_owned));
     let (at, cwd) = (iso(app.now_ms()), row.cwd.unwrap_or_default());
@@ -68,8 +70,8 @@ fn own_turn(app: &mut TestApp, fork: &SessionId, lines: &std::path::Path) {
     enter(&mut app.rt);
 }
 
-fn alias(rt: &Runtime<State>, fork: &SessionId) -> Option<String> {
-    rt.state.data().meta.sessions.get(fork.as_str()).and_then(|m| m.alias.clone())
+fn alias(rt: &Runtime<WindowShell>, fork: &SessionId) -> Option<String> {
+    rt.state.session().data().meta.sessions.get(fork.as_str()).and_then(|m| m.alias.clone())
 }
 
 /// The title asks every hostless Claude read.
@@ -97,7 +99,7 @@ fn a_forks_first_own_turn_names_it_quietly_from_that_turn_alone() {
     let opening: String = parent.chars().take(40).collect();
     assert!(!asked[0].contains(&opening), "and not its parent's: {}", asked[0]);
     assert!(asked[0].contains("\"persist\":false"), "{}", asked[0]);
-    let data = app.rt.state.data();
+    let data = app.rt.state.session().data();
     assert!(!data.retitling(&fork), "done with it");
     assert_eq!(elements(&app.rt).text("session-name"), Some(RECORDED), "the header names it");
 }
@@ -111,8 +113,8 @@ fn with_claudes_titling_switched_off_a_fork_is_never_asked_and_regenerate_title_
     own_turn(&mut app, &fork, &lines);
     app.pump_until("the fork's turn ended and its quiet ask answered", |rt| {
         assert!(!elements(rt).has("session-title-status"), "never shown");
-        let data = rt.state.data();
-        let ended = rt.state.activity(&fork).is_some_and(|a| a.state == SessionState::Idle)
+        let data = rt.state.session().data();
+        let ended = rt.state.session().activity(&fork).is_some_and(|a| a.state == SessionState::Idle)
             && data.row(&fork).and_then(|r| r.latest_prompt.as_deref()) == Some(OWN_PROMPT);
         ended && !data.retitling(&fork)
     });

@@ -53,6 +53,9 @@ fn pressing(status: Status) -> Option<Status> {
 pub struct Tallies {
     pub all: usize,
     pub workspaces: HashMap<String, Tally>,
+    /// What counts for a repo itself or a space itself, under no workspace: only a todo does.
+    pub repos: HashMap<String, Tally>,
+    pub spaces: HashMap<String, usize>,
     pub strays: BTreeMap<Folder, Tally>,
 }
 
@@ -112,8 +115,26 @@ pub struct Scope<'a> {
     pub folds: &'a Folds,
     pub places: &'a Places,
     pub now_ms: i64,
-    /// What the rows count: `session`, or `automation` in that tab.
-    pub counts: &'static str,
+    pub counts: Counts,
+}
+
+/// What the rows count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counts {
+    Sessions,
+    Automations,
+    /// On every row, and a knowledge base is listed: todos live there too.
+    Todos,
+}
+
+impl Counts {
+    fn noun(self) -> &'static str {
+        match self {
+            Counts::Sessions => "session",
+            Counts::Automations => "automation",
+            Counts::Todos => "todo",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +235,7 @@ fn plural(n: usize, one: &str) -> String {
 
 /// The row, and the filter, that list everything.
 pub const ALL_SPACES: &str = "All spaces";
+pub const ALL_TODOS: &str = "All todos";
 
 /// The fewest repos without workspaces worth folding.
 const FOLDED_REPOS: usize = 3;
@@ -251,18 +273,25 @@ impl<'a> Build<'a> {
     }
 
     fn tally(&self, p: Project<'_>) -> Tally {
-        let mut sum = Tally::default();
         match p {
-            Project::Workspace(w) => sum = self.tallies.of(&w.id),
-            Project::Repo(r) => self
-                .linked
-                .get(r.id.as_str())
-                .into_iter()
-                .flatten()
-                .filter(|w| r.archived_at_ms.is_some() || w.archived_at_ms.is_none())
-                .for_each(|w| sum.join(self.tallies.of(&w.id))),
+            Project::Workspace(w) => self.tallies.of(&w.id),
+            Project::Repo(r) => {
+                let mut sum = self.tallies.repos.get(&r.id).copied().unwrap_or_default();
+                self.linked
+                    .get(r.id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter(|w| r.archived_at_ms.is_some() || w.archived_at_ms.is_none())
+                    .for_each(|w| sum.join(self.tallies.of(&w.id)));
+                sum
+            }
         }
-        sum
+    }
+
+    fn listed(&self) -> impl Iterator<Item = Project<'a>> + use<'a> {
+        let doc = self.doc;
+        let kbs = self.scope.counts == Counts::Todos;
+        Project::listed(doc).chain(doc.repos.iter().filter(move |r| kbs && doc.is_kb(r)).map(Project::Repo))
     }
 
     /// By newest session, then those put away, the archived last by when they were; ties newest made first.
@@ -285,9 +314,11 @@ impl<'a> Build<'a> {
             checked: self.scope.picked == Some(&pick),
             pick: Some(pick),
             archived: p.tucked(self.doc),
-            count: (archived.is_none() && (repo || tally.sessions == 0)).then(|| match tally.sessions {
-                0 => format!("no {}s", self.scope.counts),
-                n => plural(n, self.scope.counts),
+            count: (archived.is_none() && (repo || tally.sessions == 0 || self.scope.counts == Counts::Todos)).then(|| {
+                match tally.sessions {
+                    0 => format!("no {}s", self.scope.counts.noun()),
+                    n => plural(n, self.scope.counts.noun()),
+                }
             }),
             when: archived.map(|at| format!("archived {}", ago(at))).or_else(|| tally.last_ms.map(ago)),
             status: tally.status.filter(|_| !repo && archived.is_none()),
@@ -300,7 +331,9 @@ impl<'a> Build<'a> {
         let pick = space.map(|s| ProjectPick::Space(s.to_owned()));
         let sessions = match space {
             Some(s) => {
-                self.doc.workspaces.iter().filter(|w| w.space == s && !self.doc.tucked(w)).map(|w| self.tallies.of(&w.id).sessions).sum()
+                let under = self.doc.workspaces.iter().filter(|w| w.space == s && !self.doc.tucked(w)).map(|w| self.tallies.of(&w.id));
+                let own = self.doc.repos.iter().filter(|r| r.space == s).filter_map(|r| self.tallies.repos.get(&r.id).copied());
+                under.chain(own).map(|t| t.sessions).sum::<usize>() + self.tallies.spaces.get(s).copied().unwrap_or_default()
             }
             None => {
                 let tucked: usize =
@@ -308,11 +341,12 @@ impl<'a> Build<'a> {
                 self.tallies.all.saturating_sub(tucked)
             }
         };
-        let name = space.map_or_else(|| ALL_SPACES.to_owned(), |s| format!("All of {}", capitalized(s)));
+        let every = if self.scope.counts == Counts::Todos { ALL_TODOS } else { ALL_SPACES };
+        let name = space.map_or_else(|| every.to_owned(), |s| format!("All of {}", capitalized(s)));
         self.rows.push(PickerRow {
             checked: self.scope.picked == pick.as_ref(),
             pick,
-            when: Some(plural(sessions, self.scope.counts)),
+            when: Some(plural(sessions, self.scope.counts.noun())),
             ..PickerRow::new(RowKind::All, Label::plain(name))
         });
         for space in self.spaces() {
@@ -357,7 +391,7 @@ impl<'a> Build<'a> {
         let doc = self.doc;
         let shown = |p: &Project<'_>| matches!(p, Project::Repo(_)) && p.space() == space.name && (self.scope.archived || !p.tucked(doc));
         let (mut listed, mut idle): (Vec<Project<'_>>, Vec<Project<'_>>) =
-            Project::listed(doc).filter(shown).partition(|p| self.has_workspace(*p));
+            self.listed().filter(shown).partition(|p| self.has_workspace(*p) || self.tallies.repos.contains_key(p.id()));
         self.order(&mut listed);
         self.order(&mut idle);
         for repo in listed {
@@ -486,8 +520,7 @@ impl<'a> Build<'a> {
     }
 
     fn search(&mut self) {
-        let mut projects: Vec<Project<'_>> =
-            Project::listed(self.doc).filter(|p| self.scope.space.is_none_or(|s| p.space() == s)).collect();
+        let mut projects: Vec<Project<'_>> = self.listed().filter(|p| self.scope.space.is_none_or(|s| p.space() == s)).collect();
         self.order(&mut projects);
         let mut matched: Vec<PickerRow> = projects.into_iter().filter_map(|p| self.matched(p)).collect();
         // What the query names goes before what only stands in something it names.

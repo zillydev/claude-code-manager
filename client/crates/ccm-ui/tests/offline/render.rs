@@ -9,7 +9,7 @@ use crate::support::{Seed, busy, click, elements, every_status, inbox};
 fn the_list_shows_every_session_in_order_by_its_name() {
     let app = inbox().start();
     let tree = elements(&app.rt);
-    let order: Vec<String> = app.rt.state.visible().map(|r| r.id.to_string()).collect();
+    let order: Vec<String> = app.rt.state.session().visible().map(|r| r.id.to_string()).collect();
     let drawn = tree.session_rows();
     assert_eq!(drawn[..], order[..drawn.len()], "newest first, as many as the window shows");
     let login = app.listed("inbox/login");
@@ -54,15 +54,15 @@ fn the_empty_state_shows_until_a_row_is_pressed_then_its_header_names_the_sessio
     assert!(!tree.has("session-header"));
     let row = app.row("inbox/tokens");
     click(&mut app.rt, &row);
-    assert_eq!(app.rt.state.active_id(), Some(&app.sid("inbox/tokens")));
+    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid("inbox/tokens")));
     let listed = app.listed("inbox/tokens");
-    let (name, prompt) = display_name(&listed, app.rt.state.data().meta.sessions.get(listed.id.as_str()));
+    let (name, prompt) = display_name(&listed, app.rt.state.session().data().meta.sessions.get(listed.id.as_str()));
     let tree = elements(&app.rt);
     assert!(!tree.has("empty-state"));
     let prompt = format!("› {}", prompt.unwrap_or_default());
     assert_eq!(
         tree.texts_under("session-header"),
-        ["web-app", name.as_str(), prompt.as_str(), "Default", "Details"],
+        ["web-app", name.as_str(), prompt.as_str(), "Todos", "Default", "Details"],
         "one line: project, name, latest prompt, then the buttons"
     );
     assert_eq!(tree.label_in("session-header", "provider"), Some("claude"));

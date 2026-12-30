@@ -156,7 +156,12 @@ impl Endpoint {
             Self::Remote { .. } => MachineId::Remote(w.machine_id.clone()),
         }
     }
-    fn verify(&self, w: &Welcome, old: Option<&Welcome>) -> Result<(), ConnectError> {
+    pub(super) fn verify(&self, w: &Welcome, old: Option<&Welcome>) -> Result<(), ConnectError> {
+        for required in [PROJECTS, TODOS] {
+            if matches!(self, Self::Local(_)) && !w.capabilities.iter().any(|c| c == required) {
+                return Err(ConnectError::incompatible(format!("Local daemon lacks {required}. Restart with the matching CCM build.")));
+            }
+        }
         let mismatch = || ConnectError {
             kind: MachineErrorKind::IdentityMismatch,
             message: format!("{} has a different machine identity", self.label()),

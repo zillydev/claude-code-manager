@@ -139,7 +139,7 @@ fn retried(app: &mut TestApp, _: (f32, f32)) {
     run_page(app, 4, 21);
     click(&mut app.rt, "attempt-before");
     app.pump_until("the second attempt's output", |rt| {
-        rt.state.shown_run().is_some_and(|(_, n)| n == Some(2)) && rt.state.run_log().is_some_and(|log| log.read)
+        rt.state.session().shown_run().is_some_and(|(_, n)| n == Some(2)) && rt.state.session().run_log().is_some_and(|log| log.read)
     });
     settle(&mut app.rt);
 }

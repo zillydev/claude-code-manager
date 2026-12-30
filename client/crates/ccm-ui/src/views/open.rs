@@ -4,6 +4,7 @@
 //! "Other windows" head the cards while both kinds are listed; with a remote configured the cards group under each
 //! machine's name instead and say what each host is doing.
 
+use crate::WindowShell;
 use ccm_domain::SessionState;
 use ccm_domain::backend::chat::HostPhase;
 use rune::{El, Span, col, el, rich, row, text};
@@ -44,7 +45,7 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
 /// "N open" and Close idle, which only an idle CLI enables. Its label also counts the app's windows, which the tab
 /// otherwise names only as this one or another.
 fn head(s: &State, open: usize, t: &Theme) -> El {
-    let windows = match s.open_window_keys().len() {
+    let windows = match s.shared().session_window_keys().len() {
         0 => "no window".to_owned(),
         1 => "1 window".to_owned(),
         n => format!("{n} windows"),
@@ -59,7 +60,7 @@ fn head(s: &State, open: usize, t: &Theme) -> El {
         .border(size::BORDER, t.p.border)
         .child(text("Close idle").font(t.font.control).color(t.p.muted));
     let close = if idle {
-        button(close).hover_border(t.p.accent).on_press(State::close_idle)
+        button(close).hover_border(t.p.accent).on_press(|w: &mut WindowShell| w.session_mut().close_idle())
     } else {
         close.role("button").disabled(true).opacity(opacity::DISABLED)
     };
@@ -115,7 +116,7 @@ fn card(s: &State, h: &OpenHost, by_machine: bool, t: &Theme) -> El {
                 .radius(radii::CONTROL)
                 .hover_fill(t.p.hover),
         )
-        .on_press(move |s: &mut State| s.close_host(&to_close))
+        .on_press(move |s: &mut WindowShell| s.session_mut().close_host(&to_close))
         .child(glyph(&CLOSE, size::FIELD_TOOL_ICON).color(t.p.muted))
     });
     let title = row()
@@ -179,5 +180,9 @@ fn card(s: &State, h: &OpenHost, by_machine: bool, t: &Theme) -> El {
         .border(size::BORDER, t.p.border)
         .hover_border(t.p.accent)
         .focus_border(t.p.accent);
-    button(card).on_press(move |s: &mut State| s.open_card(&to_show, home.as_ref())).child(title).child(facts).children(under)
+    button(card)
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_card(&to_show, home.as_ref()))
+        .child(title)
+        .child(facts)
+        .children(under)
 }

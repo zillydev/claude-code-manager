@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use ccm_domain::Provider;
 use ccm_domain::backend::composer::{ComposerCommand, Pick as ModelPick, folder_key, start_key};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::list::ProjectPick;
 use ccm_ui::list::registry::{PickerRow, RowKind};
 use ccm_ui::state::{Menu, MenuItem, Pick};
@@ -19,15 +19,15 @@ use crate::support::{TestApp, click, cmd_shift, elements, escape, press, rect, s
 fn open_places(app: &mut TestApp) -> Vec<PickerRow> {
     click(&mut app.rt, "start-place");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Place));
-    app.rt.state.picker_rows()
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Place));
+    app.rt.state.session().picker_rows()
 }
 
 /// Finds `name` in the title's selector by typing it, and picks it.
 fn pick(app: &mut TestApp, name: &str) {
     open_places(app);
     type_text(&mut app.rt, name);
-    let rows = app.rt.state.picker_rows();
+    let rows = app.rt.state.session().picker_rows();
     assert_eq!(rows.first().map(|r| r.label.name.as_str()), Some(name), "{rows:?}");
     key(app, Key::Enter);
 }
@@ -46,21 +46,21 @@ fn checked(rows: &[PickerRow]) -> Vec<&str> {
 
 fn attach(app: &mut TestApp) {
     let png = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap().png().to_vec();
-    app.rt.update(move |s, _| s.attach(Some("shot.png".into()), &png));
+    app.rt.update(move |s, _| s.session_mut().attach(Some("shot.png".into()), &png));
 }
 
-fn draft(rt: &Runtime<State>) -> &str {
-    &rt.state.chat.draft.text
+fn draft(rt: &Runtime<WindowShell>) -> &str {
+    &rt.state.session().chat.draft.text
 }
 
 /// The box's text and how many images it holds.
 fn held(app: &TestApp) -> (&str, usize) {
-    (draft(&app.rt), app.rt.state.chat.attachments.len())
+    (draft(&app.rt), app.rt.state.session().chat.attachments.len())
 }
 
 /// The folder the shown start screen's session starts in.
 fn there(app: &TestApp) -> String {
-    app.rt.state.fresh_session().unwrap().to_owned()
+    app.rt.state.session().fresh_session().unwrap().to_owned()
 }
 
 fn stored(app: &TestApp, key: &str) -> String {
@@ -69,7 +69,7 @@ fn stored(app: &TestApp, key: &str) -> String {
 
 fn opens_in(app: &mut TestApp, name: &str) {
     let there = folder(&app.root, name).display().to_string();
-    app.pump_until("its start screen", move |rt| rt.state.fresh_session() == Some(there.as_str()));
+    app.pump_until("its start screen", move |rt| rt.state.session().fresh_session() == Some(there.as_str()));
     settle(&mut app.rt);
 }
 
@@ -81,7 +81,7 @@ fn the_title_opens_the_sidebars_selector_with_its_rows_pills_folds_and_actions()
     let look = |app: &TestApp| (rect(&app.rt, "menu"), texts(app));
     click(&mut app.rt, "filter-project");
     settle(&mut app.rt);
-    let (sidebar, (at, says)) = (app.rt.state.picker_rows(), look(&app));
+    let (sidebar, (at, says)) = (app.rt.state.session().picker_rows(), look(&app));
     escape(&mut app.rt);
     click(&mut app.rt, "composer");
     let rows = open_places(&mut app);
@@ -94,9 +94,9 @@ fn the_title_opens_the_sidebars_selector_with_its_rows_pills_folds_and_actions()
 
     key(&mut app, Key::Tab);
     key(&mut app, Key::Tab);
-    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("acme"), "⇥ walks the pills");
+    assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), Some("acme"), "⇥ walks the pills");
     cmd_shift(&mut app.rt, 'a');
-    assert!(app.rt.state.menu.picker.archived);
+    assert!(app.rt.state.session().menu.picker.archived);
     escape(&mut app.rt);
     settle(&mut app.rt);
     assert!(!has(&app, "menu") && says_place(&app) == "claude-manager");
@@ -109,20 +109,20 @@ fn the_title_lists_everything_whatever_the_sidebar_shows_but_no_row_for_every_sp
     let mut app = start(registry_seed());
     new_under(&mut app, project("cm"));
     pick(&mut app, "workbench");
-    assert_eq!(app.rt.state.filters.project, Some(project("cm")));
+    assert_eq!(app.rt.state.session().filters.project, Some(project("cm")));
     open_places(&mut app);
     click(&mut app.rt, "space-all");
     settle(&mut app.rt);
-    app.rt.update(|s, tx| s.pick_space(None, tx));
-    let rows = app.rt.state.picker_rows();
+    app.rt.update(|s, tx| s.session_mut().pick_space(None, tx));
+    let rows = app.rt.state.session().picker_rows();
     assert_eq!(checked(&rows), ["workbench"], "the check is on where the session goes, not on the filter");
     assert!(rows.iter().all(|r| r.kind != RowKind::All) && rows.iter().any(|r| r.label.name == "acme-core"));
     let other = rows.iter().find(|r| r.kind == RowKind::Other).cloned().unwrap();
-    app.rt.update(move |s, tx| s.pick_row(&other, tx));
-    let rows = app.rt.state.picker_rows();
+    app.rt.update(move |s, tx| s.session_mut().pick_row(&other, tx));
+    let rows = app.rt.state.session().picker_rows();
     let folder = rows.iter().find(|r| r.kind == RowKind::Folder).cloned().expect("Other is several folders, so it opens");
-    app.rt.update(move |s, tx| s.pick_row(&folder, tx));
-    app.pump_until("the folder's start screen", |rt| rt.state.fresh_session().is_some());
+    app.rt.update(move |s, tx| s.session_mut().pick_row(&folder, tx));
+    app.pump_until("the folder's start screen", |rt| rt.state.session().fresh_session().is_some());
 }
 
 #[test]
@@ -131,13 +131,13 @@ fn work_is_renamed_from_the_title_as_from_the_sidebar() {
     new_under(&mut app, project("uuid"));
     opens_in(&mut app, "uuid");
     open_places(&mut app);
-    app.rt.update(|s, _| s.take_project_edit(&crate::registry::pid("uuid"), ccm_ui::state::projects::ProjectEdit::Rename));
+    app.rt.update(|s, _| s.session_mut().take_project_edit(&crate::registry::pid("uuid"), ccm_ui::state::projects::ProjectEdit::Rename));
     settle(&mut app.rt);
     assert!(has(&app, "project-name"));
     type_text(&mut app.rt, "Registry ids");
     key(&mut app, Key::Enter);
     app.pump_until("the new name in the title", |rt| elements(rt).text("start-project").is_some_and(|name| name == "Registry ids"));
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Place), "the selector stays open");
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Place), "the selector stays open");
 }
 
 fn says_place(app: &TestApp) -> String {
@@ -149,7 +149,7 @@ fn another_repo_takes_the_prompt_its_image_and_its_model_along_and_leaves_the_fi
     let mut app = start(playing(registry_seed()));
     publish(&app, UNCLONED);
     new_under(&mut app, project("cm"));
-    app.rt.update(|s, _| s.show_start_tab(Provider::Claude));
+    app.rt.update(|s, _| s.session_mut().show_start_tab(Provider::Claude));
     let chosen = ModelPick { model: Some("opus".into()), ..ModelPick::default() };
     let (from, to) = (tab(&app), chosen.clone());
     app.rt.update(move |s, _| s.shared().compose_for_test(ComposerCommand::SetPick { key: from, pick: Some(to) }));
@@ -161,7 +161,7 @@ fn another_repo_takes_the_prompt_its_image_and_its_model_along_and_leaves_the_fi
     pick(&mut app, "switchboard");
     assert_eq!(says(&app, "start-project"), "switchboard");
     assert_eq!(held(&app), ("Fix the", 1));
-    assert_eq!(app.rt.state.filters.project, Some(project("cm")), "the list stays as it was filtered");
+    assert_eq!(app.rt.state.session().filters.project, Some(project("cm")), "the list stays as it was filtered");
     let doc = app.rt.state.shared().composer_doc();
     assert_eq!((doc.picks.get(&left), doc.picks.get(&tab(&app))), (None, Some(&chosen)));
     assert!(!doc.drafts.iter().any(|(key, d)| key.contains(&crate::registry::pid("cm")) && !d.text.is_empty()), "it moved");
@@ -175,8 +175,8 @@ fn another_repo_takes_the_prompt_its_image_and_its_model_along_and_leaves_the_fi
 
 /// The key the shown lazy screen's model pick is stored under.
 fn tab(app: &TestApp) -> String {
-    let lazy = app.rt.state.chat.lazy.as_ref().unwrap();
-    ccm_domain::backend::composer::tab_key(&lazy.target.key(), app.rt.state.start_tab().unwrap())
+    let lazy = app.rt.state.session().chat.lazy.as_ref().unwrap();
+    ccm_domain::backend::composer::tab_key(&lazy.target.key(), app.rt.state.session().start_tab().unwrap())
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn a_space_starts_its_own_kind_of_work_and_picked_again_keeps_the_type_chosen() 
     type_text(&mut app.rt, "No repo yet");
     pick_space(&mut app, "personal");
     assert_eq!((says(&app, "start-lead").as_str(), says_place(&app).as_str()), ("New spike in", "Personal"));
-    app.rt.update(|s, _| s.set_lazy_kind("feature"));
+    app.rt.update(|s, _| s.session_mut().set_lazy_kind("feature"));
     settle(&mut app.rt);
     assert_eq!(checked(&open_places(&mut app)), ["All of Personal"]);
     key(&mut app, Key::Enter);
@@ -256,6 +256,7 @@ fn a_prompt_sent_while_the_picked_place_opens_waits_and_the_last_pick_wins() {
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Where to");
     app.rt.update(move |s, tx| {
+        let s = s.session_mut();
         s.pick(Menu::Place, Pick::Project(Some(project("uuid"))), tx);
         assert!(s.submit(false).is_none());
         assert!(s.chat.line.as_ref().is_some_and(|l| l.text.contains("still opening")));
@@ -266,7 +267,7 @@ fn a_prompt_sent_while_the_picked_place_opens_waits_and_the_last_pick_wins() {
         settle(&mut app.rt);
     }
     assert_eq!((says(&app, "start-project").as_str(), draft(&app.rt)), ("Acme", "Where to"));
-    assert!(app.rt.state.active_id().is_none());
+    assert!(app.rt.state.session().active_id().is_none());
 }
 
 #[test]
@@ -276,11 +277,11 @@ fn a_send_under_way_or_an_archived_place_moves_nothing() {
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Stay");
     for away in ["claims", "tauri"] {
-        app.rt.update(move |s, tx| s.pick(Menu::Place, Pick::Project(Some(project(away))), tx));
+        app.rt.update(move |s, tx| s.session_mut().pick(Menu::Place, Pick::Project(Some(project(away))), tx));
         settle(&mut app.rt);
         assert!(has(&app, "start-refused"));
         assert_eq!((says(&app, "start-project").as_str(), draft(&app.rt)), ("claude-manager", "Stay"));
-        app.rt.update(|s, _| s.dismiss_refused_start());
+        app.rt.update(|s, _| s.session_mut().dismiss_refused_start());
     }
 
     // Its main copy is no checkout, so the send fails as soon as the lock drops.
@@ -300,9 +301,9 @@ fn without_a_registry_the_title_lists_the_sidebars_folders_and_a_remote_one_take
     let mut app = fleet().start();
     past_grace(&mut app);
     let here = app.root.join("work").join("claude-manager").display().to_string();
-    app.rt.update(move |s, _| s.new_session(&here));
+    app.rt.update(move |s, _| s.session_mut().new_session(&here));
     app.pump_until("a start screen", |rt| elements(rt).has("start-place"));
-    app.rt.update(|s, _| s.show_start_tab(Provider::OpenCode));
+    app.rt.update(|s, _| s.session_mut().show_start_tab(Provider::OpenCode));
     let chosen = ModelPick { model: Some("anthropic/claude-opus-5-5".into()), ..ModelPick::default() };
     let key = start_key(&there(&app), Provider::OpenCode);
     app.rt.update(move |s, _| s.shared().compose_for_test(ComposerCommand::SetPick { key, pick: Some(chosen) }));
@@ -310,9 +311,9 @@ fn without_a_registry_the_title_lists_the_sidebars_folders_and_a_remote_one_take
     type_text(&mut app.rt, "Over there");
     click(&mut app.rt, "start-place");
     settle(&mut app.rt);
-    let items = app.rt.state.menu_items(Menu::Place);
+    let items = app.rt.state.session().menu_items(Menu::Place);
     let labels = |items: &[MenuItem]| -> BTreeSet<String> { items.iter().map(|i| i.label.clone()).collect() };
-    let mut sidebar = labels(&app.rt.state.menu_items(Menu::Project));
+    let mut sidebar = labels(&app.rt.state.session().menu_items(Menu::Project));
     assert!(sidebar.remove("All folders"));
     assert_eq!(labels(&items), sidebar);
     assert_eq!(items.iter().filter(|i| i.checked).map(|i| i.label.as_str()).collect::<Vec<_>>(), ["claude-manager"]);
@@ -320,7 +321,7 @@ fn without_a_registry_the_title_lists_the_sidebars_folders_and_a_remote_one_take
     press(&mut app.rt, Key::Enter, Mods::default());
     app.pump_until("the remote start screen", |rt| elements(rt).has("start-machine"));
     assert_eq!(draft(&app.rt), "Over there");
-    assert_eq!(app.rt.state.start_tab(), Some(Provider::Claude), "its ccm predates OpenCode");
+    assert_eq!(app.rt.state.session().start_tab(), Some(Provider::Claude), "its ccm predates OpenCode");
     let key = start_key(&there(&app), Provider::Claude);
     assert_eq!(app.rt.state.shared().composer_doc().picks.get(&key), None, "and Claude runs no model of OpenCode's");
 }

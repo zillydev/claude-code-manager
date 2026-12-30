@@ -11,10 +11,10 @@ use rune::{Key, Mods};
 use super::Case;
 use crate::header_zed::{LINKS, link, show};
 use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_to, send_first, unfold};
-use crate::registry::{UNCLONED, crowded_seed, hold_repo, open_in, open_todos, pid, ready, registry_seed, start_on, three_kinds_seed};
+use crate::registry::{UNCLONED, crowded_seed, hold_repo, mixed_todos, open_in, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 40] = [
+pub const CASES: [Case; 41] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
@@ -42,6 +42,7 @@ pub const CASES: [Case; 40] = [
     Case { name: "projects-name-untitled", seed: registry_seed, setup: naming, shows: &["project-name"], sidebar: false },
     Case { name: "projects-aliases", seed: registry_seed, setup: aliases, shows: &["alias-box", "alias-refused"], sidebar: true },
     Case { name: "projects-blocked", seed: registry_seed, setup: blocked, shows: &["project-blocked"], sidebar: true },
+    Case { name: "projects-cleared", seed: registry_seed, setup: cleared, shows: &["project-archive-now"], sidebar: false },
     Case { name: "projects-change-type", seed: registry_seed, setup: change_type, shows: &["project-kinds"], sidebar: false },
     Case { name: "projects-unsafe", seed: registry_seed, setup: unsafe_copy, shows: &["project-blocked", "unsafe-ways"], sidebar: true },
     Case { name: "projects-working", seed: registry_seed, setup: working, shows: &["project-blocked", "working-ways"], sidebar: true },
@@ -129,7 +130,7 @@ fn browsed(app: &mut TestApp, _: (f32, f32)) {
     scroll_to(&mut app.rt, &other);
     let fold = other.replace("menu-item", "project-fold");
     click(&mut app.rt, &fold);
-    app.rt.state.menu.cursor = 0;
+    app.rt.state.session_mut().menu.cursor = 0;
     settle(&mut app.rt);
 }
 
@@ -215,12 +216,22 @@ fn aliases(app: &mut TestApp, _: (f32, f32)) {
 }
 
 fn blocked(app: &mut TestApp, _: (f32, f32)) {
-    open_todos(app, "selector", &[("2e41aa", "Project selector & workspace UX"), ("7c0abb", "Alias-aware search ranking")]);
+    mixed_todos(app, "selector");
     personal(app);
     unfold(app, "claude-manager");
     act(app, "Selector Redesign");
     click(&mut app.rt, "project-archive");
     app.pump_until("the refusal", |rt| crate::support::elements(rt).has("project-blocked"));
+}
+
+/// The same card once every todo on it was dealt with.
+fn cleared(app: &mut TestApp, at: (f32, f32)) {
+    blocked(app, at);
+    for act in ["x", "c"] {
+        press(&mut app.rt, Key::Down, Mods::default());
+        type_text(&mut app.rt, act);
+    }
+    app.pump_until("nothing open", |rt| crate::support::elements(rt).has("project-archive-now"));
 }
 
 /// Acme alone, whose case has a repo open and stands among the cases all the same.
@@ -252,7 +263,7 @@ fn working(app: &mut TestApp, _: (f32, f32)) {
     unfold(app, "claude-manager");
     act(app, "UUID Projects");
     click(&mut app.rt, "project-archive");
-    settle(&mut app.rt);
+    app.pump_until("busy refusal", |rt| crate::support::elements(rt).has("working:0"));
 }
 
 fn archived(app: &mut TestApp, _: (f32, f32)) {
@@ -338,7 +349,7 @@ fn place_workspace(app: &mut TestApp, _: (f32, f32)) {
     start_on(app, ProjectPick::Project(pid("backlog")));
     click(&mut app.rt, "new-session");
     app.pump_until("the start screen", |rt| crate::support::elements(rt).has("start-place"));
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     settle(&mut app.rt);
 }
 

@@ -1,5 +1,6 @@
 //! How an automation is set up, hung under its header.
 
+use crate::WindowShell;
 use ccm_domain::MachineId;
 use rune::text::measure;
 use rune::{El, col, text};
@@ -9,7 +10,7 @@ use super::super::parts::menu_surface;
 use super::HEADER;
 use crate::list::automations::span;
 use crate::list::paths::abbreviate;
-use crate::state::{State, keys};
+use crate::state::State;
 use crate::tokens::{Theme, radii, size};
 
 pub(in crate::views) fn details(s: &State, t: &Theme) -> Option<El> {
@@ -51,6 +52,6 @@ pub(in crate::views) fn details(s: &State, t: &Theme) -> Option<El> {
     let panel = col().w_full().px(t.space.lg).py(t.space.md).gap(t.space.xs).children(lines);
     let surface =
         col().key("automation-details-panel").role("dialog").label("Automation details").w(size::MENU_MAX_W + size::HEADING_MIN_W / 2.0);
-    let surface = menu_surface(surface, t).py(size::ZERO).radius(radii::CARD).on_key_preview(keys::on_preview).child(panel);
+    let surface = menu_surface(surface, t).py(size::ZERO).radius(radii::CARD).on_key_preview(WindowShell::preview).child(panel);
     Some(hung_under(HEADER, "automation-details-hang", surface))
 }

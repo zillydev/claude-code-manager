@@ -3,6 +3,7 @@
 //! warning chip when a sidecar blob is missing), Pop/Swap and Delete buttons, and dynamic footer key hints. Like the
 //! `/` and model menus, it never takes focus from the composer box.
 
+use crate::WindowShell;
 use ccm_domain::backend::composer::{StashAttachment, StashEntry};
 use rune::{Cx, El, SurfaceFit, col, el, row, text};
 
@@ -21,7 +22,7 @@ use crate::tokens::{Theme, radii, size};
 use crate::views::parts::{button, glyph, padded_scrolling};
 
 /// The open Prompt Stash popover anchored above `COMPOSER_BOX`.
-pub(super) fn popover(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
+pub(super) fn popover(s: &State, cx: &Cx<WindowShell>, t: &Theme) -> Option<El> {
     let panel = s.chat.stash.as_ref()?;
     let entries = s.stashes();
     if entries.is_empty() {
@@ -33,7 +34,7 @@ pub(super) fn popover(s: &State, cx: &Cx<State>, t: &Theme) -> Option<El> {
     let active_id = panel.active().or_else(|| entries.first().map(|e| e.id.as_str()));
 
     let shell = surface(STASH_POPOVER, COMPOSER_BOX, s, cx, t).role("listbox").label("Stashed prompts").padding(size::BORDER);
-    let shell = shell.on_any_press(close_outside(cx.layout(STASH_CHIP), State::close_stash));
+    let shell = shell.on_any_press(close_outside(cx.layout(STASH_CHIP), |w: &mut WindowShell| w.session_mut().close_stash()));
     let shell = match room(s, cx, COMPOSER_BOX) {
         Some(room) => shell.max_h(t.dock_menu_h(room)),
         None => shell,
@@ -67,7 +68,7 @@ fn header(count: usize, t: &Theme) -> El {
             .hover_fill(p.hover)
             .hover_group()
             .preserve_focus_on_press(true)
-            .on_press(State::clear_stashes)
+            .on_press(|w: &mut WindowShell| w.session_mut().clear_stashes())
             .child(text("Clear all").font(t.font.detail).color(p.muted).group_color(p.danger))
     });
     row()
@@ -109,7 +110,7 @@ fn stash_row(s: &State, entry: &StashEntry, active: bool, divider: bool, has_dra
         .min_w(size::ZERO)
         .gap(t.space.xxs)
         .preserve_focus_on_press(true)
-        .on_press(move |s: &mut State| s.pop_stash(&pop_id))
+        .on_press(move |s: &mut WindowShell| s.session_mut().pop_stash(&pop_id))
         .child(line1)
         .children(line2)
         .children(chips);
@@ -126,7 +127,7 @@ fn stash_row(s: &State, entry: &StashEntry, active: bool, divider: bool, has_dra
             .fill(p.hover)
             .border(size::BORDER, p.accent)
             .preserve_focus_on_press(true)
-            .on_press(move |s: &mut State| s.pop_stash(&pop_btn_id))
+            .on_press(move |s: &mut WindowShell| s.session_mut().pop_stash(&pop_btn_id))
             .child(text(label).font(t.font.detail).color(p.accent))
     });
     // With a draft in the box a bare ⌫ edits it, so only ⌘⌫ drops.
@@ -139,7 +140,7 @@ fn stash_row(s: &State, entry: &StashEntry, active: bool, divider: bool, has_dra
         .hover_border(p.danger)
         .hover_group()
         .preserve_focus_on_press(true)
-        .on_press(move |s: &mut State| s.drop_stash(&drop_id))
+        .on_press(move |s: &mut WindowShell| s.session_mut().drop_stash(&drop_id))
         .child(glyph(&TRASH, STASH_DELETE_ICON).color(p.muted_on(active)).group_color(p.danger));
 
     let right = row().key("stash-actions").gap(t.space.xs).center_y().child(when).children(pop_btn).child(drop_btn);
@@ -163,7 +164,7 @@ fn stash_row(s: &State, entry: &StashEntry, active: bool, divider: bool, has_dra
         .checked(active)
         .w_full()
         .radius(radii::CONTROL)
-        .on_hover(move |s: &mut State| s.hover_stash(&hover_id))
+        .on_hover(move |s: &mut WindowShell| s.session_mut().hover_stash(&hover_id))
         .child(rail)
         .child(content);
     let card = if active { card.fill(p.highlight).border(size::BORDER, p.accent) } else { card.hover_fill(p.hover) };

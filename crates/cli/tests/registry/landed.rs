@@ -58,7 +58,7 @@ fn a_landed_repo_still_finds_the_workspace_and_its_sessions() {
     }
     assert!(s.run(&["workspace", "get"], 0).contains("Repos   app\n"));
     assert_eq!(s.ok(&["repo", "ls", "app"])["repos"][0]["open"], false);
-    assert_eq!(s.ok(&["todo", "bug", "seen"])["repo"], json!(app));
+    assert_eq!(s.ok(&["todo", "add", "seen", "--repo", "app"])["repo"], json!(app));
 }
 
 #[test]

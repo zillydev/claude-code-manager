@@ -3,7 +3,7 @@
 //! draft it held once the answer reaches Codex.
 
 use ccm_domain::backend::composer::session_key;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Runtime};
 
 use super::codex::{QUESTION_PROMPT, first_send, seed};
@@ -24,7 +24,7 @@ pub(crate) fn secret_question() -> Replay {
 }
 
 /// Every element's text in the window.
-fn drawn(rt: &Runtime<State>) -> String {
+fn drawn(rt: &Runtime<WindowShell>) -> String {
     elements(rt).0.iter().filter_map(|e| e.text.clone()).collect::<Vec<_>>().join("\n")
 }
 
@@ -53,12 +53,12 @@ fn a_secret_answer_is_masked_in_the_box_never_stored_and_reaches_codex_by_its_qu
     type_text(&mut app.rt, "draft kept");
     app.release("asked");
     app.pump_until("Codex's secret card", |rt| rt.find("card-own").is_some());
-    assert!(app.rt.state.chat.draft.is_secure(), "the box is secure for the secret part");
+    assert!(app.rt.state.session().chat.draft.is_secure(), "the box is secure for the secret part");
     assert_eq!(box_text(&app.rt), "", "the plain draft is parked, not masked into the answer");
-    let id = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    let id = app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("no session"));
     let key = session_key(&id);
     app.pump_until("the parked draft stored", |rt| rt.state.shared().composer_doc().draft(&key) == "draft kept");
-    assert!(app.rt.state.has_draft(&id), "a parked draft still counts as an unsent draft");
+    assert!(app.rt.state.session().has_draft(&id), "a parked draft still counts as an unsent draft");
 
     past_dwell(&mut app);
     type_text(&mut app.rt, SECRET);
@@ -78,8 +78,8 @@ fn a_secret_answer_is_masked_in_the_box_never_stored_and_reaches_codex_by_its_qu
         wire()
     );
     app.pump_until("the card gone and the draft back", |rt| rt.find("chat-card").is_none() && box_text(rt) == "draft kept");
-    assert!(!app.rt.state.chat.draft.is_secure(), "the box is plain again");
-    app.pump_until("the turn over", |rt| rt.state.chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
+    assert!(!app.rt.state.session().chat.draft.is_secure(), "the box is plain again");
+    app.pump_until("the turn over", |rt| rt.state.session().chat().is_some_and(|c| c.run == ccm_domain::backend::chat::RunState::Idle));
     super::quit(&mut app.rt);
     assert!(!stored(&app).contains(SECRET), "the secret is in no file the Manager wrote");
     assert!(!drawn(&app.rt).contains(SECRET));
@@ -92,8 +92,8 @@ fn shift_enter_on_the_secret_box_sends_no_prompt_and_keeps_the_secret_off_the_wi
     app.pump_until("Codex's secret card", |rt| rt.find("card-own").is_some());
     past_dwell(&mut app);
     type_text(&mut app.rt, SECRET);
-    let id = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
-    assert!(!app.rt.state.has_draft(&id), "a typed secret never counts as an unsent draft");
+    let id = app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    assert!(!app.rt.state.session().has_draft(&id), "a typed secret never counts as an unsent draft");
     let log = app.config.path().join("cli/stdin-codex.log");
     let wire = move || std::fs::read_to_string(&log).unwrap_or_default();
     let before = wire();
@@ -101,7 +101,7 @@ fn shift_enter_on_the_secret_box_sends_no_prompt_and_keeps_the_secret_off_the_wi
     app.rt.frame(0.0);
     app.quiet();
     assert_eq!(wire(), before, "nothing went to Codex, neither a prompt nor the answer");
-    assert!(app.rt.state.chat().is_some_and(|c| c.queued().next().is_none()), "no prompt queued");
+    assert!(app.rt.state.session().chat().is_some_and(|c| c.queued().next().is_none()), "no prompt queued");
     assert_eq!((box_text(&app.rt), app.rt.find("card-own").is_some()), (SECRET.to_owned(), true), "the card still waits on its secret");
 }
 
@@ -127,7 +127,7 @@ fn paging_to_another_secret_question_wipes_what_the_box_held_for_the_first() {
     past_dwell(&mut app);
     type_text(&mut app.rt, SECRET);
     click(&mut app.rt, "card-next");
-    assert!(app.rt.state.chat.draft.is_secure(), "the PIN is a secret too");
+    assert!(app.rt.state.session().chat.draft.is_secure(), "the PIN is a secret too");
     assert_eq!(box_text(&app.rt), "", "the token typed for the first question is not the PIN's");
     type_text(&mut app.rt, "4321");
     click(&mut app.rt, "card-previous");
@@ -145,7 +145,7 @@ fn the_draft_from_before_the_card_stays_parked_through_a_plain_second_question()
     past_dwell(&mut app);
     type_text(&mut app.rt, SECRET);
     enter(&mut app.rt);
-    assert!(!app.rt.state.chat.draft.is_secure(), "the host question is plain");
+    assert!(!app.rt.state.session().chat.draft.is_secure(), "the host question is plain");
     assert_eq!(box_text(&app.rt), "", "the draft is no answer to the host question");
     let before = codex_wire(&app);
     enter(&mut app.rt);
@@ -182,7 +182,7 @@ fn a_queued_prompt_edited_while_a_secret_owns_the_box_waits_for_the_card_and_is_
     click(&mut app.rt, "queued-edit");
     app.pump_until("the prompt back from the queue", |rt| super::queued_texts(rt).is_empty());
     app.hold("reply");
-    assert!(app.rt.state.chat.draft.is_secure());
+    assert!(app.rt.state.session().chat.draft.is_secure());
     assert_eq!(box_text(&app.rt), "", "the edited prompt is not in the masked box");
     past_dwell(&mut app);
     type_text(&mut app.rt, SECRET);
@@ -191,7 +191,7 @@ fn a_queued_prompt_edited_while_a_secret_owns_the_box_waits_for_the_card_and_is_
     assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, || codex_wire(&app).contains(&want)), "{}", codex_wire(&app));
     let two = super::codex_queue::TWO;
     app.pump_until("the edited prompt in the plain box", move |rt| rt.find("chat-card").is_none() && box_text(rt) == two);
-    assert!(!app.rt.state.chat.draft.is_secure());
+    assert!(!app.rt.state.session().chat.draft.is_secure());
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn a_draft_entered_before_the_thread_rekey_survives_the_same_frame_composer_relo
     type_text(&mut app.rt, "draft kept");
     assert_eq!(box_text(&app.rt), "draft kept");
     app.rt.state.shared().hold_events_for_test(false);
-    app.pump_until("the new thread id", |rt| rt.state.active_id().is_some_and(|id| *id != minted));
+    app.pump_until("the new thread id", |rt| rt.state.session().active_id().is_some_and(|id| *id != minted));
     assert_eq!(box_text(&app.rt), "draft kept", "reloading after rekey must use the draft the current frame just stored");
     app.release("asked");
 }

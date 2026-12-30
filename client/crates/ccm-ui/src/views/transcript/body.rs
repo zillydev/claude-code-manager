@@ -2,6 +2,7 @@
 //! labels round them, the ▸/▾ slot, a chip, a one-point rule, and a body that grows as the mode says: whole, clamped
 //! to a few lines with a toggle, or in its fixed box that scrolls.
 
+use crate::WindowShell;
 use std::borrow::Cow;
 
 use ccm_domain::ansi;
@@ -9,7 +10,6 @@ use ccm_domain::appearance::{Height, clamp_label, line_count};
 use rune::{El, TextStyle, col, el, rich, row, text};
 
 use super::ctx::RowCtx;
-use crate::state::State;
 use crate::state::transcript::FoldKey;
 use crate::tokens::ink::{Ground, Pair};
 use crate::tokens::transcript::{fade_h, scroll_box};
@@ -132,7 +132,7 @@ pub fn sized(s: Sized<'_>, body: impl Fn(Option<usize>) -> El, cx: &RowCtx) -> E
 pub fn clamp_toggle(lines: usize, n: u32, lifted: bool, lift: FoldKey, cx: &RowCtx) -> El {
     let says = clamp_label(lines, n, lifted);
     let toggle = button(row().key("clamp").label(says.clone()).px(cx.t.space.xs).hover_fill(cx.t.p.hover).radius(radii::CONTROL))
-        .on_press(move |st: &mut State| st.toggle_lift(lift.clone()))
+        .on_press(move |st: &mut WindowShell| st.session_mut().toggle_lift(lift.clone()))
         .child(text(says).font(cx.t.font.caption).color(cx.t.p.muted));
     row().pt(cx.t.space.xxs).pb(cx.t.space.xs).child(toggle)
 }

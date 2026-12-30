@@ -8,7 +8,21 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Work through your todos in a window of their own.** Press ⌘T from a session and it opens on the repo you are working in; ⌘P switches to anything else. Open as many Todos windows as you like, each on its own space, repo or workspace. **Open** puts claimed todos first and groups the rest by repo; **Done** (⌘2) shows what was finished each day and by whom. Tick the circle, press X or choose **Mark done** to finish a todo; **Undo** (⌘Z) stays under the list and brings it back with the claim it had. Press N for a new one, and type #tags right in its title. Edit its title, text, tags, blockers and scope in place, add notes, and drop or paste files. If an agent changes the text you are editing, yours stays put and you choose which to keep. ⌘/ lists every key.
+
+- **Break a todo into sub-todos.** Press S, or **Add sub-todo** on its page, and type one after another. A parent shows how many are done and unfolds in the list with a click or →. You can finish a parent early: it stays in **Open**, ticked, until everything under it is done. Choose **Move under todo…** or **Make top-level** in ⋯ to regroup, with ⌘Z to take it back.
+
+- **See a session's todos from its header.** The **Todos** button (⇧⌘T) counts what is open in the session's workspace or claimed by it. Its popover adds a todo to the workspace or its repo, and finishes, claims, releases or moves one in place.
+
+- **Clear a workspace's todos while archiving it.** When open todos stop an archive, the card lists them so you can tick, move or release each one or a whole group at once. **Archive now** appears once nothing is left, with **Undo** beside each todo you dealt with.
+
+- **New Session Window** in the File menu opens a separate chat window with ⌘N. Clicking a notification opens its session even after the first window closes.
+
+- **Group work under a todo.** Run `ccm todo add "Write tests" --parent <id>` to inherit a todo’s scope. Use `ccm todo reparent <id> <parent-id>` to move a branch or `--root` to detach it. Finishing a parent leaves its children open.
+
 - **OpenCode as a fourth provider.** Browse, search, guard, chat with, fork, archive and orchestrate OpenCode sessions beside Claude Code, Antigravity CLI and Codex CLI, in the desktop app and through `ccm session` / `ccm sessions`. `ccm` connects to OpenCode's shared background service (`opencode serve --service`, finding `opencode` on `PATH`, via Settings → Sessions → OpenCode, or inside OpenCode Desktop) so terminal and `ccm` windows share sessions live without colliding on the database; the service outlives `ccm`, and Delete archives idle sessions instead of erasing them. The Usage popover shows a Go plan's weekly limit while the service runs. OpenCode's model panel groups models by vendor with search-as-you-type and a `default` effort option.
+
+- **Keep and reopen finished todos.** Run `ccm todo migrate-v2` once to back up your list and turn bug and feature labels into tags. Use `ccm todo add` with an explicit workspace, repo or space. Claims can name a session. Finishing keeps notes, attachments and dependencies available through `ccm todo ls --all --done` and `ccm todo reopen`. Archiving identifies both local work and claims from elsewhere.
 
 - **Pick the repo or workspace on the new session page.** The title holds the sidebar's own work selector: pick a repo, a workspace, a space or a folder and the session starts there. Your prompt, its images and the model you chose come along, and the sidebar's filter stays as it was. The page still opens on whatever the filter names.
 

@@ -16,9 +16,10 @@ use super::{State, keys};
 use crate::list::ProjectPick;
 use crate::list::automations::moved_ms;
 use crate::list::filter::last_turn_ms;
-use crate::list::registry::{self, Folds, Label, PickerRow, Project, RowKind, Scope, Tallies, picker_rows, row_label};
+use crate::list::registry::{self, Counts, Folds, Label, PickerRow, Project, RowKind, Scope, Tallies, picker_rows, row_label};
 
 mod asks;
+mod blocked;
 mod link;
 pub use asks::{Asked, Report, Reports};
 pub use link::{RepoChoice, repo_key};
@@ -223,7 +224,7 @@ impl State {
             folds: &folds,
             places: &self.data.places(),
             now_ms: self.shared.now_ms(),
-            counts: if automations { "automation" } else { "session" },
+            counts: if automations { Counts::Automations } else { Counts::Sessions },
         };
         let (doc, tallies) = if automations { (&self.data.automated, self.tallies()) } else { (&self.data.work, self.work_tallies()) };
         let mut rows = picker_rows(doc, &tallies, scope);
@@ -360,6 +361,11 @@ impl State {
     pub(super) fn follow_inline(&mut self, tx: &mut Tx) {
         if std::mem::take(&mut self.menu.picker.reveal) {
             tx.scroll_into_view(entry_key(self.menu.cursor));
+            // A card's keys go to the picker itself, never to whichever button the modal would focus first.
+            let card = |i: &Inline| matches!(i, Inline::Refused { .. } | Inline::Unsafe { .. } | Inline::Working { .. });
+            if self.menu.picker.inline.as_ref().is_some_and(|(_, i)| card(i)) {
+                tx.focus("menu", false);
+            }
         }
     }
 
@@ -688,6 +694,7 @@ fn on_inline_key(s: &mut State, project: &str, inline: Inline, ev: &KeyEvent, tx
             }
             _ => return false,
         },
+        Inline::Refused { why: Refusal::Todos(_), force } => return s.blocked_key(project, force, ev, tx),
         Inline::Refused { why, force } => match &ev.key {
             Key::Tab | Key::Left | Key::Right if plain => set(s, Inline::Refused { why, force: !force }),
             Key::Enter if plain && force => s.archive_project(project, true),

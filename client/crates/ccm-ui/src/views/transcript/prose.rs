@@ -5,6 +5,7 @@
 //! scroll sideways above a bar shown at rest; a reply's thumbnails of the image paths its prose names draw under the
 //! top-level block naming them; and the blocks around either are spaced as before.
 
+use crate::WindowShell;
 use std::ops::Range;
 
 use rune::{El, Span, TextStyle, Tx, col, el, rich, row, text};
@@ -15,7 +16,6 @@ use super::body::rule;
 use super::ctx::RowCtx;
 use super::marks;
 use super::shots::{Placing, hook};
-use crate::state::State;
 use crate::state::transcript::{Found, Shots};
 use crate::tokens::bars;
 use crate::tokens::markdown::{Doc, Margins, inline_code_pad, inline_span, table_min_w};
@@ -152,7 +152,8 @@ fn document(src: &str, at: usize, defs: &str, style: &MarkdownStyle, width: Opti
     let md = if look.streaming { md.streaming(true).streaming_motion(false) } else { md };
     let rule = cx.t.p.border;
     let turn = look.turn.map(|(row_id, block)| (row_id.to_owned(), block));
-    md.on_link_tx(move |s: &mut State, url: &str, tx: &mut Tx| {
+    md.on_link_tx(move |s: &mut WindowShell, url: &str, tx: &mut Tx| {
+        let s = s.session_mut();
         s.open_link_at(url, turn.as_ref().map(|(r, b)| (r.as_str(), *b)), tx);
     })
     .quote_frame(move |quote, _| quote.border_sides(QUOTE_SIDES, rule))

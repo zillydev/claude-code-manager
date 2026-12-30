@@ -5,6 +5,7 @@
 //! title is out the name is muted and its state stands in the prompt's place, as on the row. A new session's bar names
 //! its folder and opens it in Zed.
 
+use crate::WindowShell;
 use ccm_domain::appearance;
 use ccm_domain::{Provider, SessionRow};
 use rune::text::measure;
@@ -28,24 +29,25 @@ pub(super) fn header(s: &State, r: &SessionRow, t: &Theme) -> El {
     if s.has_lineage() {
         let focus = id.clone();
         let tree = bordered("header-tree", "View this session's fork/copy lineage", Some(&FORK_THIN), "Tree", false, t);
-        controls = controls.child(tree.on_press(move |s: &mut State| s.open_lineage(focus.clone())));
+        controls = controls.child(tree.on_press(move |s: &mut WindowShell| s.session_mut().open_lineage(focus.clone())));
     }
     let controls = controls
         .children(zed::control(s, t))
+        .children(super::board::header_button(s, t))
         .child(
             bordered(Menu::Mode.anchor(), "Appearance mode (⌘⇧D)", None, mode.name, changed, t)
-                .on_press(|s: &mut State| s.open_menu(Menu::Mode)),
+                .on_press(|s: &mut WindowShell| s.session_mut().open_menu(Menu::Mode)),
         )
         .child(
             bordered(DETAILS, "This session's id, folder, models, context and note", None, "Details", s.details_open(), t)
-                .on_press(State::toggle_details),
+                .on_press(|w: &mut WindowShell| w.session_mut().toggle_details()),
         );
     let aside = match (title_status(s.data(), &r.id), prompt) {
         (Some(retitle), _) => Some(Aside::Title(retitle)),
         (None, prompt) => prompt.map(Aside::Prompt),
     };
     bar(HEADER, t)
-        .on_secondary_press(move |s: &mut State, at, _tx| s.open_row_menu(id.clone(), MenuAnchor::Point(at)))
+        .on_secondary_press(move |s: &mut WindowShell, at, _tx| s.session_mut().open_row_menu(id.clone(), MenuAnchor::Point(at)))
         .child(heading(r.provider, &s.project_label(r), name, aside, t))
         .child(controls)
 }

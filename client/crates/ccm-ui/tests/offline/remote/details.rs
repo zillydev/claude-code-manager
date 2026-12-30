@@ -11,7 +11,7 @@ fn details(label: &str) -> TestApp {
     let mut app = fleet().start();
     named(&mut app);
     let id = app.fleet.clone().map(|f| f.session(label, 0)).unwrap_or_else(|| panic!("no fleet"));
-    app.rt.update(|s, _| s.select(&id));
+    app.rt.update(|s, _| s.session_mut().select(&id));
     app.settle();
     click(&mut app.rt, "header-details");
     app.settle();

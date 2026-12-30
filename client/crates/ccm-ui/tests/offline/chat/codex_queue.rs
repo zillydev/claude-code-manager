@@ -42,7 +42,7 @@ fn running(play: Replay, first: &str) -> TestApp {
 /// `first` sent as a new Codex session's first prompt in `app`, its turn running.
 pub(crate) fn running_on(app: &mut TestApp, first: &str) {
     first_send(app, first);
-    app.pump_until("the turn running", |rt| rt.state.chat().is_some_and(|c| c.run == RunState::Running));
+    app.pump_until("the turn running", |rt| rt.state.session().chat().is_some_and(|c| c.run == RunState::Running));
 }
 
 /// `text` typed into the box and sent with ⌘Enter while the turn runs: a tray row, which ↑ takes back once Codex
@@ -53,11 +53,13 @@ pub(crate) fn queue(app: &mut TestApp, text: &str) {
     let row = text.to_owned();
     app.pump_until("the tray row", move |rt| queued_texts(rt).contains(&row));
     let n = queued_texts(&app.rt).len();
-    app.pump_until("on Codex's queue", move |rt| rt.state.chat().is_some_and(|c| c.withdrawable().len() == n));
+    app.pump_until("on Codex's queue", move |rt| rt.state.session().chat().is_some_and(|c| c.withdrawable().len() == n));
 }
 
 fn idle(app: &mut TestApp) {
-    app.pump_until("the session idle", |rt| rt.state.chat().is_some_and(|c| c.run == RunState::Idle && c.queued().next().is_none()));
+    app.pump_until("the session idle", |rt| {
+        rt.state.session().chat().is_some_and(|c| c.run == RunState::Idle && c.queued().next().is_none())
+    });
 }
 
 #[test]
@@ -92,9 +94,9 @@ fn enter_steers_the_running_turn_straight_away() {
         enter(&mut app.rt);
     }
     assert!(wired(&app, "Also say: three"), "Enter steers: {}", wire(&app));
-    let rows = app.rt.state.chat_queued();
+    let rows = app.rt.state.session().chat_queued();
     assert!(rows.iter().all(|q| q.steering || q.sending), "steering, never offered back: {rows:?}");
-    assert!(app.rt.state.chat().is_some_and(|c| c.withdrawable().is_empty()));
+    assert!(app.rt.state.session().chat().is_some_and(|c| c.withdrawable().is_empty()));
     idle(&mut app);
     let log = wire(&app);
     let steers: Vec<&str> = log.lines().filter(|l| l.contains("\"method\":\"turn/steer\"")).collect();
@@ -172,7 +174,7 @@ fn after_a_crash_enter_sends_the_prompt_back_from_codex_s_queue_on_a_host_that_t
 
     enter(&mut app.rt);
     // The run is also idle while the resumed host is starting. The sent prompt stays busy through TurnEnded.
-    let ended = app.try_pump_until(|rt| rt.state.chat().is_some_and(|c| !c.busy()));
+    let ended = app.try_pump_until(|rt| rt.state.session().chat().is_some_and(|c| !c.busy()));
     // The host keeps its contract only once it closes Codex's stdin.
     app.backend.shutdown();
     let exit = run_ended(&cli, "codex", 1);

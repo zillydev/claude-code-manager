@@ -3,7 +3,7 @@
 //! place). Either way the diagram lands in the frame that commits it (`rust-ui-motion`).
 
 use ccm_domain::SessionState::{Idle, Running};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::transcript::RowKind;
 use ccm_ui::state::transcript::live::LiveRow;
 use rune::Runtime;
@@ -31,7 +31,7 @@ const FIRST_EDGE: &str = "Yes| C[Que\"";
 const NODES: [&str; 6] = ["Prompt typed", "Session running?", "Queue the message", "Start claude", "Stream the reply", "Session file"];
 
 /// The text drawn inside each flowchart on screen, one list a diagram.
-fn flowcharts(rt: &Runtime<State>) -> Vec<Vec<String>> {
+fn flowcharts(rt: &Runtime<WindowShell>) -> Vec<Vec<String>> {
     let all = rt.elements();
     let figures = all.iter().filter(|e| !e.exiting && e.role == "figure" && e.label.as_deref() == Some("Flowchart"));
     figures
@@ -44,7 +44,7 @@ fn flowcharts(rt: &Runtime<State>) -> Vec<Vec<String>> {
 
 /// Fails if the fence draws as its source (rune-kit's fallback block, keyed `source`, or any text opening on its
 /// header) rather than its diagram. The prompt quoting the fence is not the reply drawing it.
-fn no_source(rt: &Runtime<State>, what: &str) {
+fn no_source(rt: &Runtime<WindowShell>, what: &str) {
     let source: Vec<String> = rt
         .elements()
         .into_iter()
@@ -56,15 +56,15 @@ fn no_source(rt: &Runtime<State>, what: &str) {
 }
 
 /// The one flowchart on screen, failing unless there is exactly one.
-fn one(rt: &Runtime<State>, what: &str) -> Vec<String> {
+fn one(rt: &Runtime<WindowShell>, what: &str) -> Vec<String> {
     let mut charts = flowcharts(rt);
     assert_eq!(charts.len(), 1, "{what}: one flowchart draws");
     charts.remove(0)
 }
 
 /// The live reply's text so far, whether it draws as a row of its own or continues the last settled one.
-fn live_text(rt: &Runtime<State>) -> String {
-    let tv = rt.state.transcript_view();
+fn live_text(rt: &Runtime<WindowShell>) -> String {
+    let tv = rt.state.session().transcript_view();
     let rows = tv.live_rows().iter().filter_map(|r| match &r.kind {
         RowKind::Live(LiveRow::Reply { blocks, .. }) => Some(blocks),
         _ => None,

@@ -9,7 +9,7 @@ use ccm_domain::backend::transcript::TurnKind;
 use super::{drawn_rows, long, opened, texts_under};
 use crate::support::{Seed, click, menu_item, prompt, reading_column, rect, rect_in, reply, settle};
 
-fn mode(rt: &mut rune::Runtime<ccm_ui::State>, name: &str) {
+fn mode(rt: &mut rune::Runtime<ccm_ui::WindowShell>, name: &str) {
     click(rt, "header-mode");
     let item = menu_item(rt, name);
     click(rt, &item);
@@ -21,15 +21,15 @@ fn mode(rt: &mut rune::Runtime<ccm_ui::State>, name: &str) {
 fn switching_the_mode_redraws_the_rows_it_keeps() {
     let mut app = opened(Seed::new(), "claude-subagent-badges");
     let rt = &mut app.rt;
-    let count = |rt: &rune::Runtime<ccm_ui::State>| rt.state.transcript_view().rows().len();
-    let notes = |rt: &rune::Runtime<ccm_ui::State>| {
-        let tv = rt.state.transcript_view();
+    let count = |rt: &rune::Runtime<ccm_ui::WindowShell>| rt.state.session().transcript_view().rows().len();
+    let notes = |rt: &rune::Runtime<ccm_ui::WindowShell>| {
+        let tv = rt.state.session().transcript_view();
         tv.rows().iter().filter(|r| matches!(tv.turns()[r.turn].kind, TurnKind::TaskNotification { .. })).count()
     };
     let (all, shown) = (count(rt), notes(rt));
     assert!(shown > 0, "Default shows the task notification");
     mode(rt, "Conversation");
-    assert_eq!(rt.state.mode().id, "conversation");
+    assert_eq!(rt.state.session().mode().id, "conversation");
     assert!(count(rt) < all && notes(rt) == 0, "Conversation drops the task notification");
     assert!(!drawn_rows(rt).is_empty(), "and still draws the rest");
     mode(rt, "Default");
@@ -68,7 +68,7 @@ fn a_prompt_sits_right_in_a_bubble_and_a_reply_runs_full_width_at_the_left() {
 #[test]
 fn a_collapsed_reasoning_line_draws_one_line_of_its_summary() {
     let app = opened(Seed::new(), "claude-reasoning");
-    let thinking = app.rt.state.transcript_view().turns().iter().find_map(|t| match &t.kind {
+    let thinking = app.rt.state.session().transcript_view().turns().iter().find_map(|t| match &t.kind {
         TurnKind::Assistant { blocks, .. }
             if blocks.iter().any(|b| matches!(b, ccm_domain::backend::transcript::Block::Thinking { .. })) =>
         {
@@ -91,8 +91,9 @@ fn the_rows_version_moves_only_when_the_open_sessions_rows_change() {
     let mut app = long();
     let (other, here) = (app.sid("inbox/login"), app.sid("long"));
     let rt = &mut app.rt;
-    let version = |rt: &rune::Runtime<ccm_ui::State>| rt.state.transcript_view().version();
-    let Some(message) = rt.state.transcript().and_then(|t| t.turns.iter().find(|t| !t.uuid.is_empty())).map(|t| t.uuid.clone()) else {
+    let version = |rt: &rune::Runtime<ccm_ui::WindowShell>| rt.state.session().transcript_view().version();
+    let Some(message) = rt.state.session().transcript().and_then(|t| t.turns.iter().find(|t| !t.uuid.is_empty())).map(|t| t.uuid.clone())
+    else {
         panic!("a turn with a uuid")
     };
     let before = version(rt);
@@ -104,7 +105,7 @@ fn the_rows_version_moves_only_when_the_open_sessions_rows_change() {
         rt.state.shared().send(Command::Meta(meta));
     }
     app.pump_until("the other session's alias", |rt| {
-        rt.state.data().meta.sessions.values().any(|m| m.alias.as_deref() == Some("Not drawn here either"))
+        rt.state.session().data().meta.sessions.values().any(|m| m.alias.as_deref() == Some("Not drawn here either"))
     });
     assert_eq!(version(&app.rt), before, "another session's bookmark, note and alias change nothing drawn here");
     app.rt.state.shared().send(Command::Meta(MetaCommand::ToggleBookmark { session: here, message }));
@@ -118,6 +119,7 @@ fn a_replys_time_draws_in_tabular_numerals() {
     let replies: std::collections::BTreeSet<String> = app
         .rt
         .state
+        .session()
         .transcript_view()
         .turns()
         .iter()
@@ -144,7 +146,7 @@ fn a_replys_time_draws_in_tabular_numerals() {
 fn a_reasoning_lines_chevron_starts_where_the_replys_text_does_and_its_mark_follows_the_slot() {
     let app = opened(Seed::new(), "claude-reasoning");
     let rt = &app.rt;
-    let row = rt.state.transcript_view().rows().iter().find(|r| {
+    let row = rt.state.session().transcript_view().rows().iter().find(|r| {
         let all = rt.elements();
         all.iter().any(|e| e.key.as_deref() == Some("chevron") && e.path.contains(&format!("/{}/", r.key)))
     });

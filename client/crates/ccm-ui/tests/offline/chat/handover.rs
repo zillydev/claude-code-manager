@@ -7,7 +7,7 @@ use std::path::Path;
 use ccm_domain::SessionState::Running;
 use ccm_domain::backend::transcript::TurnKind;
 use ccm_domain::machines::focus::escape::TurnActivity;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 use serde_json::{Value, json};
 
@@ -84,18 +84,18 @@ fn live_turn() -> (TestApp, tempfile::TempDir) {
     // Its own copy of the store: the append writes to the session's file.
     let mut app = sent(Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW), settling(&lines), "Go on.", Running);
     hold_before_result(&mut app, &lines);
-    app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    app.pump_until("the reply drawn live", |rt| rt.state.session().transcript_view().live_rows().len() >= 2);
     settle(&mut app.rt);
     (app, dir)
 }
 
-fn is_live(rt: &Runtime<State>) -> bool {
-    let tv = rt.state.transcript_view();
+fn is_live(rt: &Runtime<WindowShell>) -> bool {
+    let tv = rt.state.session().transcript_view();
     !tv.live_rows().is_empty() || tv.rows().last().is_some_and(|r| tv.extension(&r.key).is_some())
 }
 
 /// The first row drawn in the viewport and its top.
-fn first_on_screen(rt: &Runtime<State>) -> (String, f32) {
+fn first_on_screen(rt: &Runtime<WindowShell>) -> (String, f32) {
     let top = viewport(rt)[1];
     let Some((key, rect)) = drawn_rows(rt).into_iter().find(|(_, r)| r[1] + r[3] > top + 0.5) else { panic!("no row on screen") };
     (key, rect[1])
@@ -106,21 +106,21 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     let (key, top) = first_on_screen(&app.rt);
     let follows = at_bottom(&app.rt);
     let shift = if follows { -1.0 } else { 0.0 };
-    let content = |rt: &Runtime<State>| rt.state.transcript_view().scroll.content_h();
-    let anchor = |rt: &Runtime<State>| drawn_rows(rt).into_iter().find(|(k, _)| *k == key).map(|(_, r)| r[1]);
+    let content = |rt: &Runtime<WindowShell>| rt.state.session().transcript_view().scroll.content_h();
+    let anchor = |rt: &Runtime<WindowShell>| drawn_rows(rt).into_iter().find(|(k, _)| *k == key).map(|(_, r)| r[1]);
     let Some(live_h) = content(&app.rt) else { panic!("{case}: rows laid out") };
     // The footer drawn so far, and whether the rows and the anchor took it in: the scroll reports and follows its height
     // some frames after it draws, and never goes back.
     let (grew, grown_h, moved) = (Cell::new(0.0_f32), Cell::new(false), Cell::new(false));
     let reply_grew = Cell::new(false);
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let [prompt, reply] = tv.live_rows() else { panic!("{case}: a live prompt and reply") };
     let (prompt, reply) = (prompt.key.clone(), reply.key.clone());
     let Some(live_prompt_h) = measured_h(&app.rt, &prompt) else { panic!("{case}: the live prompt measured") };
     let Some(live_reply_h) = measured_h(&app.rt, &reply) else { panic!("{case}: the live reply measured") };
     let images = images_drawn(&app.rt);
     let frames = Cell::new(0);
-    let holds = |rt: &Runtime<State>| {
+    let holds = |rt: &Runtime<WindowShell>| {
         frames.set(frames.get() + 1);
         let footer = footer_of(rt, &reply);
         let grown = grew.get().max(footer.first().map_or(0.0, |r| r[3]));
@@ -153,7 +153,7 @@ fn holds_through_the_hand_over(app: &mut TestApp, case: &str) {
     app.release("settle");
     app.pump_until(&format!("{case}: the file holding the ended turn"), |rt| {
         holds(rt);
-        !is_live(rt) && rt.state.turn() == TurnActivity::Idle
+        !is_live(rt) && rt.state.session().turn() == TurnActivity::Idle
     });
     settle_with(|dt| {
         let more = app.rt.frame(dt);
@@ -186,11 +186,11 @@ fn a_new_turns_live_prompt_and_reply_hand_over_in_place_at_the_bottom_and_scroll
     }
 }
 
-fn has_label(rt: &Runtime<State>, label: &str) -> bool {
+fn has_label(rt: &Runtime<WindowShell>, label: &str) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some(label))
 }
 
-fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+fn text_of(rt: &Runtime<WindowShell>, key: &str) -> Option<String> {
     rt.elements().into_iter().find(|e| !e.exiting && e.visible[3] > 0.0 && e.key.as_deref() == Some(key)).and_then(|e| e.text)
 }
 
@@ -209,7 +209,7 @@ fn a_live_bash_call_opened_by_a_press_stays_open_once_it_settles() {
 }
 
 /// The images the transcript draws (a placeholder while one decodes).
-fn images_drawn(rt: &Runtime<State>) -> usize {
+fn images_drawn(rt: &Runtime<WindowShell>) -> usize {
     rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref() == Some("image-0")).count()
 }
 
@@ -226,26 +226,29 @@ fn a_sent_prompts_image_draws_at_once_and_once_through_the_hand_over() {
     type_text(&mut app.rt, "Go on.");
     enter(&mut app.rt);
     app.pump_until("the prompt drawn live", |rt| {
-        rt.state.transcript_view().live_rows().first().is_some_and(|r| r.key.starts_with("turn:"))
+        rt.state.session().transcript_view().live_rows().first().is_some_and(|r| r.key.starts_with("turn:"))
     });
-    let key = app.rt.state.transcript_view().live_rows()[0].key.clone();
+    let key = app.rt.state.session().transcript_view().live_rows()[0].key.clone();
     app.pump_until("the sent image under the live prompt", |rt| images_drawn(rt) == 1);
     assert!(is_live(&app.rt), "drawn before the file holds the prompt");
 
     app.until_host(HOSTED, Running);
     hold_before_result(&mut app, &lines);
-    app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    app.pump_until("the reply drawn live", |rt| rt.state.session().transcript_view().live_rows().len() >= 2);
     settle(&mut app.rt);
     assert_eq!(images_drawn(&app.rt), 1, "the image stays under the live prompt as the reply streams");
     holds_through_the_hand_over(&mut app, "a prompt with an image");
-    assert!(app.rt.state.transcript_view().rows().iter().any(|r| r.key == key), "the settled prompt keeps the live row's key {key}");
+    assert!(
+        app.rt.state.session().transcript_view().rows().iter().any(|r| r.key == key),
+        "the settled prompt keeps the live row's key {key}"
+    );
 }
 
 /// `TRACE`'s first call's line (a Read) and its result's line.
 const CALL_LINE: &str = "91e0dbc5-4941-478c-9f3e-c84421f3bc8a";
 const RESULT_LINE: &str = "33a99a19-4ff9-493f-a984-c5a39a60b65d";
 
-fn says_no_result(rt: &Runtime<State>) -> bool {
+fn says_no_result(rt: &Runtime<WindowShell>) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t == "output · no result" || t.contains("(no result)")))
 }
 
@@ -274,7 +277,7 @@ fn a_settled_call_the_cli_still_runs_shows_no_missing_result() {
 }
 
 /// The context footer row `key` draws, as its rect.
-fn footer_of(rt: &Runtime<State>, key: &str) -> Vec<[f32; 4]> {
+fn footer_of(rt: &Runtime<WindowShell>, key: &str) -> Vec<[f32; 4]> {
     let drawn = rt.elements().into_iter().filter(|e| !e.exiting && e.path.contains(key) && e.key.as_deref() == Some("context-footer"));
     drawn.map(|e| e.rect).collect()
 }
@@ -287,12 +290,12 @@ fn a_sent_follow_up_leaves_the_last_replys_footer_and_height_alone() {
     let lines = dir.path().join("settle.jsonl");
     let mut app = Seed::new().copied().replay(HOSTED, settling(&lines)).start();
     show(&mut app, HOSTED);
-    let Some(last) = app.rt.state.transcript_view().rows().last().map(|r| r.key.clone()) else { panic!("a last reply") };
-    let height = |rt: &Runtime<State>| drawn_rows(rt).into_iter().find(|(k, _)| *k == last).map(|(_, r)| r[3]);
+    let Some(last) = app.rt.state.session().transcript_view().rows().last().map(|r| r.key.clone()) else { panic!("a last reply") };
+    let height = |rt: &Runtime<WindowShell>| drawn_rows(rt).into_iter().find(|(k, _)| *k == last).map(|(_, r)| r[3]);
     let Some(h0) = height(&app.rt) else { panic!("{last} drawn") };
     assert_eq!(footer_of(&app.rt, &last).len(), 1, "{last} ended with its footer");
     let frames = Cell::new(0);
-    let holds = |rt: &Runtime<State>| {
+    let holds = |rt: &Runtime<WindowShell>| {
         frames.set(frames.get() + 1);
         assert_eq!(footer_of(rt, &last).len(), 1, "frame {}: {last} keeps its footer", frames.get());
         let h = height(rt);
@@ -302,12 +305,12 @@ fn a_sent_follow_up_leaves_the_last_replys_footer_and_height_alone() {
     enter(&mut app.rt);
     app.pump_until("the host running the turn", |rt| {
         holds(rt);
-        rt.state.turn() == TurnActivity::Running
+        rt.state.session().turn() == TurnActivity::Running
     });
     hold_before_result(&mut app, &lines);
     app.pump_until("the reply drawn live", |rt| {
         holds(rt);
-        rt.state.transcript_view().live_rows().len() >= 2
+        rt.state.session().transcript_view().live_rows().len() >= 2
     });
     app.release("settle");
     app.pump_until("the file holding the turn", |rt| {
@@ -339,17 +342,17 @@ fn a_reply_ended_before_the_file_holds_its_text_draws_one_footer_below_it() {
     app.release("calls");
     app.hold("end");
     let reply = "turn:8918627d-b836-4c67-9287-02ee4f151edf";
-    app.pump_until("the final text continuing the settled reply", |rt| rt.state.transcript_view().extension(reply).is_some());
+    app.pump_until("the final text continuing the settled reply", |rt| rt.state.session().transcript_view().extension(reply).is_some());
     app.release("end");
     let frames = Cell::new(0);
     app.pump_until("the turn ended", |rt| {
         frames.set(frames.get() + 1);
         assert!(footer_of(rt, reply).is_empty(), "frame {}: no footer above the live text", frames.get());
-        rt.state.turn() == TurnActivity::Idle
+        rt.state.session().turn() == TurnActivity::Idle
     });
     for _ in 0..30 {
         let more = app.rt.frame(FRAME);
-        assert!(app.rt.state.transcript_view().extension(reply).is_some(), "the file still lacks the text");
+        assert!(app.rt.state.session().transcript_view().extension(reply).is_some(), "the file still lacks the text");
         assert!(footer_of(&app.rt, reply).is_empty(), "no footer while the text is live");
         if !more {
             break;
@@ -357,7 +360,7 @@ fn a_reply_ended_before_the_file_holds_its_text_draws_one_footer_below_it() {
     }
     append(&session_file(&app.root, app.id(HOSTED)), text);
     app.pump_until("the file holding the text", |rt| {
-        rt.state.transcript_view().extension(reply).is_none() && !footer_of(rt, reply).is_empty()
+        rt.state.session().transcript_view().extension(reply).is_none() && !footer_of(rt, reply).is_empty()
     });
     settle(&mut app.rt);
     let footers = footer_of(&app.rt, reply);
@@ -368,8 +371,8 @@ fn a_reply_ended_before_the_file_holds_its_text_draws_one_footer_below_it() {
 }
 
 /// The height row `key` was last measured at, its gap included.
-fn measured_h(rt: &Runtime<State>, key: &str) -> Option<f32> {
-    let tv = rt.state.transcript_view();
+fn measured_h(rt: &Runtime<WindowShell>, key: &str) -> Option<f32> {
+    let tv = rt.state.session().transcript_view();
     let row = tv.rows().iter().chain(tv.live_rows()).find(|r| r.key == key)?;
     Some(tv.heights.height(row, tv.turns().get(row.turn)))
 }
@@ -391,7 +394,7 @@ fn a_new_sessions_first_prompt_keeps_its_height_as_the_file_takes_it_over_mid_re
         .flags(&["--append", &r, "--before", BEFORE_RESULT]);
     let mut app = Seed::new().copied().size(ccm_ui::tokens::MIN_WINDOW).replay_any(play).start();
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Go on.");
@@ -403,20 +406,20 @@ fn a_new_sessions_first_prompt_keeps_its_height_as_the_file_takes_it_over_mid_re
     for (file, text) in [(&opening, format!("{first}\n")), (&rest, after.to_owned())] {
         std::fs::write(file, text).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     }
-    app.pump_until("the prompt and reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    app.pump_until("the prompt and reply drawn live", |rt| rt.state.session().transcript_view().live_rows().len() >= 2);
     settle(&mut app.rt);
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     assert!(tv.rows().is_empty(), "no file yet: {:?}", tv.rows().iter().map(|r| &r.key).collect::<Vec<_>>());
     let prompt = tv.live_rows()[0].key.clone();
     let Some(h0) = measured_h(&app.rt, &prompt) else { panic!("the live prompt measured") };
     let frames = Cell::new(0);
-    let holds = |rt: &Runtime<State>| {
+    let holds = |rt: &Runtime<WindowShell>| {
         frames.set(frames.get() + 1);
         let h = measured_h(rt, &prompt);
         assert!(h.is_some_and(|h| (h - h0).abs() <= 0.5), "frame {}: {prompt} went from {h0} to {h:?} high", frames.get());
     };
     app.release("prompt");
-    let settled = |rt: &Runtime<State>| rt.state.transcript_view().rows().first().is_some_and(|r| r.key == prompt);
+    let settled = |rt: &Runtime<WindowShell>| rt.state.session().transcript_view().rows().first().is_some_and(|r| r.key == prompt);
     landed(&mut app);
     app.pump_until("the file holding the prompt", |rt| {
         holds(rt);
@@ -432,7 +435,7 @@ fn a_new_sessions_first_prompt_keeps_its_height_as_the_file_takes_it_over_mid_re
     app.release("settle");
     app.pump_until("the file holding the ended turn", |rt| {
         holds(rt);
-        !is_live(rt) && rt.state.turn() == TurnActivity::Idle
+        !is_live(rt) && rt.state.session().turn() == TurnActivity::Idle
     });
     settle_with(|dt| {
         let more = app.rt.frame(dt);
@@ -443,7 +446,7 @@ fn a_new_sessions_first_prompt_keeps_its_height_as_the_file_takes_it_over_mid_re
 
 /// Frames on once the replay wrote the shown new session's file, which the backend lists only once it looks again.
 fn landed(app: &mut TestApp) {
-    let Some(id) = app.rt.state.active_id().cloned() else { panic!("no session shown") };
+    let Some(id) = app.rt.state.session().active_id().cloned() else { panic!("no session shown") };
     let (projects, name) = (app.root.join("claude/projects"), format!("{id}.jsonl"));
     let written = || std::fs::read_dir(&projects).into_iter().flatten().flatten().any(|d| d.path().join(&name).is_file());
     assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, written), "no {name} under {}", projects.display());
@@ -479,11 +482,11 @@ fn a_live_prompt_under_a_compaction_divider_hands_over_in_place() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
     let lines = dir.path().join("settle.jsonl");
     let mut app = sent(Seed::new().copy(compacted).size(ccm_ui::tokens::MIN_WINDOW), settling(&lines), "Go on.", Running);
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let divider = tv.rows().last().and_then(|r| tv.turns().get(r.turn)).map(|t| &t.kind);
     assert!(matches!(divider, Some(TurnKind::Compaction { .. })), "the settled rows end in the divider: {divider:?}");
     hold_before_result(&mut app, &lines);
-    app.pump_until("the reply drawn live", |rt| rt.state.transcript_view().live_rows().len() >= 2);
+    app.pump_until("the reply drawn live", |rt| rt.state.session().transcript_view().live_rows().len() >= 2);
     settle(&mut app.rt);
     holds_through_the_hand_over(&mut app, "under a compaction divider");
 }

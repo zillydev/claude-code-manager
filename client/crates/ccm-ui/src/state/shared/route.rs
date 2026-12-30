@@ -6,11 +6,20 @@ use ccm_domain::backend::{FindPage, Transcript, TranscriptDelta};
 use ccm_domain::{BlockReason, MachineId, SessionId, WindowKey};
 
 use super::Registry;
+use crate::state::Leaving;
 use crate::state::chat::lazy::LazyTarget;
 
 /// An event for one window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowEvent {
+    SpawnWindow {
+        spawn: Box<crate::windows::WindowSpawn>,
+        then: Option<Box<WindowEvent>>,
+    },
+    TodoResult {
+        ask: u64,
+        outcome: ccm_domain::backend::TodoOutcome,
+    },
     /// A link to show `session`: here, or in a window this one opens when the router named none.
     OpenSession {
         session: SessionId,
@@ -24,8 +33,12 @@ pub enum WindowEvent {
     Show {
         session: SessionId,
     },
-    /// A quit another window was asked for is blocked: this window, focused last, asks about it.
+    /// Only the elected window displays the app prompt.
     AskQuit(BlockReason, Vec<String>),
+    /// This window's drafts hold up a quit or an update restart.
+    ResolveDrafts(Leaving),
+    /// No window holds a draft any more, so the restart this window asked for goes on.
+    RestartForUpdate,
     Transcript {
         view: u64,
         transcript: Box<Transcript>,
@@ -51,11 +64,7 @@ pub enum WindowEvent {
 }
 
 impl Registry {
-    /// A link goes to the window the router named, or to the oldest open window (which opens a new one when none was
-    /// named); a refused link to the window focused last; a transcript event to the window that opened its view; a find's
-    /// answer to the window that asked (a refusal names no query, so it answers the oldest find). A remote `machine`
-    /// reaches only the views that read its own sessions.
-    pub(super) fn route(&mut self, machine: &MachineId, event: Event, oldest: Option<&WindowKey>) -> Option<(WindowKey, WindowEvent)> {
+    pub(super) fn route(&mut self, machine: &MachineId, event: Event) -> Option<(WindowKey, WindowEvent)> {
         let admitted = match &event {
             Event::Transcript { view, .. } | Event::TranscriptDelta { view, .. } | Event::TranscriptFailed { view, .. } => {
                 self.view_machines.get(view) == Some(machine)
@@ -67,13 +76,11 @@ impl Registry {
         }
         let (to, event) = match event {
             Event::OpenSession { window, session } => {
-                let named = window.as_deref().and_then(WindowKey::parse).filter(|k| self.windows.contains_key(k));
-                let new_window = window.is_none();
-                (named.or_else(|| oldest.cloned()), WindowEvent::OpenSession { session, new_window })
+                let named = window.as_deref().and_then(WindowKey::parse);
+                return self.external(named, WindowEvent::OpenSession { session, new_window: window.is_none() });
             }
-            Event::LinkRefused { url, reason } => {
-                (self.last_focused.clone().or_else(|| oldest.cloned()), WindowEvent::LinkRefused { url, reason })
-            }
+            Event::LinkRefused { url, reason } => return self.external(None, WindowEvent::LinkRefused { url, reason }),
+            Event::TodoResult { ask, outcome } => return self.todo_result(ask, outcome),
             Event::Transcript { view, transcript } => {
                 (self.views.get(&view).cloned(), WindowEvent::Transcript { view, transcript: Box::new(transcript) })
             }

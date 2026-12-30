@@ -8,7 +8,7 @@ use ccm_core::Command;
 use ccm_domain::backend::MetaCommand;
 use ccm_domain::backend::transcript::{Turn, TurnKind};
 use ccm_domain::marks::{MIN_GAP_PX, merge_ticks};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::tokens::opacity;
 use rune::{Cursor, Key, Mods, Runtime};
 
@@ -18,13 +18,15 @@ use crate::test_app::fixtures::tall_fork_origin;
 
 /// The open session with the turns `pick` names bookmarked through ToggleBookmark, once the lane holds them all.
 fn marked(mut app: TestApp, pick: impl Fn(&[Turn]) -> Vec<String>) -> TestApp {
-    let Some(session) = app.rt.state.active_id().cloned() else { panic!("nothing open") };
-    let picked = pick(app.rt.state.transcript_view().turns());
+    let Some(session) = app.rt.state.session().active_id().cloned() else { panic!("nothing open") };
+    let picked = pick(app.rt.state.session().transcript_view().turns());
     for message in &picked {
         let toggle = MetaCommand::ToggleBookmark { session: session.clone(), message: message.clone() };
         app.rt.state.shared().send(Command::Meta(toggle));
     }
-    app.pump_until("the bookmarks' marks", |rt| rt.state.transcript_view().lane().iter().filter(|m| m.bookmarked).count() == picked.len());
+    app.pump_until("the bookmarks' marks", |rt| {
+        rt.state.session().transcript_view().lane().iter().filter(|m| m.bookmarked).count() == picked.len()
+    });
     settle(&mut app.rt);
     app
 }
@@ -47,7 +49,7 @@ fn long() -> TestApp {
 }
 
 /// The lane's ticks as the window draws them: each tick key's top down the lane.
-fn drawn_ticks(rt: &Runtime<State>) -> Vec<(String, f32)> {
+fn drawn_ticks(rt: &Runtime<WindowShell>) -> Vec<(String, f32)> {
     let lane = rect(rt, "mark-lane");
     let mut ticks: Vec<(String, f32)> = rt
         .elements()
@@ -60,15 +62,15 @@ fn drawn_ticks(rt: &Runtime<State>) -> Vec<(String, f32)> {
 }
 
 /// Steps with ⌘] (`'['` for ⌘[) and gives the row it landed on and flashed.
-fn step(rt: &mut Runtime<State>, key: char) -> String {
+fn step(rt: &mut Runtime<WindowShell>, key: char) -> String {
     press(rt, Key::Command(key), Mods { cmd: true, ..Mods::default() });
     settle(rt);
-    rt.state.transcript_view().flashing().unwrap_or_default().to_owned()
+    rt.state.session().transcript_view().flashing().unwrap_or_default().to_owned()
 }
 
 /// The rows the drawn (not mode-hidden) marks sit on, top to bottom.
-fn drawn_mark_rows(rt: &Runtime<State>) -> Vec<String> {
-    let tv = rt.state.transcript_view();
+fn drawn_mark_rows(rt: &Runtime<WindowShell>) -> Vec<String> {
+    let tv = rt.state.session().transcript_view();
     tv.lane().iter().filter(|m| !m.hidden).map(|m| tv.row_key(m.row).to_owned()).collect()
 }
 
@@ -76,7 +78,7 @@ fn drawn_mark_rows(rt: &Runtime<State>) -> Vec<String> {
 fn a_tick_sits_where_its_mark_is_and_crowded_marks_merge_into_a_count() {
     let app = long_marked(NARROW);
     let rt = &app.rt;
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     let lane = tv.lane();
     assert_eq!(lane.len(), 5, "five bookmarks: {lane:?}");
     let ticks = tv.lane_ticks();
@@ -106,8 +108,8 @@ fn tall_reply_then_marks() -> TestApp {
 }
 
 /// Each tick's top down the lane against its row's top in the height cache's total, and where the window draws it.
-fn assert_placed_by_heights(rt: &Runtime<State>) {
-    let tv = rt.state.transcript_view();
+fn assert_placed_by_heights(rt: &Runtime<WindowShell>) {
+    let tv = rt.state.session().transcript_view();
     let summed = tv.row_tops();
     let (tops, total) = (&summed.tops, summed.total);
     let h = rect(rt, "mark-lane")[3];
@@ -130,15 +132,15 @@ fn ticks_sit_by_measured_heights_and_move_as_a_tall_row_is_measured_without_a_re
     let mut app = tall_reply_then_marks();
     let tall = format!("turn:{}", crate::support::reply("shapes/long-line", 0));
     let rt = &mut app.rt;
-    assert_eq!(rt.state.transcript_view().lane().len(), 2);
+    assert_eq!(rt.state.session().transcript_view().lane().len(), 2);
     assert!(!elements(rt).has(&tall), "the tall reply is not built at the bottom");
-    let before: Vec<f32> = rt.state.transcript_view().lane_ticks().iter().map(|t| t.y).collect();
-    let version = rt.state.transcript_view().version();
-    rt.update(|s, tx| s.jump_top(tx));
+    let before: Vec<f32> = rt.state.session().transcript_view().lane_ticks().iter().map(|t| t.y).collect();
+    let version = rt.state.session().transcript_view().version();
+    rt.update(|s, tx| s.session_mut().jump_top(tx));
     settle(rt);
     // The rows the last frame built report their layout on the next one, whose poll places the ticks.
     settle(rt);
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     assert!(elements(rt).has(&tall), "the top built and measured the tall reply");
     assert_eq!(tv.version(), version, "no rebuild placed them");
     let after: Vec<f32> = tv.lane_ticks().iter().map(|t| t.y).collect();
@@ -154,11 +156,11 @@ fn ticks_sit_by_measured_heights_and_move_as_a_tall_row_is_measured_without_a_re
     }
     app.quiet();
     let rt = &mut app.rt;
-    let runs = rt.state.view_stats.views();
+    let runs = rt.state.session().view_stats.views();
     let mut steps = 0;
     // Short of the bottom, where the ↓ button would leave and run the view.
-    let left = |rt: &Runtime<State>| {
-        let scroll = &rt.state.transcript_view().scroll;
+    let left = |rt: &Runtime<WindowShell>| {
+        let scroll = &rt.state.session().transcript_view().scroll;
         let (offset, content, view) =
             (scroll.offset().unwrap_or(0.0), scroll.content_h().unwrap_or(0.0), scroll.viewport_h(0.0).unwrap_or(0.0));
         content - view - offset
@@ -168,8 +170,8 @@ fn ticks_sit_by_measured_heights_and_move_as_a_tall_row_is_measured_without_a_re
         steps += 1;
     }
     assert!(steps >= 2, "the wheel moved through rows never built");
-    assert_eq!(rt.state.view_stats.views() - runs, 0, "the scroll path never runs the view");
-    let moved: Vec<f32> = rt.state.transcript_view().lane_ticks().iter().map(|t| t.y).collect();
+    assert_eq!(rt.state.session().view_stats.views() - runs, 0, "the scroll path never runs the view");
+    let moved: Vec<f32> = rt.state.session().transcript_view().lane_ticks().iter().map(|t| t.y).collect();
     assert_ne!(moved, after, "the rows measured on the way moved them");
     assert_placed_by_heights(rt);
 }
@@ -178,7 +180,7 @@ fn ticks_sit_by_measured_heights_and_move_as_a_tall_row_is_measured_without_a_re
 fn a_tick_press_lands_on_its_message_and_flashes_it() {
     let mut app = long();
     let rt = &mut app.rt;
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     let Some((i, m)) = tv.lane().iter().enumerate().rfind(|(_, m)| !m.hidden && m.bookmarked) else { panic!("no bookmark") };
     let want = tv.row_key(m.row).to_owned();
     let tick = tv.lane_ticks().iter().find(|t| t.marks == [i]).map(|t| t.marks[0]);
@@ -186,7 +188,7 @@ fn a_tick_press_lands_on_its_message_and_flashes_it() {
     super::wheel(rt, 4000.0);
     click(rt, &format!("tick-{first}"));
     settle(rt);
-    assert_eq!(rt.state.transcript_view().flashing(), Some(want.as_str()));
+    assert_eq!(rt.state.session().transcript_view().flashing(), Some(want.as_str()));
     assert!(elements(rt).has(&want), "its row is built and shows");
 }
 
@@ -206,7 +208,7 @@ fn cmd_brackets_step_through_the_drawn_marks_in_order_and_wrap() {
     let rt = &mut app.rt;
     let rows = drawn_mark_rows(rt);
     assert!(rows.len() >= 4, "{rows:?}");
-    rt.update(|s, tx| s.jump_top(tx));
+    rt.update(|s, tx| s.session_mut().jump_top(tx));
     settle(rt);
     let forward: Vec<String> = (0..=rows.len()).map(|_| step(rt, ']')).collect();
     let mut want = rows.clone();
@@ -234,9 +236,9 @@ fn a_mode_hidden_marks_tick_leads_to_the_hidden_banner_and_back_to_default() {
         turns.iter().filter(|t| matches!(t.kind, TurnKind::TaskNotification { .. })).map(|t| t.uuid.clone()).collect()
     });
     let rt = &mut app.rt;
-    rt.update(|s, _| s.set_mode("conversation"));
+    rt.update(|s, _| s.session_mut().set_mode("conversation"));
     settle(rt);
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     let Some((i, m)) = tv.lane().iter().enumerate().find(|(_, m)| m.hidden) else { panic!("no hidden mark") };
     let target = m.target.clone();
     let ticks = tv.lane_ticks();
@@ -244,22 +246,22 @@ fn a_mode_hidden_marks_tick_leads_to_the_hidden_banner_and_back_to_default() {
     if tick.marks.len() == 1 {
         assert!(tv.all_hidden(&tick.marks), "its tick is dashed");
     }
-    rt.update(|s, tx| s.jump_top(tx));
+    rt.update(|s, tx| s.session_mut().jump_top(tx));
     settle(rt);
-    let before = rt.state.transcript_view().scroll.offset();
-    rt.update(|s, _| s.jump_to_mark(target.clone()));
+    let before = rt.state.session().transcript_view().scroll.offset();
+    rt.update(|s, _| s.session_mut().jump_to_mark(target.clone()));
     settle(rt);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(elements(rt).text_in("miss-banner", "text"), Some("That message is hidden by Conversation mode."));
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     assert_eq!(tv.scroll.offset(), before, "a missed jump leaves the reader at the top where they were");
     click(rt, "miss-default");
     settle(rt);
-    assert_eq!(rt.state.mode().id, "default");
+    assert_eq!(rt.state.session().mode().id, "default");
     assert!(!elements(rt).has("miss-banner"));
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     let landed = tv.rows().iter().find(|r| Some(r.key.as_str()) == tv.flashing()).map(|r| tv.turns()[r.turn].uuid.clone());
     assert_eq!(landed, Some(target), "the jump lands on the message once Default draws it");
 }
@@ -269,13 +271,13 @@ fn a_mode_hidden_marks_tick_leads_to_the_hidden_banner_and_back_to_default() {
 #[test]
 fn a_fork_origins_tick_sits_at_and_lands_on_its_divider_under_a_tall_message() {
     let mut app = opened(Seed::new().size(NARROW).copy(tall_fork_origin), "lineage-family/fork-a");
-    app.pump_until("the origin's mark", |rt| rt.state.transcript_view().lane().iter().any(|m| m.origin));
+    app.pump_until("the origin's mark", |rt| rt.state.session().transcript_view().lane().iter().any(|m| m.origin));
     let rt = &mut app.rt;
-    rt.update(|s, tx| s.jump_top(tx));
+    rt.update(|s, tx| s.session_mut().jump_top(tx));
     settle(rt);
     // The rows the top built report their layout on the next frame, whose poll places the ticks by them.
     settle(rt);
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     let Some((i, m)) = tv.lane().iter().enumerate().find(|(_, m)| m.origin) else { panic!("no origin mark") };
     let divider = tv.row_key(m.row).to_owned();
     let Some(id) = divider.strip_prefix("origin:") else { panic!("the origin tick sits on {divider}, not the origin divider") };
@@ -292,7 +294,7 @@ fn a_fork_origins_tick_sits_at_and_lands_on_its_divider_under_a_tall_message() {
     assert!(drawn.is_some_and(|y| (y - tick.y).abs() < 0.5), "drawn at {drawn:?}, placed at {}", tick.y);
     click(rt, &format!("tick-{}", tick.marks[0]));
     settle(rt);
-    assert_eq!(rt.state.transcript_view().flashing(), Some(divider.as_str()), "the press lands on the divider");
+    assert_eq!(rt.state.session().transcript_view().flashing(), Some(divider.as_str()), "the press lands on the divider");
     let (view, row) = (rect(rt, "transcript-scroll"), rect(rt, &divider));
     assert!(row[1] >= view[1] && row[1] + row[3] <= view[1] + view[3], "the divider shows whole: {row:?} in {view:?}");
 }
@@ -301,12 +303,12 @@ fn a_fork_origins_tick_sits_at_and_lands_on_its_divider_under_a_tall_message() {
 fn a_session_without_marks_has_no_lane() {
     let app = opened(Seed::new(), "shapes/select");
     let rt = &app.rt;
-    assert!(rt.state.transcript_view().lane().is_empty());
+    assert!(rt.state.session().transcript_view().lane().is_empty());
     assert!(!elements(rt).has("mark-lane"));
 }
 
 /// The transcript scroll bar's thumb rect in window points.
-fn transcript_thumb(rt: &Runtime<State>) -> [f32; 4] {
+fn transcript_thumb(rt: &Runtime<WindowShell>) -> [f32; 4] {
     let view = rect(rt, super::SCROLL);
     rt.elements()
         .into_iter()
@@ -392,7 +394,7 @@ fn bookmark_and_find_ruler_stay_accurate_before_scrolling_the_whole_chat() {
     let cold_y = rect(rt, "tick-0")[1];
     // Open Find on a term present across the uneven turns before scrolling the whole chat.
     super::find::find(rt, "Line 0");
-    let ruler_y = |rt: &Runtime<State>| -> Vec<(String, f32)> {
+    let ruler_y = |rt: &Runtime<WindowShell>| -> Vec<(String, f32)> {
         let mut out: Vec<(String, f32)> = rt
             .elements()
             .into_iter()
@@ -405,7 +407,7 @@ fn bookmark_and_find_ruler_stay_accurate_before_scrolling_the_whole_chat() {
     let cold_ruler = ruler_y(rt);
     assert!(cold_ruler.len() >= 5, "Find marks the tall replies: {cold_ruler:?}");
     // Scroll through the entire chat so every row measures.
-    rt.update(|s, tx| s.jump_top(tx));
+    rt.update(|s, tx| s.session_mut().jump_top(tx));
     settle(rt);
     for _ in 0..40 {
         super::wheel(rt, -500.0);
@@ -428,7 +430,7 @@ fn bookmark_and_find_ruler_stay_accurate_before_scrolling_the_whole_chat() {
     settle(rt);
     let thumb = transcript_thumb(rt);
     let vp = rect(rt, super::SCROLL);
-    let active = rt.state.transcript_view().ruler_ticks().iter().find(|t| t.active).copied();
+    let active = rt.state.session().transcript_view().ruler_ticks().iter().find(|t| t.active).copied();
     let Some(active) = active else { panic!("active ruler tick") };
     let active_y = vp[1] + active.y;
     assert!(

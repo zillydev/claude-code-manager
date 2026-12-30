@@ -3,6 +3,7 @@
 //! session's bar over its start screen (or, once its first prompt went, its live transcript and dock), or the empty
 //! state when no session is open. An automation's page takes the pane whole, and a session of one names it above. A new workspace's start screen stands there until its first send.
 
+use crate::WindowShell;
 use rune::{El, Tx, col, row, text};
 
 use super::parts::{choice, dot, glyph, hairline, notice};
@@ -14,7 +15,8 @@ use crate::state::sidebar::Tab;
 use crate::tokens::glyphs::{SESSIONS, Status};
 use crate::tokens::{Theme, Tone, size};
 
-pub(super) fn main(s: &State, t: &Theme) -> El {
+pub(super) fn main(root: &crate::WindowShell, t: &Theme) -> El {
+    let s = root.session();
     let mut pane = col().key("main").grow(size::FILL).min_w(size::ZERO).h_full().fill(t.p.bg);
     let refused = s.refused_start().map(|(p, why)| {
         let is = match why {
@@ -28,20 +30,32 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
             moving.map(|says| row().gap(t.space.sm).center_y().child(dot(Status::Running, size::ROW_DOT, t)).child(quiet(says, t)));
         let back = (why == NoStart::Archived && working.is_none()).then(|| {
             let back = choice("archived-unarchive", "Unarchive", Tone::Text, true, t);
-            back.on_press(move |s: &mut State| s.unarchive_project(&id))
+            back.on_press(move |s: &mut WindowShell| s.session_mut().unarchive_project(&id))
         });
-        notice("start-refused", &says, Tone::Warning, Some(State::dismiss_refused_start), t).children(back).children(working)
+        notice("start-refused", &says, Tone::Warning, Some(|w: &mut WindowShell| w.session_mut().dismiss_refused_start()), t)
+            .children(back)
+            .children(working)
     });
     let report = s.project_report().map(|r| {
         let tone = if r.failed { Tone::Danger } else { Tone::Warning };
-        notice("project-report", &r.text, tone, Some(State::dismiss_project_report), t)
+        notice("project-report", &r.text, tone, Some(|w: &mut WindowShell| w.session_mut().dismiss_project_report()), t)
     });
     let notices: Vec<El> = [
         refused,
         report,
-        s.link_refused().map(|why| notice("deep-link", &format!("Link refused: {why}"), Tone::Warning, Some(State::dismiss_link), t)),
+        s.link_refused().map(|why| {
+            notice(
+                "deep-link",
+                &format!("Link refused: {why}"),
+                Tone::Warning,
+                Some(|w: &mut WindowShell| w.session_mut().dismiss_link()),
+                t,
+            )
+        }),
         s.load_error().map(|failure| notice("load-error", &failure.to_string(), Tone::Danger, None, t)),
-        s.zed_error().map(|failure| notice("zed-error", &failure.error, Tone::Danger, Some(State::dismiss_zed_error), t)),
+        s.zed_error().map(|failure| {
+            notice("zed-error", &failure.error, Tone::Danger, Some(|w: &mut WindowShell| w.session_mut().dismiss_zed_error()), t)
+        }),
     ]
     .into_iter()
     .flatten()
@@ -68,18 +82,18 @@ pub(super) fn main(s: &State, t: &Theme) -> El {
                 Some(bar) => pane.child(bar).child(hairline(t)),
                 None => pane,
             };
-            pane.children(transcript::banners::banners(s, t)).child(below_header(transcript::transcript(s, t), s, t))
+            pane.children(transcript::banners::banners(s, t)).child(below_header(transcript::transcript(s, t), root, t))
         }
         (None, Some(cwd)) => {
             let provider = s.chat_provider().unwrap_or(s.config().ui.default_new_provider);
             let project = s.folder_label(&s.active_machine(), cwd);
             let pane = pane.child(header::fresh(s, provider, &project, t)).child(hairline(t));
-            match chat::start(s, t) {
+            match chat::start(root, t) {
                 Some(start) => pane.child(chat_body(t).child(start)),
-                None => pane.child(below_header(transcript::transcript(s, t), s, t)),
+                None => pane.child(below_header(transcript::transcript(s, t), root, t)),
             }
         }
-        (None, None) => match (&s.chat.lazy, chat::lazy_start(s, t)) {
+        (None, None) => match (&s.chat.lazy, chat::lazy_start(root, t)) {
             (Some(_), Some(start)) => {
                 let provider = s.chat_provider().unwrap_or(s.config().ui.default_new_provider);
                 let project = Label { untitled: true, ..Label::plain(s.lazy_says().unwrap_or_default().0) };
@@ -95,9 +109,10 @@ fn quiet(says: String, t: &Theme) -> El {
 }
 
 /// The transcript over the dock, in the pane below the header that the dock's caps are shares of.
-fn below_header(transcript: El, s: &State, t: &Theme) -> El {
+fn below_header(transcript: El, root: &crate::WindowShell, t: &Theme) -> El {
+    let s = root.session();
     let raised = s.transcript_view().scroll.buttons().down;
-    chat_body(t).child(transcript).children(chat::dock(s, raised, t))
+    chat_body(t).child(transcript).children(chat::dock(root, raised, t))
 }
 
 fn chat_body(t: &Theme) -> El {
@@ -108,7 +123,7 @@ fn chat_body(t: &Theme) -> El {
         .grow(size::FILL)
         .min_h(size::ZERO)
         .clip_rounded(size::ZERO)
-        .on_layout_tx(move |s: &mut State, rect, tx: &mut Tx| s.chat_pane_laid(rect, &theme, tx))
+        .on_layout_tx(move |s: &mut WindowShell, rect, tx: &mut Tx| s.session_mut().chat_pane_laid(rect, &theme, tx))
 }
 
 fn empty(s: &State, t: &Theme) -> El {

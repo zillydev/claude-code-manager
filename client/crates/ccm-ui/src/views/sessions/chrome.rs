@@ -2,6 +2,7 @@
 //! accent with its arrow) and the footer under it, counting what shows beside the Usage button or, while rows are
 //! picked, offering to delete them.
 
+use crate::WindowShell;
 use rune::{El, col, el, row, text};
 
 use super::super::parts::{button, hairline};
@@ -27,7 +28,7 @@ pub(super) fn sort_bar(s: &State, t: &Theme) -> El {
                 .center_y(),
         )
         .checked(sorted)
-        .on_press(move |s: &mut State| s.sort_by(column))
+        .on_press(move |s: &mut WindowShell| s.session_mut().sort_by(column))
         .child(text(column.label()).key("label").shrink().truncate().font(t.font.caption).color(ink));
         // The arrow never shrinks, so a narrow sidebar cuts the label and keeps the direction in view.
         let arrow = if s.sort.descending { "↓" } else { "↑" };
@@ -66,12 +67,12 @@ pub(super) fn footer(s: &State, t: &Theme) -> El {
                 .border(size::BORDER, t.p.danger),
         )
         .hover_fill(t.p.hover)
-        .on_press(State::ask_delete)
+        .on_press(|w: &mut WindowShell| w.session_mut().ask_delete())
         .child(text("Delete").font(t.font.control).color(t.p.danger));
         let clear =
             button(row().key("bulk-clear").label("Clear the selection (Esc)").px(t.space.sm).py(t.space.xxs).radius(radii::CONTROL))
                 .hover_fill(t.p.hover)
-                .on_press(State::clear_selection)
+                .on_press(|w: &mut WindowShell| w.session_mut().clear_selection())
                 .child(text("Clear").font(t.font.control).color(t.p.muted));
         row()
             .key("bulk-bar")

@@ -11,7 +11,7 @@ pub const CASES: [Case; 1] = [Case { name: "select-across", seed: plain, setup: 
 /// Everything open, the drag made, and each surface holding part of the selection.
 fn select(app: &mut TestApp, _: (f32, f32)) {
     open(app, ACROSS);
-    app.rt.update(|s, _| s.set_mode("everything"));
+    app.rt.update(|s, _| s.session_mut().set_mode("everything"));
     settle(&mut app.rt);
     // Place the second prompt near the top so the third prompt stays inside the narrow viewport too.
     super::transcript::to_text_at(app, &ends().0, 0.08);

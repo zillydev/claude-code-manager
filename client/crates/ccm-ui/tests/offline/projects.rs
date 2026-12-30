@@ -5,7 +5,7 @@
 use ccm_core::persist::ConfigDir;
 use ccm_domain::backend::composer::ComposerCommand;
 use ccm_domain::backend::settings::FONT_SIZE_RANGE;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::list::ProjectPick;
 use ccm_ui::list::projects::Folder;
 use ccm_ui::list::registry::{PickerRow, RowKind};
@@ -45,7 +45,7 @@ pub fn unfold(app: &mut TestApp, repo: &str) {
 }
 
 pub fn rows(app: &TestApp) -> Vec<PickerRow> {
-    app.rt.state.picker_rows()
+    app.rt.state.session().picker_rows()
 }
 
 pub fn labels(app: &TestApp) -> Vec<String> {
@@ -59,7 +59,7 @@ pub fn row_key(app: &TestApp, label: &str) -> String {
 }
 
 /// Wheels the open menu's list until `key` lies whole inside it.
-pub fn scroll_to(rt: &mut Runtime<State>, key: &str) {
+pub fn scroll_to(rt: &mut Runtime<WindowShell>, key: &str) {
     for _ in 0..16 {
         let ([x, y, w, h], [_, ry, _, rh]) = (crate::support::rect(rt, "menu-items"), crate::support::rect(rt, key));
         let by = if ry < y { y - ry } else { (y + h - ry - rh).min(0.0) };
@@ -83,7 +83,7 @@ pub fn act(app: &mut TestApp, label: &str) {
 }
 
 /// Puts the pointer over `key`.
-pub fn hover(rt: &mut Runtime<State>, key: &str) {
+pub fn hover(rt: &mut Runtime<WindowShell>, key: &str) {
     let [x, y, w, h] = crate::support::rect(rt, key);
     rt.pointer_move(x + w / 2.0, y + h / 2.0);
     rt.frame(0.0);
@@ -111,7 +111,7 @@ pub fn says(app: &TestApp, key: &str) -> String {
 
 /// Each listed row's project as it draws, prefix and all.
 fn shown_projects(app: &TestApp) -> Vec<String> {
-    app.rt.state.visible().map(|r| app.rt.state.project_label(r).text()).collect()
+    app.rt.state.session().visible().map(|r| app.rt.state.session().project_label(r).text()).collect()
 }
 
 pub fn project(name: &str) -> ProjectPick {
@@ -121,9 +121,9 @@ pub fn project(name: &str) -> ProjectPick {
 #[test]
 fn no_base_repo_or_knowledge_base_shows_in_the_list_the_selector_or_new() {
     let mut app = start(registry_seed());
-    assert_eq!((app.rt.state.visible_len(), app.rt.state.listed_len()), (LISTED, LISTED));
+    assert_eq!((app.rt.state.session().visible_len(), app.rt.state.session().listed_len()), (LISTED, LISTED));
     assert_eq!(says(&app, "count"), format!("{LISTED}/{LISTED} sessions"));
-    let titles: Vec<&str> = app.rt.state.visible().map(|r| r.title.as_str()).collect();
+    let titles: Vec<&str> = app.rt.state.session().visible().map(|r| r.title.as_str()).collect();
     assert!(!titles.iter().any(|t| t.starts_with("Never listed")), "{titles:?}");
 
     open_picker(&mut app);
@@ -135,17 +135,17 @@ fn no_base_repo_or_knowledge_base_shows_in_the_list_the_selector_or_new() {
     let repo = row_key(&app, "claude-manager");
     click(&mut app.rt, &repo);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible_len(), 5);
-    assert!(!app.rt.state.visible().any(|r| r.title == "Expire claims on archive"));
+    assert_eq!(app.rt.state.session().visible_len(), 5);
+    assert!(!app.rt.state.session().visible().any(|r| r.title == "Expire claims on archive"));
 
     for (pick, shown) in [(ProjectPick::Dir(Folder::local(folder(&app.root, "cm").display().to_string())), 0), (project("pkb"), 0)] {
-        app.rt.update(|s, _| s.set_project(Some(pick)));
-        assert_eq!(app.rt.state.visible_len(), shown, "not even when an old setting names it");
-        assert!(app.rt.state.filter_folder().is_none());
+        app.rt.update(|s, _| s.session_mut().set_project(Some(pick)));
+        assert_eq!(app.rt.state.session().visible_len(), shown, "not even when an old setting names it");
+        assert!(app.rt.state.session().filter_folder().is_none());
     }
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     click(&mut app.rt, "new-session");
-    let offered: Vec<String> = app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect();
+    let offered: Vec<String> = app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect();
     assert!(!offered.iter().any(|l| l == "kb" || l.contains("in kb") || l.contains("acme-core")), "{offered:?}");
 }
 
@@ -154,23 +154,27 @@ fn a_pill_browses_without_filtering_and_two_presses_or_return_filter() {
     let mut app = start(registry_seed());
     open_picker(&mut app);
     pill(&mut app, "personal");
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Project));
-    assert_eq!((app.rt.state.filters.project.clone(), app.rt.state.visible_len()), (None, LISTED), "the list is untouched");
-    assert_eq!((rows(&app)[0].label.name.as_str(), app.rt.state.menu.cursor), ("All of Personal", 0));
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Project));
+    assert_eq!(
+        (app.rt.state.session().filters.project.clone(), app.rt.state.session().visible_len()),
+        (None, LISTED),
+        "the list is untouched"
+    );
+    assert_eq!((rows(&app)[0].label.name.as_str(), app.rt.state.session().menu.cursor), ("All of Personal", 0));
     assert_eq!(says(&app, "filter-hint"), "↵ filter");
     key(&mut app, Key::Enter);
-    assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Space("personal".into())));
-    assert_eq!((app.rt.state.open_menu_kind(), says(&app, "project-label").as_str()), (None, "Personal"));
+    assert_eq!(app.rt.state.session().filters.project, Some(ProjectPick::Space("personal".into())));
+    assert_eq!((app.rt.state.session().open_menu_kind(), says(&app, "project-label").as_str()), (None, "Personal"));
 
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     open_picker(&mut app);
     for space in [Some("acme"), Some("personal"), None] {
         key(&mut app, Key::Tab);
-        assert_eq!(app.rt.state.menu.picker.space.as_deref(), space, "⇥ walks the pills and wraps");
+        assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), space, "⇥ walks the pills and wraps");
     }
     press(&mut app.rt, Key::Tab, Mods { shift: true, ..Mods::default() });
-    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"));
-    assert_eq!(app.rt.state.filters.project, None);
+    assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), Some("personal"));
+    assert_eq!(app.rt.state.session().filters.project, None);
 
     let [x, y, w, h] = crate::support::rect(&app.rt, "space-acme");
     for _ in 0..2 {
@@ -178,8 +182,8 @@ fn a_pill_browses_without_filtering_and_two_presses_or_return_filter() {
         app.rt.pointer_up(x + w / 2.0, y + h / 2.0);
     }
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Space("acme".into())), "a double press picks at once");
-    assert_eq!(app.rt.state.open_menu_kind(), None);
+    assert_eq!(app.rt.state.session().filters.project, Some(ProjectPick::Space("acme".into())), "a double press picks at once");
+    assert_eq!(app.rt.state.session().open_menu_kind(), None);
 }
 
 #[test]
@@ -188,11 +192,14 @@ fn reopening_the_selector_under_a_space_filter_opens_on_that_space() {
     open_picker(&mut app);
     pill(&mut app, "personal");
     key(&mut app, Key::Enter);
-    assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Space("personal".into())));
+    assert_eq!(app.rt.state.session().filters.project, Some(ProjectPick::Space("personal".into())));
 
     open_picker(&mut app);
-    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"));
-    assert_eq!((rows(&app)[0].label.name.as_str(), rows(&app)[0].checked, app.rt.state.menu.cursor), ("All of Personal", true, 0));
+    assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), Some("personal"));
+    assert_eq!(
+        (rows(&app)[0].label.name.as_str(), rows(&app)[0].checked, app.rt.state.session().menu.cursor),
+        ("All of Personal", true, 0)
+    );
     assert!(!has(&app, "filter-hint"), "already filtered to this space");
     let p = ccm_ui::tokens::palette(true);
     assert!(paints_in(&app.rt, "space-personal", p.picked) && !paints_in(&app.rt, "space-all", p.picked));
@@ -202,17 +209,17 @@ fn reopening_the_selector_under_a_space_filter_opens_on_that_space() {
     escape(&mut app.rt);
     cmd(&mut app.rt, 'p');
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"));
+    assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), Some("personal"));
 
     // A space's Other row reopens on that space with Other checked and highlighted.
     let other = row_key(&app, "Other");
     scroll_to(&mut app.rt, &other);
     click(&mut app.rt, &other);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Other { space: Some("personal".into()) }));
+    assert_eq!(app.rt.state.session().filters.project, Some(ProjectPick::Other { space: Some("personal".into()) }));
     open_picker(&mut app);
-    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"));
-    let lit = &rows(&app)[app.rt.state.menu.cursor];
+    assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), Some("personal"));
+    let lit = &rows(&app)[app.rt.state.session().menu.cursor];
     assert_eq!((lit.label.name.as_str(), lit.checked), ("Other", true));
     escape(&mut app.rt);
 
@@ -233,18 +240,18 @@ fn reopening_the_selector_under_a_space_filter_opens_on_that_space() {
             app.root.join("scratch/rune-bench").to_str().unwrap(),
         ),
     ] {
-        app.rt.update(move |s, _| s.set_project(Some(pick)));
+        app.rt.update(move |s, _| s.session_mut().set_project(Some(pick)));
         open_picker(&mut app);
-        assert_eq!(app.rt.state.menu.picker.space.as_deref(), space, "{label}");
-        let lit = &rows(&app)[app.rt.state.menu.cursor];
+        assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), space, "{label}");
+        let lit = &rows(&app)[app.rt.state.session().menu.cursor];
         assert_eq!((lit.label.name.as_str(), lit.checked), (label, true));
         escape(&mut app.rt);
     }
 
     // An unknown space falls back to All rather than an unselected empty view.
-    app.rt.update(|s, _| s.set_project(Some(ProjectPick::Space("gone".into()))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(ProjectPick::Space("gone".into()))));
     open_picker(&mut app);
-    assert_eq!((app.rt.state.menu.picker.space.as_deref(), rows(&app)[0].label.name.as_str()), (None, "All spaces"));
+    assert_eq!((app.rt.state.session().menu.picker.space.as_deref(), rows(&app)[0].label.name.as_str()), (None, "All spaces"));
 }
 
 /// The tooltip of the element keyed `key`.
@@ -259,24 +266,24 @@ fn cmd_p_opens_the_selector_from_any_tab_and_closes_it() {
     cmd(&mut app.rt, '2');
     cmd(&mut app.rt, 'b');
     settle(&mut app.rt);
-    assert!(app.rt.state.sidebar.collapsed && !has(&app, "filter-project"));
+    assert!(app.rt.state.session().sidebar.collapsed && !has(&app, "filter-project"));
     cmd(&mut app.rt, 'p');
     settle(&mut app.rt);
-    assert_eq!((app.rt.state.sidebar.tab, app.rt.state.sidebar.collapsed), (Tab::Sessions, false));
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Project));
+    assert_eq!((app.rt.state.session().sidebar.tab, app.rt.state.session().sidebar.collapsed), (Tab::Sessions, false));
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Project));
     let ([_, top, ..], [_, y, _, h]) = (rect(&app.rt, "menu"), rect(&app.rt, "filter-project"));
     assert!((top - (y + h) - 4.0).abs() < 1.0, "hung under the filters: {top} under {}", y + h);
     type_text(&mut app.rt, "uuid");
     assert_eq!(labels(&app), ["claude-manager · UUID Projects"], "the query has the keys");
     cmd(&mut app.rt, 'p');
     settle(&mut app.rt);
-    assert!(app.rt.state.open_menu_kind().is_none() && !has(&app, "menu"));
+    assert!(app.rt.state.session().open_menu_kind().is_none() && !has(&app, "menu"));
 
     // It takes another menu's place, and closes from inside an edit, which is dropped.
     click(&mut app.rt, "filter-tags");
     cmd(&mut app.rt, 'p');
     settle(&mut app.rt);
-    assert_eq!((app.rt.state.open_menu_kind(), labels(&app)[0].as_str()), (Some(Menu::Project), "All spaces"), "afresh");
+    assert_eq!((app.rt.state.session().open_menu_kind(), labels(&app)[0].as_str()), (Some(Menu::Project), "All spaces"), "afresh");
     let before = all_stored(&app);
     unfold(&mut app, "claude-manager");
     for edit in ["project-rename", "project-aliases"] {
@@ -285,10 +292,13 @@ fn cmd_p_opens_the_selector_from_any_tab_and_closes_it() {
         type_text(&mut app.rt, "Never saved");
         cmd(&mut app.rt, 'p');
         settle(&mut app.rt);
-        assert_eq!(app.rt.state.open_menu_kind(), None, "{edit}");
+        assert_eq!(app.rt.state.session().open_menu_kind(), None, "{edit}");
         cmd(&mut app.rt, 'p');
         settle(&mut app.rt);
-        assert!(app.rt.state.menu.picker.inline.is_none() && focused(&app.rt).is_some_and(|k| k.contains("menu-query")), "{edit}");
+        assert!(
+            app.rt.state.session().menu.picker.inline.is_none() && focused(&app.rt).is_some_and(|k| k.contains("menu-query")),
+            "{edit}"
+        );
     }
     assert_eq!(all_stored(&app), before);
 }
@@ -321,16 +331,16 @@ fn cmd_p_closes_what_the_dock_has_open() {
         }
         settle(&mut app.rt);
         let open = |app: &TestApp| {
-            let chat = &app.rt.state.chat;
+            let chat = &app.rt.state.session().chat;
             [("model", chat.model.is_some()), ("slash", chat.slash.is_some()), ("stash", chat.stash.is_some())]
         };
         assert_eq!(open(&app).map(|(name, open)| open == (name == popover)), [true; 3], "only {popover} is open");
         cmd(&mut app.rt, 'p');
         settle(&mut app.rt);
-        assert_eq!((app.rt.state.open_menu_kind(), open(&app).map(|o| o.1)), (Some(Menu::Project), [false; 3]), "{popover}");
+        assert_eq!((app.rt.state.session().open_menu_kind(), open(&app).map(|o| o.1)), (Some(Menu::Project), [false; 3]), "{popover}");
         cmd(&mut app.rt, 'p');
         settle(&mut app.rt);
-        assert!(app.rt.state.open_menu_kind().is_none() && open(&app).map(|o| o.1) == [false; 3], "{popover} stays closed");
+        assert!(app.rt.state.session().open_menu_kind().is_none() && open(&app).map(|o| o.1) == [false; 3], "{popover} stays closed");
         click(&mut app.rt, "composer");
     }
 }
@@ -371,10 +381,10 @@ fn cmd_p_does_nothing_under_a_dialog() {
     settle(&mut app.rt);
     cmd(&mut app.rt, 'p');
     settle(&mut app.rt);
-    assert!(has(&app, "settings-default-project") && app.rt.state.open_menu_kind().is_none(), "Settings keeps the keyboard");
+    assert!(has(&app, "settings-default-project") && app.rt.state.session().open_menu_kind().is_none(), "Settings keeps the keyboard");
     click(&mut app.rt, "settings-default-project");
     cmd(&mut app.rt, 'p');
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::DefaultProject), "and so does a menu of its own");
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::DefaultProject), "and so does a menu of its own");
     cmd(&mut app.rt, ',');
     settle(&mut app.rt);
 
@@ -384,19 +394,19 @@ fn cmd_p_does_nothing_under_a_dialog() {
     app.until_shown(&session);
     cmd(&mut app.rt, '/');
     settle(&mut app.rt);
-    assert!(app.rt.state.chat.keys_open);
+    assert!(app.rt.state.session().chat.keys_open);
     cmd(&mut app.rt, 'p');
-    assert!(app.rt.state.chat.keys_open && app.rt.state.open_menu_kind().is_none(), "the keys sheet too");
+    assert!(app.rt.state.session().chat.keys_open && app.rt.state.session().open_menu_kind().is_none(), "the keys sheet too");
     escape(&mut app.rt);
     cmd(&mut app.rt, 'p');
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Project));
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Project));
 }
 
 #[test]
 fn cmd_shift_a_toggles_archived_and_an_open_edit_keeps_its_row() {
     let mut app = start(registry_seed());
     cmd_shift(&mut app.rt, 'a');
-    assert!(!app.rt.state.menu.picker.archived, "only the open selector hears it");
+    assert!(!app.rt.state.session().menu.picker.archived, "only the open selector hears it");
     open_picker(&mut app);
     pill(&mut app, "personal");
     unfold(&mut app, "claude-manager");
@@ -404,9 +414,9 @@ fn cmd_shift_a_toggles_archived_and_an_open_edit_keeps_its_row() {
     assert!(elements(&app.rt).texts_under("projects-legend").contains(&"⌘⇧A archived"));
     cmd_shift(&mut app.rt, 'a');
     settle(&mut app.rt);
-    assert!(app.rt.state.menu.picker.archived && labels(&app).contains(&"Todo Claims".into()));
+    assert!(app.rt.state.session().menu.picker.archived && labels(&app).contains(&"Todo Claims".into()));
     cmd_shift(&mut app.rt, 'A');
-    assert!(!app.rt.state.menu.picker.archived && !labels(&app).contains(&"Todo Claims".into()));
+    assert!(!app.rt.state.session().menu.picker.archived && !labels(&app).contains(&"Todo Claims".into()));
 
     act(&mut app, "Rune Virtualizer");
     click(&mut app.rt, "project-rename");
@@ -414,14 +424,17 @@ fn cmd_shift_a_toggles_archived_and_an_open_edit_keeps_its_row() {
     for archived in [true, false] {
         cmd_shift(&mut app.rt, 'a');
         settle(&mut app.rt);
-        assert_eq!((app.rt.state.menu.picker.archived, app.rt.state.menu.picker.field.text.as_str()), (archived, "Recycler"));
-        assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Rune Virtualizer", "the highlight follows its row");
+        assert_eq!(
+            (app.rt.state.session().menu.picker.archived, app.rt.state.session().menu.picker.field.text.as_str()),
+            (archived, "Recycler")
+        );
+        assert_eq!(labels(&app)[app.rt.state.session().menu.cursor], "Rune Virtualizer", "the highlight follows its row");
         let ([_, y, _, h], [_, top, _, all]) = (rect(&app.rt, "project-name"), rect(&app.rt, "menu-items"));
         assert!(y >= top && y + h <= top + all, "the field is in view");
     }
     type_text(&mut app.rt, "!");
     key(&mut app, Key::Enter);
-    app.pump_until("the name typed across both toggles", |rt| rt.state.picker_rows().iter().any(|r| r.label.name == "Recycler!"));
+    app.pump_until("the name typed across both toggles", |rt| rt.state.session().picker_rows().iter().any(|r| r.label.name == "Recycler!"));
 
     cmd_shift(&mut app.rt, 'a');
     act(&mut app, "Todo Claims");
@@ -429,7 +442,7 @@ fn cmd_shift_a_toggles_archived_and_an_open_edit_keeps_its_row() {
     type_text(&mut app.rt, "Never saved");
     cmd_shift(&mut app.rt, 'a');
     settle(&mut app.rt);
-    assert!(app.rt.state.menu.picker.inline.is_none() && !has(&app, "project-name"), "its row went, and the edit with it");
+    assert!(app.rt.state.session().menu.picker.inline.is_none() && !has(&app, "project-name"), "its row went, and the edit with it");
     type_text(&mut app.rt, "uuid");
     assert_eq!(labels(&app), ["claude-manager · UUID Projects"], "the query has the keys again");
     assert_eq!(stored(&app, "claims")["name"], json!("Todo Claims"));
@@ -441,8 +454,8 @@ fn cmd_shift_a_leaves_a_refusal_on_its_row_and_its_choice_made() {
     key(&mut app, Key::Tab);
     cmd_shift(&mut app.rt, 'a');
     settle(&mut app.rt);
-    assert!(app.rt.state.menu.picker.archived && labels(&app).contains(&"Todo Claims".into()));
-    assert!(has(&app, "project-blocked") && labels(&app)[app.rt.state.menu.cursor] == "Selector Redesign");
+    assert!(app.rt.state.session().menu.picker.archived && labels(&app).contains(&"Todo Claims".into()));
+    assert!(has(&app, "project-blocked") && labels(&app)[app.rt.state.session().menu.cursor] == "Selector Redesign");
     assert!(!is_archived(&app, "selector"), "the toggle answers nothing");
     key(&mut app, Key::Enter);
     app.pump_until("the archive chosen before the toggle", |rt| elements(rt).has("archive-undo"));
@@ -468,7 +481,7 @@ fn a_row_s_fold_and_actions_light_under_the_pointer_as_buttons_of_their_own() {
     let lit = row_key(&app, "claude-manager");
     for highlighted in [false, true] {
         if highlighted {
-            app.rt.state.menu.cursor = labels(&app).iter().position(|l| l == "claude-manager").unwrap();
+            app.rt.state.session_mut().menu.cursor = labels(&app).iter().position(|l| l == "claude-manager").unwrap();
             settle(&mut app.rt);
         }
         for button in ["project-fold", "project-more"] {
@@ -503,7 +516,7 @@ fn a_highlighted_or_picked_row_keeps_its_time_until_the_pointer_or_an_edit_is_on
     let ends = |app: &TestApp| (shown(app, &row, "times"), shown(app, &row, &more));
     hover(&mut app.rt, "menu-query");
     settle(&mut app.rt);
-    assert_eq!(item_key(app.rt.state.menu.cursor), row, "the pick is highlighted");
+    assert_eq!(item_key(app.rt.state.session().menu.cursor), row, "the pick is highlighted");
     assert_eq!(ends(&app), (Some(1.0), Some(0.0)), "and at rest shows its time alone");
     key(&mut app, Key::Up);
     key(&mut app, Key::Down);
@@ -649,13 +662,13 @@ fn arrows_fold_repos_and_the_toggle_resets_when_the_popover_reopens() {
     assert!(labels(&app).contains(&"Proj KB Audit".into()));
     key(&mut app, Key::Down);
     key(&mut app, Key::Left);
-    assert_eq!(rows(&app)[app.rt.state.menu.cursor].label.name, "workbench", "← from a workspace folds its repo");
+    assert_eq!(rows(&app)[app.rt.state.session().menu.cursor].label.name, "workbench", "← from a workspace folds its repo");
     click(&mut app.rt, "projects-archived");
     assert!(labels(&app).contains(&"Todo CLI Trial".into()));
     escape(&mut app.rt);
-    assert_eq!(app.rt.state.open_menu_kind(), None);
+    assert_eq!(app.rt.state.session().open_menu_kind(), None);
     open_picker(&mut app);
-    assert!(!app.rt.state.menu.picker.archived && app.rt.state.menu.picker.space.is_none());
+    assert!(!app.rt.state.session().menu.picker.archived && app.rt.state.session().menu.picker.space.is_none());
 }
 
 #[test]
@@ -669,21 +682,21 @@ fn repos_without_workspaces_unfold_by_key_and_press_and_fold_away_when_the_popov
     click(&mut app.rt, &more);
     settle(&mut app.rt);
     assert_eq!(
-        (labels(&app).len(), app.rt.state.open_menu_kind()),
+        (labels(&app).len(), app.rt.state.session().open_menu_kind()),
         (folded + 38, Some(Menu::Project)),
         "a press unfolds, and picks nothing"
     );
     let at = labels(&app).iter().position(|l| l == "38 more repos").unwrap();
-    app.rt.state.menu.cursor = at;
+    app.rt.state.session_mut().menu.cursor = at;
     key(&mut app, Key::Enter);
     assert_eq!(labels(&app).len(), folded);
     key(&mut app, Key::Right);
     for _ in 0..3 {
         key(&mut app, Key::Down);
     }
-    assert_eq!(labels(&app)[app.rt.state.menu.cursor], "browser-pool");
+    assert_eq!(labels(&app)[app.rt.state.session().menu.cursor], "browser-pool");
     key(&mut app, Key::Left);
-    assert_eq!((app.rt.state.menu.cursor, labels(&app).len()), (at, folded), "← from a repo inside goes up and closes it");
+    assert_eq!((app.rt.state.session().menu.cursor, labels(&app).len()), (at, folded), "← from a repo inside goes up and closes it");
     key(&mut app, Key::Right);
     act(&mut app, "homelab");
     assert!(has(&app, "project-archive") && !has(&app, "project-rename"));
@@ -704,12 +717,15 @@ fn repos_without_workspaces_unfold_by_key_and_press_and_fold_away_when_the_popov
     assert_eq!(says(&app, "project-label"), "homelab");
     open_picker(&mut app);
     let rows = rows(&app);
-    assert!(rows[app.rt.state.menu.cursor].checked && rows[app.rt.state.menu.cursor].child, "open around the pick, which is highlighted");
+    assert!(
+        rows[app.rt.state.session().menu.cursor].checked && rows[app.rt.state.session().menu.cursor].child,
+        "open around the pick, which is highlighted"
+    );
     escape(&mut app.rt);
     click(&mut app.rt, "filters-clear");
     click(&mut app.rt, "new-session");
     type_text(&mut app.rt, "homel");
-    let offered: Vec<Pick> = app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| i.pick).collect();
+    let offered: Vec<Pick> = app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| i.pick).collect();
     assert!(matches!(&offered[0], Pick::Lazy(target) if target.repo.is_some()), "+ New finds a folded repo: {offered:?}");
 }
 
@@ -731,31 +747,34 @@ fn other_folders_filter_together_or_alone_and_take_no_actions() {
     // A mono glyph is 0.6 em wide, so the path's width says its size: 11pt at the default text, as every row's is.
     let em = rect_in(&app.rt, &stray, "label")[2] / strays[1].label.name.chars().count() as f32 / 0.6;
     assert!((em - 11.0).abs() < 0.4, "{em}pt");
-    app.rt.state.menu.cursor = labels(&app).len() - 1;
+    app.rt.state.session_mut().menu.cursor = labels(&app).len() - 1;
     cmd(&mut app.rt, 'k');
-    assert!(app.rt.state.menu.picker.inline.is_none(), "⌘K opens nothing on a folder");
+    assert!(app.rt.state.session().menu.picker.inline.is_none(), "⌘K opens nothing on a folder");
 
     scroll_to(&mut app.rt, &other);
     click(&mut app.rt, &other);
-    assert_eq!((app.rt.state.filters.project.clone(), app.rt.state.visible_len()), (Some(ProjectPick::Other { space: None }), 2));
-    assert!(app.rt.state.filter_folder().is_none(), "the group is no one folder");
-    app.rt.update(|s, _| s.set_project(strays[1].pick.clone()));
+    assert_eq!(
+        (app.rt.state.session().filters.project.clone(), app.rt.state.session().visible_len()),
+        (Some(ProjectPick::Other { space: None }), 2)
+    );
+    assert!(app.rt.state.session().filter_folder().is_none(), "the group is no one folder");
+    app.rt.update(|s, _| s.session_mut().set_project(strays[1].pick.clone()));
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible_len(), 1);
-    assert!(app.rt.state.filter_folder().is_some(), "a single stray folder is");
+    assert_eq!(app.rt.state.session().visible_len(), 1);
+    assert!(app.rt.state.session().filter_folder().is_some(), "a single stray folder is");
 }
 
 #[test]
 fn a_filter_names_a_folder_for_any_one_workspace_or_folder_and_for_nothing_wider() {
     let mut app = start(registry_seed());
-    assert!(app.rt.state.filter_folder().is_none(), "All is no one folder");
+    assert!(app.rt.state.session().filter_folder().is_none(), "All is no one folder");
     let stray = Folder::local(app.root.join("scratch/rune-bench").display().to_string());
     let kb = Folder::local(folder(&app.root, "pkb").display().to_string());
     let check = |app: &mut TestApp, pick: ProjectPick, shown: bool| {
         let says = format!("{pick:?}");
-        app.rt.update(|s, _| s.set_project(Some(pick)));
+        app.rt.update(|s, _| s.session_mut().set_project(Some(pick)));
         settle(&mut app.rt);
-        assert_eq!(app.rt.state.filter_folder().is_some(), shown, "{says}");
+        assert_eq!(app.rt.state.session().filter_folder().is_some(), shown, "{says}");
         assert!(!has(app, "open-in-zed"), "{says}: the sidebar opens nothing in Zed");
     };
     for name in ["uuid", "hooks", "rune", "checkout", "claims", "todocli"] {
@@ -778,13 +797,13 @@ fn an_archived_workspace_and_one_of_an_archived_repo_keep_their_folder_and_start
     let mut app = start(registry_seed());
     put_away(&mut app, "cm");
     for name in ["claims", "uuid"] {
-        app.rt.update(|s, _| s.set_project(Some(project(name))));
+        app.rt.update(|s, _| s.session_mut().set_project(Some(project(name))));
         settle(&mut app.rt);
         let there = folder(&app.root, name);
-        assert_eq!(app.rt.state.filter_folder(), Some(Folder::local(there.display().to_string())), "{name}");
+        assert_eq!(app.rt.state.session().filter_folder(), Some(Folder::local(there.display().to_string())), "{name}");
         click(&mut app.rt, "new-session");
         settle(&mut app.rt);
-        assert!(has(&app, "start-refused") && app.rt.state.fresh_session().is_none(), "{name}: no session starts there");
+        assert!(has(&app, "start-refused") && app.rt.state.session().fresh_session().is_none(), "{name}: no session starts there");
     }
 }
 
@@ -799,7 +818,7 @@ fn a_rename_keeps_the_old_name_as_an_alias_and_an_empty_or_unchanged_one_does_no
     click(&mut app.rt, "project-rename");
     assert_eq!(says(&app, "project-name-note"), "Keeps Selector Redesign as an alias");
     key(&mut app, Key::Enter);
-    assert!(app.rt.state.menu.picker.inline.is_none());
+    assert!(app.rt.state.session().menu.picker.inline.is_none());
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-rename");
     key(&mut app, Key::Backspace);
@@ -808,14 +827,14 @@ fn a_rename_keeps_the_old_name_as_an_alias_and_an_empty_or_unchanged_one_does_no
     click(&mut app.rt, "project-rename");
     type_text(&mut app.rt, "Never saved");
     escape(&mut app.rt);
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Project), "esc leaves the field, not the popover");
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Project), "esc leaves the field, not the popover");
     assert_eq!(all_stored(&app), before);
 
     act(&mut app, "Selector Redesign");
     click(&mut app.rt, "project-rename");
     type_text(&mut app.rt, "Project Selector");
     key(&mut app, Key::Enter);
-    app.pump_until("the new name", |rt| rt.state.picker_rows().iter().any(|r| r.label.name == "Project Selector"));
+    app.pump_until("the new name", |rt| rt.state.session().picker_rows().iter().any(|r| r.label.name == "Project Selector"));
     let p = stored(&app, "selector");
     assert_eq!((&p["name"], &p["aliases"]), (&json!("Project Selector"), &json!(["picker", "2e41", "Selector Redesign"])));
 
@@ -824,9 +843,9 @@ fn a_rename_keeps_the_old_name_as_an_alias_and_an_empty_or_unchanged_one_does_no
     assert_eq!(says(&app, "project-name-note"), "A name you type is never replaced by the AI title");
     type_text(&mut app.rt, "Fonts");
     key(&mut app, Key::Enter);
-    app.pump_until("its first name", |rt| rt.state.picker_rows().iter().any(|r| r.label.name == "Fonts"));
+    app.pump_until("its first name", |rt| rt.state.session().picker_rows().iter().any(|r| r.label.name == "Fonts"));
     assert_eq!(stored(&app, "blank")["aliases"], json!([]));
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Project), "the popover stays");
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Project), "the popover stays");
 }
 
 #[test]
@@ -846,14 +865,14 @@ fn aliases_add_and_go_by_key_or_press_and_another_project_s_is_refused_in_place(
     assert_eq!(all_stored(&app), before);
     key(&mut app, Key::Backspace);
     assert!(!has(&app, "alias-refused"), "typing on takes it away");
-    while !app.rt.state.menu.picker.field.text.is_empty() {
+    while !app.rt.state.session().menu.picker.field.text.is_empty() {
         key(&mut app, Key::Backspace);
     }
     type_text(&mut app.rt, "proj-sel");
     key(&mut app, Key::Enter);
     app.pump_until("the new chip", |rt| elements(rt).has("alias:proj-sel"));
     // The registry's change comes ahead of the answer that clears the field.
-    app.pump_until("the field ready for the next", |rt| rt.state.menu.picker.field.text.is_empty());
+    app.pump_until("the field ready for the next", |rt| rt.state.session().menu.picker.field.text.is_empty());
     key(&mut app, Key::Backspace);
     app.pump_until("the last chip gone", |rt| !elements(rt).has("alias:proj-sel"));
     let remove = crate::support::rect_in(&app.rt, "alias:picker", "remove");
@@ -881,7 +900,9 @@ fn an_archive_goes_at_once_and_undo_brings_it_back() {
         assert_eq!(says(&app, "archived-says"), format!("Archived {label}"));
         assert!(!labels(&app).contains(&label.to_owned()) && is_archived(&app, name));
         click(&mut app.rt, "archive-undo");
-        app.pump_until("it back", |rt| !elements(rt).has("archive-undo") && rt.state.picker_rows().iter().any(|r| r.label.name == label));
+        app.pump_until("it back", |rt| {
+            !elements(rt).has("archive-undo") && rt.state.session().picker_rows().iter().any(|r| r.label.name == label)
+        });
         assert!(!is_archived(&app, name));
         escape(&mut app.rt);
     }
@@ -889,9 +910,14 @@ fn an_archive_goes_at_once_and_undo_brings_it_back() {
 
 /// Everything in a refusal's card starts where its title does.
 fn one_left_edge(app: &TestApp, keys: &[&str]) {
-    let title = rect(&app.rt, "blocked-title")[0];
+    starts_at(app, "blocked-title", keys);
+}
+
+/// Each of `keys` starts where `edge` does.
+fn starts_at(app: &TestApp, edge: &str, keys: &[&str]) {
+    let at = rect(&app.rt, edge)[0];
     for key in keys {
-        assert!((rect(&app.rt, key)[0] - title).abs() < 0.6, "{key} at {} under a title at {title}", rect(&app.rt, key)[0]);
+        assert!((rect(&app.rt, key)[0] - at).abs() < 0.6, "{key} at {} under {edge} at {at}", rect(&app.rt, key)[0]);
     }
 }
 
@@ -915,7 +941,7 @@ fn a_checkout_opened_under_another_name_says_whose_it_is() {
 #[test]
 fn open_todos_refuse_an_archive_until_it_is_forced() {
     let mut app = start(registry_seed());
-    open_todos(&app, "selector", &[("2e41aa", "Workspace UX"), ("7c0abb", "Search ranking")]);
+    crate::registry::mixed_todos(&app, "selector");
     open_picker(&mut app);
     pill(&mut app, "personal");
     unfold(&mut app, "claude-manager");
@@ -925,16 +951,17 @@ fn open_todos_refuse_an_archive_until_it_is_forced() {
         app.pump_until("the refusal", |rt| elements(rt).has("project-blocked"));
     };
     refuse(&mut app);
-    assert_eq!(says(&app, "blocked-title"), "Not archived — 2 open todos");
-    assert!(has(&app, "blocker:2e41aa") && has(&app, "blocker:7c0abb"));
-    assert_eq!(says(&app, "blocked-ways"), "Finish or move them with ccm todo done or ccm todo move.");
-    assert_eq!(says(&app, "blocked-force"), "Archive anyway leaves them open.");
-    one_left_edge(&app, &["blocker:2e41aa", "blocker:7c0abb", "blocked-ways", "project-keep", "blocked-force"]);
+    assert_eq!(says(&app, "blocked-title"), "Not archived yet: 2 open todos");
+    assert!(has(&app, "board:2e41aa") && has(&app, "board:7c0abb"));
+    assert!(has(&app, "group:In this workspace") && has(&app, "group:Claimed from elsewhere"));
+    assert!(elements(&app.rt).texts_under("move-all").contains(&"Move to claude-manager"));
+    assert_eq!(says(&app, "blocked-force"), "Archive anyway keeps 1 todo inside and releases 1 claim.");
+    starts_at(&app, "group:In this workspace", &["group:Claimed from elsewhere", "project-keep", "blocked-force"]);
     key(&mut app, Key::Enter);
     assert!(!has(&app, "project-blocked"), "↵ keeps the workspace");
     refuse(&mut app);
     escape(&mut app.rt);
-    assert_eq!((has(&app, "project-blocked"), app.rt.state.open_menu_kind()), (false, Some(Menu::Project)));
+    assert_eq!((has(&app, "project-blocked"), app.rt.state.session().open_menu_kind()), (false, Some(Menu::Project)));
     assert!(!is_archived(&app, "selector"));
     refuse(&mut app);
     key(&mut app, Key::Tab);
@@ -951,7 +978,7 @@ fn a_session_still_working_refuses_an_archive_that_nothing_forces() {
     unfold(&mut app, "claude-manager");
     act(&mut app, "UUID Projects");
     click(&mut app.rt, "project-archive");
-    settle(&mut app.rt);
+    app.pump_until("busy refusal", |rt| elements(rt).has("working:0"));
     assert_eq!(says(&app, "blocked-title"), "Not archived — 1 session is still working");
     assert_eq!(says(&app, "working:0"), "Link repos to old worktrees");
     assert!(!has(&app, "working:1"), "its idle session holds nothing up");
@@ -960,35 +987,36 @@ fn a_session_still_working_refuses_an_archive_that_nothing_forces() {
     one_left_edge(&app, &["working:0", "working-ways", "project-keep"]);
     app.backend.poll_now();
     settle(&mut app.rt);
-    assert!(app.rt.state.data().answers.is_empty() && !is_archived(&app, "uuid"), "nothing was asked of the registry");
+    assert!(!is_archived(&app, "uuid"), "preflight must be read-only");
     key(&mut app, Key::Enter);
     assert!(!has(&app, "project-blocked"));
     // With no row to open the card on, a notice says it.
     escape(&mut app.rt);
-    app.rt.update(|s, _| s.archive_project(&pid("uuid"), true));
+    app.rt.update(|s, _| s.session_mut().archive_project(&pid("uuid"), true));
     settle(&mut app.rt);
     let said = elements(&app.rt).texts_under("project-report").join(" ");
     assert!(said.contains("UUID Projects was not archived.") && said.contains("“Link repos to old worktrees” is still working"), "{said}");
     // Two workspaces share this name, so the notice places the one it means.
     edit_entry(&mut app, "uuid", |w| w["name"] = json!("Rune Virtualizer"));
-    app.rt.update(|s, _| s.archive_project(&pid("uuid"), true));
+    app.rt.update(|s, _| s.session_mut().archive_project(&pid("uuid"), true));
     settle(&mut app.rt);
     let said = elements(&app.rt).texts_under("project-report").join(" ");
     assert!(said.contains("claude-manager · Rune Virtualizer was not archived."), "{said}");
 }
 
 /// Asks to archive Selector Redesign, which an open todo refuses, then runs `then` before the answer can land.
-fn refused_after(then: impl FnOnce(&mut State) + 'static) -> TestApp {
+fn refused_after(then: impl FnOnce(&mut ccm_ui::state::State) + 'static) -> TestApp {
     let mut app = start(registry_seed());
     open_todos(&app, "selector", &[("2e41aa", "Workspace UX")]);
     open_picker(&mut app);
     pill(&mut app, "personal");
     unfold(&mut app, "claude-manager");
     app.rt.update(move |s, _| {
+        let s = s.session_mut();
         s.archive_project(&pid("selector"), false);
         then(s);
     });
-    app.pump_until("the refusal's answer", |rt| !rt.state.data().answers.is_empty());
+    app.pump_until("the refusal's answer", |rt| !rt.state.session().data().answers.is_empty());
     settle(&mut app.rt);
     app
 }
@@ -1009,16 +1037,16 @@ fn refused() -> TestApp {
 #[test]
 fn a_refusal_whose_row_left_the_popover_opens_no_card_and_takes_no_keys() {
     let mut app = refused_after(|s| s.browse_space(Some("acme".into())));
-    assert!(app.rt.state.menu.picker.inline.is_none() && !has(&app, "project-blocked"));
-    assert_eq!(says(&app, "project-report"), "Selector Redesign was not archived.\nOpen todo [2e41aa] Workspace UX");
+    assert!(app.rt.state.session().menu.picker.inline.is_none() && !has(&app, "project-blocked"));
+    assert_eq!(says(&app, "project-report"), "Selector Redesign was not archived.\nIN THIS WORKSPACE [2e41aa] Workspace UX");
     key(&mut app, Key::Tab);
-    assert_eq!(app.rt.state.menu.picker.space.as_deref(), Some("personal"), "⇥ walks the pills on");
-    app.rt.state.menu.cursor = 0;
+    assert_eq!(app.rt.state.session().menu.picker.space.as_deref(), Some("personal"), "⇥ walks the pills on");
+    app.rt.state.session_mut().menu.cursor = 0;
     key(&mut app, Key::Enter);
-    assert_eq!(app.rt.state.open_menu_kind(), None, "↵ picks the highlighted row");
+    assert_eq!(app.rt.state.session().open_menu_kind(), None, "↵ picks the highlighted row");
     app.backend.poll_now();
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.data().answers.len(), 1, "nothing more was asked of the registry");
+    assert_eq!(app.rt.state.session().data().answers.len(), 1, "nothing more was asked of the registry");
     assert!(!is_archived(&app, "selector"));
 }
 
@@ -1046,7 +1074,8 @@ fn a_refusal_that_lands_once_the_popover_closed_is_said_in_a_notice() {
 fn a_late_refusal_leaves_another_row_s_open_edit_alone() {
     let mut app = start(registry_seed());
     open_todos(&app, "selector", &[("2e41aa", "Workspace UX")]);
-    let held = hold_repo(&app, "cm");
+    let held = std::fs::File::create(app.config.path().join("todos.json.lock")).unwrap();
+    held.lock().unwrap();
     open_picker(&mut app);
     pill(&mut app, "personal");
     unfold(&mut app, "claude-manager");
@@ -1057,22 +1086,22 @@ fn a_late_refusal_leaves_another_row_s_open_edit_alone() {
     type_text(&mut app.rt, "Recycler");
     drop(held);
     app.pump_until("the refusal", |rt| elements(rt).has("project-report"));
-    assert_eq!(says(&app, "project-report"), "Selector Redesign was not archived.\nOpen todo [2e41aa] Workspace UX");
+    assert_eq!(says(&app, "project-report"), "Selector Redesign was not archived.\nIN THIS WORKSPACE [2e41aa] Workspace UX");
     assert!(!has(&app, "project-blocked") && has(&app, "project-name"));
     type_text(&mut app.rt, "!");
     key(&mut app, Key::Enter);
-    app.pump_until("the name typed across the refusal", |rt| rt.state.picker_rows().iter().any(|r| r.label.name == "Recycler!"));
+    app.pump_until("the name typed across the refusal", |rt| rt.state.session().picker_rows().iter().any(|r| r.label.name == "Recycler!"));
     assert!(!is_archived(&app, "selector"));
 }
 
 #[test]
 fn a_refusal_opens_on_its_own_row_wherever_the_highlight_went() {
-    let moved: [fn(&mut State); 2] = [|s| s.menu.cursor = 0, State::toggle_archived_projects];
+    let moved: [fn(&mut ccm_ui::state::State); 2] = [|s| s.menu.cursor = 0, ccm_ui::state::State::toggle_archived_projects];
     for then in moved {
         let mut app = refused_after(then);
         let at = labels(&app).iter().position(|l| l == "Selector Redesign").unwrap();
         assert!(has(&app, "project-blocked"));
-        assert_eq!(app.rt.state.menu.cursor, at);
+        assert_eq!(app.rt.state.session().menu.cursor, at);
         key(&mut app, Key::Tab);
         key(&mut app, Key::Enter);
         app.pump_until("the archive asked for on the card", |rt| elements(rt).has("archive-undo"));
@@ -1083,11 +1112,11 @@ fn a_refusal_opens_on_its_own_row_wherever_the_highlight_went() {
 #[test]
 fn an_open_edit_follows_its_row_as_sessions_move_it_and_closes_when_the_row_goes() {
     let mut app = refused();
-    let at = app.rt.state.menu.cursor;
+    let at = app.rt.state.session().menu.cursor;
     newer_session(&mut app, "todo");
     settle(&mut app.rt);
     assert_eq!(labels(&app)[at], "UUID Projects", "another row stands where the card was");
-    assert_eq!((app.rt.state.menu.cursor, labels(&app)[at + 1].as_str()), (at + 1, "Selector Redesign"));
+    assert_eq!((app.rt.state.session().menu.cursor, labels(&app)[at + 1].as_str()), (at + 1, "Selector Redesign"));
     assert!(has(&app, "project-blocked"));
     key(&mut app, Key::Tab);
     key(&mut app, Key::Enter);
@@ -1098,23 +1127,23 @@ fn an_open_edit_follows_its_row_as_sessions_move_it_and_closes_when_the_row_goes
     let mut app = refused();
     newer_session(&mut app, "audit");
     settle(&mut app.rt);
-    assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Selector Redesign");
+    assert_eq!(labels(&app)[app.rt.state.session().menu.cursor], "Selector Redesign");
     assert!(has(&app, "project-blocked"));
 
     let mut app = refused();
     let repo = row_key(&app, "claude-manager");
     click(&mut app.rt, &repo.replace("menu-item", "project-fold"));
     settle(&mut app.rt);
-    assert!(app.rt.state.menu.picker.inline.is_none() && !has(&app, "project-blocked"), "folded away under it");
+    assert!(app.rt.state.session().menu.picker.inline.is_none() && !has(&app, "project-blocked"), "folded away under it");
     key(&mut app, Key::Tab);
-    assert_eq!(app.rt.state.menu.picker.space, None, "the keys are the popover's again");
+    assert_eq!(app.rt.state.session().menu.picker.space, None, "the keys are the popover's again");
     assert!(!is_archived(&app, "selector"));
 }
 
 #[test]
 fn archiving_a_repo_puts_its_workspaces_away_everywhere_and_unarchiving_brings_them_back() {
     let mut app = start(registry_seed());
-    let visible = app.rt.state.visible_len();
+    let visible = app.rt.state.session().visible_len();
     let archive = |app: &mut TestApp| {
         open_picker(app);
         pill(app, "personal");
@@ -1126,31 +1155,35 @@ fn archiving_a_repo_puts_its_workspaces_away_everywhere_and_unarchiving_brings_t
     let gone = ["claude-manager", "UUID Projects", "Selector Redesign", "CCM Todo"];
     let listed = |app: &TestApp| labels(app).iter().filter(|l| gone.contains(&l.as_str())).count();
     assert_eq!((listed(&app), rows(&app)[0].when.as_deref()), (0, Some("5 sessions")), "{:#?}", labels(&app));
-    assert!(app.rt.state.menu.cursor < rows(&app).len());
+    assert!(app.rt.state.session().menu.cursor < rows(&app).len());
     for name in ["uuid", "selector", "todo"] {
         assert!(!is_archived(&app, name), "{name}'s own flag is left alone");
     }
     assert!(labels(&app).contains(&"Shared Hooks".into()), "one of several repos stays");
-    assert_eq!(app.rt.state.visible_len(), visible - 5, "its workspaces' sessions leave the roll-up list while the repo is archived");
+    assert_eq!(
+        app.rt.state.session().visible_len(),
+        visible - 5,
+        "its workspaces' sessions leave the roll-up list while the repo is archived"
+    );
     type_text(&mut app.rt, "uuid");
     assert_eq!(labels(&app), ["1 archived match", "claude-manager · UUID Projects"]);
     escape(&mut app.rt);
 
     click(&mut app.rt, "new-session");
-    let offered: Vec<String> = app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect();
+    let offered: Vec<String> = app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect();
     assert!(!offered.iter().any(|l| gone.contains(&l.as_str())) && offered.contains(&"Rune Virtualizer".into()), "{offered:?}");
     escape(&mut app.rt);
     cmd(&mut app.rt, ',');
     click(&mut app.rt, "settings-default-project");
-    let offered: Vec<String> = app.rt.state.menu_items(Menu::DefaultProject).into_iter().map(|i| i.label).collect();
+    let offered: Vec<String> = app.rt.state.session().menu_items(Menu::DefaultProject).into_iter().map(|i| i.label).collect();
     assert!(!offered.iter().any(|l| gone.contains(&l.as_str())), "{offered:?}");
     cmd(&mut app.rt, ',');
     settle(&mut app.rt);
 
     // A filter left on one of its workspaces starts nothing there, whichever way it is asked.
-    app.rt.update(|s, _| s.set_project(Some(project("uuid"))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(project("uuid"))));
     settle(&mut app.rt);
-    assert!(app.rt.state.filter_folder().is_some(), "it still names its folder");
+    assert!(app.rt.state.session().filter_folder().is_some(), "it still names its folder");
     let there = folder(&app.root, "uuid").display().to_string();
     let path = there.clone();
     for asked in [true, false] {
@@ -1158,13 +1191,13 @@ fn archiving_a_repo_puts_its_workspaces_away_everywhere_and_unarchiving_brings_t
             click(&mut app.rt, "new-session");
         } else {
             let path = path.clone();
-            app.rt.update(move |s, _| s.new_session(&path));
+            app.rt.update(move |s, _| s.session_mut().new_session(&path));
         }
         settle(&mut app.rt);
         assert!(elements(&app.rt).texts_under("start-refused").contains(&"claude-manager is archived, so no session starts there."));
-        assert!(app.rt.state.fresh_session().is_none());
+        assert!(app.rt.state.session().fresh_session().is_none());
         if asked {
-            app.rt.update(|s, _| s.dismiss_refused_start());
+            app.rt.update(|s, _| s.session_mut().dismiss_refused_start());
         }
     }
     click(&mut app.rt, "archived-unarchive");
@@ -1174,18 +1207,18 @@ fn archiving_a_repo_puts_its_workspaces_away_everywhere_and_unarchiving_brings_t
     assert_eq!(listed(&app), 4, "its workspaces are back as they were");
     escape(&mut app.rt);
     click(&mut app.rt, "new-session");
-    app.pump_until("a session there", move |rt| rt.state.fresh_session() == Some(there.as_str()));
+    app.pump_until("a session there", move |rt| rt.state.session().fresh_session() == Some(there.as_str()));
 }
 
 #[test]
 fn archived_workspaces_stay_out_of_rollup_filters_and_counts_until_picked_directly() {
     let mut app = start(registry_seed());
     fn titles(app: &TestApp) -> Vec<&str> {
-        app.rt.state.visible().map(|r| r.title.as_str()).collect()
+        app.rt.state.session().visible().map(|r| r.title.as_str()).collect()
     }
 
     // All spaces excludes archived workspaces (`claims` and `todocli`).
-    assert_eq!((app.rt.state.visible_len(), app.rt.state.listed_len()), (LISTED, LISTED));
+    assert_eq!((app.rt.state.session().visible_len(), app.rt.state.session().listed_len()), (LISTED, LISTED));
     assert!(!titles(&app).contains(&"Expire claims on archive") && !titles(&app).contains(&"Try a todo CLI"));
 
     // Space filter excludes archived workspaces and matches the selector count.
@@ -1193,17 +1226,17 @@ fn archived_workspaces_stay_out_of_rollup_filters_and_counts_until_picked_direct
     pill(&mut app, "personal");
     assert_eq!(rows(&app)[0].when.as_deref(), Some("10 sessions"));
     key(&mut app, Key::Enter);
-    assert_eq!(app.rt.state.visible_len(), 10);
+    assert_eq!(app.rt.state.session().visible_len(), 10);
     assert!(!titles(&app).contains(&"Expire claims on archive") && !titles(&app).contains(&"Try a todo CLI"));
 
     // Active repo filter excludes archived workspaces; its lazy "+ New" screen does too.
-    app.rt.update(|s, _| s.set_project(Some(project("cm"))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(project("cm"))));
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible_len(), 5);
+    assert_eq!(app.rt.state.session().visible_len(), 5);
     assert!(!titles(&app).contains(&"Expire claims on archive"));
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
-    let recent: Vec<String> = app.rt.state.lazy_start_facts().unwrap().recent.into_iter().map(|(_, name, ..)| name).collect();
+    let recent: Vec<String> = app.rt.state.session().lazy_start_facts().unwrap().recent.into_iter().map(|(_, name, ..)| name).collect();
     assert!(!recent.iter().any(|name| name == "Expire claims on archive"), "{recent:?}");
 
     // Picking an archived workspace directly via the Archived toggle shows its session.
@@ -1217,11 +1250,11 @@ fn archived_workspaces_stay_out_of_rollup_filters_and_counts_until_picked_direct
     assert_eq!(titles(&app), ["Expire claims on archive"]);
 
     // Archiving a repo removes its workspaces from All spaces, while picking the archived repo directly shows them all.
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     settle(&mut app.rt);
     put_away(&mut app, "cm");
     settle(&mut app.rt);
-    assert_eq!((app.rt.state.visible_len(), app.rt.state.listed_len()), (LISTED - 5, LISTED - 5));
+    assert_eq!((app.rt.state.session().visible_len(), app.rt.state.session().listed_len()), (LISTED - 5, LISTED - 5));
 
     open_picker(&mut app);
     pill(&mut app, "personal");
@@ -1231,7 +1264,7 @@ fn archived_workspaces_stay_out_of_rollup_filters_and_counts_until_picked_direct
     scroll_to(&mut app.rt, &cm);
     click(&mut app.rt, &cm);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.visible_len(), 6, "archived repo pick shows all workspaces under it");
+    assert_eq!(app.rt.state.session().visible_len(), 6, "archived repo pick shows all workspaces under it");
     assert!(titles(&app).contains(&"Expire claims on archive"));
 }
 
@@ -1250,7 +1283,7 @@ fn a_search_folds_archived_matches_and_unarchives_from_there() {
     act(&mut app, "claude-manager · Todo Claims");
     assert!(!has(&app, "project-archive"));
     click(&mut app.rt, "project-unarchive");
-    app.pump_until("it active", |rt| rt.state.picker_rows().iter().any(|r| r.label.name == "1 archived match"));
+    app.pump_until("it active", |rt| rt.state.session().picker_rows().iter().any(|r| r.label.name == "1 archived match"));
     assert!(!is_archived(&app, "claims"));
 }
 
@@ -1280,14 +1313,14 @@ fn rows_and_the_header_drop_what_the_filter_already_says() {
         (project("uuid"), None),
         (project("wb"), repo),
     ] {
-        app.rt.update(|s, _| s.set_project(Some(pick.clone())));
+        app.rt.update(|s, _| s.session_mut().set_project(Some(pick.clone())));
         settle(&mut app.rt);
         assert_eq!(header(&app), (prefix, name.clone()), "{pick:?}");
     }
-    app.rt.update(|s, _| s.set_project(Some(ProjectPick::Space("personal".into()))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(ProjectPick::Space("personal".into()))));
     let personal = shown_projects(&app);
     assert!(personal.contains(&"New spike".into()) && personal.contains(&"workbench · Proj KB Audit".into()), "{personal:#?}");
-    let accent = app.rt.state.config().theme.clone();
+    let accent = app.rt.state.session().config().theme.clone();
     assert_eq!(accent, "github-dark");
     let dark = ccm_ui::tokens::palette(true);
     for part in ["session-project-prefix", "session-project"] {
@@ -1300,7 +1333,7 @@ fn new_offers_a_workspace_per_space_and_type_the_recent_ones_and_one_in_the_repo
     let mut app = start(registry_seed());
     click(&mut app.rt, "new-session");
     let offered = |app: &TestApp| -> Vec<(Option<String>, String)> {
-        app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| (i.section, i.label)).collect()
+        app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| (i.section, i.label)).collect()
     };
     let items = offered(&app);
     let fresh: Vec<&str> = items.iter().filter(|(s, _)| s.as_deref() == Some("New")).map(|(_, l)| l.as_str()).collect();
@@ -1308,16 +1341,18 @@ fn new_offers_a_workspace_per_space_and_type_the_recent_ones_and_one_in_the_repo
     let recent: Vec<&str> = items.iter().filter(|(s, _)| s.as_deref() == Some("Recent workspaces")).map(|(_, l)| l.as_str()).collect();
     assert_eq!(recent[..3], ["UUID Projects", "API-534", "Selector Redesign"]);
     assert_eq!(items.last().map(|(_, l)| l.as_str()), Some("Other folder…"));
-    assert!(app.rt.state.menu_items(Menu::NewSession).iter().filter(|i| matches!(i.pick, Pick::Lazy(_))).all(|i| i.detail.is_none()));
+    assert!(
+        app.rt.state.session().menu_items(Menu::NewSession).iter().filter(|i| matches!(i.pick, Pick::Lazy(_))).all(|i| i.detail.is_none())
+    );
     assert_eq!(elements(&app.rt).texts_under("new-hints"), ["↵ start", "↑↓ move", "esc close"], "the field says what can be typed");
     let row = item_key(items.iter().position(|(_, l)| l == "UUID Projects").unwrap());
     let (dot, time) = (rect_in(&app.rt, &row, "status"), rect_in(&app.rt, &row, "detail"));
     assert!((time[0] - dot[0] - dot[2] - 6.0).abs() < 0.6, "the dot sits beside its time, as in the selector: {dot:?} {time:?}");
     type_text(&mut app.rt, "workb");
-    let found = app.rt.state.menu_items(Menu::NewSession);
+    let found = app.rt.state.session().menu_items(Menu::NewSession);
     assert_eq!((found[0].section.as_deref(), found[0].label.as_str()), (Some("New"), "Feature in workbench"));
     key(&mut app, Key::Enter);
-    let target = app.rt.state.chat.lazy.as_ref().map(|l| l.target.clone()).unwrap();
+    let target = app.rt.state.session().chat.lazy.as_ref().map(|l| l.target.clone()).unwrap();
     assert_eq!((target.space.as_str(), target.repo), ("personal", Some(pid("wb"))));
     assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in", "workbench"));
     assert!(has(&app, "start-repo"));
@@ -1326,23 +1361,23 @@ fn new_offers_a_workspace_per_space_and_type_the_recent_ones_and_one_in_the_repo
 #[test]
 fn new_starts_in_the_filtered_workspace_and_an_archived_one_offers_to_come_back() {
     let mut app = start(registry_seed());
-    app.rt.update(|s, _| s.set_project(Some(project("uuid"))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(project("uuid"))));
     click(&mut app.rt, "new-session");
-    app.pump_until("its start screen", |rt| rt.state.fresh_session().is_some());
-    assert_eq!(app.rt.state.fresh_session(), Some(folder(&app.root, "uuid").to_str().unwrap()));
+    app.pump_until("its start screen", |rt| rt.state.session().fresh_session().is_some());
+    assert_eq!(app.rt.state.session().fresh_session(), Some(folder(&app.root, "uuid").to_str().unwrap()));
     assert_eq!(says(&app, "start-project"), "UUID Projects");
 
-    app.rt.update(|s, _| s.set_project(Some(project("claims"))));
-    let shown = app.rt.state.active_id().cloned();
+    app.rt.update(|s, _| s.session_mut().set_project(Some(project("claims"))));
+    let shown = app.rt.state.session().active_id().cloned();
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
-    assert!(has(&app, "start-refused") && app.rt.state.active_id() == shown.as_ref(), "nothing starts there");
+    assert!(has(&app, "start-refused") && app.rt.state.session().active_id() == shown.as_ref(), "nothing starts there");
     click(&mut app.rt, "archived-unarchive");
     app.pump_until("the notice gone", |rt| !elements(rt).has("start-refused"));
     assert!(!is_archived(&app, "claims"));
     click(&mut app.rt, "new-session");
     let there = folder(&app.root, "claims").display().to_string();
-    app.pump_until("a session there", move |rt| rt.state.fresh_session() == Some(there.as_str()));
+    app.pump_until("a session there", move |rt| rt.state.session().fresh_session() == Some(there.as_str()));
 }
 
 #[test]
@@ -1353,9 +1388,9 @@ fn new_never_starts_in_a_knowledge_base_or_a_repo_s_main_copy() {
         click(&mut app.rt, "new-session");
         type_text(&mut app.rt, path);
         settle(&mut app.rt);
-        app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect()
+        app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect()
     };
-    let idle = |app: &TestApp| app.rt.state.active_id().is_none() && app.rt.state.fresh_session().is_none();
+    let idle = |app: &TestApp| app.rt.state.session().active_id().is_none() && app.rt.state.session().fresh_session().is_none();
     let (kb, notes, repo) = (at(&app, "pkb"), at(&app, "pkb") + "/notes", at(&app, "cm"));
     for path in [&kb, &notes, &at(&app, "tauri")] {
         assert_eq!(offered(&mut app, path), ["Other folder…"], "{path}");
@@ -1372,11 +1407,11 @@ fn new_never_starts_in_a_knowledge_base_or_a_repo_s_main_copy() {
         (link.display().to_string(), "kb is a knowledge base, so no session starts there."),
         (at(&app, "tauri"), "legacy-tauri is archived, so no session starts there."),
     ] {
-        app.rt.update(move |s, _| s.new_session(&path));
+        app.rt.update(move |s, _| s.session_mut().new_session(&path));
         settle(&mut app.rt);
         assert!(elements(&app.rt).texts_under("start-refused").contains(&says_why), "{says_why}");
         assert_eq!(has(&app, "archived-unarchive"), says_why.contains("archived"), "{says_why}");
-        assert!(idle(&app) && app.rt.state.chat.lazy.is_none(), "{says_why}");
+        assert!(idle(&app) && app.rt.state.session().chat.lazy.is_none(), "{says_why}");
     }
 
     for typed in [true, false] {
@@ -1386,10 +1421,10 @@ fn new_never_starts_in_a_knowledge_base_or_a_repo_s_main_copy() {
             assert_eq!(offered(&mut app, &repo)[0], "Feature in claude-manager");
             key(&mut app, Key::Enter);
         } else {
-            app.rt.update(move |s, _| s.new_session(&format!("{repo}/../{}/", pid("cm"))));
+            app.rt.update(move |s, _| s.session_mut().new_session(&format!("{repo}/../{}/", pid("cm"))));
             settle(&mut app.rt);
         }
-        let target = app.rt.state.chat.lazy.as_ref().map(|l| l.target.clone()).unwrap();
+        let target = app.rt.state.session().chat.lazy.as_ref().map(|l| l.target.clone()).unwrap();
         assert_eq!(target.repo, Some(pid("cm")));
         assert!(has(&app, "start-repo") && !has(&app, "start-refused") && idle(&app));
     }
@@ -1401,7 +1436,7 @@ fn settings_default_project_lists_the_registry_and_windows_start_on_it() {
     cmd(&mut app.rt, ',');
     settle(&mut app.rt);
     click(&mut app.rt, "settings-default-project");
-    let items = app.rt.state.menu_items(Menu::DefaultProject);
+    let items = app.rt.state.session().menu_items(Menu::DefaultProject);
     let at = |label: &str| items.iter().position(|i| i.label == label).unwrap_or_else(|| panic!("no {label} in {items:#?}"));
     assert!(matches!(items[at("All of Personal")].pick, Pick::DefaultProject(Some(ProjectPick::Space(_)))));
     assert_eq!(items[at("UUID Projects")].prefix.as_deref(), Some("claude-manager"));
@@ -1411,11 +1446,11 @@ fn settings_default_project_lists_the_registry_and_windows_start_on_it() {
     scroll_to(&mut app.rt, &repo);
     click(&mut app.rt, &repo);
     let setting = format!("project:{}", pid("wb"));
-    app.pump_until("the setting", move |rt| rt.state.config().ui.default_project == setting);
+    app.pump_until("the setting", move |rt| rt.state.session().config().ui.default_project == setting);
 
     let seed = registry_seed().settings(|c| c.ui.default_project = "space:acme".into());
     let app = start(seed);
-    assert_eq!(app.rt.state.filters.project, Some(ProjectPick::Space("acme".into())));
+    assert_eq!(app.rt.state.session().filters.project, Some(ProjectPick::Space("acme".into())));
 }
 
 #[test]
@@ -1423,11 +1458,11 @@ fn a_broken_registry_lists_folders_under_a_warning_and_is_left_alone() {
     let mut app = start(registry_seed());
     let file = app.config.path().join("registry.json");
     std::fs::write(&file, "{").unwrap();
-    app.poll_until("the broken registry", |rt| rt.state.data().projects.error.is_some());
+    app.poll_until("the broken registry", |rt| rt.state.session().data().projects.error.is_some());
     click(&mut app.rt, "filter-project");
     settle(&mut app.rt);
     assert!(has(&app, "registry-error") && !has(&app, "space-pills"));
-    assert!(app.rt.state.menu_items(Menu::Project).len() > 3, "every folder");
+    assert!(app.rt.state.session().menu_items(Menu::Project).len() > 3, "every folder");
     assert_eq!(std::fs::read_to_string(file).unwrap(), "{");
 }
 
@@ -1437,28 +1472,28 @@ fn a_list_filtered_by_what_a_broken_registry_held_says_why_it_is_empty() {
     for pick in picks {
         let mut app = start(registry_seed());
         start_on(&mut app, pick.clone());
-        assert!(app.rt.state.visible_len() > 0 && !has(&app, "registry-filter-error"), "{pick:?}");
+        assert!(app.rt.state.session().visible_len() > 0 && !has(&app, "registry-filter-error"), "{pick:?}");
         let file = app.config.path().join("registry.json");
         let good = std::fs::read(&file).unwrap();
         std::fs::write(&file, "{").unwrap();
-        app.poll_until("the broken registry", |rt| rt.state.data().projects.error.is_some());
+        app.poll_until("the broken registry", |rt| rt.state.session().data().projects.error.is_some());
         settle(&mut app.rt);
-        assert_eq!(app.rt.state.visible_len(), 0);
+        assert_eq!(app.rt.state.session().visible_len(), 0);
         assert!(says(&app, "registry-filter-error-says").starts_with("Can’t read registry.json, so this filter finds nothing."));
         assert!(!says(&app, "registry-filter-error-why").is_empty());
         assert_ne!(says(&app, "project-label"), "Unknown workspace");
         std::fs::write(&file, good).unwrap();
-        app.poll_until("the registry back", |rt| rt.state.data().projects.error.is_none());
+        app.poll_until("the registry back", |rt| rt.state.session().data().projects.error.is_none());
         settle(&mut app.rt);
-        assert!(app.rt.state.visible_len() > 0 && !has(&app, "registry-filter-error"), "{pick:?}");
+        assert!(app.rt.state.session().visible_len() > 0 && !has(&app, "registry-filter-error"), "{pick:?}");
     }
 
     // With no filter the list is all there, so nothing is said over it.
     let mut app = start(registry_seed());
     std::fs::write(app.config.path().join("registry.json"), "{").unwrap();
-    app.poll_until("the broken registry", |rt| rt.state.data().projects.error.is_some());
+    app.poll_until("the broken registry", |rt| rt.state.session().data().projects.error.is_some());
     settle(&mut app.rt);
-    assert!(app.rt.state.visible_len() > 0 && !has(&app, "registry-filter-error"));
+    assert!(app.rt.state.session().visible_len() > 0 && !has(&app, "registry-filter-error"));
 }
 
 /// A trace any new Claude session plays.
@@ -1474,8 +1509,8 @@ pub fn made(app: &TestApp) -> Vec<std::path::PathBuf> {
 }
 
 /// Whether `text` went as the shown chat's prompt.
-pub fn went(rt: &Runtime<State>, text: &str) -> bool {
-    rt.state.chat().is_some_and(|c| c.live.prompts().iter().any(|p| p.text == text))
+pub fn went(rt: &Runtime<WindowShell>, text: &str) -> bool {
+    rt.state.session().chat().is_some_and(|c| c.live.prompts().iter().any(|p| p.text == text))
 }
 
 #[test]
@@ -1486,18 +1521,18 @@ fn the_first_send_makes_the_workspace_opens_its_repo_and_starts_the_session_ther
     start_on(&mut app, project(UNCLONED));
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
-    assert!(app.rt.state.active_id().is_none() && has(&app, "start-later") && says(&app, "start-project") == "switchboard");
+    assert!(app.rt.state.session().active_id().is_none() && has(&app, "start-later") && says(&app, "start-project") == "switchboard");
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Reply with ok");
-    app.rt.update(|s, _| s.set_project(Some(ProjectPick::Space("personal".into()))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(ProjectPick::Space("personal".into()))));
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.chat.draft.text, "", "another target's screen has its own draft");
+    assert_eq!(app.rt.state.session().chat.draft.text, "", "another target's screen has its own draft");
     assert_eq!(says(&app, "recent-label"), "Recent in Personal");
     start_on(&mut app, project(UNCLONED));
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.chat.draft.text, "Reply with ok", "and each is kept");
+    assert_eq!(app.rt.state.session().chat.draft.text, "Reply with ok", "and each is kept");
     let drafts = app.rt.state.shared().composer_doc();
     assert!(drafts.drafts.contains_key(&format!("lazy:personal:{}", pid(UNCLONED))), "{drafts:?}");
     assert_eq!((all_stored(&app), made(&app).len()), (before, 0), "nothing is made before a send");
@@ -1509,16 +1544,16 @@ fn the_first_send_makes_the_workspace_opens_its_repo_and_starts_the_session_ther
     assert!(!has(&app, "start-later"), "it is being created now");
     type_text(&mut app.rt, " please");
     press(&mut app.rt, Key::Enter, Mods::default());
-    assert_eq!(app.rt.state.chat.draft.text, "Reply with ok please", "the window answers meanwhile, and a second send waits");
+    assert_eq!(app.rt.state.session().chat.draft.text, "Reply with ok please", "the window answers meanwhile, and a second send waits");
     drop(held);
     app.pump_until("the prompt", |rt| went(rt, "Reply with ok"));
     let workspace = made(&app);
     assert_eq!(workspace.len(), 1, "one send, one workspace");
     assert!(workspace[0].join("worktrees/switchboard/README.md").is_file() && workspace[0].join("AGENTS.md").is_file());
-    let id = app.rt.state.active_id().cloned().unwrap();
-    assert_eq!(app.rt.state.data().created.get(&id).map(|c| c.cwd.clone()), Some(workspace[0].display().to_string()));
-    assert_eq!(app.rt.state.chat.draft.text, "Reply with ok please", "what was typed after the press waits in the session's box");
-    assert!(app.rt.state.chat.lazy.is_none());
+    let id = app.rt.state.session().active_id().cloned().unwrap();
+    assert_eq!(app.rt.state.session().data().created.get(&id).map(|c| c.cwd.clone()), Some(workspace[0].display().to_string()));
+    assert_eq!(app.rt.state.session().chat.draft.text, "Reply with ok please", "what was typed after the press waits in the session's box");
+    assert!(app.rt.state.session().chat.lazy.is_none());
     assert!(!app.rt.state.shared().composer_doc().drafts.keys().any(|k| k.starts_with("lazy:")), "its draft is spent");
     assert_eq!(says(&app, "session-project"), "New feature", "under its repo's filter the repo goes unsaid");
     open_picker(&mut app);
@@ -1566,7 +1601,7 @@ fn a_repo_that_cannot_be_opened_leaves_no_workspace_and_the_draft_to_try_again()
         app.pump_until("the failure", |rt| elements(rt).has("lazy-again"));
         assert_eq!(says(&app, "lazy-title"), "Couldn’t create the workspace");
         assert!(says(&app, "lazy-why").contains("git clone"), "{}", says(&app, "lazy-why"));
-        assert_eq!((app.rt.state.chat.draft.text.as_str(), app.rt.state.active_id()), ("Keep me", None));
+        assert_eq!((app.rt.state.session().chat.draft.text.as_str(), app.rt.state.session().active_id()), ("Keep me", None));
         assert_eq!((all_stored(&app), made(&app).len()), (before.clone(), 0), "no orphan, however often it is tried");
         click(&mut app.rt, "lazy-again");
         settle(&mut app.rt);
@@ -1594,6 +1629,9 @@ fn a_checkout_with_unsaved_work_refuses_an_archive_that_nothing_forces() {
         settle(&mut app.rt);
     };
     refuse(&mut app);
+    assert!(has(&app, "board:2e41aa"), "show todos before unsafe copies");
+    click(&mut app.rt, "project-force");
+    app.pump_until("unsafe copy refusal", |rt| elements(rt).has("unsafe-ways"));
     assert_eq!(says(&app, "blocked-title"), "Not archived — 1 checkout isn’t safe to remove");
     assert_eq!(says(&app, "copy:worktrees/claude-manager"), "worktrees/claude-manager · uncommitted changes");
     assert_eq!(elements(&app.rt).label("project-keep"), Some("OK"), "with nothing to choose between");
@@ -1606,7 +1644,7 @@ fn a_checkout_with_unsaved_work_refuses_an_archive_that_nothing_forces() {
 
     std::fs::remove_file(checkout.join("draft.txt")).unwrap();
     refuse(&mut app);
-    assert!(has(&app, "blocker:2e41aa") && has(&app, "project-force"), "todos are what is left");
+    assert!(has(&app, "board:2e41aa") && has(&app, "project-force"), "todos are what is left");
     click(&mut app.rt, "project-force");
     app.pump_until("the forced archive", |rt| elements(rt).has("archive-undo"));
     assert!(is_archived(&app, "selector") && !checkout.exists(), "the whole archive ran");
@@ -1646,7 +1684,7 @@ fn an_archive_under_way_says_so_and_its_answer_finds_the_user_once_the_popover_c
     settle(&mut app.rt);
     assert!(!has(&app, "project-report"));
 
-    app.rt.update(|s, _| s.set_project(Some(project("claims"))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(project("claims"))));
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
     let held = hold_repo(&app, "cm");
@@ -1683,8 +1721,8 @@ fn a_repo_archived_under_its_start_screen_takes_no_send_until_it_is_back() {
     click(&mut app.rt, "composer");
     key(&mut app, Key::Enter);
     assert!(elements(&app.rt).texts_under("start-refused").contains(&"switchboard is archived, so no session starts there."));
-    assert!(app.rt.state.lazy_step().is_none() && app.rt.state.active_id().is_none());
-    assert_eq!((all_stored(&app), made(&app).len(), app.rt.state.chat.draft.text.as_str()), (before, 0, "Keep me"));
+    assert!(app.rt.state.session().lazy_step().is_none() && app.rt.state.session().active_id().is_none());
+    assert_eq!((all_stored(&app), made(&app).len(), app.rt.state.session().chat.draft.text.as_str()), (before, 0, "Keep me"));
 
     click(&mut app.rt, "archived-unarchive");
     app.pump_until("the notice gone", |rt| !elements(rt).has("start-refused"));
@@ -1705,11 +1743,11 @@ fn a_workspace_that_cannot_be_made_leaves_the_draft_and_its_images_to_try_again(
     std::fs::write(&dir, "").unwrap();
     let mut png = Vec::new();
     png.extend(rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap().png());
-    app.rt.update(|s, _| s.attach(Some("shot.png".into()), &png));
+    app.rt.update(|s, _| s.session_mut().attach(Some("shot.png".into()), &png));
     send_first(&mut app, "Try me");
     app.pump_until("the failure", |rt| elements(rt).has("lazy-again"));
     assert_eq!(says(&app, "lazy-title"), "Couldn’t create the workspace");
-    assert_eq!((app.rt.state.chat.draft.text.as_str(), app.rt.state.chat.attachments.len()), ("Try me", 1));
+    assert_eq!((app.rt.state.session().chat.draft.text.as_str(), app.rt.state.session().chat.attachments.len()), ("Try me", 1));
     let board = rune::clipboard::memory();
     app.rt.use_clipboard(&board);
     click(&mut app.rt, "lazy-copy");
@@ -1718,10 +1756,11 @@ fn a_workspace_that_cannot_be_made_leaves_the_draft_and_its_images_to_try_again(
     std::fs::remove_file(&dir).unwrap();
     std::fs::rename(&aside, &dir).unwrap();
     click(&mut app.rt, "lazy-again");
-    let sent =
-        |rt: &Runtime<State>| rt.state.chat().is_some_and(|c| c.live.prompts().iter().any(|p| p.text == "Try me" && p.images.len() == 1));
+    let sent = |rt: &Runtime<WindowShell>| {
+        rt.state.session().chat().is_some_and(|c| c.live.prompts().iter().any(|p| p.text == "Try me" && p.images.len() == 1))
+    };
     app.pump_until("the prompt with its image", sent);
-    assert!(app.rt.state.chat.attachments.is_empty());
+    assert!(app.rt.state.session().chat.attachments.is_empty());
 }
 
 /// How many times a CLI was handed `text` as a prompt, and with how many images in all.
@@ -1736,7 +1775,7 @@ fn handed(config: &ConfigDir, text: &str) -> (usize, usize) {
 }
 
 /// Waits for `text` to reach a CLI, then for all to be still; what `handed` says then.
-fn until_handed(app: &mut TestApp, others: &mut [&mut Runtime<State>], text: &str) -> (usize, usize) {
+fn until_handed(app: &mut TestApp, others: &mut [&mut Runtime<WindowShell>], text: &str) -> (usize, usize) {
     let config = app.config.clone();
     let there = ccm_core::timing::poll_until(crate::test_app::NEVER, || {
         app.rt.frame(0.0);
@@ -1766,7 +1805,7 @@ fn press_held(app: &mut TestApp, text: &str) -> std::fs::File {
     let held = hold_repo(app, "wb");
     new_under(app, in_personal());
     let png = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap().png().to_vec();
-    app.rt.update(move |s, _| s.attach(Some("shot.png".into()), &png));
+    app.rt.update(move |s, _| s.session_mut().attach(Some("shot.png".into()), &png));
     send_first(app, text);
     settle(&mut app.rt);
     assert!(has(app, "lazy-waiting"));
@@ -1775,7 +1814,7 @@ fn press_held(app: &mut TestApp, text: &str) -> std::fs::File {
 
 /// Opens another session over the start screen.
 pub fn leave(app: &mut TestApp) -> ccm_domain::SessionId {
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     settle(&mut app.rt);
     let row = app.row("session-6");
     reveal(&mut app.rt, &row);
@@ -1790,12 +1829,16 @@ fn leaving_mid_send_delivers_the_prompt_with_its_image_once_and_the_window_stays
     let open = leave(&mut app);
     drop(held);
     assert_eq!(until_handed(&mut app, &mut [], "Goes without me"), (1, 1));
-    assert_eq!((app.rt.state.active_id(), made(&app).len()), (Some(&open), 1), "nothing takes the window");
+    assert_eq!((app.rt.state.session().active_id(), made(&app).len()), (Some(&open), 1), "nothing takes the window");
     assert!(!has(&app, "project-report"));
 
     new_under(&mut app, in_personal());
     assert!(!has(&app, "lazy-waiting") && !has(&app, "lazy-failed"));
-    assert_eq!((app.rt.state.chat.draft.text.as_str(), app.rt.state.chat.attachments.len()), ("", 0), "its draft is spent");
+    assert_eq!(
+        (app.rt.state.session().chat.draft.text.as_str(), app.rt.state.session().chat.attachments.len()),
+        ("", 0),
+        "its draft is spent"
+    );
     app.quiet();
     assert_eq!(handed(&app.config, "Goes without me"), (1, 1));
 }
@@ -1807,10 +1850,10 @@ fn text_typed_after_the_press_stays_a_draft_once_the_screen_is_left() {
     type_text(&mut app.rt, " and more");
     leave(&mut app);
     drop(held);
-    app.pump_until("the send gone", |rt| rt.state.data().first_sends.is_empty());
+    app.pump_until("the send gone", |rt| rt.state.session().data().first_sends.is_empty());
     assert_eq!((until_handed(&mut app, &mut [], "As pressed").0, handed(&app.config, "As pressed and more").0), (1, 0));
     new_under(&mut app, in_personal());
-    assert_eq!(app.rt.state.chat.draft.text, "As pressed and more", "what was typed and never sent is kept");
+    assert_eq!(app.rt.state.session().chat.draft.text, "As pressed and more", "what was typed and never sent is kept");
 }
 
 #[test]
@@ -1820,7 +1863,7 @@ fn returning_mid_send_shows_it_still_under_way_and_another_enter_sends_nothing_m
     leave(&mut app);
     new_under(&mut app, in_personal());
     assert!(has(&app, "lazy-waiting"));
-    assert_eq!((app.rt.state.chat.draft.text.as_str(), app.rt.state.chat.attachments.len()), ("Only once", 1));
+    assert_eq!((app.rt.state.session().chat.draft.text.as_str(), app.rt.state.session().chat.attachments.len()), ("Only once", 1));
     click(&mut app.rt, "composer");
     for _ in 0..2 {
         key(&mut app, Key::Enter);
@@ -1846,7 +1889,7 @@ fn a_send_that_fails_while_away_says_so_and_comes_back_whole_to_try_again() {
     for _ in 0..2 {
         new_under(&mut app, in_personal());
         assert!(has(&app, "lazy-failed") && has(&app, "start-later"));
-        assert_eq!((app.rt.state.chat.draft.text.as_str(), app.rt.state.chat.attachments.len()), ("Try me later", 1));
+        assert_eq!((app.rt.state.session().chat.draft.text.as_str(), app.rt.state.session().chat.attachments.len()), ("Try me later", 1));
         leave(&mut app);
     }
     new_under(&mut app, in_personal());
@@ -1867,10 +1910,10 @@ fn another_window_starts_its_own_work_while_a_send_is_under_way_and_each_prompt_
             leave(&mut app);
         }
         let target = LazyTarget::space("personal");
-        other.update(move |s, _| s.open_lazy(target));
+        other.update(move |s, _| s.session_mut().open_lazy(target));
         settle(&mut other);
         assert!(!elements(&other).has("lazy-waiting"), "the other window's send goes on without this one");
-        assert_eq!((other.state.chat.draft.text.as_str(), other.state.chat.attachments.len()), ("", 0));
+        assert_eq!((other.state.session().chat.draft.text.as_str(), other.state.session().chat.attachments.len()), ("", 0));
         click(&mut other, "composer");
         type_text(&mut other, "The other one");
         press(&mut other, Key::Enter, Mods::default());
@@ -1885,7 +1928,8 @@ fn another_window_starts_its_own_work_while_a_send_is_under_way_and_each_prompt_
 /// Runs frames until the session of `app`'s send is asked for, then waits until the backend has made it: its event is
 /// queued, and no frame has folded it.
 fn until_created_unseen(app: &mut TestApp) {
-    let starting = |rt: &Runtime<State>| rt.state.data().first_sends.values().any(|s| matches!(s.step, LazyStep::Starting { .. }));
+    let starting =
+        |rt: &Runtime<WindowShell>| rt.state.session().data().first_sends.values().any(|s| matches!(s.step, LazyStep::Starting { .. }));
     app.pump_until("the session asked for", starting);
     // The backend takes commands in order, so once this later draft is on disk the session was made.
     let marker = ComposerCommand::SetDraft { key: "barrier".into(), text: "past the session".into() };
@@ -1903,7 +1947,7 @@ fn a_session_made_as_its_window_closes_gets_its_prompt_through_another() {
     until_created_unseen(&mut app);
     app.rt.update(ccm_ui::state::on_close);
     other.frame(0.0);
-    assert!(other.state.data().first_sends.is_empty(), "the close itself lets it go on");
+    assert!(other.state.session().data().first_sends.is_empty(), "the close itself lets it go on");
     let config = app.config.clone();
     let there = ccm_core::timing::poll_until(crate::test_app::NEVER, || {
         other.frame(0.0);
@@ -1935,7 +1979,7 @@ fn closing_the_window_that_pressed_send_leaves_the_prompt_to_go_through_another(
     let held = press_held(&mut app, "Window or not");
     app.rt.update(ccm_ui::state::on_close);
     drop(held);
-    app.pump_with(&mut [&mut other], "the send gone", |_, others| others[0].state.data().first_sends.is_empty());
+    app.pump_with(&mut [&mut other], "the send gone", |_, others| others[0].state.session().data().first_sends.is_empty());
     assert_eq!((until_handed(&mut app, &mut [&mut other], "Window or not"), made(&app).len()), ((1, 1), 1));
 }
 
@@ -1959,7 +2003,7 @@ fn quitting_mid_send_sends_nothing_and_the_next_launch_has_the_draft() {
     new_under(&mut next, in_personal());
     assert!(!has(&next, "lazy-waiting") && !has(&next, "lazy-failed"));
     assert_eq!(
-        (next.rt.state.chat.draft.text.as_str(), next.rt.state.chat.attachments.len()),
+        (next.rt.state.session().chat.draft.text.as_str(), next.rt.state.session().chat.attachments.len()),
         ("After the restart", 0),
         "its image is not kept"
     );
@@ -1974,9 +2018,9 @@ fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
     use ccm_ui::state::WindowEvent;
 
     let mut app = start(crowded_seed().size((1200.0, 700.0)));
-    let sid = app.rt.state.data().rows[0].id.clone();
-    app.rt.state.select(&sid);
-    app.pump_until("transcript opened", |rt| rt.state.transcript().is_some());
+    let sid = app.rt.state.session().data().rows[0].id.clone();
+    app.rt.state.session_mut().select(&sid);
+    app.pump_until("transcript opened", |rt| rt.state.session().transcript().is_some());
     start_on(&mut app, project("rune"));
     open_picker(&mut app);
 
@@ -1989,7 +2033,7 @@ fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
     // Unfolding a row near the top shifts the highlighted row below without yanking the scroll down to it.
     click(&mut app.rt, &item_key(more));
     settle(&mut app.rt);
-    assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Rune Virtualizer");
+    assert_eq!(labels(&app)[app.rt.state.session().menu.cursor], "Rune Virtualizer");
     assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
 
     // With the pointer inside the list, both a transcript delta in the open session and a session update that reorders
@@ -1999,7 +2043,7 @@ fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
     app.rt.frame(1.0 / 60.0);
 
     for i in 0..5 {
-        let t = app.rt.state.transcript().unwrap();
+        let t = app.rt.state.session().transcript().unwrap();
         let mut last = t.turns.last().cloned().unwrap();
         let big = (0..15).map(|j| format!("Paragraph {i}-{j}: enough text to grow and scroll the transcript.\n\n")).collect::<String>();
         match &mut last.kind {
@@ -2008,7 +2052,7 @@ fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
             _ => {}
         }
         let delta = TranscriptDelta { from: u32::try_from(t.turns.len() - 1).unwrap(), turns: vec![last], ..TranscriptDelta::default() };
-        let view = app.rt.state.transcript_view().view().unwrap();
+        let view = app.rt.state.session().transcript_view().view().unwrap();
         let wkey = app.rt.state.key().clone();
         app.rt.state.shared().deliver(&wkey, WindowEvent::TranscriptDelta { view, delta });
         for _ in 0..4 {
@@ -2018,10 +2062,24 @@ fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
     settle(&mut app.rt);
     assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
 
-    let before = app.rt.state.menu.cursor;
+    let before = app.rt.state.session().menu.cursor;
     newer_session(&mut app, "blank");
     settle(&mut app.rt);
-    assert_ne!(app.rt.state.menu.cursor, before, "the new session moved the highlighted row's index");
-    assert_eq!(labels(&app)[app.rt.state.menu.cursor], "Rune Virtualizer");
+    assert_ne!(app.rt.state.session().menu.cursor, before, "the new session moved the highlighted row's index");
+    assert_eq!(labels(&app)[app.rt.state.session().menu.cursor], "Rune Virtualizer");
     assert_eq!(app.rt.scroll_offset_f64("menu-items").map(|(_, y)| y), Some(0.0));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_first_send_waits_for_a_session_mount_when_only_an_inspector_survives() {
+    let mut app = start(playing(registry_seed()));
+    let (_, mut inspector) = app.sibling(ccm_ui::WindowSpawn::default_for(ccm_domain::window::WindowKind::Inspector));
+    let held = press_held(&mut app, "Wait for a host");
+    app.rt.update(ccm_ui::state::on_close);
+    drop(held);
+    app.pump_with(&mut [&mut inspector], "session created without a host", |rt, _| !rt.state.session().data().created.is_empty());
+    assert_eq!(handed(&app.config, "Wait for a host"), (0, 0));
+    let (_, mut host) = app.second_window(None);
+    assert_eq!(until_handed(&mut app, &mut [&mut host, &mut inspector], "Wait for a host"), (1, 1));
 }

@@ -71,7 +71,7 @@ fn direct_launch_tracks_main_and_frame_before_registration() -> io::Result<()> {
 set -eu
 [ "$CCM_UPDATE_READY_FD" = 3 ]
 [ ! -e "${0%/Contents/MacOS/*}/../config/update-failure.json" ]
-[ "$#" = 2 ] && [ "$1" = --relaunch-session ] && [ "$2" = "one two" ] || exit 1
+[ "$#" = 2 ] && [ "$1" = --relaunch-windows ] && [ "$2" = '[{"kind":"session","state":{"filters":{"text":"one two"}}}]' ] || exit 1
 printf M >&3
 printf R >&3
 "#,
@@ -85,8 +85,8 @@ printf R >&3
         config.display().to_string(),
         "--relaunch".into(),
         "--".into(),
-        "--relaunch-session".into(),
-        "one two".into(),
+        "--relaunch-windows".into(),
+        r#"[{"kind":"session","state":{"filters":{"text":"one two"}}}]"#.into(),
     ];
     let apply = Apply::parse(&flags).ok_or_else(|| io::Error::other("invalid flags"))?;
     apply.run(wait_exit, no_open, |url| {
@@ -160,7 +160,7 @@ fn only_a_spawn_error_falls_back_with_the_original_arguments() -> io::Result<()>
     let tmp = tempfile::tempdir()?;
     let dest = tmp.path().join("Test.app");
     bundle(&dest, "24", "invalid executable")?;
-    let args = ["--relaunch-session".into(), "a b".into()];
+    let args = ["--relaunch-windows".into(), r#"[{"kind":"session","state":{"filters":{"text":"one two"}}}]"#.into()];
     let mut apply = Apply { dest: &dest, config: tmp.path(), pid: previous()?, relaunch: None };
     apply.run(wait_exit, no_open, no_register)?;
     assert!(timing(tmp.path())?["spawn_us"].is_null());

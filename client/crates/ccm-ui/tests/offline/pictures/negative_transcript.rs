@@ -6,7 +6,7 @@
 //! hold. A diff box with no height, a diff view short of its box or over its rule, and a card reaching past its row
 //! break the cards' invariants, as does a clamp's fade reaching below the body it fades.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use super::invariants::{DEEP_NESTING, Node, violations};
@@ -114,7 +114,7 @@ fn real() -> (TestApp, Vec<Node>) {
     (app, nodes)
 }
 
-fn real_violations(rt: &Runtime<State>, nodes: &[Node]) -> Vec<String> {
+fn real_violations(rt: &Runtime<WindowShell>, nodes: &[Node]) -> Vec<String> {
     let ids: Vec<String> = rt.state.open_window_keys().iter().map(ToString::to_string).collect();
     violations(nodes, ccm_ui::tokens::WINDOW, &ids)
 }

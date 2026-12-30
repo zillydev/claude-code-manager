@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{number, option_row, row_ctx, words};
 use crate::chat::card::{DENY_HINT, SUBAGENT, permission_title, row_hint, two_way};
-use crate::state::State;
+
 use crate::state::chat::reveal::card_option;
 use crate::tokens::transcript::{LEFT_RULE, scroll_box};
 use crate::tokens::typography::MEDIUM;
@@ -21,7 +21,8 @@ use crate::views::transcript::cards::whole_input;
 use ccm_domain::appearance::SCROLL_PX;
 
 /// The card's head and its rows.
-pub(super) fn parts(s: &State, card: &RequestCard, state: &CardState, perm: &Permission, t: &Theme) -> (El, Vec<El>) {
+pub(super) fn parts(root: &crate::WindowShell, card: &RequestCard, state: &CardState, perm: &Permission, t: &Theme) -> (El, Vec<El>) {
+    let s = root.session();
     let p = t.p;
     let title = permission_title(perm);
     let tool = crate::transcript::cards::pretty_name(&perm.tool);
@@ -46,15 +47,15 @@ pub(super) fn parts(s: &State, card: &RequestCard, state: &CardState, perm: &Per
         .children(about.map(|d| line("card-about", d)));
     let options = perm.options.iter().enumerate().map(|(i, o)| option(card, state, perm, i, o, t));
     let files = asked(&input);
-    let body = if files.is_empty() { body(s, &drawn, path, t) } else { changes(&files, cwd, t) };
+    let body = if files.is_empty() { body(root, &drawn, path, t) } else { changes(&files, cwd, t) };
     (head, vec![body, super::options(options, t)])
 }
 
 /// What the call would do: the path it touches, then its input as the transcript's card draws it.
-fn body(s: &State, call: &Card, path: Option<String>, t: &Theme) -> El {
+fn body(root: &crate::WindowShell, call: &Card, path: Option<String>, t: &Theme) -> El {
     let drawn = match &call.input {
         Input::Diff(d) => diff(d, t),
-        _ => whole_input(call, s, &row_ctx(s, t)),
+        _ => whole_input(call, root, &row_ctx(root.session(), t)),
     };
     col().key("card-body").w_full().pt(t.space.sm).children(path.map(|p| path_line(p, t))).child(drawn)
 }

@@ -2,7 +2,7 @@
 //! jump) lands in the frame that commits it, and a running session's dot holds still, so the frame after the commit
 //! has nothing left to animate.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 
 use crate::support::{Seed, busy, click, cmd, escape, inbox, menu_item, press, rect, type_text};
@@ -11,7 +11,7 @@ use crate::transcript::{FRAME, SCROLL, at_bottom, long, wheel};
 /// Fails naming `what`, and every element still in motion, when the frame after its commit still animates or anything
 /// is still fading out. A long list mounts the rows past its fold over the next frames, moving nothing already drawn:
 /// those frames may ask for more, but none may move anything.
-pub fn still(rt: &mut Runtime<State>, what: &str) {
+pub fn still(rt: &mut Runtime<WindowShell>, what: &str) {
     for _ in 0..MOUNT_FRAMES {
         let animates = rt.frame(FRAME);
         let between = |v: f32| v > 0.0 && v < 1.0;
@@ -40,7 +40,7 @@ const MOUNT_FRAMES: usize = 4;
 /// Two seconds of frames: any loop on the dot would move its opacity within them.
 const PULSE_FRAMES: usize = 120;
 
-fn hover(rt: &mut Runtime<State>, key: &str) {
+fn hover(rt: &mut Runtime<WindowShell>, key: &str) {
     let Some((x, y)) = rt.find(key) else { panic!("nothing keyed {key:?} to hover") };
     rt.pointer_move(x, y);
     rt.frame(0.0);
@@ -60,7 +60,7 @@ fn settings_menus_tabs_filters_and_hovers_land_in_the_frame_that_commits_them() 
     still(rt, "the mode picker closing");
     click(rt, "settings-close");
     still(rt, "Settings closing");
-    assert!(!rt.state.settings_open());
+    assert!(!rt.state.session().settings_open());
 
     for tab in ["tab-bookmarks", "tab-find", "tab-open", "tab-sessions"] {
         click(rt, tab);
@@ -81,7 +81,7 @@ fn settings_menus_tabs_filters_and_hovers_land_in_the_frame_that_commits_them() 
     click(rt, "filters-clear");
     still(rt, "the list coming back");
 
-    let row = rt.state.visible().next().map(|r| format!("session:{}", r.id)).unwrap_or_else(|| panic!("no row"));
+    let row = rt.state.session().visible().next().map(|r| format!("session:{}", r.id)).unwrap_or_else(|| panic!("no row"));
     hover(rt, &row);
     still(rt, "a row's hover fill and ⋯");
     hover(rt, "sidebar-handle");
@@ -99,7 +99,7 @@ fn settings_menus_tabs_filters_and_hovers_land_in_the_frame_that_commits_them() 
 fn a_running_sessions_dot_holds_still() {
     let mut app = busy(Seed::new(), "inbox/login");
     let rt = &mut app.rt;
-    assert!(rt.state.rows().iter().any(|r| r.state.is_busy()), "a session runs");
+    assert!(rt.state.session().rows().iter().any(|r| r.state.is_busy()), "a session runs");
     let mut seen = Vec::new();
     for _ in 0..PULSE_FRAMES {
         rt.frame(FRAME);
@@ -111,14 +111,14 @@ fn a_running_sessions_dot_holds_still() {
 }
 
 /// The transcript's scroll offset as the last frame drew it.
-fn offset(rt: &Runtime<State>) -> f32 {
+fn offset(rt: &Runtime<WindowShell>) -> f32 {
     let scroll = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(SCROLL));
     scroll.map(|e| e.scrolled[1]).unwrap_or_else(|| panic!("no {SCROLL}"))
 }
 
 /// Presses `key` and fails unless the transcript is at `want`'s end in the frame of the press and stays there, nothing
 /// moving, while the virtual list mounts the rows around it over the next frames.
-fn jumps(rt: &mut Runtime<State>, key: &str, want: impl Fn(&Runtime<State>) -> bool) {
+fn jumps(rt: &mut Runtime<WindowShell>, key: &str, want: impl Fn(&Runtime<WindowShell>) -> bool) {
     click(rt, key);
     let landed = offset(rt);
     assert!(want(rt), "{key}: the commit frame shows the transcript at {landed}, short of its end");

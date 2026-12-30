@@ -116,7 +116,7 @@ impl EngineClient {
                 *outcome = ProjectActionOutcome::Failed { error };
             }
             // Another machine's desktop works by folder: this registry is for the one beside it.
-            Event::Projects(_) if !self.local_preferences => return false,
+            Event::Todos(_) | Event::TodoResult { .. } | Event::Projects(_) if !self.local_preferences => return false,
             Event::Activity(list) => {
                 for a in list {
                     a.window = a.window.as_ref().and_then(|w| self.local_key(w)).map(str::to_owned);
@@ -234,6 +234,9 @@ impl EngineClient {
             Command::SaveDevice(_) | Command::PinMachine { .. } | Command::ReadAttachment { .. } if !self.local_preferences => {
                 return self.shared.failed("device preferences", "requires a local connection");
             }
+            Command::Todo { .. } | Command::LoadTodos if !self.local_preferences => {
+                return self.shared.failed("todos", "requires a local connection");
+            }
             Command::Projects(command) if !self.local_preferences => {
                 return self.shared.push([command.refusal("requires a local connection")]);
             }
@@ -253,6 +256,8 @@ impl EngineClient {
             | Command::ReadTurnImage { .. }
             | Command::MessagePreviews { .. }
             | Command::Lineage { .. }
+            | Command::Todo { .. }
+            | Command::LoadTodos
             | Command::Projects(_)
             | Command::Automations(_)
             | Command::Fork { .. }
@@ -261,6 +266,8 @@ impl EngineClient {
                     command,
                     Command::Fork { .. }
                         | Command::RegenerateTitle { .. }
+                        | Command::Todo { .. }
+                        | Command::LoadTodos
                         | Command::Projects(_)
                         | Command::Automations(AutomationsCommand::Act { .. })
                 )

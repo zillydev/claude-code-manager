@@ -3,7 +3,7 @@
 //! two-finger trackpad scroll and arrow keys without leaking scroll or closing on drag release over the scrim, and
 //! closes via Escape, scrim click or top-right ×.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::Tab;
 use ccm_ui::tokens::opacity;
 use rune::{Cursor, GesturePhase, Key, MagnifyEvent, Mods, Runtime, WheelEvent};
@@ -15,8 +15,8 @@ use crate::test_app::screenshots::{NAME, with_screenshots};
 fn open_lightbox(label: &str) -> TestApp {
     let mut app = with_screenshots(Seed::new()).start();
     open(&mut app, NAME);
-    app.rt.update(|s, _| s.set_mode("everything"));
-    app.rt.state.transcript_view().images.wait();
+    app.rt.update(|s, _| s.session_mut().set_mode("everything"));
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
     press_labelled(&mut app.rt, label);
     settle(&mut app.rt);
@@ -24,7 +24,7 @@ fn open_lightbox(label: &str) -> TestApp {
 }
 
 /// Wheels the transcript up until the element labelled `label` is drawn whole, as a user scrolls to it before a press.
-fn wheel_to_labelled(rt: &mut Runtime<State>, label: &str) {
+fn wheel_to_labelled(rt: &mut Runtime<WindowShell>, label: &str) {
     for _ in 0..32 {
         let whole = rt.elements().into_iter().any(|e| !e.exiting && e.label.as_deref() == Some(label) && e.visible[3] >= e.rect[3] - 0.5);
         if whole {
@@ -38,15 +38,15 @@ fn wheel_to_labelled(rt: &mut Runtime<State>, label: &str) {
     panic!("{label:?} never scrolled into view");
 }
 
-fn live(rt: &Runtime<State>, key: &str) -> bool {
+fn live(rt: &Runtime<WindowShell>, key: &str) -> bool {
     rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
 }
 
-fn pct_text(rt: &Runtime<State>) -> String {
+fn pct_text(rt: &Runtime<WindowShell>) -> String {
     super::texts_under(rt, "lightbox-zoom-pct").join("")
 }
 
-fn double_click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
+fn double_click_at(rt: &mut Runtime<WindowShell>, x: f32, y: f32) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -225,12 +225,12 @@ fn keyboard_shortcuts_zoom_pan_and_escape_without_switching_sidebar_tab() {
     assert_eq!(pct_text(rt), "67%");
 
     // `⌘1` jumps to 1:1 and does not switch the sidebar tab behind the modal.
-    rt.state.show_tab(Tab::Bookmarks);
+    rt.state.session_mut().show_tab(Tab::Bookmarks);
     settle(rt);
     cmd(rt, '1');
     settle(rt);
     assert_eq!(pct_text(rt), "100%");
-    assert_eq!(rt.state.sidebar.tab, Tab::Bookmarks, "⌘1 inside lightbox must not switch sidebar tab");
+    assert_eq!(rt.state.session().sidebar.tab, Tab::Bookmarks, "⌘1 inside lightbox must not switch sidebar tab");
 
     // Arrow keys pan when zoomed; Shift+Arrow pans further.
     let x0 = rect(rt, "lightbox-image")[0];

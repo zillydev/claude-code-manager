@@ -6,7 +6,7 @@
 //! its place until the panel closes.
 
 use ccm_domain::machines::focus::escape::{KeyFocus, TurnActivity};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime};
 use serde_json::{Value, json};
 
@@ -88,14 +88,14 @@ pub fn send_until(app: &mut TestApp, hold: &str, want: usize) {
     type_text(&mut app.rt, "Start the dev server and the tests in the background.");
     enter(&mut app.rt);
     app.hold(hold);
-    app.pump_until("the tasks listed", |rt| rt.state.chat().is_some_and(|c| c.background_tasks().len() == want));
+    app.pump_until("the tasks listed", |rt| rt.state.session().chat().is_some_and(|c| c.background_tasks().len() == want));
 }
 
-pub fn opt_j(rt: &mut Runtime<State>) {
+pub fn opt_j(rt: &mut Runtime<WindowShell>) {
     press(rt, Key::Text("j".into()), Mods { alt: true, ..Mods::default() });
 }
 
-fn rows(rt: &Runtime<State>) -> Vec<String> {
+fn rows(rt: &Runtime<WindowShell>) -> Vec<String> {
     let mut rows: Vec<(f64, String)> = elements(rt)
         .0
         .iter()
@@ -110,7 +110,7 @@ fn rows(rt: &Runtime<State>) -> Vec<String> {
 fn a_lone_task_between_turns_names_itself_beside_the_end_line() {
     let play = Replay::new("claude-wire/background");
     let mut app = tasks_shown(play, "task", BEFORE_TASK_ENDS, 1);
-    app.pump_until("the turn over", |rt| rt.state.turn() == TurnActivity::Idle);
+    app.pump_until("the turn over", |rt| rt.state.session().turn() == TurnActivity::Idle);
     let tree = elements(&app.rt);
     let chip = tree.text("tasks-chip-text").unwrap_or_default().to_owned();
     assert!(chip.starts_with(&format!("{LONE} · ")), "the chip names it and its clock: {chip:?}");
@@ -129,7 +129,7 @@ fn the_panel_opens_on_option_j_with_the_box_keeping_its_keys_and_stops_the_highl
     opt_j(&mut app.rt);
     app.settle();
     assert!(elements(&app.rt).has("tasks-panel"), "⌥J opens the panel");
-    assert_eq!(app.rt.state.focus(), KeyFocus::Composer, "the box keeps the caret");
+    assert_eq!(app.rt.state.session().focus(), KeyFocus::Composer, "the box keeps the caret");
     assert_eq!(rows(&app.rt), ["a3audit", "b2core", "bmo9puznm"], "newest on top");
     let tree = elements(&app.rt);
     assert_eq!(tree.text_in("task-row:b2core", "task-detail"), Some("cargo test -p ccm-core 2>&1 | tail -5"));
@@ -145,7 +145,7 @@ fn the_panel_opens_on_option_j_with_the_box_keeping_its_keys_and_stops_the_highl
     assert_eq!(box_text(&app.rt), "draft");
 
     app.release("task");
-    app.pump_until("every task ended", |rt| rt.state.chat().is_some_and(|c| c.background_tasks().is_empty()));
+    app.pump_until("every task ended", |rt| rt.state.session().chat().is_some_and(|c| c.background_tasks().is_empty()));
     app.settle();
     assert_eq!(rows(&app.rt), ["a3audit", "b2core", "bmo9puznm"], "ended rows stay in place while the panel is open");
     let tree = elements(&app.rt);
@@ -158,14 +158,14 @@ fn the_panel_opens_on_option_j_with_the_box_keeping_its_keys_and_stops_the_highl
 #[test]
 fn escape_closes_the_panel_before_it_could_stop_the_turn() {
     let mut app = tasks_shown(three_tasks(), "end", BEFORE_RESULT, 3);
-    assert_eq!(app.rt.state.turn(), TurnActivity::Running, "held mid-turn");
+    assert_eq!(app.rt.state.session().turn(), TurnActivity::Running, "held mid-turn");
     assert_eq!(elements(&app.rt).text("tasks-chip-text"), Some("3 running"));
     opt_j(&mut app.rt);
     app.settle();
     assert!(elements(&app.rt).has("tasks-panel"));
     escape(&mut app.rt);
     assert!(!elements(&app.rt).has("tasks-panel"), "the first Esc closes the panel");
-    assert_eq!(app.rt.state.focus(), KeyFocus::Composer);
+    assert_eq!(app.rt.state.session().focus(), KeyFocus::Composer);
     assert_eq!(on_wire(&mut app, HOSTED, INTERRUPT), 0, "and stops nothing");
     opt_j(&mut app.rt);
     app.settle();
@@ -185,11 +185,11 @@ fn a_waiting_card_keeps_the_panel_shut_from_option_j_and_the_chip() {
     click(&mut app.rt, "tasks-chip");
     app.settle();
     assert!(!elements(&app.rt).has("tasks-panel"), "the chip does too");
-    assert!(app.rt.state.chat.tasks.is_none());
+    assert!(app.rt.state.session().chat.tasks.is_none());
     app.release("end");
 }
 
-fn panel_rect(rt: &Runtime<State>) -> [f32; 4] {
+fn panel_rect(rt: &Runtime<WindowShell>) -> [f32; 4] {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some("tasks-panel") && !e.exiting)
@@ -203,7 +203,7 @@ fn the_panel_holds_its_place_when_the_last_task_ends() {
     opt_j(&mut app.rt);
     app.settle();
     let before = panel_rect(&app.rt);
-    let tops = |rt: &Runtime<State>| {
+    let tops = |rt: &Runtime<WindowShell>| {
         let mut rows: Vec<(String, f32)> = rt
             .elements()
             .into_iter()
@@ -215,7 +215,7 @@ fn the_panel_holds_its_place_when_the_last_task_ends() {
     };
     let rows_before = tops(&app.rt);
     app.release("task");
-    app.pump_until("every task ended", |rt| rt.state.chat().is_some_and(|c| c.background_tasks().is_empty()));
+    app.pump_until("every task ended", |rt| rt.state.session().chat().is_some_and(|c| c.background_tasks().is_empty()));
     app.settle();
     assert!(!elements(&app.rt).has("tasks-chip"), "no task left to chip");
     let after = panel_rect(&app.rt);
@@ -238,7 +238,7 @@ fn moving_the_highlight_past_the_panels_foot_scrolls_the_row_into_view() {
     send_until(&mut app, "task", 12);
     opt_j(&mut app.rt);
     app.settle();
-    let rect = |rt: &Runtime<State>, key: &str| {
+    let rect = |rt: &Runtime<WindowShell>, key: &str| {
         rt.elements()
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
@@ -254,7 +254,7 @@ fn moving_the_highlight_past_the_panels_foot_scrolls_the_row_into_view() {
     app.settle();
     let rows = rect(&app.rt, "tasks-rows");
     let oldest = rect(&app.rt, "task-row:t00");
-    assert_eq!(app.rt.state.chat.tasks.as_ref().and_then(|t| t.panel.active()), Some("t00"));
+    assert_eq!(app.rt.state.session().chat.tasks.as_ref().and_then(|t| t.panel.active()), Some("t00"));
     assert!(
         oldest[1] >= rows[1] && oldest[1] + oldest[3] <= rows[1] + rows[3] + 0.5,
         "the highlighted row is in view: {oldest:?} in {rows:?}"
@@ -267,9 +267,9 @@ fn the_project_selector_s_shortcut_closes_the_panel() {
     let mut app = tasks_shown(three_tasks(), "task", BEFORE_TASK_ENDS, 3);
     opt_j(&mut app.rt);
     app.settle();
-    assert!(app.rt.state.chat.tasks.is_some());
+    assert!(app.rt.state.session().chat.tasks.is_some());
     crate::support::cmd(&mut app.rt, 'p');
     app.settle();
-    assert!(app.rt.state.chat.tasks.is_none() && !elements(&app.rt).has("tasks-panel"));
-    assert_eq!(app.rt.state.open_menu_kind(), Some(ccm_ui::state::Menu::Project));
+    assert!(app.rt.state.session().chat.tasks.is_none() && !elements(&app.rt).has("tasks-panel"));
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(ccm_ui::state::Menu::Project));
 }

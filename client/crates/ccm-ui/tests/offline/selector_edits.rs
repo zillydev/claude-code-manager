@@ -7,12 +7,12 @@ use rune::{Key, PhysicalKeyCode};
 use serde_json::json;
 
 use crate::projects::{act, has, key, labels, open_picker, pill, row_key, says, unfold};
-use crate::registry::{edit_entry, is_archived, newer_session, open_todos, pid, put_away, registry_seed, start, stored};
+use crate::registry::{edit_entry, is_archived, newer_session, pid, put_away, registry_seed, start, stored};
 use crate::support::{TestApp, click, cmd, elements, escape, key_down, settle, type_text};
 
 /// The label of the highlighted row.
 fn lit(app: &TestApp) -> String {
-    labels(app)[app.rt.state.menu.cursor].clone()
+    labels(app)[app.rt.state.session().menu.cursor].clone()
 }
 
 fn walk_to(app: &mut TestApp, label: &str) {
@@ -37,7 +37,7 @@ fn the_highlight_stays_on_its_row_as_sessions_move_the_rows() {
     settle(&mut app.rt);
     assert_eq!(lit(&app), "Selector Redesign");
     cmd(&mut app.rt, 'k');
-    assert_eq!(app.rt.state.menu.picker.inline.as_ref().map(|(id, _)| id.clone()), Some(pid("selector")), "⌘K opens its actions");
+    assert_eq!(app.rt.state.session().menu.picker.inline.as_ref().map(|(id, _)| id.clone()), Some(pid("selector")), "⌘K opens its actions");
 
     // One in another repo moves its whole repo down.
     let mut app = start(registry_seed());
@@ -49,7 +49,7 @@ fn the_highlight_stays_on_its_row_as_sessions_move_the_rows() {
     settle(&mut app.rt);
     assert_eq!(lit(&app), "Selector Redesign");
     key(&mut app, Key::Enter);
-    assert_eq!(app.rt.state.filters.project, Some(ccm_ui::list::ProjectPick::Project(pid("selector"))));
+    assert_eq!(app.rt.state.session().filters.project, Some(ccm_ui::list::ProjectPick::Project(pid("selector"))));
 
     // A row that is no workspace keeps the highlight too, and below, so does a match in a search.
     let mut app = start(registry_seed());
@@ -63,10 +63,10 @@ fn the_highlight_stays_on_its_row_as_sessions_move_the_rows() {
     open_picker(&mut app);
     type_text(&mut app.rt, "todo");
     key(&mut app, Key::Down);
-    assert_eq!((app.rt.state.menu.cursor, lit(&app).as_str()), (1, "workbench · Proj Backlog"));
+    assert_eq!((app.rt.state.session().menu.cursor, lit(&app).as_str()), (1, "workbench · Proj Backlog"));
     newer_session(&mut app, "backlog");
     settle(&mut app.rt);
-    assert_eq!((app.rt.state.menu.cursor, lit(&app).as_str()), (0, "workbench · Proj Backlog"));
+    assert_eq!((app.rt.state.session().menu.cursor, lit(&app).as_str()), (0, "workbench · Proj Backlog"));
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn the_highlight_stays_on_its_row_as_others_fold_and_goes_to_the_first_once_it_i
         settle(&mut app.rt);
         assert_eq!(lit(&app), "Shared Hooks");
     }
-    app.rt.state.menu.cursor = labels(&app).iter().position(|l| l == "Selector Redesign").unwrap();
+    app.rt.state.session_mut().menu.cursor = labels(&app).iter().position(|l| l == "Selector Redesign").unwrap();
     click(&mut app.rt, &fold);
     settle(&mut app.rt);
     assert_eq!(lit(&app), "claude-manager", "folded away, it goes to the row it is under");
@@ -90,7 +90,7 @@ fn the_highlight_stays_on_its_row_as_others_fold_and_goes_to_the_first_once_it_i
     walk_to(&mut app, "Rune Virtualizer");
     put_away(&mut app, "rune");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.menu.cursor, 0, "never on the row that took its place");
+    assert_eq!(app.rt.state.session().menu.cursor, 0, "never on the row that took its place");
 }
 
 #[test]
@@ -108,6 +108,7 @@ fn an_edit_refused_after_a_press_outside_closed_the_popover_is_said_in_a_notice(
         type_text(&mut app.rt, "proj-todo");
         // Neither frame lets an answer in between the two.
         app.rt.update(|s, _| {
+            let s = s.session_mut();
             if s.menu.picker.inline.as_ref().is_some_and(|(_, inline)| matches!(inline, Inline::Rename { .. })) {
                 s.save_project_name();
             } else {
@@ -128,7 +129,7 @@ fn a_plain_word_offers_no_new_workspace_in_a_repo_only_its_folder_holds() {
         click(&mut app.rt, "new-session");
         type_text(&mut app.rt, query);
         settle(&mut app.rt);
-        let items = app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect();
+        let items = app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| i.label).collect();
         escape(&mut app.rt);
         items
     };
@@ -152,7 +153,7 @@ fn a_held_backspace_clears_the_alias_field_and_stops_there() {
     }
     app.backend.poll_now();
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.menu.picker.field.text, "");
+    assert_eq!(app.rt.state.session().menu.picker.field.text, "");
     assert_eq!(stored(&app, "selector")["aliases"], json!(["picker", "2e41"]), "the repeats took none");
     backspace(&mut app, false);
     app.pump_until("the last chip gone", |rt| !elements(rt).has("alias:2e41"));
@@ -171,11 +172,11 @@ fn a_refused_rename_keeps_its_field_and_what_was_typed() {
     key(&mut app, Key::Enter);
     app.pump_until("the refusal", |rt| elements(rt).has("rename-refused"));
     assert_eq!(says(&app, "rename-refused"), "“proj-todo” already names Proj Backlog");
-    assert_eq!(app.rt.state.menu.picker.field.text, "proj-todo");
+    assert_eq!(app.rt.state.session().menu.picker.field.text, "proj-todo");
     type_text(&mut app.rt, "s");
     assert!(!has(&app, "rename-refused"), "typing on takes it away");
     key(&mut app, Key::Enter);
-    app.pump_until("the field closed", |rt| rt.state.menu.picker.inline.is_none());
+    app.pump_until("the field closed", |rt| rt.state.session().menu.picker.inline.is_none());
     assert_eq!(stored(&app, "selector")["name"], json!("proj-todos"));
 
     // With the field gone, the refusal says what was typed.
@@ -184,6 +185,7 @@ fn a_refused_rename_keeps_its_field_and_what_was_typed() {
     type_text(&mut app.rt, "proj-todo");
     // No frame lets the answer in before the field is left.
     app.rt.update(|s, _| {
+        let s = s.session_mut();
         s.save_project_name();
         s.leave_inline();
     });
@@ -206,27 +208,30 @@ fn a_rename_says_whether_the_old_name_stays_an_alias() {
     cmd(&mut app.rt, 'a');
     type_text(&mut app.rt, "Project Selector");
     key(&mut app, Key::Enter);
-    app.pump_until("the new name", |rt| rt.state.picker_rows().iter().any(|r| r.label.name == "Project Selector"));
+    app.pump_until("the new name", |rt| rt.state.session().picker_rows().iter().any(|r| r.label.name == "Project Selector"));
     assert_eq!(stored(&app, "selector")["aliases"], json!(["picker", "2e41"]));
 }
 
 #[test]
 fn each_refusal_that_lands_once_the_popover_closed_is_said_until_it_is_dismissed_or_asked_again() {
     let mut app = start(registry_seed());
-    // The store holds one target's todos per write, so one refusal is for a todo and the other for unsaved work.
-    open_todos(&app, "selector", &[("2e41aa", "Workspace UX")]);
+    crate::registry::mixed_todos(&app, "selector");
     let checkout = crate::registry::open_in(&app, "wb", "audit");
     std::fs::write(checkout.join("draft.txt"), "unsaved").unwrap();
     let notice = |app: &TestApp| elements(&app.rt).texts_under("project-report").join(" ");
     let both = |app: &TestApp| {
         let said = notice(app);
-        said.contains("Selector Redesign was not archived.") && said.contains("Proj KB Audit was not archived.")
+        said.contains("CLAIMED FROM ELSEWHERE")
+            && said.contains("IN THIS WORKSPACE")
+            && said.contains("Selector Redesign was not archived.")
+            && said.contains("Proj KB Audit was not archived.")
     };
     app.rt.update(|s, _| {
+        let s = s.session_mut();
         s.archive_project(&pid("selector"), false);
         s.archive_project(&pid("audit"), false);
     });
-    app.pump_until("both answers", |rt| rt.state.data().answers.len() == 2);
+    app.pump_until("both answers", |rt| rt.state.session().data().answers.len() == 2);
     settle(&mut app.rt);
     assert!(both(&app), "{}", notice(&app));
 
@@ -236,13 +241,13 @@ fn each_refusal_that_lands_once_the_popover_closed_is_said_until_it_is_dismissed
     click(&mut app.rt, "project-rename");
     type_text(&mut app.rt, "Recycler");
     key(&mut app, Key::Enter);
-    app.pump_until("the new name", |rt| rt.state.picker_rows().iter().any(|r| r.label.name == "Recycler"));
+    app.pump_until("the new name", |rt| rt.state.session().picker_rows().iter().any(|r| r.label.name == "Recycler"));
     escape(&mut app.rt);
     settle(&mut app.rt);
     assert!(both(&app), "another workspace's edit leaves them: {}", notice(&app));
 
-    app.rt.update(|s, _| s.archive_project(&pid("selector"), true));
-    app.pump_until("the forced archive", |rt| rt.state.data().answers.len() == 4);
+    app.rt.update(|s, _| s.session_mut().archive_project(&pid("selector"), true));
+    app.pump_until("the forced archive", |rt| rt.state.session().data().answers.len() == 4);
     settle(&mut app.rt);
     assert!(is_archived(&app, "selector"));
     assert!(!notice(&app).contains("Selector Redesign") && notice(&app).contains("Proj KB Audit"), "{}", notice(&app));

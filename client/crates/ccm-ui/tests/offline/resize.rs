@@ -16,8 +16,8 @@ fn a_drag_resizes_the_sidebar() {
     assert_eq!(width(rt, "sidebar"), 320.0, "Settings' default width");
     drag(rt, "sidebar-handle", 100.0);
     assert_eq!(width(rt, "sidebar"), 420.0);
-    assert_eq!(rt.state.sidebar.requested(), 420);
-    assert!(!rt.state.sidebar.dragging());
+    assert_eq!(rt.state.session().sidebar.requested(), 420);
+    assert!(!rt.state.session().sidebar.dragging());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn a_drag_that_never_moves_the_edge_keeps_the_wider_width_settings_asked_for() {
     let room = NARROW.0 - MAIN_MIN_W - HANDLE_W;
     assert_eq!(width(rt, "sidebar"), f64::from(room), "a narrow window draws less than asked");
     drag(rt, "sidebar-handle", 0.2);
-    assert_eq!(rt.state.sidebar.requested(), 500, "nothing moved");
+    assert_eq!(rt.state.session().sidebar.requested(), 500, "nothing moved");
     let rt = &mut app.rt;
     rt.set_viewport(ccm_ui::tokens::WINDOW, 2.0);
     rt.frame(0.0);

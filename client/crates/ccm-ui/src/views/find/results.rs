@@ -4,6 +4,7 @@
 //! the session changes, and Load more past a full page. A card's click opens its session at the message; the opened
 //! card and a card under the pointer or keyboard focus draw their border in the accent.
 
+use crate::WindowShell;
 use std::borrow::Cow;
 
 use ccm_domain::backend::find::FindHit;
@@ -33,8 +34,8 @@ pub(super) fn results(s: &State, t: &Theme) -> Option<El> {
         .virtual_rows(
             f.rows().len(),
             size::HIT_ESTIMATE,
-            |s: &State, at| s.find.rows().get(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(*r))),
-            move |s: &State, at| s.find.rows().get(at).map_or_else(el, |r| result_row(s, *r, &theme)),
+            |s: &WindowShell, at| s.session().find.rows().get(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(*r))),
+            move |s: &WindowShell, at| s.session().find.rows().get(at).map_or_else(el, |r| result_row(s.session(), *r, &theme)),
         )
         .virtual_rows_version(f.version());
     let list = scrolling(col().key("find-results").role("list").w_full().grow(size::FILL).min_h(size::ZERO).child(rows), t);
@@ -65,7 +66,7 @@ fn load_more(loading: bool, t: &Theme) -> El {
         .radius(radii::MEDIUM)
         .border(size::BORDER, t.p.border)
         .hover_border(t.p.accent);
-    button(line).on_press(State::load_more).child(text(says).font(t.font.control).color(t.p.muted))
+    button(line).on_press(|w: &mut WindowShell| w.session_mut().load_more()).child(text(says).font(t.font.control).color(t.p.muted))
 }
 
 fn row_key(r: ResultRow) -> String {
@@ -145,7 +146,7 @@ fn card(s: &State, at: usize, hit: &FindHit, t: &Theme) -> El {
         .border(size::BORDER, edge)
         .hover_border(t.p.accent)
         .focus_border(t.p.accent);
-    button(card).role("listitem").on_press(move |s: &mut State| s.open_hit(at)).child(facts).child(snippet(hit, t))
+    button(card).role("listitem").on_press(move |s: &mut WindowShell| s.session_mut().open_hit(at)).child(facts).child(snippet(hit, t))
 }
 
 /// The snippet with every matched range filled that lies on its character boundaries.

@@ -5,7 +5,7 @@
 
 use ccm_domain::SessionState::{AwaitingInput, Idle};
 use ccm_domain::{SessionId, SessionState};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use crate::support::{Replay, Seed, TestApp, busy, click, cmd, elements, frames};
@@ -20,7 +20,7 @@ fn hosting(seed: Seed, name: &str, play: Replay, state: SessionState) -> TestApp
     app
 }
 
-fn host_shown(rt: &Runtime<State>, id: &str) -> bool {
+fn host_shown(rt: &Runtime<WindowShell>, id: &str) -> bool {
     elements(rt).has(&format!("host:{id}"))
 }
 
@@ -65,7 +65,7 @@ fn close_idle_ends_the_idle_host_and_never_the_one_waiting_for_an_answer() {
     click(&mut app.rt, "close-idle");
     let (quiet, asking) = (app.id("inbox/login").to_owned(), app.id("inbox/dark").to_owned());
     app.pump_until("the idle host to end", |rt| !host_shown(rt, &quiet));
-    let waiting = app.rt.state.activity(&app.sid("inbox/dark")).map(|a| a.state);
+    let waiting = app.rt.state.session().activity(&app.sid("inbox/dark")).map(|a| a.state);
     assert_eq!(waiting, Some(AwaitingInput), "the question still waits");
     assert!(host_shown(&app.rt, &asking));
 }
@@ -107,7 +107,7 @@ fn a_card_names_its_project_opens_here_and_lists_running_ones_first() {
     assert_eq!(tree.text_in(&format!("host:{}", row.id), "project"), Some(row.project.as_str()));
     assert!(!tree.has("window-key") && !tree.has("window-number") && !tree.has("window-keys"), "no window internals");
     click(&mut app.rt, &format!("host:{}/name", row.id));
-    assert_eq!(app.rt.state.active_id(), Some(&row.id), "a press on the card opens its session here");
+    assert_eq!(app.rt.state.session().active_id(), Some(&row.id), "a press on the card opens its session here");
 }
 
 #[test]
@@ -143,9 +143,9 @@ fn a_card_shows_its_session_in_its_hosts_home_window_and_brings_it_forward() {
     assert!(top(&ours) < top(&theirs), "this window's card comes first");
     click(main, &format!("host:{theirs}"));
     other.frame(0.0);
-    assert_eq!(other.state.active_id(), Some(&theirs), "the home window shows it");
+    assert_eq!(other.state.session().active_id(), Some(&theirs), "the home window shows it");
     assert_eq!(main.state.shared().focus_asked(), Some(key), "and is asked to come forward");
-    assert_eq!(main.state.active_id(), None);
+    assert_eq!(main.state.session().active_id(), None);
     click(main, &format!("host:{ours}"));
-    assert_eq!(main.state.active_id(), Some(&ours), "a host homed here shows here");
+    assert_eq!(main.state.session().active_id(), Some(&ours), "a host homed here shows here");
 }

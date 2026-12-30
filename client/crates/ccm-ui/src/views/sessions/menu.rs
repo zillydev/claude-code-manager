@@ -5,6 +5,7 @@
 //! The surface is a focusable modal: a press outside closes it and its own key preview works ↑/↓/Return; presses inside
 //! keep the field focused.
 
+use crate::WindowShell;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Align, Direction, El, Side, Span, Tx, col, el, row, text};
 
@@ -49,7 +50,7 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
     } else {
         surface.min_w(t.em(ems::MENU_MIN)).max_w(size::MENU_MAX_W)
     };
-    let mut surface = menu_surface(surface, t).on_key_preview(on_menu_key);
+    let mut surface = menu_surface(surface, t).on_key_preview(|w: &mut WindowShell, ev, tx| on_menu_key(w.session_mut(), ev, tx));
     if menu == Menu::Browse {
         surface = surface.child(path_field(s, t));
     } else if let Some(placeholder) = menu.search() {
@@ -85,7 +86,7 @@ pub(in crate::views) fn menu(s: &State, menu: Menu, t: &Theme) -> El {
         .role("checkbox")
         .checked(on)
         .hover_fill(t.p.hover)
-        .on_press(State::toggle_archived_tags)
+        .on_press(|w: &mut WindowShell| w.session_mut().toggle_archived_tags())
         .child(check(on, t))
         .child(text("Show archived").font(t.font.detail).color(t.p.muted));
         surface = surface.child(hairline(t)).child(toggle);
@@ -131,7 +132,7 @@ pub(in crate::views) fn key_hints(key: &str, hints: &[(&str, &str)], t: &Theme) 
         let says = text(format!("{name} {does}")).spans([Span::new(0, name.len()).color(t.p.text)]);
         says.key(format!("hint-{at}")).font(t.font.caption).color(t.p.muted)
     });
-    row().key(key).w_full().flex_wrap().gap(t.space.sm).children(hints)
+    row().key(key).gap(t.space.sm).children(hints).w_full().flex_wrap()
 }
 
 /// The filter row's width: the sidebar's, less the filter bar's padding either side.
@@ -155,9 +156,9 @@ fn path_field(s: &State, t: &Theme) -> El {
         .single_line()
         .grow(size::FILL)
         .min_w(size::ZERO)
-        .on_edit(|s: &mut State| &mut s.menu.query)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.menu_query_changed())
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused));
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().menu.query)
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().menu_query_changed())
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Other, focused));
     let says = text(machine).key("browse-machine").shrink().truncate().font(t.font.caption).color(t.p.muted);
     let line = boxed(row().w_full().pr(t.space.sm).gap(t.space.sm).center_y().child(input).child(says), t);
     let inset = t.space.xs + t.space.xxs;
@@ -183,9 +184,9 @@ fn browse_hints(s: &State, t: &Theme) -> El {
 pub(super) fn search(s: &State, placeholder: &str, inset: f32, t: &Theme) -> El {
     let input = field(&s.menu.query, t.font.control, "menu-query", placeholder, placeholder, t)
         .w_full()
-        .on_edit(|s: &mut State| &mut s.menu.query)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.menu_query_changed())
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::Other, focused));
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().menu.query)
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().menu_query_changed())
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::Other, focused));
     col().w_full().child(col().w_full().px(inset).pb(inset).child(input)).child(hairline(t))
 }
 
@@ -205,7 +206,7 @@ fn item_row(menu: Menu, at: usize, item: &MenuItem, highlighted: bool, t: &Theme
     };
     // An offline machine's row stays readable in muted ink and takes no press.
     let mut line = if item.enabled {
-        button(line).hover_fill(t.p.hover).on_press(move |s: &mut State, tx: &mut Tx| s.pick(menu, pick.clone(), tx))
+        button(line).hover_fill(t.p.hover).on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().pick(menu, pick.clone(), tx))
     } else {
         line.disabled(true)
     }

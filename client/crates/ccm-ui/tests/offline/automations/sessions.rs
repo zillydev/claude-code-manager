@@ -17,7 +17,7 @@ fn counted(app: &TestApp, key: u8) -> Option<(String, Color)> {
 fn listed(app: &TestApp) -> Vec<String> {
     let e = elements(&app.rt);
     let named = |r: &&ccm_domain::SessionRow| e.text_in(&format!("chat:{}", r.id), "chat-name").map(str::to_owned);
-    app.rt.state.automation_chats(&automation(1)).iter().filter_map(named).collect()
+    app.rt.state.session().automation_chats(&automation(1)).iter().filter_map(named).collect()
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn the_overview_lists_the_workspaces_sessions_and_each_opens_with_the_way_back()
     assert_eq!(e.text("crumb-run"), Some("Session"));
     click(&mut app.rt, "automation-back");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.automation_page(), Some(&Page::Overview { automation: automation(1) }));
+    assert_eq!(app.rt.state.session().automation_page(), Some(&Page::Overview { automation: automation(1) }));
     assert_eq!(listed(&app).len(), 2);
 }
 
@@ -104,13 +104,13 @@ fn a_new_session_starts_in_an_empty_workspace_and_goes_back_to_the_overview() {
     let e = elements(&app.rt);
     assert_eq!((e.text("chats-caption"), e.text("chats-note")), (Some("WORKSPACE SESSIONS"), Some("No workspace sessions yet")));
     click(&mut app.rt, "chats-new");
-    app.pump_until("its start screen", |rt| rt.state.fresh_session().is_some());
+    app.pump_until("its start screen", |rt| rt.state.session().fresh_session().is_some());
     settle(&mut app.rt);
-    assert!(app.rt.state.fresh_session().unwrap().ends_with(&automation(5)));
+    assert!(app.rt.state.session().fresh_session().unwrap().ends_with(&automation(5)));
     type_text(&mut app.rt, "hello");
     click(&mut app.rt, "automation-back");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.automation_page(), Some(&Page::Overview { automation: automation(5) }));
+    assert_eq!(app.rt.state.session().automation_page(), Some(&Page::Overview { automation: automation(5) }));
 }
 
 #[test]

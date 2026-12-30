@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::{Event, SessionState};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::catalog::Retitle;
 use rune::{Key, Mods, Runtime};
 
@@ -34,13 +34,13 @@ fn signed_out() -> Replay {
 }
 
 /// Takes Regenerate title from `row`'s menu, opened by a right-click on `on` (the row or the header).
-fn regenerate(rt: &mut Runtime<State>, on: &str) {
+fn regenerate(rt: &mut Runtime<WindowShell>, on: &str) {
     right_click(rt, on);
     click(rt, "action-regenerate-title");
 }
 
 fn meta_of(app: &TestApp, name: &str) -> SessionMeta {
-    app.rt.state.data().meta.sessions.get(app.id(name)).cloned().unwrap_or_default()
+    app.rt.state.session().data().meta.sessions.get(app.id(name)).cloned().unwrap_or_default()
 }
 
 /// How many title asks any hostless Claude read.
@@ -63,7 +63,7 @@ fn regenerate_title_sits_under_rename_and_its_title_becomes_the_alias_with_the_f
         .collect();
     assert_eq!(labels, ["Rename", "Regenerate title", "Tags…", "Note…", "Copy link", "Delete…"]);
     click(&mut app.rt, "action-regenerate-title");
-    app.pump_until("the new title", |rt| rt.state.data().meta.sessions.values().any(|m| m.alias.as_deref() == Some(RECORDED)));
+    app.pump_until("the new title", |rt| rt.state.session().data().meta.sessions.values().any(|m| m.alias.as_deref() == Some(RECORDED)));
     app.settle();
     let tree = elements(&app.rt);
     assert_eq!(tree.text_in(&row, "title"), Some(RECORDED));
@@ -73,7 +73,7 @@ fn regenerate_title_sits_under_rename_and_its_title_becomes_the_alias_with_the_f
 
     right_click(&mut app.rt, &row);
     click(&mut app.rt, "action-rename");
-    assert_eq!(app.rt.state.renaming.draft.text, RECORDED, "Rename opens holding the new title");
+    assert_eq!(app.rt.state.session().renaming.draft.text, RECORDED, "Rename opens holding the new title");
     press(&mut app.rt, Key::Backspace, Mods::default());
     press(&mut app.rt, Key::Enter, Mods::default());
     app.settle();
@@ -98,10 +98,10 @@ fn while_one_is_out_the_row_and_header_say_so_still_and_the_item_is_disabled() {
     right_click(&mut app.rt, &row);
     assert_eq!(elements(&app.rt).texts_under("action-regenerate-title"), ["Regenerating title…"]);
     click(&mut app.rt, "action-regenerate-title");
-    assert!(app.rt.state.row_menu().is_some(), "a disabled item takes no press");
+    assert!(app.rt.state.session().row_menu().is_some(), "a disabled item takes no press");
     press(&mut app.rt, Key::Down, Mods::default());
     press(&mut app.rt, Key::Enter, Mods::default());
-    assert!(app.rt.state.row_menu().is_some(), "nor Return");
+    assert!(app.rt.state.session().row_menu().is_some(), "nor Return");
     press(&mut app.rt, Key::Escape, Mods::default());
     assert_eq!(asks(&app), 1, "nothing new is asked");
 
@@ -120,7 +120,7 @@ fn a_rename_while_one_is_out_stands_over_the_late_answer() {
     let session = app.sid("inbox/discovery");
     regenerate(&mut app.rt, &row);
     app.hold(HOLD);
-    let Some(&Retitle::Asking { ask, .. }) = app.rt.state.data().retitle(&session) else { panic!("no title request") };
+    let Some(&Retitle::Asking { ask, .. }) = app.rt.state.session().data().retitle(&session) else { panic!("no title request") };
     right_click(&mut app.rt, &row);
     click(&mut app.rt, "action-rename");
     type_text(&mut app.rt, "Mine");
@@ -151,7 +151,7 @@ fn a_failure_says_why_until_the_menu_opens_again_and_the_name_stays() {
     let name = elements(&app.rt).text_in(&row, "title").map(str::to_owned);
     regenerate(&mut app.rt, &row);
     let says = "Couldn't regenerate: Claude Code is signed out";
-    let failed = |rt: &Runtime<State>| elements(rt).text_in(&row, "title-status") == Some(says);
+    let failed = |rt: &Runtime<WindowShell>| elements(rt).text_in(&row, "title-status") == Some(says);
     app.pump_until("the failure", failed);
     assert_eq!(asks(&app), 1);
     assert_eq!(elements(&app.rt).text_in(&row, "title").map(str::to_owned), name, "the name is unchanged");
@@ -173,14 +173,16 @@ fn a_running_sessions_host_never_hears_of_it_and_its_turn_runs_on() {
     let mut app = busy(inbox().replay_any(titled()).size(TALL), "inbox/login");
     let (row, id) = (app.row("inbox/login"), app.sid("inbox/login"));
     regenerate(&mut app.rt, &row);
-    app.pump_until("the new title", |rt| rt.state.data().meta.sessions.get(id.as_str()).and_then(|m| m.alias.as_deref()) == Some(RECORDED));
+    app.pump_until("the new title", |rt| {
+        rt.state.session().data().meta.sessions.get(id.as_str()).and_then(|m| m.alias.as_deref()) == Some(RECORDED)
+    });
     app.settle();
     assert_eq!(elements(&app.rt).label_in(&row, "status"), Some("running"), "the dot keeps showing the turn");
-    assert_eq!(app.rt.state.activity(&id).map(|a| a.state), Some(SessionState::Running));
+    assert_eq!(app.rt.state.session().activity(&id).map(|a| a.state), Some(SessionState::Running));
     // The host asks its own `persist: true` title of an untitled session as the turn starts; never this one.
     let host = app.wire("inbox/login");
     assert!(!host.contains("\"persist\":false"), "its host got no request: {host}");
     assert_eq!(asks(&app), 1, "a hostless Claude of its own did");
     app.release("end");
-    app.pump_until("the turn's end", |rt| rt.state.activity(&id).is_none_or(|a| a.state != SessionState::Running));
+    app.pump_until("the turn's end", |rt| rt.state.session().activity(&id).is_none_or(|a| a.state != SessionState::Running));
 }

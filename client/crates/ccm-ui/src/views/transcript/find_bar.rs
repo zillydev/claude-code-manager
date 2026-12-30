@@ -4,6 +4,7 @@
 //! search every session for the query, and ✕. No button takes focus from the field, so Escape there still closes the
 //! bar.
 
+use crate::WindowShell;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{Align, El, Icon, Key, KeyEvent, Tx, el, row, text, text_input};
 
@@ -37,17 +38,17 @@ pub fn bar(s: &State, t: &Theme) -> Option<El> {
         .color(p.text)
         .selection_color(p.text_selection)
         .placeholder("Find in session", p.dim)
-        .on_edit(|s: &mut State| &mut s.find_bar.query)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.bar_edited())
-        .on_input_key(on_query_key)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.focus_moved(KeyFocus::FindField, focused));
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().find_bar.query)
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().bar_edited())
+        .on_input_key(|w: &mut WindowShell, ev, tx| on_query_key(w.session_mut(), ev, tx))
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().focus_moved(KeyFocus::FindField, focused));
     let none = s.transcript_view().search().active().is_none();
     let toggle = |key: &str, label: &str, icon: &'static Icon, which: Toggle| {
-        tool(key, label, icon, b.is_on(which), false, t).on_press(move |s: &mut State| s.find_toggle(which))
+        tool(key, label, icon, b.is_on(which), false, t).on_press(move |s: &mut WindowShell| s.session_mut().find_toggle(which))
     };
     let step = |key: &str, label: &str, icon: &'static Icon, forward: bool| {
         let el = tool(key, label, icon, false, none, t);
-        if none { el } else { el.on_press(move |s: &mut State| _ = s.find_step(forward)) }
+        if none { el } else { el.on_press(move |s: &mut WindowShell| _ = s.session_mut().find_step(forward)) }
     };
     let bar = row()
         .key("find-bar")
@@ -78,10 +79,11 @@ pub fn bar(s: &State, t: &Theme) -> Option<El> {
                 false,
                 t,
             )
-            .on_press(State::find_everywhere),
+            .on_press(|w: &mut WindowShell| w.session_mut().find_everywhere()),
         )
         .child(
-            tool("find-bar-close", "Close (Esc)", &CLOSE_THIN, false, false, t).on_press(|s: &mut State, tx: &mut Tx| _ = s.close_find(tx)),
+            tool("find-bar-close", "Close (Esc)", &CLOSE_THIN, false, false, t)
+                .on_press(|s: &mut WindowShell, tx: &mut Tx| _ = s.session_mut().close_find(tx)),
         );
     Some(bar)
 }
@@ -134,9 +136,9 @@ fn count(s: &State, t: &Theme) -> El {
         .color(p.text)
         .align(Align::Center)
         .placeholder((active + 1).to_string(), p.text)
-        .on_edit(|s: &mut State| &mut s.find_bar.index)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.index_edited())
-        .on_input_key(State::on_index_key)
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| s.index_focus(focused));
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().find_bar.index)
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().index_edited())
+        .on_input_key(|w: &mut WindowShell, ev, tx: &mut rune::Tx| w.session_mut().on_index_key(ev, tx))
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| s.session_mut().index_focus(focused));
     shell.child(index).child(text(format!("/{total}")).key("find-bar-total").font(f).color(p.muted))
 }

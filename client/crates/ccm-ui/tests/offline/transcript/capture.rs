@@ -4,7 +4,7 @@
 //! picture reported as a failed copy.
 
 use ccm_domain::backend::transcript::TurnKind;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::capture::{Draw, Job};
 use ccm_ui::state::transcript::RowKind;
 use ccm_ui::tokens::transcript::{CAPTURE_PAD, CAPTURE_SCALE};
@@ -32,9 +32,9 @@ fn diff_reply_drawn_by(draw: Draw) -> (TestApp, MemoryClipboard, String) {
     let rt = &mut app.rt;
     let board = rune::clipboard::memory();
     rt.use_clipboard(&board);
-    rt.update(|s, _| s.set_mode("everything"));
+    rt.update(|s, _| s.session_mut().set_mode("everything"));
     settle(rt);
-    let tv = rt.state.transcript_view();
+    let tv = rt.state.session().transcript_view();
     let row = tv.rows().iter().find(|r| match &r.kind {
         RowKind::Turn(tr) => tr.cards.iter().any(|(_, c)| c.is_diff()) && matches!(tv.turns()[r.turn].kind, TurnKind::Assistant { .. }),
         _ => false,
@@ -47,16 +47,16 @@ fn diff_reply_drawn_by(draw: Draw) -> (TestApp, MemoryClipboard, String) {
 }
 
 /// Copies row `key` as an image from its right-click menu and waits for the copy to land.
-fn copy(rt: &mut Runtime<State>, key: &str) {
+fn copy(rt: &mut Runtime<WindowShell>, key: &str) {
     right_click(rt, key);
     click(rt, "turn-copy-image");
     landed(rt);
 }
 
 /// Frames until the copy's worker has drawn and a poll put its outcome up.
-fn landed(rt: &mut Runtime<State>) {
+fn landed(rt: &mut Runtime<WindowShell>) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while rt.state.capturing() {
+    while rt.state.session().capturing() {
         assert!(std::time::Instant::now() < until, "the copy never finished");
         std::thread::yield_now();
         rt.frame(0.0);
@@ -89,7 +89,7 @@ fn png(board: &MemoryClipboard, name: &str) -> Pic {
 }
 
 /// The rect of turn `key` as the window draws it: its own root, inside the focus ring's room its body leaves either side.
-fn drawn(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+fn drawn(rt: &Runtime<WindowShell>, key: &str) -> [f32; 4] {
     let root = format!("body:{key}/#0");
     let found = rt.elements().into_iter().find(|e| !e.exiting && e.path.ends_with(&root));
     found.map(|e| e.rect).unwrap_or_else(|| panic!("no {root:?}"))
@@ -105,7 +105,7 @@ fn copy_as_image_puts_the_turn_on_the_clipboard_at_twice_its_size() {
     let want = |pt: f32| ((pt + CAPTURE_PAD + CAPTURE_PAD) * CAPTURE_SCALE).ceil();
     assert_eq!(pic.width as f32, want(body[2]), "the turn's width and its padding, at twice the scale");
     assert!((pic.height as f32 - want(body[3])).abs() <= CAPTURE_SCALE * 2.0, "{} tall for a {}-point turn", pic.height, body[3]);
-    assert_eq!(rt.state.captured(&key), Some(&Ok(())));
+    assert_eq!(rt.state.session().captured(&key), Some(&Ok(())));
     assert!(elements(rt).texts_under(&key).contains(&"image copied ✓"));
 }
 
@@ -152,7 +152,7 @@ fn a_turn_too_tall_to_capture_says_so() {
     let [_, _, _, h] = rect(rt, &format!("body:{key}"));
     assert!(h > TIGHT_PX * 2.0, "the turn would draw at under half scale");
     copy(rt, &key);
-    assert_eq!(rt.state.captured(&key), Some(&Err("Message too tall to capture".to_owned())));
+    assert_eq!(rt.state.session().captured(&key), Some(&Err("Message too tall to capture".to_owned())));
     assert!(board.content().and_then(|c| c.image().cloned()).is_none(), "nothing copied");
     assert!(elements(rt).texts_under(&key).contains(&"copy failed"));
 }
@@ -163,6 +163,6 @@ fn a_clipboard_that_refuses_the_picture_says_the_copy_failed() {
     let rt = &mut app.rt;
     board.fail_writes(Some("the pasteboard refused the write"));
     copy(rt, &key);
-    assert_eq!(rt.state.captured(&key), Some(&Err("the pasteboard refused the write".to_owned())));
+    assert_eq!(rt.state.session().captured(&key), Some(&Err("the pasteboard refused the write".to_owned())));
     assert!(elements(rt).texts_under(&key).contains(&"copy failed"));
 }

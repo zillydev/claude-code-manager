@@ -18,7 +18,17 @@ pub struct RegistryStore {
 
 /// An open todo of the workspace being archived.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    Scoped,
+    Claimed {
+        repo: Option<String>,
+        session: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveBlocker {
+    pub held: Held,
     pub id: String,
     pub title: String,
 }
@@ -95,6 +105,7 @@ impl RegistryStore {
         let path = registry_json(&self.dir);
         json_file::locked(&path, || {
             let mut registry = self.load()?;
+            crate::todos::TodoStore::new(&self.dir).recover(&registry)?;
             let mut rollback = Rollback::default();
             let result = change(&mut registry, &mut rollback).and_then(|(value, changed)| {
                 if changed {

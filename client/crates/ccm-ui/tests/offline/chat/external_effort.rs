@@ -11,7 +11,7 @@ use ccm_domain::backend::Command;
 use ccm_domain::backend::chat::{ChatCommand, ChatInfo, HostPhase, ModelChoice};
 use ccm_domain::backend::composer::{Pick, default_key, session_key};
 use ccm_domain::{Provider, SessionId};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, Mods, Runtime, TextEdit};
 
 use super::codex::seed;
@@ -85,7 +85,7 @@ pub fn shown(app: &mut TestApp) {
     reveal(&mut app.rt, &key);
     click(&mut app.rt, &key);
     app.until_shown(&thread());
-    app.pump_until("Codex's models", |rt| rt.state.chat_info().is_some_and(|i| i.models.iter().any(|m| m.id == "gpt-6.2-sol")));
+    app.pump_until("Codex's models", |rt| rt.state.session().chat_info().is_some_and(|i| i.models.iter().any(|m| m.id == "gpt-6.2-sol")));
     click(&mut app.rt, "composer");
     settle(&mut app.rt);
 }
@@ -123,9 +123,9 @@ fn session_pick(app: &TestApp) -> Option<Pick> {
 fn an_external_sessions_chip_and_first_send_keep_what_it_ran_on_not_the_providers_default() {
     let mut app = external().start();
     shown(&mut app);
-    assert!(app.rt.state.chat().is_some_and(|c| !c.hosted()), "no host runs yet");
-    assert_eq!(app.rt.state.chat_chip(false), RAN, "not the saved default, `GPT-6.2-Astra · medium`");
-    let (rows, ticked, shown) = app.rt.state.model_panel();
+    assert!(app.rt.state.session().chat().is_some_and(|c| !c.hosted()), "no host runs yet");
+    assert_eq!(app.rt.state.session().chat_chip(false), RAN, "not the saved default, `GPT-6.2-Astra · medium`");
+    let (rows, ticked, shown) = app.rt.state.session().model_panel();
     let ticked = ticked.and_then(|t| rows.get(t)).map(|r| r.value.clone());
     assert_eq!((ticked.as_deref(), shown.level()), (Some("gpt-6.2-sol"), Some("high")), "the panel ticks the same");
     assert_eq!(session_pick(&app), None, "nothing is stored for the session until the user picks");
@@ -145,7 +145,7 @@ fn a_pick_made_for_the_session_wins_over_what_it_ran_on() {
     settle(&mut app.rt);
     let pick = session_pick(&app).map(|p| (p.model, p.effort));
     assert_eq!(pick, Some((Some("gpt-6.2-sol".into()), Some("medium".into()))), "one step down from high, on its model");
-    assert_eq!(app.rt.state.chat_chip(false), "GPT-6.2-Sol · medium");
+    assert_eq!(app.rt.state.session().chat_chip(false), "GPT-6.2-Sol · medium");
     press(&mut app.rt, Key::Escape, Mods::default());
     settle(&mut app.rt);
 
@@ -170,11 +170,15 @@ fn its_row_names_what_its_file_ran_on_until_a_live_host_runs_it_on_another_level
     sent_turn(&mut app, "Go on.");
     let id = thread();
     app.pump_until("the host's settings", move |rt| {
-        rt.state.data().chat_of(&id).is_some_and(|c| c.hosted() && c.settings.effort.as_deref() == Some("medium"))
+        rt.state.session().data().chat_of(&id).is_some_and(|c| c.hosted() && c.settings.effort.as_deref() == Some("medium"))
     });
     settle(&mut app.rt);
     assert_eq!(says(&app).as_deref(), Some("GPT-6.2-Sol · medium"), "the live host's level");
-    assert_eq!(app.rt.state.data().row(&thread()).and_then(|r| r.effort.as_deref()), Some("high"), "while its file still says high");
+    assert_eq!(
+        app.rt.state.session().data().row(&thread()).and_then(|r| r.effort.as_deref()),
+        Some("high"),
+        "while its file still says high"
+    );
 }
 
 /// A second window showing another session redraws the row when only the live host's settings move: a level set from
@@ -186,10 +190,10 @@ fn another_windows_row_follows_the_live_host_it_does_not_show() {
     let (_key, mut other) = app.second_window(Some(app.sid("inbox/login")));
     let row = format!("session:{THREAD}");
     reveal(&mut other, &row);
-    let says = |rt: &Runtime<State>| elements(rt).text_in(&row, "model").map(str::to_owned);
+    let says = |rt: &Runtime<WindowShell>| elements(rt).text_in(&row, "model").map(str::to_owned);
     sent_turn(&mut app, "Go on.");
     let id = thread();
-    let live = move |rt: &Runtime<State>| rt.state.data().chat_of(&id).is_some_and(|c| c.phase == HostPhase::Live);
+    let live = move |rt: &Runtime<WindowShell>| rt.state.session().data().chat_of(&id).is_some_and(|c| c.phase == HostPhase::Live);
     app.pump_with(&mut [&mut other], "the resumed host live, both windows on its level", |rt, others| {
         live(rt) && says(others[0]).as_deref() == Some(RAN)
     });
@@ -205,6 +209,7 @@ fn another_windows_row_follows_the_live_host_it_does_not_show() {
 fn sent_while_opening(app: &mut TestApp) {
     let id = thread();
     app.rt.update(move |s, _| {
+        let s = s.session_mut();
         s.select(&id);
         assert!(s.transcript_view().loading(), "its transcript has not landed");
         s.chat.draft = TextEdit::new("Go on.");
@@ -224,7 +229,7 @@ fn a_send_before_the_transcript_opens_waits_for_what_the_session_ran_on() {
     let turn = turn_start(&mut app);
     assert!(turn.contains(r#""model":"gpt-6.2-sol""#) && turn.contains(r#""effort":"high""#), "not the default: {turn}");
     assert_eq!(held(&app), 0);
-    assert!(app.rt.state.transcript().is_some_and(|t| !t.turns.is_empty()));
+    assert!(app.rt.state.session().transcript().is_some_and(|t| !t.turns.is_empty()));
 }
 
 #[test]
@@ -234,8 +239,10 @@ fn a_transcript_that_cannot_open_lets_a_held_send_go_on_the_default() {
     chmod(&rollout, 0o000);
     sent_while_opening(&mut app);
     // A fresh list (the resumed host's) clears the notice, so it is read as it lands.
-    app.pump_until("the failed open's notice", |rt| rt.state.data().failure.as_ref().is_some_and(|f| f.what == "open transcript"));
-    assert!(!app.rt.state.transcript_view().loading(), "the view knows no transcript is coming");
+    app.pump_until("the failed open's notice", |rt| {
+        rt.state.session().data().failure.as_ref().is_some_and(|f| f.what == "open transcript")
+    });
+    assert!(!app.rt.state.session().transcript_view().loading(), "the view knows no transcript is coming");
     let turn = turn_start(&mut app);
     chmod(&rollout, 0o644);
     assert!(turn.contains(r#""model":"gpt-6.2-astra""#) && turn.contains(r#""effort":"medium""#), "the default: {turn}");

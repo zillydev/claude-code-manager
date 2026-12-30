@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use base64::Engine;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::state::transcript::RowKind;
 use ccm_ui::state::transcript::live::LiveRow;
 use rune::{ClipboardContent, ClipboardImage, Runtime};
@@ -26,7 +26,7 @@ pub fn paste(app: &mut TestApp, side: u32) {
 }
 
 pub fn attached(app: &mut TestApp, n: usize) {
-    app.pump_until(&format!("{n} attached"), |rt| rt.state.chat.attachments.len() == n);
+    app.pump_until(&format!("{n} attached"), |rt| rt.state.session().chat.attachments.len() == n);
 }
 
 /// The content of each prompt the CLI was sent, as written to its stdin, once the first one is there.
@@ -86,7 +86,7 @@ fn a_pasted_and_a_dropped_image_go_out_with_the_prompt() {
     let types: Vec<&str> = got.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(types, ["image/png", "image/png"], "the paste, then the drop");
     assert_eq!(got[1].1, PNG, "the dropped file's own bytes");
-    assert!(app.rt.state.chat.attachments.is_empty(), "the chips went with it");
+    assert!(app.rt.state.session().chat.attachments.is_empty(), "the chips went with it");
 }
 
 /// A file dropped again after it was overwritten at the same path attaches as it is now, not as its earlier read.
@@ -100,8 +100,8 @@ fn a_file_overwritten_since_its_last_drop_attaches_as_it_is_now() {
         std::fs::write(&shot, &bytes).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
         app.rt.drop_files(vec![shot.clone()], Some((x + w / 2.0, y + h / 2.0)));
         attached(app, 1);
-        let image = app.rt.state.chat.attachments[0].image.clone();
-        app.rt.update(|s, _| s.remove_attachment(0));
+        let image = app.rt.state.session().chat.attachments[0].image.clone();
+        app.rt.update(|s, _| s.session_mut().remove_attachment(0));
         (image.base64, base64::engine::general_purpose::STANDARD.encode(bytes))
     };
     let (first, written) = drop_shot(&mut app, crate::test_app::screenshots::png(48, 32, 0));
@@ -118,8 +118,8 @@ fn an_image_alone_draws_its_live_prompt_with_no_empty_bubble() {
     attached(&mut app, 1);
     enter(&mut app.rt);
     app.hold("running");
-    let live_prompt = |rt: &Runtime<State>| {
-        let tv = rt.state.transcript_view();
+    let live_prompt = |rt: &Runtime<WindowShell>| {
+        let tv = rt.state.session().transcript_view();
         tv.live_rows().iter().find(|r| matches!(r.kind, RowKind::Live(LiveRow::Prompt { .. }))).map(|r| r.key.clone())
     };
     app.pump_until("the prompt drawn live", |rt| live_prompt(rt).is_some());
@@ -156,15 +156,15 @@ fn an_image_alone_steers_with_enter_and_interrupts_with_ctrl_enter() {
     app.pump_until("the steer on the wire", |_| true);
     let steered = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).matches("\"type\":\"user\"").count() == 2);
     assert!(steered, "the image went as a steer: {}", app.wire(HOSTED));
-    assert!(app.rt.state.chat.attachments.is_empty(), "the image left the box");
+    assert!(app.rt.state.session().chat.attachments.is_empty(), "the image left the box");
 
     paste(&mut app, 2);
     attached(&mut app, 1);
     press(&mut app.rt, rune::Key::Enter, rune::Mods { ctrl: true, ..rune::Mods::default() });
     let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
     assert!(stopped, "⌃Enter stopped the turn for it: {}", app.wire(HOSTED));
-    assert!(app.rt.state.chat.attachments.is_empty(), "the image left the box");
-    let rows = app.rt.state.chat_queued();
+    assert!(app.rt.state.session().chat.attachments.is_empty(), "the image left the box");
+    let rows = app.rt.state.session().chat_queued();
     assert!(rows.iter().any(|q| q.text.is_empty() && q.sending), "held for after the stop: {rows:?}");
 }
 
@@ -187,7 +187,7 @@ fn the_encoded_send_limit_preserves_the_draft_and_all_attachments() {
     type_text(&mut app.rt, "keep this draft");
     enter(&mut app.rt);
     assert_eq!(super::box_text(&app.rt), "keep this draft");
-    assert_eq!(app.rt.state.chat.attachments.len(), 2);
+    assert_eq!(app.rt.state.session().chat.attachments.len(), 2);
     assert!(elements(&app.rt).texts_under("chat-line").iter().any(|t| t.contains("32 MiB")));
     assert!(app.backend.pgid(&app.sid(HOSTED)).is_none());
 }

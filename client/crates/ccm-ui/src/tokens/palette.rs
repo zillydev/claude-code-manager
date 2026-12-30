@@ -124,6 +124,8 @@ pub enum Tone {
     Warning,
     /// A tool's name and chevron.
     Tool,
+    /// A reply's role, and what is finished.
+    Assistant,
 }
 
 impl Palette {
@@ -135,6 +137,7 @@ impl Palette {
             Tone::Danger => self.danger,
             Tone::Warning => self.warning,
             Tone::Tool => self.tool,
+            Tone::Assistant => self.assistant,
         }
     }
 

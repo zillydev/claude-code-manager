@@ -33,6 +33,12 @@ fn every_command() {
         Meta(MetaCommand::Load),
         Meta(MetaCommand::SetPromoted { session: id(), promoted: true }),
         Composer(ComposerCommand::Load),
+        LoadTodos,
+        Todo {
+            ask: 7,
+            actor: Default::default(),
+            command: Box::new(TodoCommand::AttachBytes { id: "abcdef".into(), name: "x.dat".into(), bytes: vec![0, 255] }),
+        },
         Projects(ProjectsCommand::Load),
         Projects(ProjectsCommand::Act { ask: 9, action: ProjectAction::Archive { workspace: s(), force: true, pause: true } }),
         Automations(AutomationsCommand::Load),
@@ -104,6 +110,8 @@ fn every_event() {
         FindRefused { errors: vec![] },
         Meta { rev: 1, doc: Default::default() },
         Composer { rev: 2, doc: Default::default() },
+        Todos(Default::default()),
+        TodoResult { ask: 7, outcome: TodoOutcome::Conflict { current: Box::default() } },
         Projects(Default::default()),
         ProjectAction { ask: 9, outcome: ProjectActionOutcome::Done },
         Automations(AutomationsDoc { automations: vec![AutomationView { active: Some(run()), ..Default::default() }], error: None }),
@@ -208,7 +216,7 @@ fn frames_and_machine_states() {
 fn an_older_desktops_attach_declares_no_capabilities() {
     let older: Attach = serde_json::from_str(r#"{"local_preferences":true,"views":[]}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(older.capabilities, Vec::<String>::new());
-    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, READ_AT_BOTTOM, AUTOMATIONS, OPENCODE]);
+    assert_eq!(desktop_capabilities(), [USAGE, MEDIA_SNAPSHOTS, PROJECTS, TODOS, READ_AT_BOTTOM, AUTOMATIONS, OPENCODE]);
 }
 
 #[test]

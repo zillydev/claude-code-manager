@@ -25,8 +25,10 @@ pub enum Action {
     ProjectPicker,
     /// ⌘J: opens the session's Workers popover, or closes it.
     Workers,
-    /// ⌘N.
-    NewWindow,
+    /// ⇧⌘T: opens the session's Todos popover, or closes it.
+    Todos,
+    /// ⌘N and ⌘T.
+    NewWindow(ccm_domain::window::WindowKind),
     /// ⌘.: stops the window's running turn.
     Stop,
     /// ⌘F: the in-session find bar, its field focused.
@@ -43,7 +45,7 @@ pub enum Action {
 
 /// The ⌘ chord's character: the typed Latin letter, digit or punctuation, else the layout's base character, as
 /// Rune's own `Chord` matching does, so ⌘B still works on a Cyrillic layout.
-pub(super) fn chord(ev: &KeyEvent, key_base: Option<char>) -> Option<char> {
+pub(crate) fn chord(ev: &KeyEvent, key_base: Option<char>) -> Option<char> {
     if !ev.mods.cmd || ev.mods.alt {
         return None;
     }
@@ -56,7 +58,21 @@ pub(super) fn chord(ev: &KeyEvent, key_base: Option<char>) -> Option<char> {
     Some(c.to_ascii_lowercase())
 }
 
+pub(crate) fn window_shortcut(ev: &KeyEvent, key_base: Option<char>) -> Option<ccm_domain::window::WindowKind> {
+    let c = chord(ev, key_base)?;
+    if ev.mods.shift || ev.mods.ctrl {
+        return None;
+    }
+    ccm_domain::window::WindowKind::ALL
+        .iter()
+        .copied()
+        .find(|k| k.capabilities().menu_item.is_some_and(|m| m.shortcut.strip_prefix("cmd+").is_some_and(|s| s.chars().eq([c]))))
+}
+
 pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
+    if let Some(kind) = window_shortcut(ev, key_base) {
+        return Some(Action::NewWindow(kind));
+    }
     Some(match (chord(ev, key_base)?, ev.mods.shift) {
         ('1', false) => Action::Tab(Tab::Sessions),
         ('2', false) => Action::Tab(Tab::Bookmarks),
@@ -67,11 +83,11 @@ pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
         (',', false) => Action::Settings,
         ('p', false) => Action::ProjectPicker,
         ('j', false) => Action::Workers,
-        ('n', false) => Action::NewWindow,
         ('.', false) => Action::Stop,
         ('f', false) => Action::FindInSession,
         ('g', false) => Action::FindNext,
         ('g', true) => Action::FindPrevious,
+        ('t', true) => Action::Todos,
         ('d', true) => Action::CycleMode,
         (']', false) => Action::NextMark,
         ('[', false) => Action::PreviousMark,
@@ -79,23 +95,15 @@ pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
     })
 }
 
-/// `AppSpec::on_key`: only while nothing has focus, since a key a focused control passed on was already offered to
-/// the router by the root's preview.
-pub fn on_window_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    tx.focused().is_none() && route(s, ev, tx)
-}
-
 /// The root's `on_key_preview` and every modal surface's.
 pub fn on_preview(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    route(s, ev, tx)
-}
-
-fn route(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let bare = !(ev.mods.cmd || ev.mods.alt || ev.mods.ctrl || ev.mods.shift);
     if matches!(&ev.key, Key::Escape) && bare {
         return s.escape(tx);
     }
-    if s.lightbox_key(ev) {
+    if let Some((lightbox, px)) = s.lightbox_shown()
+        && lightbox.key(ev, px)
+    {
         return true;
     }
     if let Some(handled) = s.pane_press(ev, tx) {
@@ -118,8 +126,9 @@ impl State {
             Action::Settings => self.toggle_settings(),
             Action::ProjectPicker => return self.toggle_project_picker(),
             Action::Workers => return self.toggle_workers(tx),
-            Action::NewWindow => {
-                self.open_window();
+            Action::Todos => return self.toggle_todos(tx),
+            Action::NewWindow(kind) => {
+                crate::windows::spawn(&self.shared, crate::WindowSpawn::launched(kind, self.session_scope()));
             }
             Action::Stop => return self.take(stop_chord(StopChord::CmdPeriod, &self.esc_snapshot_at(tx)), tx),
             Action::FindInSession => return self.open_find(tx),

@@ -8,7 +8,7 @@ use ccm_domain::backend::SessionActivity;
 use ccm_domain::backend::chat::{Activity, ChatCommand, ChatEnvelope, ChatEvent, HostPhase, PromptId, RunState, SendMode};
 use ccm_domain::machines::queue::WAITING_TASKS;
 use ccm_domain::{SessionId, SessionState};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use super::{at_bottom, drawn_rows, open, viewport, wheel};
@@ -50,7 +50,7 @@ fn scrolled_up(seed: Seed) -> TestApp {
 }
 
 fn unread(app: &TestApp) -> bool {
-    app.rt.state.data().unread(&app.listed(READ))
+    app.rt.state.session().data().unread(&app.listed(READ))
 }
 
 /// The sidebar row's status label.
@@ -58,11 +58,11 @@ fn dot(app: &TestApp) -> String {
     elements(&app.rt).label_in(&app.row(READ), "status").unwrap_or_default().to_owned()
 }
 
-fn badge(rt: &Runtime<State>) -> Option<String> {
+fn badge(rt: &Runtime<WindowShell>) -> Option<String> {
     elements(rt).texts_under(BADGE).first().map(|t| (*t).to_owned())
 }
 
-fn arrow_says(rt: &Runtime<State>) -> String {
+fn arrow_says(rt: &Runtime<WindowShell>) -> String {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("jump-latest")).and_then(|e| e.label).unwrap_or_default()
 }
 
@@ -113,12 +113,12 @@ fn send_text(app: &TestApp, text: &str) -> PromptId {
 
 /// How far the first unread reply's top is under the viewport's.
 fn first_unread_y(app: &TestApp) -> f32 {
-    let first = app.rt.state.transcript_view().rows().last().map(|r| r.key.clone()).unwrap_or_default();
+    let first = app.rt.state.session().transcript_view().rows().last().map(|r| r.key.clone()).unwrap_or_default();
     rect(&app.rt, &first)[1] - viewport(&app.rt)[1]
 }
 
 /// The drawn rows and where they are, which a scroll left alone keeps.
-fn place(rt: &Runtime<State>) -> Vec<(String, i32)> {
+fn place(rt: &Runtime<WindowShell>) -> Vec<(String, i32)> {
     let [_, top, _, h] = viewport(rt);
     let seen = drawn_rows(rt).into_iter().filter(|(_, r)| r[1] > top && r[1] < top + h);
     seen.map(|(k, r)| (k, (r[1] - top).round() as i32)).collect()
@@ -181,8 +181,8 @@ fn a_reply_parked_on_a_question_counts_until_its_bottom_shows() {
     open(&mut app, READ);
     // A second window learns of the card from its host's snapshot, which gives its blocks no time.
     let (_, mut second) = app.second_window(Some(app.sid(READ)));
-    let parked = |rt: &Runtime<State>| {
-        let tv = rt.state.transcript_view();
+    let parked = |rt: &Runtime<WindowShell>| {
+        let tv = rt.state.session().transcript_view();
         !tv.live_rows().is_empty() && !tv.rows().is_empty()
     };
     app.pump_with(&mut [&mut second], "the card in both windows", |rt, others| parked(rt) && parked(others[0]));
@@ -294,7 +294,7 @@ fn open_watching(app: &mut TestApp, mut seen: impl FnMut(&TestApp)) {
     while settled < 12 {
         app.rt.frame(1.0 / 60.0);
         seen(app);
-        let tv = app.rt.state.transcript_view();
+        let tv = app.rt.state.session().transcript_view();
         if tv.session() == Some(&id) && !tv.turns().is_empty() {
             settled += 1;
         } else {
@@ -351,8 +351,8 @@ fn a_jump_into_an_unread_session_lands_where_it_says() {
     let mut app = seed().start();
     app.land_exchange(READ, &tall());
     let (id, message) = (app.sid(READ), prompt(READ, 0));
-    app.rt.state.open_at(&id, message);
-    app.pump_until("the landing", |rt| rt.state.transcript_view().flashing().is_some());
+    app.rt.state.session_mut().open_at(&id, message);
+    app.pump_until("the landing", |rt| rt.state.session().transcript_view().flashing().is_some());
     settle(&mut app.rt);
     assert_unread(&app, "1");
     assert_eq!(arrow_says(&app.rt), "Jump to unread (1)");
@@ -429,26 +429,26 @@ fn a_rewound_branch_neither_reads_the_tip_nor_counts_its_replies() {
     let mut app = Seed::new().size(SIZE).copied().start();
     app.land_exchange(REWOUND, &tall());
     let id = app.sid(REWOUND);
-    app.rt.state.open_at(&id, prompt(REWOUND, 1));
+    app.rt.state.session_mut().open_at(&id, prompt(REWOUND, 1));
     app.pump_until("the missed jump", |rt| rt.find("miss-branch").is_some());
     settle(&mut app.rt);
     click(&mut app.rt, "miss-branch");
-    app.pump_until("the branch", |rt| rt.state.transcript_view().branch().is_some());
+    app.pump_until("the branch", |rt| rt.state.session().transcript_view().branch().is_some());
     settle(&mut app.rt);
-    app.rt.update(|s, tx| s.jump_latest(tx));
+    app.rt.update(|s, tx| s.session_mut().jump_latest(tx));
     settle(&mut app.rt);
     assert!(at_bottom(&app.rt), "at the branch's own end");
-    let still = |app: &TestApp| app.rt.state.data().unread(&app.listed(REWOUND));
+    let still = |app: &TestApp| app.rt.state.session().data().unread(&app.listed(REWOUND));
     assert!(still(&app));
-    assert_eq!(app.rt.state.transcript_view().unread().count, 0);
+    assert_eq!(app.rt.state.session().transcript_view().unread().count, 0);
     click(&mut app.rt, "branch-back");
     app.pump_until("the tip", |rt| {
-        let tv = rt.state.transcript_view();
+        let tv = rt.state.session().transcript_view();
         !tv.branched() && !tv.turns().is_empty()
     });
     settle(&mut app.rt);
     assert!(still(&app), "back at the tip it lands on the unread reply");
-    assert_eq!(app.rt.state.transcript_view().unread().count, 1);
+    assert_eq!(app.rt.state.session().transcript_view().unread().count, 1);
 }
 
 /// `viewed.json` holding `READ` read up to `at_ms`.
@@ -466,13 +466,16 @@ fn a_transcript_that_came_before_the_first_session_list_is_read_once_the_list_do
         exchange(root, &ids[READ], NOW_MS - 60_000, None, SHORT);
     });
     let mut app = read_up_to(short, NOW_MS - 120_000).relaunch(READ).late_list().start();
-    app.pump_until("the transcript", |rt| !rt.state.transcript_view().turns().is_empty());
+    app.pump_until("the transcript", |rt| !rt.state.session().transcript_view().turns().is_empty());
     settle(&mut app.rt);
-    assert!(app.rt.state.rows().is_empty() && !app.rt.state.transcript_view().at_end(), "nothing says yet how far it was read");
+    assert!(
+        app.rt.state.session().rows().is_empty() && !app.rt.state.session().transcript_view().at_end(),
+        "nothing says yet how far it was read"
+    );
     app.fleet.as_ref().unwrap_or_else(|| panic!("a fleet")).release_lists();
-    app.pump_until("the list", |rt| !rt.state.rows().is_empty());
+    app.pump_until("the list", |rt| !rt.state.session().rows().is_empty());
     settle(&mut app.rt);
-    assert!(app.rt.state.transcript_view().at_end(), "at its bottom with no input");
+    assert!(app.rt.state.session().transcript_view().at_end(), "at its bottom with no input");
     assert_read(&app);
 }
 
@@ -484,12 +487,12 @@ fn a_session_whose_still_live_tail_was_drawn_before_it_landed_is_at_its_end() {
     open(&mut app, READ);
     send(&app);
     app.hold("end");
-    app.pump_until("the reply live", |rt| rt.state.transcript_view().live_rows().len() == 2);
+    app.pump_until("the reply live", |rt| rt.state.session().transcript_view().live_rows().len() == 2);
     settle(&mut app.rt);
     open(&mut app, OTHER);
     // The tail is known whole now, so it draws while the file is read and moves by nothing when the view lands.
     open(&mut app, READ);
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let reply = drawn_rows(&app.rt).into_iter().find(|(k, _)| tv.live_rows().last().is_some_and(|r| r.key == *k));
     let ([.., h], tall) = (viewport(&app.rt), reply.map_or(0.0, |(_, r)| r[3]));
     assert!(tall > 2.0 * h, "the live reply fills the view: {tall} in {h}");

@@ -54,6 +54,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             CLAIM_HOSTS.into(),
             MEDIA_SNAPSHOTS.into(),
             PROJECTS.into(),
+            TODOS.into(),
             READ_AT_BOTTOM.into(),
             AUTOMATIONS.into(),
             OPENCODE.into(),
@@ -126,6 +127,9 @@ impl Peer {
         ] {
             self.client.send(command);
         }
+        if attach.local_preferences && self.decodes(TODOS) {
+            self.client.send(Command::LoadTodos);
+        }
         if projects {
             self.client.send(Command::Projects(ProjectsCommand::Load));
         }
@@ -189,6 +193,14 @@ impl Peer {
         }
     }
 
+    pub fn accepts_todos(&self) -> bool {
+        self.decodes(TODOS)
+    }
+
+    pub fn accepts_projects(&self) -> bool {
+        self.decodes(PROJECTS)
+    }
+
     pub fn resolve(&self, command: &mut Command) -> bool {
         if let Command::Chat {
             session,
@@ -208,6 +220,7 @@ impl Peer {
         let needs = match event {
             Event::Usage { .. } => Some(USAGE),
             Event::TurnImageRead { .. } => Some(MEDIA_SNAPSHOTS),
+            Event::Todos(_) | Event::TodoResult { .. } => Some(TODOS),
             Event::Projects(_) | Event::ProjectAction { .. } => Some(PROJECTS),
             _ => None,
         };

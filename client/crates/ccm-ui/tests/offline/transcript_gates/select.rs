@@ -2,7 +2,7 @@
 //! output and its Markdown into the next prompt, copied with ⌘C through the clipboard (not Rune's drawn join). Bodies
 //! copy; labels (times, the model, the parts' rows) never do. Over `shapes/alphas`' second exchange.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{Key, KeyEvent, Mods, Runtime, clipboard};
 
 use crate::support::{Seed, messages, settle};
@@ -18,7 +18,7 @@ pub fn ends() -> (String, String) {
 }
 
 /// The rect of the drawn text that says exactly `says`.
-fn text_rect(rt: &Runtime<State>, says: &str) -> [f32; 4] {
+fn text_rect(rt: &Runtime<WindowShell>, says: &str) -> [f32; 4] {
     let found = rt
         .elements()
         .into_iter()
@@ -28,7 +28,7 @@ fn text_rect(rt: &Runtime<State>, says: &str) -> [f32; 4] {
 }
 
 /// A drag from just inside the start of the second prompt's bubble text to just inside the end of the third's.
-pub fn drag_across(rt: &mut Runtime<State>) {
+pub fn drag_across(rt: &mut Runtime<WindowShell>) {
     let (first, next) = ends();
     let [x0, y0, _, h0] = text_rect(rt, &first);
     let [x1, y1, w1, h1] = text_rect(rt, &next);
@@ -46,7 +46,7 @@ pub fn drag_across(rt: &mut Runtime<State>) {
 fn a_drag_from_a_prompt_through_a_reply_and_a_card_into_the_next_prompt_copies_every_body_and_no_label() {
     let mut app = opened(Seed::new(), ACROSS);
     let rt = &mut app.rt;
-    rt.update(|s, _| s.set_mode("everything"));
+    rt.update(|s, _| s.session_mut().set_mode("everything"));
     settle(rt);
     let board = clipboard::memory();
     rt.use_clipboard(&board);

@@ -1,6 +1,7 @@
 //! A reply, full width at the left: `model effort time ⚑` and its hover actions over its blocks, indented: Markdown
 //! text, `∴` lines that open to the whole summary, Claude's narration with its `· summary`, and tool calls.
 
+use crate::WindowShell;
 use ccm_domain::backend::transcript::Block;
 use rune::{El, Span, col, row, text};
 
@@ -12,7 +13,6 @@ use super::embed::Embed;
 use super::marks::{paint, paint_first_line};
 use super::prose::{inline_text, markdown, reply_text};
 use crate::chat::model::model_title;
-use crate::state::State;
 use crate::state::transcript::{FoldKey, Found, Part, Row, TurnRow};
 use crate::tokens::{Tone, radii, size};
 use crate::transcript::find::{Field, SegId};
@@ -104,7 +104,7 @@ fn thinking(row_: &Row, tr: &TurnRow, at: usize, src: &str, cx: &RowCtx) -> El {
             .radius(radii::CONTROL)
             .hover_fill(p.hover),
     )
-    .on_press(move |s: &mut State| s.set_fold(key.clone(), !open))
+    .on_press(move |s: &mut WindowShell| s.session_mut().set_fold(key.clone(), !open))
     .child(mark)
     .child(says_)
 }

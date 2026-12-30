@@ -99,6 +99,16 @@ impl Updates {
         self.host.as_ref()
     }
 
+    pub(crate) fn restarting(&self) -> bool {
+        self.edit(|u| u.restarting)
+    }
+    pub(crate) fn follow(&self, force: bool, tx: &mut Tx) -> bool {
+        let changed = self.poll(force);
+        if self.watching && !self.restarting() {
+            tx.wake_after(RECHECK);
+        }
+        changed
+    }
     pub(crate) fn snapshot(&self) -> Update {
         self.edit(|u| u.clone())
     }
@@ -197,14 +207,8 @@ impl State {
     }
 
     /// `poll`'s part: the host's answer, asked again on a timer while it watches a bundle.
-    pub(super) fn follow_update(&mut self, force: bool, tx: &mut Tx) -> bool {
+    pub(super) fn sync_update(&mut self) -> bool {
         let updates = self.shared.updates();
-        if updates.poll(force) {
-            self.shared.update_moved(&self.key);
-        }
-        if updates.watching && !self.update.restarting {
-            tx.wake_after(RECHECK);
-        }
         if updates.version() == self.update.version {
             return false;
         }

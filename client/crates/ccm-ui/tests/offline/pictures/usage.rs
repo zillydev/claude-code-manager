@@ -77,7 +77,7 @@ fn refreshing(app: &mut TestApp, _: (f32, f32)) {
     click(&mut app.rt, "usage-refresh");
     app.hold(AGAIN);
     app.pump_until("agy's and Codex's answers", |rt| {
-        let board = &rt.state.data().usage;
+        let board = &rt.state.session().data().usage;
         [ccm_domain::Provider::Agy, ccm_domain::Provider::Codex].iter().all(|p| board.get(*p).is_some_and(|u| !u.refreshing))
     });
     hover(&mut app.rt, "usage-popover");
@@ -90,5 +90,5 @@ fn closed(app: &mut TestApp, _: (f32, f32)) {
     app.rt.frame(0.0);
     app.rt.frame(LEAVE_GRACE.as_secs_f64() + 0.05);
     app.rt.frame(0.0);
-    assert!(!app.rt.state.usage_open(), "the popover closed");
+    assert!(!app.rt.state.session().usage_open(), "the popover closed");
 }

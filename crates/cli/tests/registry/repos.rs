@@ -132,7 +132,7 @@ fn account_catalog_rename_alias_offline_and_archive() {
         &["repo", "add", "pp"],
         &["repo", "read", "renam"],
         &["todo", "ls", "--repo", "pp"],
-        &["todo", "bug", "example", "--repo", "renam"],
+        &["todo", "add", "example", "--repo", "renam"],
     ] {
         let error = s.error(args);
         assert!(
@@ -144,7 +144,7 @@ fn account_catalog_rename_alias_offline_and_archive() {
     fs::remove_file(s.root.join("list")).unwrap();
     assert!(s.ok(&["repo", "ls"])["offline"].is_string());
     assert_eq!(s.ok(&["repo", "ls", "app", "--path"]), json!(main));
-    s.ok(&["todo", "bug", "open", "--repo", "app"]);
+    s.ok(&["todo", "add", "open", "--repo", "app"]);
     s.ok(&["repo", "archive", "app"]);
     assert!(s
         .error(&["repo", "add", "app", "--as", "extra"])
@@ -252,7 +252,7 @@ fn archive_checks_copies_before_todos_and_retries_then_restores_renamed_and_hand
         &main,
         &["worktree", "add", "-b", "manual", hand.to_str().unwrap()],
     );
-    let todo = s.ok(&["todo", "bug", "open", "-w"]);
+    let todo = s.ok(&["todo", "add", "open", "-w"]);
     let before = s.registry();
     fs::write(hand.join("dirty"), "x").unwrap();
     for args in [

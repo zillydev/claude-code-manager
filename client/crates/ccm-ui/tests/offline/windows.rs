@@ -95,7 +95,7 @@ fn pump_advances_when_windows_alternate_immediate_wakes() {
     assert!(app.now_ms() > start.2);
 }
 
-fn wake_every_frame(_: &mut ccm_ui::State, _: f64, tx: &mut rune::Tx) -> bool {
+fn wake_every_frame(_: &mut ccm_ui::WindowShell, _: f64, tx: &mut rune::Tx) -> bool {
     tx.wake_after(Duration::ZERO);
     false
 }
@@ -152,7 +152,7 @@ fn cmd_n_opens_a_handle_keyed_by_the_next_nonce() {
 fn each_new_window_gets_a_fresh_nonce() {
     let mut app = TestApp::read_only();
     let mut keys = Vec::new();
-    app.rt.update(|s, _| keys = (0..3).map(|_| s.open_window().to_string()).collect());
+    app.rt.update(|s, _| keys = (0..3).map(|_| s.open_kind(ccm_domain::window::WindowKind::Session).to_string()).collect());
     assert_eq!(keys, ["window#2", "window#3", "window#4"]);
 }
 
@@ -177,14 +177,14 @@ fn two_windows_keep_their_own_tab_selection_and_overlays() {
     let (key, mut other) = app.second_window(None);
     let dark = app.sid("inbox/dark");
     assert_eq!(key.to_string(), "window#2");
-    assert_eq!(other.state.rows().len(), app.rt.state.rows().len(), "the second window reads the shared catalog");
+    assert_eq!(other.state.session().rows().len(), app.rt.state.session().rows().len(), "the second window reads the shared catalog");
     let main = &mut app.rt;
     cmd(main, '2');
     click(&mut other, &format!("session:{dark}"));
     cmd(main, ',');
-    assert_eq!((main.state.sidebar.tab, other.state.sidebar.tab), (Tab::Bookmarks, Tab::Sessions));
-    assert_eq!(main.state.active_id(), None);
-    assert_eq!(other.state.active_id(), Some(&dark));
+    assert_eq!((main.state.session().sidebar.tab, other.state.session().sidebar.tab), (Tab::Bookmarks, Tab::Sessions));
+    assert_eq!(main.state.session().active_id(), None);
+    assert_eq!(other.state.session().active_id(), Some(&dark));
     assert!(elements(main).has("settings") && !elements(&other).has("settings"), "Settings opened in one window only");
     escape(&mut other);
     assert!(elements(main).has("settings"), "the other window's Escape leaves this window's stack alone");
@@ -198,11 +198,11 @@ fn a_window_opened_for_a_session_shows_it_and_takes_its_links() {
     let tokens = app.sid("inbox/tokens");
     let (key, mut other) = app.second_window(Some(tokens.clone()));
     assert_eq!(key.to_string(), "window#2");
-    assert_eq!(other.state.active_id(), Some(&tokens));
+    assert_eq!(other.state.session().active_id(), Some(&tokens));
     assert_eq!(elements(&other).text("session-name").map(str::to_owned), Some(app.listed("inbox/tokens").title));
     app.backend.send(Command::OpenUrl { url: format!("claude-code-manager://session/{tokens}") });
     app.pump_with(&mut [&mut other], "the link at the window showing it", |rt, _| rt.state.shared().focus_asked() == Some(key.clone()));
-    assert_eq!(app.rt.state.active_id(), None, "the first window keeps what it showed");
+    assert_eq!(app.rt.state.session().active_id(), None, "the first window keeps what it showed");
 }
 
 #[test]
@@ -230,4 +230,154 @@ fn a_closed_window_is_no_longer_woken_by_the_backend() {
     let before = wakes.load(Ordering::SeqCst);
     marker();
     assert_eq!(wakes.load(Ordering::SeqCst), before, "the closed window's waker left with its slot");
+}
+
+#[cfg(debug_assertions)]
+mod mixed {
+    use super::*;
+    use crate::support::{busy, type_text};
+    use ccm_domain::window::WindowKind;
+    use ccm_ui::{
+        WindowSpawn,
+        state::{on_close, on_reopen, quit_request},
+    };
+
+    fn inspector() -> WindowSpawn {
+        WindowSpawn::default_for(WindowKind::Inspector)
+    }
+    fn first() -> TestApp {
+        let w = ccm_ui::RelaunchWindow { kind: WindowKind::Inspector, space: None, placement: None, state: inspector().encode() };
+        Seed::new().envelopes(vec![w]).start()
+    }
+
+    #[test]
+    fn inspector_callbacks_project_the_shell_across_edit_layout_press_and_scroll() {
+        let mut app = first();
+        let rt = &mut app.rt;
+        assert!(rt.state.inspector().width > 0.);
+        click(rt, "query");
+        type_text(rt, "filter");
+        rt.frame(0.);
+        assert_eq!(rt.state.inspector().relaunch_query(), "filter");
+        click(rt, "entry-2");
+        assert_eq!(rt.state.inspector().selected, Some(2));
+        let (x, y) = rt.find("inspector-list").unwrap();
+        rt.pointer_move(x, y);
+        rt.wheel(x, y, -3100.);
+        crate::support::settle(rt);
+        assert!(!elements(rt).has("entry-2"), "{:?}", rt.scroll_offset_f64("inspector-list"));
+        rt.wheel(x, y, 5000.);
+        crate::support::settle(rt);
+        click(rt, "entry-3");
+        assert_eq!(rt.state.inspector().selected, Some(3));
+    }
+
+    #[test]
+    fn dock_broadcast_spawns_once_and_notification_survives_both_target_and_bootstrap_close() {
+        let mut app = first();
+        let shared = app.rt.state.shared().clone();
+        let (_, mut peer) = app.sibling(inspector());
+        let id = app.sid("inbox/login");
+        assert!(shared.session_window_keys().is_empty());
+        for rt in [&mut app.rt, &mut peer] {
+            rt.update(|s, tx| assert!(!on_reopen(s, true, tx)));
+            rt.update(|s, tx| {
+                on_reopen(s, false, tx);
+            });
+        }
+        assert_eq!(shared.session_window_keys().len(), 1);
+        let (key, mut session) = app.second_window(None);
+        session.window_focus(true);
+        shared.route_notification(id.clone());
+        session.frame(0.);
+        assert_eq!(session.state.session().active_id(), Some(&id));
+        assert_eq!(shared.focus_asked(), Some(key));
+        app.rt.update(on_close);
+        shared.route_notification(id.clone());
+        session.update(on_close);
+        peer.frame(0.);
+        assert!(shared.is_oldest(peer.state.key()));
+        assert_eq!(shared.session_window_keys().len(), 1);
+    }
+
+    #[test]
+    fn notification_and_external_link_spawn_without_a_session_host() {
+        for notification in [true, false] {
+            let mut app = first();
+            let id = app.sid("inbox/login");
+            if notification {
+                app.rt.state.shared().route_notification(id.clone());
+            } else {
+                app.rt.update(|s, tx| ccm_ui::state::open_url(s, &format!("ccm://session/{id}"), tx));
+            }
+            app.pump_until("the external request opens one session", |rt| rt.state.shared().session_window_keys().len() == 1);
+            let shared = app.rt.state.shared();
+            let key = &shared.session_window_keys()[0];
+            assert_eq!(shared.opened_for(key), Some(id));
+        }
+    }
+
+    #[test]
+    fn guard_prefers_the_latest_session_then_the_surviving_inspector() {
+        let mut app = busy(Seed::new(), "inbox/login");
+        let (key, mut peer) = app.sibling(inspector());
+        let (second, mut session) = app.second_window(None);
+        session.window_focus(true);
+        peer.window_focus(true);
+        let shared = peer.state.shared().clone();
+        assert_eq!(shared.best_quit_guard_window(), Some(second));
+        peer.update(|s, tx| assert_eq!(quit_request(s, tx), rune::QuitResponse::Defer));
+        frames(&mut [&mut session, &mut peer]);
+        assert!(elements(&session).has("guard"));
+        assert!(!elements(&peer).has("guard"));
+        session.update(on_close);
+        app.rt.update(on_close);
+        assert_eq!(shared.best_quit_guard_window(), Some(key));
+        peer.update(|s, tx| assert_eq!(quit_request(s, tx), rune::QuitResponse::Defer));
+        peer.frame(0.);
+        assert!(elements(&peer).has("guard"));
+        click(&mut peer, "guard-cancel");
+        assert!(peer.state.guard().is_none());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn todo_updates_and_streaming_have_independent_redraws() {
+    let mut app = TestApp::read_only();
+    let (_, mut inspector) = app.sibling(ccm_ui::WindowSpawn::default_for(ccm_domain::window::WindowKind::Inspector));
+    app.pump_with(&mut [&mut inspector], "local todo subscription", |_, peers| peers[0].state.inspector().catalog.revision() > 0);
+    app.quiet();
+    let views = app.rt.state.session().view_stats.views();
+    std::fs::write(app.config.path().join("todos.json"), b"{").unwrap();
+    app.backend.poll_now();
+    app.pump_with(&mut [&mut inspector], "external edit", |_, others| others[0].state.inspector().catalog.doc.error.is_some());
+    assert_eq!(app.rt.state.session().view_stats.views(), views);
+    let count = inspector.state.inspector().redraws.get();
+    let id = app.sid("inbox/login");
+    app.rt.update(|s, _| s.session_mut().select(&id));
+    app.pump_with(&mut [&mut inspector], "session transcript", |rt, _| !rt.state.session().transcript_view().turns().is_empty());
+    assert_eq!(inspector.state.inspector().redraws.get(), count);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_third_controller_owns_its_codec_and_never_becomes_a_chat_home() {
+    use ccm_domain::window::WindowKind;
+    use ccm_ui::{WindowSpawn, relaunch_windows, relaunch_windows_args};
+    let mut app = Seed::new().start();
+    let (key, mut third) = app.sibling(WindowSpawn::default_for(WindowKind::Counter));
+    click(&mut third, "count");
+    third.frame(0.);
+    let shared = app.rt.state.shared().clone();
+    let windows = relaunch_windows(&relaunch_windows_args(&shared.relaunch_windows(&key)));
+    assert_eq!(windows[0].kind, WindowKind::Counter);
+    assert_eq!(windows[0].state, serde_json::json!(1));
+    assert_eq!(shared.session_window_keys(), [app.rt.state.key().clone()]);
+    app.rt.update(ccm_ui::state::on_close);
+    let id = app.sid("inbox/tokens");
+    shared.route_notification(id.clone());
+    third.frame(0.);
+    let host = shared.session_window_keys().pop().unwrap();
+    assert_eq!(shared.opened_for(&host), Some(id));
 }

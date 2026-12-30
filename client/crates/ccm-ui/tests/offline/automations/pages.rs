@@ -16,7 +16,7 @@ fn the_overview_folds_quiet_runs_and_its_filter_unfolds_them() {
     click(&mut app.rt, "quiet:16");
     settle(&mut app.rt);
     assert_eq!(runs(&app), 15);
-    app.rt.update(|s, _| s.automations.filter = RunFilter::NotRun);
+    app.rt.update(|s, _| s.session_mut().automations.filter = RunFilter::NotRun);
     settle(&mut app.rt);
     let listed = elements(&app.rt).texts_under("runs").join("|");
     assert!(listed.contains("missed") && !listed.contains("waiting"), "{listed}");
@@ -38,35 +38,35 @@ fn a_run_opens_its_session_whole_and_the_way_back_is_the_run() {
     let e = elements(&app.rt);
     assert!(e.has("transcript") && e.has(ccm_ui::state::chat::DOCK), "its transcript and where it is answered");
     assert_eq!(e.text("crumb-run"), Some("Run #18"));
-    assert_eq!(app.rt.state.automation_page(), None);
+    assert_eq!(app.rt.state.session().automation_page(), None);
     click(&mut app.rt, "automation-back");
     settle(&mut app.rt);
-    assert!(matches!(app.rt.state.automation_page(), Some(Page::Run { run, .. }) if *run == run_id(1, WAITING)));
-    assert_eq!(app.rt.state.active_id(), None);
+    assert!(matches!(app.rt.state.session().automation_page(), Some(Page::Run { run, .. }) if *run == run_id(1, WAITING)));
+    assert_eq!(app.rt.state.session().active_id(), None);
     // The card on the overview leads to the same session.
     overview(&mut app, 1);
     click(&mut app.rt, "need-answer");
     app.until_shown(&id);
-    assert_eq!(app.rt.state.activity(&id).map(|a| a.state), Some(SessionState::AwaitingInput));
+    assert_eq!(app.rt.state.session().activity(&id).map(|a| a.state), Some(SessionState::AwaitingInput));
 }
 
 #[test]
 fn the_output_follows_new_lines_and_ends_with_the_run() {
     let mut app = pinned().start();
     run_page(&mut app, 1, WAITING);
-    let lines = |app: &crate::support::TestApp| app.rt.state.run_log().map_or(0, |log| log.lines);
+    let lines = |app: &crate::support::TestApp| app.rt.state.session().run_log().map_or(0, |log| log.lines);
     assert_eq!((lines(&app), elements(&app.rt).text("log-following")), (7, Some("following output")));
     let path = log_path(&app.config, 1, WAITING, 1);
     let day = crate::test_app::fixtures::iso(NOW)[..10].to_owned();
     let more: String = (0..200).map(|n| format!("{day}T09:12:00.000Z stdout line {n}\n")).collect();
     crate::test_app::append(&path, &format!("{more}{day}T09:12:01.000Z stdout half"));
-    app.poll_until("the new lines", |rt| rt.state.run_log().is_some_and(|log| log.lines == 207));
+    app.poll_until("the new lines", |rt| rt.state.session().run_log().is_some_and(|log| log.lines == 207));
     settle(&mut app.rt);
     let shown = |app: &crate::support::TestApp, says: &str| elements(&app.rt).texts_under("run-log").iter().any(|t| t.contains(says));
     assert!(shown(&app, "line 199") && !shown(&app, "half"), "at its end, with whole lines only");
 
     // Scrolled up, the reader stays where they are, and one press goes back to the end.
-    let key = app.rt.state.run_log().unwrap().key();
+    let key = app.rt.state.session().run_log().unwrap().key();
     let (x, y) = app.rt.find(&key).unwrap();
     app.rt.pointer_move(x, y);
     app.rt.wheel(x, y, 2_000.0);
@@ -81,7 +81,7 @@ fn the_output_follows_new_lines_and_ends_with_the_run() {
     let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     doc["automations"][automation(1)]["active"]["phase"] = "settling".into();
     std::fs::write(&file, doc.to_string()).unwrap();
-    app.poll_until("the end", |rt| rt.state.run_log().is_some_and(|log| !log.live));
+    app.poll_until("the end", |rt| rt.state.session().run_log().is_some_and(|log| !log.live));
     assert_eq!(lines(&app), 208);
 }
 
@@ -91,13 +91,13 @@ fn a_question_that_outlives_its_run_needs_the_user_until_it_is_answered() {
     on_tab(&mut app);
     let row = format!("automation:{}", automation(1));
     let group = |app: &crate::support::TestApp| {
-        let asks = app.rt.state.automation_asks();
-        let listed = app.rt.state.listed_automations(&asks);
+        let asks = app.rt.state.session().automation_asks();
+        let listed = app.rt.state.session().listed_automations(&asks);
         listed.into_iter().find(|(_, all)| all.iter().any(|a| a.id == automation(1))).map(|(group, _)| group)
     };
-    assert_eq!((group(&app), app.rt.state.automations_waiting()), (Some(Group::Active), 1));
+    assert_eq!((group(&app), app.rt.state.session().automations_waiting()), (Some(Group::Active), 1));
     ask(&mut app);
-    assert!(app.rt.state.automations()[0].active.is_none(), "its script is over");
+    assert!(app.rt.state.session().automations()[0].active.is_none(), "its script is over");
     assert_eq!((group(&app), elements(&app.rt).text("automations-count")), (Some(Group::NeedsYou), Some("2")));
     assert_eq!(elements(&app.rt).text_in(&row, "says-text"), Some("waiting on your answer"));
 
@@ -113,10 +113,10 @@ fn a_question_that_outlives_its_run_needs_the_user_until_it_is_answered() {
     assert_eq!(elements(&app.rt).text("crumb-run"), Some("Run #18"));
     crate::chat::past_dwell(&mut app);
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("the answer", |rt| rt.state.automations_waiting() == 1);
+    app.pump_until("the answer", |rt| rt.state.session().automations_waiting() == 1);
     assert_eq!(group(&app), Some(Group::Active));
     click(&mut app.rt, "automation-back");
     settle(&mut app.rt);
     let page = Page::Run { automation: automation(1), run: run_id(1, WAITING), attempt: Some(1) };
-    assert_eq!(app.rt.state.automation_page(), Some(&page));
+    assert_eq!(app.rt.state.session().automation_page(), Some(&page));
 }

@@ -2,6 +2,7 @@
 //! a jump that missed (a message the mode hides, with `Show in Default mode`; one on a rewound branch, with `Show this
 //! branch`). At the top of the transcript: why this window's last fork failed.
 
+use crate::WindowShell;
 use ccm_domain::jump::Located;
 use rune::{El, col, row, text};
 
@@ -15,21 +16,27 @@ pub fn banners(s: &State, t: &Theme) -> Vec<El> {
     let mut out = Vec::new();
     if tv.branch().is_some() {
         let says = "Showing a branch this session rewound away from. It ends here, and new turns go to the current branch.";
-        let back = action("branch-back", "Back to current branch", t).on_press(State::back_to_current);
+        let back = action("branch-back", "Back to current branch", t).on_press(|w: &mut WindowShell| w.session_mut().back_to_current());
         out.push(banner("branch-banner", says, true, vec![back], t));
     }
     if let Some(miss) = tv.miss() {
         let (says, go) = match miss.located {
             Located::ModeHidden => (
                 format!("That message is hidden by {} mode.", s.mode().name),
-                action("miss-default", "Show in Default mode", t).on_press(State::show_in_default),
+                action("miss-default", "Show in Default mode", t).on_press(|w: &mut WindowShell| w.session_mut().show_in_default()),
             ),
             _ => (
                 "That message is on a branch this session rewound away from.".to_owned(),
-                action("miss-branch", "Show this branch", t).on_press(State::show_branch),
+                action("miss-branch", "Show this branch", t).on_press(|w: &mut WindowShell| w.session_mut().show_branch()),
             ),
         };
-        out.push(banner("miss-banner", &says, false, vec![go, dismiss("miss-dismiss", t).on_press(State::dismiss_miss)], t));
+        out.push(banner(
+            "miss-banner",
+            &says,
+            false,
+            vec![go, dismiss("miss-dismiss", t).on_press(|w: &mut WindowShell| w.session_mut().dismiss_miss())],
+            t,
+        ));
     }
     out
 }

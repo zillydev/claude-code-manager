@@ -49,11 +49,11 @@ const COMMANDS: &str = "\"commands\":[";
 /// snapshot the showing asked for (answered apart from the screen, so later under load): its id and folder.
 fn started(app: &mut TestApp) -> (SessionId, String) {
     let cwd = app.listed(HOSTED).cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.new_session(&cwd));
+    app.rt.update(|s, _| s.session_mut().new_session(&cwd));
     app.pump_until("the start screen", |rt| elements(rt).has("start-title"));
-    let fresh = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no new session"));
+    let fresh = app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("no new session"));
     let id = fresh.clone();
-    app.pump_until("the start screen's snapshot", move |rt| rt.state.data().chat_of(&id).is_some());
+    app.pump_until("the start screen's snapshot", move |rt| rt.state.session().data().chat_of(&id).is_some());
     click(&mut app.rt, "composer");
     (fresh, cwd)
 }
@@ -150,7 +150,7 @@ fn a_draft_typed_behind_a_new_sessions_first_turn_stays_with_the_session_when_le
     type_text(&mut app.rt, "Start the work.");
     enter(&mut app.rt);
     app.hold("end");
-    app.pump_until("the turn running", |rt| rt.state.chat().is_some_and(|c| c.run == RunState::Running));
+    app.pump_until("the turn running", |rt| rt.state.session().chat().is_some_and(|c| c.run == RunState::Running));
     type_text(&mut app.rt, "and then this");
     show(&mut app, HOSTED);
     settle(&mut app.rt);
@@ -167,7 +167,7 @@ fn ctrl_enter_with_text_while_a_turn_runs_interrupts_it_and_holds_the_prompt_for
     let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
     assert!(stopped, "⌃↩ stops the turn: {}", app.wire(HOSTED));
     assert_eq!(on_wire(&mut app, HOSTED, PROMPT), 1, "the prompt waits for the stopped turn's end: {}", app.wire(HOSTED));
-    let rows = app.rt.state.chat_queued();
+    let rows = app.rt.state.session().chat_queued();
     assert_eq!((rows.len(), rows.first().map(|r| r.sending)), (1, Some(true)), "on its way, not offered back: {rows:?}");
 }
 
@@ -185,9 +185,9 @@ fn ctrl_enter_before_the_cli_says_its_turn_runs_still_sends_it_now() {
 #[test]
 fn a_command_claude_does_not_list_goes_out_by_send_anyway() {
     let mut app = sent(Seed::new(), Replay::new("claude-wire/turn-reply"), "Go on.", Idle);
-    app.pump_until("the commands its CLI listed", |rt| rt.state.chat().is_some_and(|c| c.own_info));
+    app.pump_until("the commands its CLI listed", |rt| rt.state.session().chat().is_some_and(|c| c.own_info));
     type_text(&mut app.rt, "/frobnicate now");
-    assert!(app.rt.state.chat.slash.is_none(), "the caret left the command word, so the menu closed");
+    assert!(app.rt.state.session().chat.slash.is_none(), "the caret left the command word, so the menu closed");
     enter(&mut app.rt);
     app.pump_until("the refusal", |rt| rt.find("line-send-anyway").is_some());
     assert_eq!(on_wire(&mut app, HOSTED, "/frobnicate now"), 0, "refused first");

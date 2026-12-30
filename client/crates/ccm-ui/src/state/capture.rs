@@ -103,7 +103,8 @@ impl State {
                 Ok(image) => {
                     self.capture.writing = Some(row.clone());
                     let content = ClipboardContent::default().with_image(image);
-                    tx.copy_rich_then(content, move |s: &mut State, went: Result<(), CopyError>, _: &mut Tx| {
+                    tx.copy_rich_then(content, move |shell: &mut crate::WindowShell, went: Result<(), CopyError>, _: &mut Tx| {
+                        let s = shell.session_mut();
                         s.capture.writing = None;
                         s.capture.shown = Some(Moment::new((row, went.map_err(|e| e.to_string()))));
                     });

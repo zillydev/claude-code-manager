@@ -9,7 +9,7 @@ use super::{FRAME, opened};
 use crate::support::{Seed, rect};
 
 /// The rect of the drawn text that says `says`.
-fn text_rect(rt: &rune::Runtime<ccm_ui::State>, says: &str) -> [f32; 4] {
+fn text_rect(rt: &rune::Runtime<ccm_ui::WindowShell>, says: &str) -> [f32; 4] {
     let found = rt
         .elements()
         .into_iter()

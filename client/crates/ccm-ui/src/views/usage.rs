@@ -2,6 +2,7 @@
 //! plan and limits as `% used` bars (amber from the meter's warning, red from its critical), when each resets, where a
 //! weekly limit's window stands now, and for a fetch that failed, why, with Retry (under the last known limits, if any).
 
+use crate::WindowShell;
 use ccm_domain::Provider;
 use ccm_domain::usage::{ProviderUsage, Severity, UsageBucket, UsageSnapshot, UsageStatus, reset_label, weekly_pace};
 use rune::{Align, El, Side, Tx, col, el, row, text};
@@ -42,7 +43,7 @@ pub(super) fn usage_button(s: &State, t: &Theme) -> El {
         .border(size::BORDER, if open { t.p.accent } else { t.p.clear })
         .hover_group()
         .hover_border(t.p.accent)
-        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| s.usage_hovered(Part::Button, inside, tx))
+        .on_hover_change(|s: &mut WindowShell, inside: bool, tx: &mut Tx| s.session_mut().usage_hovered(Part::Button, inside, tx))
         .child(glyph(&GAUGE, size::TOOL_ICON).color(ink).group_color(t.p.accent))
         .child(text("Usage").font(t.font.control).color(ink).group_color(t.p.accent));
     let pill = match dot {
@@ -98,7 +99,7 @@ pub(super) fn usage_popover(s: &State, t: &Theme) -> Option<El> {
             .radius(radii::CONTROL)
             .hover_fill(t.p.hover),
     )
-    .on_press(|s: &mut State| s.refresh_usage(None))
+    .on_press(|s: &mut WindowShell| s.session_mut().refresh_usage(None))
     .child(refresh_icon);
     let header = row()
         .key("usage-header")
@@ -119,7 +120,7 @@ pub(super) fn usage_popover(s: &State, t: &Theme) -> Option<El> {
         .label("Usage and limits")
         .w(CARD_W)
         .anchored_fit(FOOTER, Side::Top, Align::Start, size::MENU_GAP)
-        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| s.usage_hovered(Part::Card, inside, tx))
+        .on_hover_change(|s: &mut WindowShell, inside: bool, tx: &mut Tx| s.session_mut().usage_hovered(Part::Card, inside, tx))
         .child(header)
         .child(hairline(t))
         // A window too short for every limit scrolls them under the header rather than cutting rows off.
@@ -150,7 +151,7 @@ fn section(provider: Provider, usage: &ProviderUsage, now: i64, zone: &dyn Fn(i6
     };
     let failed = |says: String| {
         let retry = small_button("usage-retry", "Retry", &format!("Fetch {}'s usage again", provider.who()), t)
-            .on_press(move |s: &mut State| s.refresh_usage(Some(provider)));
+            .on_press(move |s: &mut WindowShell| s.session_mut().refresh_usage(Some(provider)));
         let says = text(says).key("usage-error").grow(size::FILL).min_w(size::ZERO).wrap().max_lines(2);
         row().w_full().gap(t.space.sm).center_y().child(says.font(t.font.control).color(t.p.muted)).child(retry)
     };

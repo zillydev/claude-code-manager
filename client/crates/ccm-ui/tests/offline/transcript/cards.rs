@@ -5,7 +5,7 @@
 //! notebook edits, Agy's checklist) are drawn from their blocks in `ccm-ui/src/transcript/cards/tests`.
 
 use ccm_domain::backend::transcript::{Block, TurnKind};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::{ElementInfo, Runtime};
 
 use super::opened;
@@ -14,10 +14,10 @@ use crate::support::{Seed, TestApp, press_labelled, settle};
 /// Fixture `name` open in mode `mode`, scrolled to the first reply calling `tool` with input holding `needle`.
 fn at_call(name: &str, tool: &str, needle: &str, mode: &str) -> TestApp {
     let mut app = opened(Seed::new(), name);
-    app.rt.update(|s, _| s.set_mode(mode));
-    app.rt.state.transcript_view().images.wait();
+    app.rt.update(|s, _| s.session_mut().set_mode(mode));
+    app.rt.state.session().transcript_view().images.wait();
     settle(&mut app.rt);
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let calls = |kind: &TurnKind| match kind {
         TurnKind::Assistant { blocks, .. } => {
             blocks.iter().any(|b| matches!(b, Block::ToolCall { name, input_json, .. } if name == tool && input_json.contains(needle)))
@@ -41,23 +41,23 @@ fn seq(mode: &str) -> TestApp {
     at_call("torture-formatting", "Bash", "seq 1 3000", mode)
 }
 
-fn live(rt: &Runtime<State>) -> Vec<ElementInfo> {
+fn live(rt: &Runtime<WindowShell>) -> Vec<ElementInfo> {
     rt.elements().into_iter().filter(|e| !e.exiting && e.visible[3] > 0.0).collect()
 }
 
-fn keyed(rt: &Runtime<State>, key: &str) -> Option<ElementInfo> {
+fn keyed(rt: &Runtime<WindowShell>, key: &str) -> Option<ElementInfo> {
     live(rt).into_iter().find(|e| e.key.as_deref() == Some(key))
 }
 
-fn labelled(rt: &Runtime<State>, label: &str) -> Option<ElementInfo> {
+fn labelled(rt: &Runtime<WindowShell>, label: &str) -> Option<ElementInfo> {
     live(rt).into_iter().find(|e| e.label.as_deref() == Some(label))
 }
 
-fn has_key_starting(rt: &Runtime<State>, prefix: &str) -> bool {
+fn has_key_starting(rt: &Runtime<WindowShell>, prefix: &str) -> bool {
     live(rt).iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
 }
 
-fn text_of(rt: &Runtime<State>, key: &str) -> String {
+fn text_of(rt: &Runtime<WindowShell>, key: &str) -> String {
     keyed(rt, key).and_then(|e| e.text).unwrap_or_else(|| panic!("no text keyed {key:?}"))
 }
 
@@ -114,7 +114,7 @@ fn a_clamp_shows_its_first_lines_fading_out_and_lifts_to_all_of_them() {
 }
 
 /// The box an open part draws in: a scroll box's viewport, a clamp's column or the body's own box.
-fn part_h(rt: &Runtime<State>, key: &str) -> f32 {
+fn part_h(rt: &Runtime<WindowShell>, key: &str) -> f32 {
     keyed(rt, key).map_or_else(|| panic!("no {key:?}"), |e| e.rect[3])
 }
 

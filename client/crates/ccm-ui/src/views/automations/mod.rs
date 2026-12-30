@@ -7,6 +7,7 @@ mod run;
 mod sessions;
 mod tab;
 
+use crate::WindowShell;
 use ccm_domain::backend::automations::RunStatus;
 use rune::{El, Icon, TextStyle, col, el, row, text};
 
@@ -38,7 +39,7 @@ pub(super) fn page(s: &State, page: &Page, t: &Theme) -> El {
 pub(super) fn crumb(s: &State, t: &Theme) -> Option<El> {
     let page = s.automation_crumb()?;
     let to = page.clone();
-    let back = back(t).on_press(move |s: &mut State| s.show_page(to.clone()));
+    let back = back(t).on_press(move |s: &mut WindowShell| s.session_mut().show_page(to.clone()));
     let name = s.automation_name(page.automation());
     let says = if matches!(page, Page::Run { .. }) { run_name(s.run_number(&page)) } else { "Session".to_owned() };
     let line = path(back, &name, t.font.control, t).child(text(says).key("crumb-run").font(t.font.control).color(t.p.text));
@@ -105,7 +106,7 @@ fn more(s: &State, t: &Theme) -> El {
     let shape = row().key(Menu::AutomationMore.anchor()).label("Automation actions").px(t.space.sm).py(t.space.xs).center();
     button(shape.radius(radii::CONTROL).border(size::BORDER, if open { t.p.accent } else { t.p.border }))
         .hover_border(t.p.accent)
-        .on_press(|s: &mut State| s.open_menu(Menu::AutomationMore))
+        .on_press(|s: &mut WindowShell| s.session_mut().open_menu(Menu::AutomationMore))
         .child(glyph(&MORE, size::TOOL_ICON).color(if open { t.p.accent } else { t.p.muted }))
 }
 

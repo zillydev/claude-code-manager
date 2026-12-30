@@ -23,6 +23,7 @@ mod projects;
 pub mod scratch;
 mod shared;
 mod signature;
+mod todos;
 mod usage;
 mod views;
 mod watch;

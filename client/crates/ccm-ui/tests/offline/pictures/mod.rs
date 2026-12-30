@@ -30,6 +30,7 @@ mod retitle;
 mod select;
 mod sidebar_states;
 mod tasks;
+mod todos;
 mod transcript;
 mod update;
 mod usage;
@@ -39,7 +40,7 @@ mod workers;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 
@@ -116,6 +117,12 @@ const PROJECTS_SPLIT: (&[Case], &[Case]) = projects::CASES.split_at(13);
 const GROUP_PROJECTS_EDITS: &[Spec] = &[fresh_spec(PROJECTS_SPLIT.0, &SIZES)];
 const GROUP_PROJECTS_NEW: &[Spec] = &[fresh_spec(PROJECTS_SPLIT.1, &SIZES)];
 
+const GROUP_TODOS: &[Spec] = &[spec(&todos::WINDOWS, &EVERY_SIZES), spec(&todos::SESSIONS, &SIZES)];
+// Two halves, which libtest runs side by side.
+const SURFACES_SPLIT: (&[Case], &[Case]) = todos::SURFACES.split_at(6);
+const GROUP_TODOS_SURFACES: &[Spec] = &[spec(SURFACES_SPLIT.0, &EVERY_SIZES)];
+const GROUP_TODOS_EDITS: &[Spec] = &[spec(SURFACES_SPLIT.1, &EVERY_SIZES)];
+
 /// Every picture group, used to validate `CCM_SNAPS_ONLY` prefixes globally across the split test functions.
 const ALL_GROUPS: &[&[Spec]] = &[
     GROUP_CASES,
@@ -141,6 +148,9 @@ const ALL_GROUPS: &[&[Spec]] = &[
     GROUP_AUTOMATIONS_RUN,
     GROUP_PROJECTS_EDITS,
     GROUP_PROJECTS_NEW,
+    GROUP_TODOS,
+    GROUP_TODOS_SURFACES,
+    GROUP_TODOS_EDITS,
 ];
 
 /// The cases whose picture is of what the pointer hovers. Every other case's pointer leaves the window before its
@@ -229,7 +239,7 @@ pub fn plain() -> Seed {
 
 fn check_state(
     case: &Case,
-    rt: &mut Runtime<State>,
+    rt: &mut Runtime<WindowShell>,
     size: (f32, f32),
     dark: bool,
     min_sidebar: bool,
@@ -280,7 +290,7 @@ fn staged(case: &Case, size: (f32, f32), dark: bool, min_sidebar: bool) -> TestA
 
 /// Frames until two in a row move nothing (the second lands what a layout handler changed in the first), or `SETTLE_S`
 /// of them.
-fn rest(rt: &mut Runtime<State>) {
+fn rest(rt: &mut Runtime<WindowShell>) {
     let (mut t, mut quiet) = (0.0, 0);
     while t < SETTLE_S && quiet < 2 {
         quiet = if rt.frame(FRAME) { 0 } else { quiet + 1 };
@@ -290,7 +300,7 @@ fn rest(rt: &mut Runtime<State>) {
 
 /// Draws the runtime offscreen with the runtime's own renderer (its glyph atlas uploads only what changed since its
 /// last render), writing the PNG only under `CCM_WRITE_SNAPS=1`.
-fn picture(rt: &mut Runtime<State>, gpu: &Gpu, renderer: &mut Option<Renderer>, (w, h): (f32, f32), name: &str) {
+fn picture(rt: &mut Runtime<WindowShell>, gpu: &Gpu, renderer: &mut Option<Renderer>, (w, h): (f32, f32), name: &str) {
     let _slot = gpu_slot::take();
     let renderer = renderer.get_or_insert_with(|| Renderer::new(&gpu.device, OFFSCREEN_FORMAT));
     let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
@@ -485,6 +495,21 @@ fn chat_menus_render_and_keep_their_layout() {
 #[test]
 fn the_list_by_vendor_renders_and_keeps_its_layout() {
     run_group(GROUP_VENDORS, false, None);
+}
+
+#[test]
+fn todos_render_and_keep_their_layout() {
+    run_group(GROUP_TODOS, false, None);
+}
+
+#[test]
+fn todos_surfaces_render_and_keep_their_layout() {
+    run_group(GROUP_TODOS_SURFACES, false, None);
+}
+
+#[test]
+fn todos_edits_render_and_keep_their_layout() {
+    run_group(GROUP_TODOS_EDITS, false, None);
 }
 
 #[test]

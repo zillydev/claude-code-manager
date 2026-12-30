@@ -125,8 +125,11 @@ impl RegistryStore {
         let path = registry_json(&self.dir);
         let outcome = json_file::locked(&path, || {
             let mut reg = self.load()?;
+            let todos = TodoStore::new(&self.dir);
+            let before = reg.clone();
             let w = reg.workspaces.get_mut(&id).context("unknown workspace")?;
-            if w.archived_at.is_some() {
+            if let Some(at) = w.archived_at {
+                todos.archive(&before, id, at, true, || Ok(()))?;
                 return Ok(ArchiveResult::Archived(id, Box::new(w.clone())));
             }
             if !pause && self.automations().enabled(id)? {
@@ -136,20 +139,17 @@ impl RegistryStore {
             for repo in done {
                 w.record_landed(repo, reg.spaces[&w.space].kb);
             }
-            w.archived_at = Some(chrono::Utc::now());
+            let at = chrono::Utc::now();
+            w.archived_at = Some(at);
             let archived = w.clone();
             reg.validate()?;
             let commit = || {
                 self.automations().archive(id, pause)?;
                 json_file::save(&path, &reg)
             };
-            if force {
-                commit()?
-            } else {
-                let todos = TodoStore::new(&self.dir).without_open_todos(id, commit)?;
-                if !todos.is_empty() {
-                    return Ok(ArchiveResult::Blocked(todos));
-                }
+            let held = todos.archive(&before, id, at, force, commit)?;
+            if !held.is_empty() {
+                return Ok(ArchiveResult::Blocked(held));
             }
             Ok(ArchiveResult::Archived(id, Box::new(archived)))
         })?;

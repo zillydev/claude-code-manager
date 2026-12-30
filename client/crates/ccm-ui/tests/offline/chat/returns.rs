@@ -4,7 +4,7 @@
 
 use ccm_core::persist::ComposerStore;
 use ccm_domain::SessionState::Running;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use super::{HOSTED, box_text, enter, queue, queued_in_host, sent};
@@ -13,7 +13,7 @@ use crate::test_app::NEVER;
 
 /// Three prompts queued behind `HOSTED`'s turn, a second window on the session with "hello" typed in its box (its
 /// save still pending), then the CLI's crash: the prompts are back in the first box. Returns the queued texts.
-fn handed_back() -> (TestApp, Runtime<State>, Vec<String>) {
+fn handed_back() -> (TestApp, Runtime<WindowShell>, Vec<String>) {
     let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT).flags(&["--exit-code", "134", "--before", BEFORE_RESULT]);
     let mut app = sent(Seed::new(), play, "Go on.", Running);
     app.hold("end");
@@ -34,7 +34,7 @@ fn handed_back() -> (TestApp, Runtime<State>, Vec<String>) {
 }
 
 /// The other window's typing pause ends now and stores its box.
-fn other_saves(app: &mut TestApp, other: &mut Runtime<State>) {
+fn other_saves(app: &mut TestApp, other: &mut Runtime<WindowShell>) {
     other.frame(0.0);
     other.frame(ccm_ui::tokens::chat::DRAFT_SAVE.as_secs_f64());
     frames(&mut [&mut app.rt, other]);

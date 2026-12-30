@@ -1,7 +1,7 @@
 //! The theme and typography come from the Config: GitHub Dark by default, GitHub Light or the window's appearance
 //! when Settings says so, switched live from the Settings dialog; the font size scales the text.
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::tokens::palette;
 use rune::{ColorScheme, Runtime};
 
@@ -16,7 +16,7 @@ fn themed(theme: &str, system_dark: bool) -> TestApp {
 
 /// Whether the window draws `dark`'s palette: its canvas under the main pane and its surface under the sidebar, and
 /// neither of the other's (white text on an accent fill reads as GitHub Light's canvas, so only the panes are read).
-fn draws(rt: &Runtime<State>, dark: bool) -> bool {
+fn draws(rt: &Runtime<WindowShell>, dark: bool) -> bool {
     let (own, other) = (palette(dark), palette(!dark));
     paints_in(rt, "main", own.bg)
         && paints_in(rt, "sidebar", own.surface)
@@ -56,7 +56,7 @@ fn a_theme_picked_in_settings_saves_and_restyles_the_window() {
     let mut app = Seed::new().start();
     cmd(&mut app.rt, ',');
     click(&mut app.rt, "theme-light");
-    assert_eq!(app.rt.state.config().theme, "light");
+    assert_eq!(app.rt.state.session().config().theme, "light");
     let config = app.config.clone();
     app.pump_until("the saved theme", move |_| ccm_core::persist::ConfigStore::new(config.config_json()).load().theme == "light");
     assert_eq!(stored_settings(&app).theme, "light");

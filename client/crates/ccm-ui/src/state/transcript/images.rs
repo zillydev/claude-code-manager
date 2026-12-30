@@ -58,14 +58,18 @@ impl Images {
 
     /// `a`'s id, its decode started unless it already was.
     pub fn request(&mut self, a: &ImageAttachment) -> u64 {
-        let mut h = DefaultHasher::new();
-        a.base64.hash(&mut h);
-        let id = h.finish();
-        if self.held.contains_key(&id) {
-            return id;
-        }
+        let id = id_of(&a.base64);
+        if self.held.contains_key(&id) { id } else { self.load(id, STANDARD.decode(a.base64.trim()).unwrap_or_default()) }
+    }
+
+    /// `request` for a picture's own bytes.
+    pub fn hold(&mut self, bytes: Vec<u8>) -> u64 {
+        let id = id_of(&bytes);
+        if self.held.contains_key(&id) { id } else { self.load(id, bytes) }
+    }
+
+    fn load(&mut self, id: u64, bytes: Vec<u8>) -> u64 {
         let cache = self.cache.get_or_insert_with(|| ImageCache::new(Arc::new(unwatched)));
-        let bytes = STANDARD.decode(a.base64.trim()).unwrap_or_default();
         let image = cache.load(bytes);
         if !image.is_ready() {
             self.pending.push(id);
@@ -123,6 +127,12 @@ impl Images {
         self.held.clear();
         self.pending.clear();
     }
+}
+
+fn id_of(content: &impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    content.hash(&mut h);
+    h.finish()
 }
 
 /// A transparent pixel.

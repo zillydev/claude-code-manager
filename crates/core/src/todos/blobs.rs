@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 
-use super::model::{lower_hex, Data};
+use super::model::{lower_hex, Data, FileRef};
 use crate::store::json_file;
 
 fn extension(s: &str) -> bool {
@@ -50,7 +50,7 @@ impl Blobs {
         }
     }
 
-    pub fn attach(&mut self, names: &mut Vec<String>, files: &[PathBuf]) -> Result<()> {
+    pub fn attach(&mut self, names: &mut Vec<FileRef>, files: &[PathBuf]) -> Result<()> {
         for file in files {
             self.add(names, file)
                 .with_context(|| format!("attaching {}", file.display()))?;
@@ -58,10 +58,19 @@ impl Blobs {
         Ok(())
     }
 
-    fn add(&mut self, names: &mut Vec<String>, file: &Path) -> Result<()> {
+    fn add(&mut self, names: &mut Vec<FileRef>, file: &Path) -> Result<()> {
         ensure!(fs::metadata(file)?.is_file(), "expected a regular file");
         let bytes = fs::read(file)?;
-        let mut name = format!("{:x}", Sha256::digest(&bytes));
+        let display = file
+            .file_name()
+            .context("missing filename")?
+            .to_string_lossy();
+        self.bytes(names, &display, &bytes)
+    }
+
+    pub fn bytes(&mut self, names: &mut Vec<FileRef>, display: &str, bytes: &[u8]) -> Result<()> {
+        let file = Path::new(display);
+        let mut name = format!("{:x}", Sha256::digest(bytes));
         if let Some(ext) = file
             .extension()
             .and_then(|s| s.to_str())
@@ -78,25 +87,28 @@ impl Blobs {
         match fs::symlink_metadata(&path) {
             Ok(m) => ensure!(m.is_file(), "invalid attachment {}", path.display()),
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                json_file::write_atomic(&path, &bytes)?;
+                json_file::write_atomic(&path, bytes)?;
                 self.created.push(path);
             }
             Err(e) => return Err(e.into()),
         }
-        if !names.contains(&name) {
-            names.push(name);
+        if !names.iter().any(|f| f.name == name) {
+            names.push(FileRef {
+                name,
+                display_name: display.into(),
+            });
         }
         Ok(())
     }
 
-    pub fn detach(&mut self, names: &mut Vec<String>, blob: &str) -> Result<()> {
+    pub fn detach(&mut self, names: &mut Vec<FileRef>, blob: &str) -> Result<()> {
         let path = Path::new(blob);
         let i = if path.is_absolute() {
             names
                 .iter()
-                .position(|n| self.dir.join(n).as_os_str() == path.as_os_str())
+                .position(|n| self.dir.join(&n.name).as_os_str() == path.as_os_str())
                 .context("expected a full managed attachment path")?
-        } else if let Some(i) = names.iter().position(|n| n == blob) {
+        } else if let Some(i) = names.iter().position(|n| n.name == blob) {
             i
         } else {
             ensure!(
@@ -106,12 +118,12 @@ impl Blobs {
             let mut matches = names
                 .iter()
                 .enumerate()
-                .filter(|(_, n)| n.starts_with(blob));
+                .filter(|(_, n)| n.name.starts_with(blob));
             let (i, _) = matches.next().context("attachment not found")?;
             ensure!(matches.next().is_none(), "ambiguous attachment prefix");
             i
         };
-        self.removed.push(names.remove(i));
+        self.removed.push(names.remove(i).name);
         Ok(())
     }
 
@@ -123,7 +135,7 @@ impl Blobs {
         let keep: HashSet<_> = data
             .items
             .iter()
-            .flat_map(|t| t.attachments.iter().map(std::ffi::OsStr::new))
+            .flat_map(|t| t.attachments.iter().map(|f| std::ffi::OsStr::new(&f.name)))
             .collect();
         let mut paths = Vec::new();
         if self.sweep {

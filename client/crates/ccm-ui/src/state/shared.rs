@@ -1,7 +1,4 @@
-//! What every window of the app shares: the backend, the window keys, the catalog of what the backend reported, and
-//! the window registry: each open window's inbox for the events addressed to it (links, transcripts, its global finds'
-//! answers), its waker and its native handle, so any window can wake, address or focus any other. Whichever window
-//! polls first drains the backend; each window then copies the catalog parts it has not seen and takes its own inbox.
+//! The first window to drain the backend folds shared data and queues private answers for their owners.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,7 +15,9 @@ pub use self::route::WindowEvent;
 use super::capture::Draw;
 use super::catalog::{Again, Data, META_FAILURE, SETTINGS_FAILURE, Versions, ZedAnswer};
 use super::update::Updates;
-use crate::update::{RelaunchFilters, RelaunchSidebar, RelaunchWindow, UpdateHost, valid_placement};
+use crate::update::{RelaunchWindow, UpdateHost, valid_placement};
+use crate::windows::WindowSpawn;
+use ccm_domain::window::WindowKind;
 
 pub struct Shared {
     backend: Arc<dyn Backend>,
@@ -70,10 +69,14 @@ struct Slot {
     showing: Option<SessionId>,
     /// The start screen the window shows of a workspace not made yet, by its draft's key.
     starting: Option<String>,
-    /// The window's own sidebar collapse and requested width, preserved across an update restart.
-    sidebar: Option<RelaunchSidebar>,
-    /// The window's own list filters and sort, preserved across an update restart.
-    filters: Option<RelaunchFilters>,
+    kind: WindowKind,
+    focus_seq: u64,
+    mounted: bool,
+    undo: Vec<ccm_domain::backend::todos::UndoReceipt>,
+    /// It holds text a quit would lose.
+    drafts: bool,
+    relaunch_state: serde_json::Value,
+    placement: Option<(Arc<AtomicUsize>, WindowKey)>,
     restoring_focus: RestoringFocus,
     flushed: bool,
 }
@@ -91,7 +94,9 @@ struct Registry {
     chosen_kinds: BTreeMap<String, String>,
     /// Global finds in flight, oldest first: the window that asked, the query and the page.
     finds: Vec<(WindowKey, String, u32)>,
-    last_focused: Option<WindowKey>,
+    focus_seq: u64,
+    quit_owner: Option<WindowKey>,
+    todos: BTreeMap<u64, todos::Pending>,
     /// The window last asked to come forward, whether or not it has a native handle to do it with.
     focus_asked: Option<WindowKey>,
     /// A count of changes to which windows are open, which every Open tab counts and labels its hosts by.
@@ -146,7 +151,7 @@ impl Shared {
     }
 
     /// `by` moved the update every window shows: the others redraw.
-    pub(super) fn update_moved(&self, by: &WindowKey) {
+    pub(crate) fn update_moved(&self, by: &WindowKey) {
         self.wake_all(Some(by));
     }
 
@@ -154,7 +159,7 @@ impl Shared {
         self.draw
     }
 
-    pub(super) fn last_flush(&self, key: &WindowKey) -> bool {
+    pub(crate) fn last_flush(&self, key: &WindowKey) -> bool {
         let mut registry = lock(&self.registry);
         if let Some(slot) = registry.windows.get_mut(key) {
             slot.flushed = true;
@@ -365,8 +370,9 @@ impl Shared {
     }
 
     /// The first call asks the backend for the session list, the settings and the meta; later windows read the catalog.
-    pub(super) fn load_once(&self) {
+    pub(crate) fn load_once(&self) {
         if !self.loaded.swap(true, Ordering::SeqCst) && !self.backend.initial_documents_queued() {
+            self.send(Command::LoadTodos);
             self.send(Command::LoadSessions);
             self.send(Command::LoadSettings);
             self.edit_meta(MetaCommand::Load);
@@ -375,11 +381,21 @@ impl Shared {
     }
 
     /// A new window's key, with a slot from now on, opening to show `session`.
+    #[cfg(test)]
     pub(crate) fn open_window(&self, label: &str, session: Option<SessionId>) -> WindowKey {
+        self.register(label, &WindowSpawn::showing(session))
+    }
+
+    pub(crate) fn register(&self, label: &str, spawn: &WindowSpawn) -> WindowKey {
+        let kind = spawn.kind();
         let key = lock(&self.keys).open(label);
         let mut registry = lock(&self.registry);
-        registry.windows.insert(key.clone(), Slot { opened_for: session, ..Slot::default() });
-        registry.version += 1;
+        registry
+            .windows
+            .insert(key.clone(), Slot { kind, relaunch_state: spawn.encode(), opened_for: spawn.opened_for(), ..Slot::default() });
+        if kind.capabilities().hosts_sessions {
+            registry.version += 1;
+        }
         drop(registry);
         self.wake_all(Some(&key));
         key
@@ -395,28 +411,14 @@ impl Shared {
         lock(&self.registry).windows.get(key)?.opened_for.clone()
     }
 
-    /// Mirrors `key`'s sidebar collapse and width for multi-window update restart.
-    pub(super) fn sidebar(&self, key: &WindowKey, sidebar: RelaunchSidebar) {
+    pub(crate) fn set_relaunch_state(&self, key: &WindowKey, state: serde_json::Value) {
         if let Some(slot) = lock(&self.registry).windows.get_mut(key) {
-            slot.sidebar = Some(sidebar);
+            slot.relaunch_state = state;
         }
     }
 
-    /// The sidebar state mirrored for `key`, if set.
-    pub fn sidebar_of(&self, key: &WindowKey) -> Option<RelaunchSidebar> {
-        lock(&self.registry).windows.get(key)?.sidebar
-    }
-
-    /// Mirrors `key`'s list filters and sort for multi-window update restart.
-    pub(super) fn filters(&self, key: &WindowKey, filters: RelaunchFilters) {
-        if let Some(slot) = lock(&self.registry).windows.get_mut(key) {
-            slot.filters = Some(filters);
-        }
-    }
-
-    /// The list filters mirrored for `key`, if set.
-    pub fn filters_of(&self, key: &WindowKey) -> Option<RelaunchFilters> {
-        lock(&self.registry).windows.get(key)?.filters.clone()
+    pub(crate) fn relaunch_state(&self, key: &WindowKey) -> Option<serde_json::Value> {
+        Some(lock(&self.registry).windows.get(key)?.relaunch_state.clone())
     }
 
     /// Wakes `key`'s window alone.
@@ -451,7 +453,7 @@ impl Shared {
     }
 
     /// Returns `false` when `focused` is synthetic OS focus on a restored sibling window during update restart.
-    pub(super) fn accept_focus(&self, key: &WindowKey, focused: bool) -> bool {
+    pub(crate) fn accept_focus(&self, key: &WindowKey, focused: bool) -> bool {
         let now = self.now_ms();
         let mut registry = lock(&self.registry);
         let Some(slot) = registry.windows.get_mut(key) else { return false };
@@ -483,23 +485,14 @@ impl Shared {
 
     /// Moves a restored window to its saved macOS Space before storing its handle (and publishing its window number),
     /// returning focus to the restarting window once every sibling finishes moving.
-    pub(crate) fn finish_window_ready(
-        self: &Arc<Self>,
-        key: WindowKey,
-        handle: WindowHandle,
-        target_space: Option<u64>,
-        refocus: Option<(Arc<AtomicUsize>, WindowKey)>,
-    ) {
+    pub(crate) fn finish_window_ready(self: &Arc<Self>, key: WindowKey, handle: WindowHandle, target_space: Option<u64>) {
         let wid = handle.window_number();
         let registry = Arc::clone(self);
         let finish = move || {
             registry.set_handle(&key, handle);
             registry.wake_window(&key);
-            if let Some((remaining, focus_key)) = refocus
-                && remaining.fetch_sub(1, Ordering::AcqRel) == 1
-            {
-                registry.finish_relaunch_placement(&focus_key);
-            }
+            let placement = lock(&registry.registry).windows.get_mut(&key).and_then(|s| s.placement.take());
+            registry.placed(placement);
         };
         if let (Some(wid), Some(space)) = (wid, target_space) {
             self.updates.host().move_window_to_space(wid, space, Box::new(finish));
@@ -509,7 +502,7 @@ impl Shared {
     }
 
     /// Snapshots every open window for an update restart, putting `active` first so Frame 1 reopens where the user was.
-    pub(super) fn relaunch_windows(&self, active: &WindowKey) -> Vec<RelaunchWindow> {
+    pub fn relaunch_windows(&self, active: &WindowKey) -> Vec<RelaunchWindow> {
         let mut keys = self.open_keys();
         if let Some(pos) = keys.iter().position(|k| k == active) {
             let key = keys.remove(pos);
@@ -520,15 +513,19 @@ impl Shared {
         keys.into_iter()
             .filter_map(|key| {
                 let slot = registry.windows.get(&key)?;
+                let placement = slot.handle.as_ref().and_then(WindowHandle::placement).filter(valid_placement);
+                let wid = slot.handle.as_ref().and_then(WindowHandle::window_number).or(slot.number_for_test);
+                let space = wid.and_then(|wid| self.updates.host().window_space(wid));
+                let mut envelope = RelaunchWindow { kind: slot.kind, placement, space, state: slot.relaunch_state.clone() };
+                if !slot.kind.capabilities().hosts_sessions {
+                    return Some(envelope);
+                }
                 let key_str = key.to_string();
                 let session = slot
                     .showing
                     .clone()
                     .or_else(|| slot.waker.is_none().then(|| slot.opened_for.clone()).flatten())
                     .map(|id| SessionKey { machine: catalog.machine_of(&id), id });
-                let placement = slot.handle.as_ref().and_then(WindowHandle::placement).filter(valid_placement);
-                let wid = slot.handle.as_ref().and_then(WindowHandle::window_number).or(slot.number_for_test);
-                let space = wid.and_then(|wid| self.updates.host().window_space(wid));
                 let mut claimed = std::collections::BTreeSet::new();
                 for a in catalog.activity.iter().filter(|a| super::hosts::is_live(a) && a.window.as_deref() == Some(key_str.as_str())) {
                     claimed.insert(a.session.clone());
@@ -539,7 +536,10 @@ impl Shared {
                     }
                 }
                 let hosted = claimed.into_iter().map(|id| SessionKey { machine: catalog.machine_of(&id), id }).collect();
-                Some(RelaunchWindow { session, sidebar: slot.sidebar, filters: slot.filters.clone(), placement, space, hosted })
+                let mut seed = WindowSpawn::decode(slot.kind, &slot.relaunch_state)?;
+                seed.with_hosts(session, hosted);
+                envelope.state = seed.encode();
+                Some(envelope)
             })
             .collect()
     }
@@ -554,25 +554,29 @@ impl Shared {
     }
 
     /// The window is gone: its key leaves the open set, and its slot and views go with it.
-    pub(super) fn close_window(&self, key: &WindowKey) {
-        let oldest = {
-            let mut keys = lock(&self.keys);
-            keys.close(key);
-            keys.open_keys().next().cloned()
-        };
-        let survivor = {
+    pub(crate) fn close_window(&self, key: &WindowKey) {
+        lock(&self.keys).close(key);
+        let (survivor, slot) = {
             let mut registry = lock(&self.registry);
-            registry.windows.remove(key);
+            let Some(slot) = registry.windows.remove(key) else { return };
+            registry.release_quit_guard(key);
+            registry.todos.retain(|_, owner| &owner.window != key);
             registry.views.retain(|_, owner| owner != key);
             let views = std::mem::take(&mut registry.views);
             registry.view_machines.retain(|view, _| views.contains_key(view));
             registry.views = views;
-            if registry.last_focused.as_ref() == Some(key) {
-                registry.last_focused = None;
+            if slot.kind.capabilities().hosts_sessions {
+                registry.version += 1;
             }
-            registry.version += 1;
-            registry.last_focused.clone().or(oldest)
+            (registry.host(), slot)
         };
+        self.placed(slot.placement);
+        for event in slot.inbox {
+            self.reassign(event);
+        }
+        if !slot.kind.capabilities().hosts_sessions {
+            return;
+        }
         let closed = key.to_string();
         {
             let mut catalog = lock(&self.catalog);
@@ -583,14 +587,14 @@ impl Shared {
                         home.clone_from(&next);
                     }
                 }
-                None => catalog.last_home.clear(),
+                None => catalog.last_home.retain(|_, home| *home != closed),
             }
         }
         self.advance_first_sends();
         self.wake_all(Some(key));
     }
 
-    pub(super) fn set_waker(&self, key: &WindowKey, waker: Waker) {
+    pub(crate) fn set_waker(&self, key: &WindowKey, waker: Waker) {
         if let Some(slot) = lock(&self.registry).windows.get_mut(key) {
             slot.waker = Some(waker);
         }
@@ -645,14 +649,15 @@ impl Shared {
 
     pub(super) fn focused(&self, key: &WindowKey) {
         let mut registry = lock(&self.registry);
-        if registry.windows.contains_key(key) {
-            registry.last_focused = Some(key.clone());
+        registry.focus_seq += 1;
+        let seq = registry.focus_seq;
+        if let Some(slot) = registry.windows.get_mut(key) {
+            slot.focus_seq = seq;
         }
     }
 
-    /// The open window focused most recently.
     pub fn last_focused(&self) -> Option<WindowKey> {
-        lock(&self.registry).last_focused.clone()
+        lock(&self.registry).windows.iter().filter(|(_, s)| s.focus_seq > 0).max_by_key(|(_, s)| s.focus_seq).map(|(k, _)| k.clone())
     }
 
     /// Queues `event` for `key`'s window and wakes it; dropped when that window is closed.
@@ -680,6 +685,12 @@ impl Shared {
         let mut registry = lock(&self.registry);
         registry.numbers += 1;
         registry.numbers
+    }
+
+    /// The last number handed out, so a test counts what was asked between two points.
+    #[doc(hidden)]
+    pub fn asks_for_test(&self) -> u64 {
+        lock(&self.registry).numbers
     }
 
     /// Asks for a new session in `cwd` under `ask`; its first prompt chooses its CLI.
@@ -815,7 +826,7 @@ impl Shared {
         version
     }
 
-    pub(super) fn take_inbox(&self, window: &WindowKey) -> Vec<WindowEvent> {
+    pub(crate) fn take_inbox(&self, window: &WindowKey) -> Vec<WindowEvent> {
         lock(&self.registry).windows.get_mut(window).map(|slot| std::mem::take(&mut slot.inbox)).unwrap_or_default()
     }
 
@@ -826,7 +837,7 @@ impl Shared {
     }
 
     /// Folds the backend's queued events into the catalog and delivers the ones addressed to a window.
-    pub(super) fn absorb(&self) {
+    pub(crate) fn absorb(&self) {
         self.absorb_checking(None);
     }
 
@@ -881,9 +892,8 @@ impl Shared {
         if unwritten {
             self.edit_meta(MetaCommand::Load);
         }
-        let oldest = self.open_keys().into_iter().next();
         for (machine, event) in addressed {
-            let routed = lock(&self.registry).route(&machine, event, oldest.as_ref());
+            let routed = lock(&self.registry).route(&machine, event);
             if let Some((to, event)) = routed {
                 self.deliver(&to, event);
             }
@@ -895,6 +905,9 @@ impl Shared {
 mod chat;
 mod first_send;
 mod route;
+mod routing;
+mod todos;
+pub use todos::{Named, TodoCatalog};
 
 #[cfg(test)]
 mod tests;

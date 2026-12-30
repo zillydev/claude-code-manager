@@ -4,7 +4,7 @@
 
 use ccm_core::persist::MetaStore;
 use ccm_domain::backend::meta::MetaDoc;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::tokens::WINDOW;
 use rune::Runtime;
 
@@ -25,7 +25,7 @@ fn open(app: &mut TestApp, name: &str) {
     settle(&mut app.rt);
 }
 
-fn pick(rt: &mut Runtime<State>, name: &str) {
+fn pick(rt: &mut Runtime<WindowShell>, name: &str) {
     click(rt, "header-mode");
     let item = menu_item(rt, name);
     click(rt, &item);
@@ -33,8 +33,8 @@ fn pick(rt: &mut Runtime<State>, name: &str) {
 }
 
 /// The mode the window shows, as the header's trigger names it.
-fn shown(rt: &Runtime<State>) -> (&'static str, Option<String>) {
-    (rt.state.mode().id, elements(rt).text_in("header-mode", "value").map(str::to_owned))
+fn shown(rt: &Runtime<WindowShell>) -> (&'static str, Option<String>) {
+    (rt.state.session().mode().id, elements(rt).text_in("header-mode", "value").map(str::to_owned))
 }
 
 /// `session-meta.json` as stored, once the backend wrote `session`'s mode as `want`.
@@ -69,7 +69,7 @@ fn a_mode_picked_for_one_session_leaves_the_others_on_the_default_and_comes_back
     open(&mut app, A);
     assert_eq!(shown(&app.rt), ("conversation", Some("Conversation".into())), "A comes back in its own mode");
     let (_, mut window) = app.second_window(Some(app.sid(A)));
-    let drawn = |rt: &Runtime<State>| rt.state.transcript_view().rows().len() > 1;
+    let drawn = |rt: &Runtime<WindowShell>| rt.state.session().transcript_view().rows().len() > 1;
     app.pump_with(&mut [&mut window], "A's rows in a new window", |_, others| others.iter().all(|w| drawn(w)));
     settle(&mut window);
     assert_eq!(shown(&window), ("conversation", Some("Conversation".into())), "a new window opens A in its own mode");
@@ -125,8 +125,8 @@ fn the_settings_default_moves_only_the_sessions_without_a_mode_of_their_own() {
     let item = menu_item(&app.rt, "Conversation");
     click(&mut app.rt, &item);
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.config().appearance.default_mode, "conversation");
-    assert_eq!(app.rt.state.mode().id, "conversation", "the shown session, with no mode of its own, follows at once");
+    assert_eq!(app.rt.state.session().config().appearance.default_mode, "conversation");
+    assert_eq!(app.rt.state.session().mode().id, "conversation", "the shown session, with no mode of its own, follows at once");
     cmd(&mut app.rt, ',');
     settle(&mut app.rt);
 
@@ -147,8 +147,8 @@ fn a_mode_picked_in_one_window_reaches_another_window_showing_that_session_only(
     frames(&mut [&mut app.rt, &mut other, &mut third]);
     pick(&mut app.rt, "Truncated");
     frames(&mut [&mut app.rt, &mut other, &mut third]);
-    assert_eq!(other.state.mode().id, "truncated", "the other window showing A follows");
-    assert_eq!(third.state.mode().id, "default", "a window showing B does not");
+    assert_eq!(other.state.session().mode().id, "truncated", "the other window showing A follows");
+    assert_eq!(third.state.session().mode().id, "default", "a window showing B does not");
     assert_eq!(elements(&other).text_in("header-mode", "value"), Some("Truncated"));
 }
 
@@ -157,6 +157,7 @@ fn two_picks_in_one_frame_land_as_the_last() {
     let mut app = start(Seed::new());
     open(&mut app, A);
     app.rt.update(|s, _| {
+        let s = s.session_mut();
         s.set_mode("conversation");
         s.set_mode("default");
     });
@@ -164,5 +165,5 @@ fn two_picks_in_one_frame_land_as_the_last() {
     assert_eq!(shown(&app.rt), ("default", Some("Default".into())));
     let doc = stored_once(&mut app, A, None);
     assert!(doc.sessions.get(app.id(A)).is_none_or(|m| m.mode.is_none()), "the second pick cleared the first's save");
-    assert!(app.rt.state.data().meta.sessions.get(app.id(A)).is_none_or(|m| m.mode.is_none()), "and the window's copy agrees");
+    assert!(app.rt.state.session().data().meta.sessions.get(app.id(A)).is_none_or(|m| m.mode.is_none()), "and the window's copy agrees");
 }

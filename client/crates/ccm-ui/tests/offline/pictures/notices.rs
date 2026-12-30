@@ -41,15 +41,15 @@ fn copied() -> Seed {
 /// The OS hands the window a link that is not the app's.
 fn deep_link(app: &mut TestApp, _: (f32, f32)) {
     app.rt.update(|s, tx| open_url(s, "https://example.com/not-a-session", tx));
-    app.pump_until("the router refuses the link", |rt| rt.state.link_refused().is_some());
+    app.pump_until("the router refuses the link", |rt| rt.state.session().link_refused().is_some());
     settle(&mut app.rt);
 }
 
 /// The captured `/tmp/demo` sessions name a folder this Mac does not have: Open in Zed refuses it.
 fn zed_error(app: &mut TestApp, _: (f32, f32)) {
-    let demo = app.rt.state.rows().iter().find(|r| r.cwd.as_deref() == Some("/tmp/demo")).map(|r| r.id.clone());
+    let demo = app.rt.state.session().rows().iter().find(|r| r.cwd.as_deref() == Some("/tmp/demo")).map(|r| r.id.clone());
     let demo = demo.unwrap_or_else(|| panic!("no session in /tmp/demo"));
-    app.rt.update(|s, _| s.select(&demo));
+    app.rt.update(|s, _| s.session_mut().select(&demo));
     app.until_shown(&demo);
     click(&mut app.rt, "open-in-zed");
     app.pump_until("the refusal", |rt| crate::support::elements(rt).has("zed-error"));
@@ -75,7 +75,7 @@ fn load_error(app: &mut TestApp, _: (f32, f32)) {
 /// A command `HOSTED`'s own CLI does not list, refused under the box.
 fn refused(app: &mut TestApp, _: (f32, f32)) {
     replied(app, Idle);
-    app.pump_until("its CLI's commands", |rt| rt.state.chat().is_some_and(|c| c.own_info));
+    app.pump_until("its CLI's commands", |rt| rt.state.session().chat().is_some_and(|c| c.own_info));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "/frobnicate now");
     enter(&mut app.rt);
@@ -92,7 +92,7 @@ fn fork(app: &mut TestApp, _: (f32, f32)) {
     right_click(&mut app.rt, &row);
     click(&mut app.rt, "turn-fork");
     app.pump_until("the fork", |rt| {
-        rt.state.active_id().is_some_and(|s| s.as_str() != from) && !rt.state.transcript_view().turns().is_empty()
+        rt.state.session().active_id().is_some_and(|s| s.as_str() != from) && !rt.state.session().transcript_view().turns().is_empty()
     });
     settle(&mut app.rt);
 }
@@ -115,7 +115,7 @@ fn fork_refused(app: &mut TestApp, _: (f32, f32)) {
 fn missed(app: &mut TestApp, _: (f32, f32)) {
     open(app, "rewound-branch");
     let id = app.sid("rewound-branch");
-    app.rt.state.open_at(&id, prompt("rewound-branch", 1));
+    app.rt.state.session_mut().open_at(&id, prompt("rewound-branch", 1));
     settle(&mut app.rt);
 }
 

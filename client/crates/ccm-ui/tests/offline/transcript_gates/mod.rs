@@ -7,7 +7,7 @@ mod drift;
 pub mod select;
 mod strict;
 
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use crate::support::{Seed, TestApp, rect, settle};
@@ -26,7 +26,7 @@ pub struct Shown {
 /// viewport shows, descending into any that starts above the viewport's top, down to one that starts inside it or to
 /// a leaf. A leaf drawing no text (a rule, a marker's box) and a list item's marker are skipped: the reader's place is
 /// the text they read.
-pub fn first_shown(rt: &Runtime<State>) -> Shown {
+pub fn first_shown(rt: &Runtime<WindowShell>) -> Shown {
     let all = rt.elements();
     let [_, top, _, h] = rect(rt, SCROLL);
     let mut kids: Vec<Vec<usize>> = vec![Vec::new(); all.len()];
@@ -76,7 +76,7 @@ fn walk(
 }
 
 /// Where block `id` sits below the viewport's top now.
-fn place(rt: &Runtime<State>, id: &str) -> Option<f32> {
+fn place(rt: &Runtime<WindowShell>, id: &str) -> Option<f32> {
     let [_, top, ..] = rect(rt, SCROLL);
     let tail = format!("/{id}");
     rt.elements().into_iter().find(|e| !e.exiting && e.path.ends_with(&tail)).map(|e| e.rect[1] - top)
@@ -85,7 +85,7 @@ fn place(rt: &Runtime<State>, id: &str) -> Option<f32> {
 /// Runs frames until nothing animates `SETTLED` times running, checking on every one that the block `was` names is still
 /// where it was within half a point. The idle frames deliver the first's layout reports (the viewport's width, which the
 /// rows' Markdown is laid out for) and step the scroll past the anchor's own move, so the next change anchors afresh.
-pub fn holds_each_frame(rt: &mut Runtime<State>, was: &Shown, what: &str) {
+pub fn holds_each_frame(rt: &mut Runtime<WindowShell>, was: &Shown, what: &str) {
     let mut idle = 0;
     for frame in 0..MAX_FRAMES {
         let busy = rt.frame(FRAME);
@@ -99,7 +99,7 @@ pub fn holds_each_frame(rt: &mut Runtime<State>, was: &Shown, what: &str) {
 }
 
 /// Wheels the transcript by `dy` (positive scrolls up) at its centre and lets it rest.
-pub fn wheel(rt: &mut Runtime<State>, dy: f32) {
+pub fn wheel(rt: &mut Runtime<WindowShell>, dy: f32) {
     let [x, y, w, h] = rect(rt, SCROLL);
     rt.pointer_move(x + w / 2.0, y + h / 2.0);
     rt.wheel(x + w / 2.0, y + h / 2.0, dy);
@@ -108,9 +108,9 @@ pub fn wheel(rt: &mut Runtime<State>, dy: f32) {
 
 /// Wheels to the very top, then down `fraction` of the rows' laid-out height, in viewport-sized steps so the rows on
 /// the way are measured.
-pub fn to_fraction(rt: &mut Runtime<State>, fraction: f32) {
+pub fn to_fraction(rt: &mut Runtime<WindowShell>, fraction: f32) {
     to_top(rt);
-    let Some(total) = rt.state.transcript_view().scroll.content_h() else { panic!("no rows laid out") };
+    let Some(total) = rt.state.session().transcript_view().scroll.content_h() else { panic!("no rows laid out") };
     let [.., h] = rect(rt, SCROLL);
     let mut left = total * fraction;
     while left > 0.0 {
@@ -122,9 +122,9 @@ pub fn to_fraction(rt: &mut Runtime<State>, fraction: f32) {
 }
 
 /// Wheels to the very top.
-pub fn to_top(rt: &mut Runtime<State>) {
+pub fn to_top(rt: &mut Runtime<WindowShell>) {
     for _ in 0..TRIES {
-        if rt.state.transcript_view().scroll.at_top() {
+        if rt.state.session().transcript_view().scroll.at_top() {
             return;
         }
         wheel(rt, TO_TOP);
@@ -134,7 +134,7 @@ pub fn to_top(rt: &mut Runtime<State>) {
 
 /// A few wheel steps up and down, so Rune scrolls rows it kept from before a width change: a kept paint from an old
 /// width would differ and fail the runtime's strict check.
-pub fn nudge(rt: &mut Runtime<State>) {
+pub fn nudge(rt: &mut Runtime<WindowShell>) {
     for dy in [NUDGE, NUDGE, -NUDGE, -NUDGE] {
         wheel(rt, dy);
     }

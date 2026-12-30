@@ -345,7 +345,7 @@ pub fn working(name: &'static str) -> Seed {
 }
 
 pub fn work(app: &mut TestApp, name: &str) {
-    app.poll_until("its session", |rt| rt.state.rows().iter().any(|r| r.automation.is_some()));
+    app.poll_until("its session", |rt| rt.state.session().rows().iter().any(|r| r.automation.is_some()));
     crate::workers::prompt(app, name, ccm_domain::SessionState::Running);
 }
 
@@ -355,7 +355,7 @@ pub fn many() -> Seed {
 }
 
 pub fn ask_long_ago(app: &mut TestApp) {
-    app.poll_until("its session", |rt| rt.state.rows().iter().any(|r| r.automation.is_some()));
+    app.poll_until("its session", |rt| rt.state.session().rows().iter().any(|r| r.automation.is_some()));
     crate::workers::prompt(app, "asks", ccm_domain::SessionState::AwaitingInput);
 }
 
@@ -366,7 +366,7 @@ pub fn asking() -> Seed {
 
 /// Has the waiting run's session ask, as its script's prompt did.
 pub fn ask(app: &mut TestApp) {
-    app.poll_until("its session", |rt| rt.state.rows().iter().any(|r| r.automation.is_some()));
+    app.poll_until("its session", |rt| rt.state.session().rows().iter().any(|r| r.automation.is_some()));
     crate::workers::prompt(app, RESOLVE, ccm_domain::SessionState::AwaitingInput);
 }
 
@@ -384,7 +384,7 @@ pub fn surviving() -> Seed {
 pub fn on_tab(app: &mut TestApp) {
     let home = app.root.display().to_string();
     app.rt.state.shared().set_home_for_test(&home);
-    app.poll_until("the automations", |rt| !rt.state.automations().is_empty() && rt.state.has_registry());
+    app.poll_until("the automations", |rt| !rt.state.session().automations().is_empty() && rt.state.session().has_registry());
     crate::support::cmd(&mut app.rt, '5');
     app.settle();
 }
@@ -410,7 +410,7 @@ pub fn click_in_list(app: &mut TestApp, list: &str, key: &str) {
 pub fn overview(app: &mut TestApp, key: u8) {
     on_tab(app);
     click_in_list(app, "automation-list", &format!("automation:{}", automation(key)));
-    app.pump_until("its runs", |rt| rt.state.data().runs_of(&automation(key)).is_some_and(|r| r.loaded));
+    app.pump_until("its runs", |rt| rt.state.session().data().runs_of(&automation(key)).is_some_and(|r| r.loaded));
     app.settle();
 }
 
@@ -418,6 +418,6 @@ pub fn overview(app: &mut TestApp, key: u8) {
 pub fn run_page(app: &mut TestApp, key: u8, number: u64) {
     overview(app, key);
     click_in_list(app, "automation-overview", &format!("run:{}", run_id(key, number)));
-    app.pump_until("its output", |rt| rt.state.shown_run().is_some() && rt.state.run_log().is_none_or(|log| log.read));
+    app.pump_until("its output", |rt| rt.state.session().shown_run().is_some() && rt.state.session().run_log().is_none_or(|log| log.read));
     app.settle();
 }

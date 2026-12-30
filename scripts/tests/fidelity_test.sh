@@ -967,7 +967,8 @@ check(os.listdir(rec_tmp) == [], f"record leaves no scratch behind: {os.listdir(
 
 # record's own fence: never the real claude under --claude, never the lane's sandbox as --sandbox.
 part = "record-refusals"
-lane_path = subprocess.run([os.path.join(checkout, "scripts", "real-claude.sh"), "path"], capture_output=True, text=True).stdout.strip()
+# Asked under record's own HOME: the user's lane is a different path there, which the fence would let the stand-in write to.
+lane_path = run(os.path.join(checkout, "scripts", "real-claude.sh"), "path", env=rec_env).stdout.strip()
 never = os.path.join(tmp, "never.jsonl")
 refusals = [("the lane's sandbox", ["--claude", STUB, "--sandbox", lane_path], "agents' sandbox")]
 if real:

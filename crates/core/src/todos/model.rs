@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
@@ -8,47 +7,77 @@ use uuid::Uuid;
 
 use super::blobs;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Bug,
-    Feature,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Actor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
-impl FromStr for Kind {
-    type Err = anyhow::Error;
-    fn from_str(value: &str) -> Result<Self> {
-        match value {
-            "bug" => Ok(Self::Bug),
-            "feature" => Ok(Self::Feature),
-            _ => bail!("expected bug or feature"),
+pub(super) fn check_session(s: Option<&str>) -> Result<()> {
+    ensure!(
+        s.is_none_or(|s| !s.is_empty() && s.trim() == s && !s.chars().any(char::is_control)),
+        "invalid session ID"
+    );
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub workspace: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(deserialize_with = "utc")]
+    pub at: DateTime<Utc>,
+}
+
+impl Claim {
+    pub fn actor(&self) -> Actor {
+        Actor {
+            workspace: Some(self.workspace),
+            session: self.session.clone(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FileRef {
+    pub name: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Note {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<Actor>,
     #[serde(deserialize_with = "utc")]
     pub at: DateTime<Utc>,
     pub text: String,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Data {
     pub version: u64,
     pub items: Vec<Todo>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Todo {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<Uuid>,
-    pub kind: Kind,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -57,16 +86,38 @@ pub(super) struct Todo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_by: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub claimed_by: Option<Uuid>,
+    pub claimed_by: Option<Claim>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_utc"
+    )]
+    pub done_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done_by: Option<Actor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion: Option<Uuid>,
+    pub ownership: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<Actor>,
+    pub revision: Uuid,
+    #[serde(deserialize_with = "utc")]
+    pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<String>,
+    pub attachments: Vec<FileRef>,
     #[serde(deserialize_with = "utc")]
     pub created_at: DateTime<Utc>,
 }
 
-fn utc<'de, D: serde::Deserializer<'de>>(input: D) -> Result<DateTime<Utc>, D::Error> {
+fn optional_utc<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Stamp(#[serde(deserialize_with = "utc")] DateTime<Utc>);
+    Ok(Option::<Stamp>::deserialize(d)?.map(|s| s.0))
+}
+
+pub(super) fn utc<'de, D: serde::Deserializer<'de>>(input: D) -> Result<DateTime<Utc>, D::Error> {
     use serde::de::Error;
     let raw = String::deserialize(input)?;
     let value = DateTime::parse_from_rfc3339(&raw).map_err(D::Error::custom)?;
@@ -120,12 +171,43 @@ pub(super) fn reference(s: &str) -> Result<String> {
 }
 
 impl Todo {
+    pub(super) fn touch(&mut self, actor: Option<Actor>) {
+        self.revision = Uuid::new_v4();
+        self.updated_at = Utc::now().max(
+            self.updated_at
+                .checked_add_signed(chrono::Duration::nanoseconds(1))
+                .unwrap_or(self.updated_at),
+        );
+        self.updated_by = actor;
+    }
     fn validate(&self) -> Result<()> {
         ensure!(lower_hex(&self.id, 6), "invalid todo id {:?}", self.id);
         ensure!(
             self.repo.is_none() || self.workspace.is_none(),
             "choose either repo or workspace"
         );
+        ensure!(
+            self.done_at.is_some() == self.done_by.is_some()
+                && self.done_at.is_some() == self.completion.is_some(),
+            "incomplete completion record"
+        );
+        if let Some(c) = &self.claimed_by {
+            ensure!(self.done_at.is_none(), "done todo holds a claim");
+            check_session(c.session.as_deref())?;
+            ensure!(
+                self.workspace
+                    .is_none_or(|w| w == c.workspace && c.session.is_some()),
+                "workspace claim requires its own session"
+            );
+        }
+        for a in self
+            .done_by
+            .iter()
+            .chain(&self.updated_by)
+            .chain(self.notes.iter().filter_map(|n| n.author.as_ref()))
+        {
+            check_session(a.session.as_deref())?;
+        }
         crate::registry::validate_space_name(&self.space)?;
         ensure!(title(&self.title)? == self.title, "untrimmed title");
         if let Some(body) = &self.body {
@@ -144,7 +226,14 @@ impl Todo {
             );
         }
         let mut seen = HashSet::new();
-        for name in &self.attachments {
+        for file in &self.attachments {
+            let name = &file.name;
+            ensure!(
+                !file.display_name.is_empty()
+                    && !file.display_name.contains('/')
+                    && !file.display_name.chars().any(char::is_control),
+                "invalid attachment display name"
+            );
             ensure!(
                 blobs::valid_name(name) && seen.insert(name),
                 "invalid or duplicate attachment {name:?}"
@@ -165,44 +254,75 @@ impl Todo {
 impl Data {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1,
+            self.version == 2,
             "unsupported todos.json version {}",
             self.version
         );
-        let mut incoming = HashMap::new();
-        for task in &self.items {
+        let mut by_id = HashMap::new();
+        for (i, task) in self.items.iter().enumerate() {
             task.validate()
                 .with_context(|| format!("invalid todo [{}]", task.id))?;
             ensure!(
-                incoming.insert(&task.id, 0usize).is_none(),
+                by_id.insert(&task.id, i).is_none(),
                 "duplicate todo id {}",
                 task.id
             );
         }
-        // Count edges toward blockers. Missing endpoints have no edges to drain.
-        for task in &self.items {
-            for id in &task.blocked_by {
-                if let Some(n) = incoming.get_mut(id) {
-                    *n += 1;
-                }
+        for t in &self.items {
+            if let Some(id) = &t.parent {
+                ensure!(
+                    lower_hex(id, 6) && id != &t.id,
+                    "invalid parent {id:?} for [{}]",
+                    t.id
+                );
+                let parent = &self.items[*by_id
+                    .get(id)
+                    .with_context(|| format!("missing parent [{id}] of [{}]", t.id))?];
+                ensure!(
+                    t.location() == parent.location(),
+                    "todo [{}] must share its parent [{id}] scope",
+                    t.id
+                );
             }
         }
-        let by_id: HashMap<_, _> = self.items.iter().map(|t| (&t.id, t)).collect();
-        let mut queue: Vec<_> = self.items.iter().filter(|t| incoming[&t.id] == 0).collect();
-        let mut drained = 0;
-        while let Some(task) = queue.pop() {
-            drained += 1;
-            for id in &task.blocked_by {
-                if let Some(n) = incoming.get_mut(id) {
-                    *n -= 1;
-                    if *n == 0 {
-                        queue.push(by_id[id]);
-                    }
-                }
-            }
-        }
-        ensure!(drained == self.items.len(), "todo blockers form a cycle");
+        ensure!(
+            self.acyclic(&by_id, |t| t.parent.as_slice()),
+            "todo parents form a cycle"
+        );
+        ensure!(
+            self.acyclic(&by_id, |t| &t.blocked_by),
+            "todo blockers form a cycle"
+        );
         Ok(())
+    }
+
+    fn acyclic(&self, by_id: &HashMap<&String, usize>, edges: fn(&Todo) -> &[String]) -> bool {
+        // Drain each graph independently. Missing blockers have no incoming edges to count.
+        let mut incoming = vec![0usize; self.items.len()];
+        let targets = |i: usize| {
+            edges(&self.items[i])
+                .iter()
+                .filter_map(|id| by_id.get(id).copied())
+        };
+        for i in 0..self.items.len() {
+            for j in targets(i) {
+                incoming[j] += 1;
+            }
+        }
+        let mut queue: Vec<_> = (0..self.items.len())
+            .filter(|&i| incoming[i] == 0)
+            .collect();
+        let mut drained = 0;
+        while let Some(i) = queue.pop() {
+            drained += 1;
+            for j in targets(i) {
+                incoming[j] -= 1;
+                if incoming[j] == 0 {
+                    queue.push(j);
+                }
+            }
+        }
+        drained == self.items.len()
     }
 
     pub fn resolve(&self, query: &str) -> Result<usize> {

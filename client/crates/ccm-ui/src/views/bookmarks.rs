@@ -3,6 +3,7 @@
 //! card per bookmark with the ⚑, a one-line preview and its time. A click opens the session at that message here; the
 //! pane stays, and the opened card and a card under the pointer or keyboard focus draw their border in the accent.
 
+use crate::WindowShell;
 use ccm_domain::SessionRow;
 use rune::{Direction, El, col, el, row, text};
 
@@ -96,7 +97,7 @@ fn card(s: &State, r: &SessionRow, message: &str, t: &Theme) -> El {
         .focus_border(t.p.accent);
     button(card)
         .role("listitem")
-        .on_press(move |s: &mut State| s.open_at(&session, at.clone()))
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_at(&session, at.clone()))
         .child(text("⚑").font(t.font.control).color(t.p.accent))
         .child(text(snippet).key("snippet").dir(Direction::Auto).shrink().truncate().font(t.font.control).color(tone))
         .child(el().grow(size::FILL))

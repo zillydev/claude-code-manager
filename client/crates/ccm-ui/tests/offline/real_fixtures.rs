@@ -14,7 +14,7 @@ fn open(app: &mut TestApp, name: &str) -> Vec<Turn> {
     reveal(&mut app.rt, &key);
     click(&mut app.rt, &key);
     app.until_shown(&app.sid(name));
-    app.rt.state.transcript_view().turns().to_vec()
+    app.rt.state.session().transcript_view().turns().to_vec()
 }
 
 fn blocks(turns: &[Turn]) -> impl Iterator<Item = &Block> {
@@ -30,7 +30,7 @@ fn tool_calls(turns: &[Turn]) -> Vec<(&str, Option<&ccm_domain::backend::transcr
 #[test]
 fn every_fixture_session_is_listed_under_its_provider() {
     let app = TestApp::read_only();
-    let rows = app.rt.state.rows();
+    let rows = app.rt.state.session().rows();
     for (name, id) in &app.ids {
         let row = rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("{name} ({id}) is not listed"));
         let want = if name.starts_with("agy-") { Provider::Agy } else { Provider::Claude };
@@ -43,7 +43,7 @@ fn every_fixture_session_is_listed_under_its_provider() {
 #[test]
 fn claude_forks_link_to_the_parent_their_derived_from_line_names() {
     let app = TestApp::read_only();
-    let rows = app.rt.state.rows();
+    let rows = app.rt.state.session().rows();
     let lineage = |name: &str| {
         let id = app.id(&format!("lineage-family/{name}"));
         rows.iter().find(|r| r.id.as_str() == id).unwrap_or_else(|| panic!("{name} is not listed")).lineage.clone()
@@ -73,7 +73,7 @@ fn claude_forks_mark_the_turn_they_branched_at() {
     let id = |app: &TestApp, name: &str| app.id(&format!("lineage-family/{name}")).to_owned();
     let marked = |app: &mut TestApp, name: &str| {
         open(app, &format!("lineage-family/{name}"));
-        let marks = app.rt.state.transcript_view().marks().clone();
+        let marks = app.rt.state.session().transcript_view().marks().clone();
         let refs: Vec<String> = marks.rows.values().flat_map(|r| r.refs.iter().map(|f| f.session.as_str().to_owned())).collect();
         let origin = marks.rows.values().find_map(|r| r.origin.as_ref()).map(|o| o.parent.as_str().to_owned());
         (refs, origin)
@@ -158,7 +158,7 @@ fn a_generated_long_session_reads_whole_in_a_copy_of_its_own() {
     let mut app = Seed::new().copied().with_long().start();
     let shared = TestApp::read_only();
     assert_ne!(app.root, shared.root, "a mutating app works on its own copy");
-    assert!(!shared.rt.state.rows().iter().any(|r| r.id.as_str() == app.id("long")));
+    assert!(!shared.rt.state.session().rows().iter().any(|r| r.id.as_str() == app.id("long")));
     let turns = open(&mut app, "long");
     let prompts = turns.iter().filter(|t| matches!(t.kind, TurnKind::User { .. })).count();
     assert_eq!(prompts, 2_000);
@@ -171,5 +171,5 @@ fn pumping_waits_out_the_views_own_timers() {
     open(&mut app, "claude-edit-diff");
     crate::support::cmd(&mut app.rt, 'f');
     crate::support::type_text(&mut app.rt, "sum_two");
-    app.pump_until("the find bar's hits", |rt| !rt.state.transcript_view().search().hits().is_empty());
+    app.pump_until("the find bar's hits", |rt| !rt.state.session().transcript_view().search().hits().is_empty());
 }

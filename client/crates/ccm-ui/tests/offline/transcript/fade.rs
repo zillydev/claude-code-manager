@@ -24,7 +24,7 @@ impl Screen {
         Self { renderer, gpu }
     }
 
-    fn capture(&mut self, rt: &mut Runtime<ccm_ui::State>, (w, h): (f32, f32)) -> (u32, u32, Vec<u8>) {
+    fn capture(&mut self, rt: &mut Runtime<ccm_ui::WindowShell>, (w, h): (f32, f32)) -> (u32, u32, Vec<u8>) {
         let _slot = gpu_slot::take();
         let (pw, ph) = ((w * SCALE) as u32, (h * SCALE) as u32);
         let target = Offscreen::new(&self.gpu.device, pw, ph);
@@ -62,7 +62,7 @@ fn peak_delta(rgba: &[u8], pw: u32, ph: u32, r: [f32; 4], bg: [u8; 3]) -> u8 {
 /// Wheels `rt` upward in small steps until a drawn element matching `pred` lands with its vertical centre inside
 /// `[vp_bottom - top_margin, vp_bottom - bottom_margin]`, returning its rect.
 fn scroll_element_into_bottom_band(
-    rt: &mut Runtime<ccm_ui::State>,
+    rt: &mut Runtime<ccm_ui::WindowShell>,
     top_margin: f32,
     bottom_margin: f32,
     pred: impl Fn(&rune::ElementInfo) -> bool,

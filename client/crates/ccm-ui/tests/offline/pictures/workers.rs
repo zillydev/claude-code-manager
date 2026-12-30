@@ -63,7 +63,7 @@ fn live(app: &mut TestApp) {
 fn worker_open(app: &mut TestApp, _: (f32, f32)) {
     live(app);
     let id = app.sid("Sidebar rows");
-    app.rt.update(|s, _| s.select(&id));
+    app.rt.update(|s, _| s.session_mut().select(&id));
     app.until_shown(&id);
     settle(&mut app.rt);
 }

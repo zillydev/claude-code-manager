@@ -1,12 +1,12 @@
 //! Small pieces the views share: buttons that leave keyboard focus where it was, glyphs, status dots, chips, names,
 //! text fields, notices, popovers and dialogs.
 
+use crate::WindowShell;
 use ccm_domain::Provider;
 use rune::{Align, Cursor, Direction, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use rune_kit::ScrollBar;
 
 use crate::list::registry::Label;
-use crate::state::{State, keys};
 use crate::tokens::glyphs::{self, CLOSE, Status};
 use crate::tokens::{SHORT_TEXT_CHARS, Theme, Tone, bars, radii, size};
 
@@ -162,7 +162,7 @@ pub(super) fn field(edit: &TextEdit, font: TextStyle, key: &str, label: &str, pl
 
 /// A field's line inside its box, the field growing before what follows it; a press on the box around the field
 /// focuses it (`focus`) rather than blurring it.
-pub(super) fn field_line(key: &str, field: El, focus: fn(&mut State), t: &Theme) -> El {
+pub(super) fn field_line(key: &str, field: El, focus: fn(&mut WindowShell), t: &Theme) -> El {
     row().key(key).pr(t.space.xxs).center_y().cursor(Cursor::Text).preserve_focus_on_press(true).on_press(focus).child(field)
 }
 
@@ -173,7 +173,7 @@ pub(super) fn field_clear(key: &str, label: &str, t: &Theme) -> El {
 }
 
 /// A one-line notice across the main pane, its text in `tone`; with `dismiss`, a ✕ that takes it away.
-pub(super) fn notice(key: &str, message: &str, tone: Tone, dismiss: Option<fn(&mut State)>, t: &Theme) -> El {
+pub(super) fn notice(key: &str, message: &str, tone: Tone, dismiss: Option<fn(&mut WindowShell)>, t: &Theme) -> El {
     let says = text(message.to_owned()).key("text").wrap().grow(size::FILL).min_w(size::ZERO).font(t.font.control).color(t.p.tone(tone));
     let line = row()
         .key(key)
@@ -205,6 +205,11 @@ pub(super) fn popover(el: El, t: &Theme) -> El {
 /// A drawn menu's surface: `rounded`, its items reaching both edges, a focusable modal a press outside or Escape
 /// closes, presses inside leaving focus where it was.
 pub(super) fn menu_surface(el: El, t: &Theme) -> El {
+    drawn_menu(el, |s| s.session_mut().close_menu(), t)
+}
+
+/// `menu_surface` in any window: `dismiss` closes it.
+pub(super) fn drawn_menu(el: El, dismiss: fn(&mut WindowShell), t: &Theme) -> El {
     el.py(t.space.xs)
         .radius(radii::CONTROL)
         .fill(t.p.raised)
@@ -213,12 +218,12 @@ pub(super) fn menu_surface(el: El, t: &Theme) -> El {
         .focusable(true)
         .no_focus_ring()
         .preserve_focus_on_press(true)
-        .modal_tx(true, |s: &mut State, _tx: &mut Tx| s.close_menu())
+        .modal_tx(true, move |s: &mut WindowShell, _tx: &mut Tx| dismiss(s))
 }
 
 /// A dialog's card: `width` wide, focusable and modal (a press outside and Escape call `dismiss`), with the keymap's
 /// preview, since previews inside a modal walk only its focused ancestors.
-pub(super) fn dialog(key: &str, role: &'static str, label: impl Into<String>, width: f32, dismiss: fn(&mut State), t: &Theme) -> El {
+pub(super) fn dialog(key: &str, role: &'static str, label: impl Into<String>, width: f32, dismiss: fn(&mut WindowShell), t: &Theme) -> El {
     col()
         .key(key)
         .role(role)
@@ -232,8 +237,8 @@ pub(super) fn dialog(key: &str, role: &'static str, label: impl Into<String>, wi
         .shadow(size::SHADOW_Y, size::SHADOW_BLUR, t.p.shadow)
         .focusable(true)
         .no_focus_ring()
-        .modal_tx(true, move |s: &mut State, _tx: &mut Tx| dismiss(s))
-        .on_key_preview(keys::on_preview)
+        .modal_tx(true, move |s: &mut WindowShell, _tx: &mut Tx| dismiss(s))
+        .on_key_preview(WindowShell::preview)
 }
 
 /// The scrim a dialog's `card` sits centred on, over the whole window.
@@ -244,7 +249,7 @@ pub(super) fn scrim(key: &str, card: El, t: &Theme) -> El {
 /// A vertical scroll viewport with its affordances: edges that fade while content hides past them, and the classic
 /// scroll bar in a gutter of its own.
 #[track_caller]
-pub(super) fn scrolling(viewport: El, t: &Theme) -> El {
+pub(crate) fn scrolling(viewport: El, t: &Theme) -> El {
     hard_scrolling(viewport, t).scroll_edge_fade(size::SCROLL_FADE)
 }
 
@@ -262,6 +267,12 @@ pub(super) fn hard_scrolling(viewport: El, t: &Theme) -> El {
 #[track_caller]
 pub(super) fn padded_scrolling(viewport: El, t: &Theme) -> El {
     viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bars::classic(t).inside())
+}
+
+/// `padded_scrolling` with a slim bar and fading edges, for a Todos window's panes.
+#[track_caller]
+pub(super) fn slim_scrolling(viewport: El, t: &Theme) -> El {
+    viewport.scroll(ScrollSpec::default()).scroll_bar_styled(bars::slim(t)).scroll_edge_fade(size::SCROLL_FADE)
 }
 
 /// A transcript's vertical scroll viewport (`spec` sticks it to the bottom while the reader follows it), with the

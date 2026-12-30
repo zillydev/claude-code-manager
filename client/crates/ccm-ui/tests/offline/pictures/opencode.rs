@@ -119,7 +119,7 @@ const TOOLS: &str = "opencode-tools";
 /// `session` in Everything from the text `from` down, the cards of `tools` in view.
 fn cards(app: &mut TestApp, session: &str, from: &str, tools: &[&str]) {
     at_top(app, session);
-    app.rt.update(|s, _| s.set_mode("everything"));
+    app.rt.update(|s, _| s.session_mut().set_mode("everything"));
     settle(&mut app.rt);
     down_to_text(app, from);
     let shown = app.rt.elements();
@@ -163,7 +163,7 @@ fn streamed(app: &mut TestApp, _: (f32, f32)) {
     crate::chat::codex::first_send(app, "Count to two in the shell");
     held.reached();
     app.pump_until("both lines", |rt| {
-        let blocks = rt.state.chat().map(|c| c.live.blocks().to_vec()).unwrap_or_default();
+        let blocks = rt.state.session().chat().map(|c| c.live.blocks().to_vec()).unwrap_or_default();
         blocks.iter().any(|b| b.result.as_ref().is_some_and(|r| r.text == "one\ntwo\n"))
     });
     settle(&mut app.rt);
@@ -203,7 +203,7 @@ fn question(app: &mut TestApp, size: (f32, f32)) {
 fn queued(app: &mut TestApp, _: (f32, f32)) {
     let held = hold(app, "Seventy-eight.");
     crate::chat::codex::first_send(app, "Count to twelve");
-    app.pump_until("a turn of OpenCode's", |rt| rt.state.chat().is_some_and(|c| !c.live.blocks().is_empty()));
+    app.pump_until("a turn of OpenCode's", |rt| rt.state.session().chat().is_some_and(|c| !c.live.blocks().is_empty()));
     type_text(&mut app.rt, "Then say done");
     crate::chat::queue(&mut app.rt);
     app.pump_until("it waits", |rt| elements(rt).has("queued-send-now"));
@@ -217,7 +217,7 @@ fn stopped(app: &mut TestApp, _: (f32, f32)) {
     crate::chat::codex::first_send(app, "Count to two in the shell");
     app.pump_until("the call", |rt| crate::chat::codex::live_tools(rt) == ["shell"]);
     drop(end);
-    let cause = |rt: &rune::Runtime<ccm_ui::State>| rt.state.chat()?.activity.as_ref()?.retry_cause.clone();
+    let cause = |rt: &rune::Runtime<ccm_ui::WindowShell>| rt.state.session().chat()?.activity.as_ref()?.retry_cause.clone();
     app.pump_until("the service stopped", |rt| cause(rt).as_deref() == Some("service_stopped"));
     settle(&mut app.rt);
     let row = app.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("activity-phrase")).unwrap();

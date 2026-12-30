@@ -4,9 +4,12 @@
 //! sessions' headers, and Load more while the backend holds more. Return runs the query; the popup at the caret draws
 //! in the overlay layer (`popup`).
 
+pub(super) use popup::month;
+
 mod popup;
 mod results;
 
+use crate::WindowShell;
 use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Tx, col, row, text};
 
@@ -27,17 +30,18 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
         .single_line()
         .grow(size::FILL)
         .min_w(size::ZERO)
-        .on_edit(|s: &mut State| &mut s.find.query)
-        .on_input_change(|s: &mut State, _tx: &mut Tx| s.find_edited())
-        .on_input_key(on_find_key)
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.submit_find())
-        .on_focus_change(|s: &mut State, focused: bool, _tx: &mut Tx| {
+        .on_edit(|s: &mut WindowShell| &mut s.session_mut().find.query)
+        .on_input_change(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().find_edited())
+        .on_input_key(|w: &mut WindowShell, ev, tx| on_find_key(w.session_mut(), ev, tx))
+        .on_submit(|s: &mut WindowShell, _tx: &mut Tx| s.session_mut().submit_find())
+        .on_focus_change(|s: &mut WindowShell, focused: bool, _tx: &mut Tx| {
+            let s = s.session_mut();
             s.focus_moved(KeyFocus::Other, focused);
             s.find_focus(focused);
         });
-    let mut boxed_field = field_line("find-box", field, |s: &mut State| s.find.query.focused = true, t).w_full();
+    let mut boxed_field = field_line("find-box", field, |s: &mut WindowShell| s.session_mut().find.query.focused = true, t).w_full();
     if !s.find.query.text.is_empty() {
-        let clear = field_clear("find-clear", "Clear the search", t).on_press(State::clear_find);
+        let clear = field_clear("find-clear", "Clear the search", t).on_press(|w: &mut WindowShell| w.session_mut().clear_find());
         boxed_field = boxed_field.child(clear);
     }
     let boxed_field = if s.find.focused() { boxed(boxed_field, t).border(size::BORDER, t.p.accent) } else { boxed(boxed_field, t) };
@@ -94,7 +98,7 @@ fn legend(remotes: bool, t: &Theme) -> El {
         button(row().key(format!("legend:{op}")).label(format!("Add {op}:")).w_full().px(t.space.xs).py(t.space.xxs).gap(t.space.sm))
             .radius(radii::CONTROL)
             .hover_fill(t.p.hover)
-            .on_press(move |s: &mut State| s.insert_operator(op))
+            .on_press(move |s: &mut WindowShell| s.session_mut().insert_operator(op))
             .child(text(format!("{op}:")).w(size::LEGEND_KEY_W).font(t.font.mono_small).color(t.p.accent))
             .child(text(*says).shrink().truncate().font(t.font.control).color(t.p.muted))
     });

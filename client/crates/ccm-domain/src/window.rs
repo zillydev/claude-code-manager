@@ -124,3 +124,132 @@ pub fn close_decision<'a>(sessions: impl IntoIterator<Item = (&'a SessionId, Ses
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeepLinkTarget {
+    Session,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowMenuSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub menu: &'static str,
+    pub shortcut: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowCapabilities {
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub default_size: (u32, u32),
+    pub min_size: (u32, u32),
+    pub hosts_sessions: bool,
+    pub deep_link_target: Option<DeepLinkTarget>,
+    pub quit_guard_priority: u8,
+    pub menu_item: Option<WindowMenuSpec>,
+    pub dock_reopen_default: bool,
+    pub keeps_app_alive: bool,
+    pub native_tabbing: bool,
+}
+
+pub const SESSION_CAPS: WindowCapabilities = WindowCapabilities {
+    slug: "session",
+    title: "Claude Code Manager",
+    default_size: (1280, 800),
+    min_size: (640, 420),
+    hosts_sessions: true,
+    native_tabbing: true,
+    deep_link_target: Some(DeepLinkTarget::Session),
+    quit_guard_priority: 100,
+    menu_item: Some(WindowMenuSpec { id: "new-window", label: "New Session Window", menu: "File", shortcut: "cmd+n" }),
+    dock_reopen_default: true,
+    keeps_app_alive: true,
+};
+
+pub const TODOS_CAPS: WindowCapabilities = WindowCapabilities {
+    slug: "todos",
+    title: "Todos — All",
+    default_size: (1040, 720),
+    min_size: (640, 420),
+    hosts_sessions: false,
+    native_tabbing: false,
+    deep_link_target: None,
+    quit_guard_priority: 50,
+    menu_item: Some(WindowMenuSpec { id: "new-todos-window", label: "New Todos Window", menu: "File", shortcut: "cmd+t" }),
+    dock_reopen_default: false,
+    keeps_app_alive: true,
+};
+
+#[cfg(debug_assertions)]
+const INSPECTOR_CAPS: WindowCapabilities = WindowCapabilities {
+    slug: "inspector",
+    title: "Inspector",
+    default_size: (1040, 720),
+    min_size: (560, 420),
+    hosts_sessions: false,
+    native_tabbing: false,
+    deep_link_target: None,
+    quit_guard_priority: 10,
+    menu_item: None,
+    dock_reopen_default: false,
+    keeps_app_alive: true,
+};
+
+#[cfg(debug_assertions)]
+const COUNTER_CAPS: WindowCapabilities = WindowCapabilities { slug: "counter", title: "Counter", quit_guard_priority: 5, ..INSPECTOR_CAPS };
+
+macro_rules! window_kinds {
+    ($($(#[$attr:meta])* $kind:ident => $caps:ident),+ $(,)?)=>{
+        #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Ord,PartialOrd,serde::Serialize,serde::Deserialize)]
+        #[serde(rename_all="snake_case")]
+        pub enum WindowKind { $($(#[$attr])* $kind),+ }
+        impl WindowKind {
+            pub const ALL:&'static [Self]=&[$($(#[$attr])* Self::$kind),+];
+            pub const fn capabilities(self)->&'static WindowCapabilities {
+                match self {$($(#[$attr])* Self::$kind=>&$caps),+}
+            }
+        }
+    }
+}
+
+window_kinds! {
+    Session => SESSION_CAPS,
+    Todos => TODOS_CAPS,
+    #[cfg(debug_assertions)]
+    Inspector => INSPECTOR_CAPS,
+    #[cfg(debug_assertions)]
+    Counter => COUNTER_CAPS,
+}
+
+impl Default for WindowKind {
+    fn default() -> Self {
+        Self::dock_reopen_kind()
+    }
+}
+
+impl WindowKind {
+    pub fn dock_reopen_kind() -> Self {
+        Self::ALL.iter().copied().find(|kind| kind.capabilities().dock_reopen_default).unwrap_or(Self::Session)
+    }
+
+    pub fn for_deep_link(link: &crate::DeepLink) -> Option<Self> {
+        let target = match link {
+            crate::DeepLink::Session(_) => DeepLinkTarget::Session,
+        };
+        Self::ALL.iter().copied().find(|k| k.capabilities().deep_link_target == Some(target))
+    }
+
+    pub fn guard_rank(self, focus_seq: u64) -> (u8, u64) {
+        (self.capabilities().quit_guard_priority, focus_seq)
+    }
+}
+
+/// The native placement and controller codec belong to the window host.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RelaunchWindow<P, S> {
+    pub kind: WindowKind,
+    pub placement: Option<P>,
+    pub space: Option<u64>,
+    pub state: S,
+}

@@ -1,6 +1,7 @@
 //! The conversations held in an automation's workspace: their count on its row in the tab, and their section of its overview,
 //! the older ones at rest folded.
 
+use crate::WindowShell;
 use ccm_domain::SessionRow;
 use ccm_domain::backend::automations::AutomationView;
 use ccm_domain::workers::WorkerTally;
@@ -32,7 +33,7 @@ pub(super) fn section(s: &State, a: &AutomationView, t: &Theme) -> El {
     let chats = s.automation_chats(&a.id);
     let says = if chats.is_empty() { "WORKSPACE SESSIONS".to_owned() } else { format!("WORKSPACE SESSIONS ({})", chats.len()) };
     let new = section_control("chats-new", "New session in its workspace".to_owned(), false, t)
-        .on_press(State::new_chat)
+        .on_press(|w: &mut WindowShell| w.session_mut().new_chat())
         .child(glyph(&PLUS, size::META_ICON).color(t.p.muted))
         .child(text("New session").key("value").font(t.font.control).color(t.p.text));
     let list = super::section("chats", caption(says, "chats-caption", t), new, t);
@@ -44,7 +45,7 @@ pub(super) fn section(s: &State, a: &AutomationView, t: &Theme) -> El {
     if !older.is_empty() {
         let open = s.older_chats_open();
         let says = if older.len() == 1 { "1 older session".to_owned() } else { format!("{} older sessions", older.len()) };
-        lines.push(fold_line("chats-older".to_owned(), says, open, t).on_press(State::fold_older_chats));
+        lines.push(fold_line("chats-older".to_owned(), says, open, t).on_press(|w: &mut WindowShell| w.session_mut().fold_older_chats()));
         if open {
             lines.extend(older.into_iter().map(|r| chat(s, r, t)));
         }
@@ -83,7 +84,7 @@ fn chat(s: &State, r: &SessionRow, t: &Theme) -> El {
     let facts = row_model_name(s.data(), r).map_or_else(|| when.clone(), |model| format!("{when} {BETWEEN} {model}"));
     let id = r.id.clone();
     line(format!("chat:{}", r.id), name, mark, t)
-        .on_press(move |s: &mut State| s.open_from_page(&id))
+        .on_press(move |s: &mut WindowShell| s.session_mut().open_from_page(&id))
         .child(provider_glyph(r.provider, size::TOOL_ICON, tone, t))
         .child(says)
         .child(text(facts).key("chat-facts").font(t.font.control).color(p.muted))

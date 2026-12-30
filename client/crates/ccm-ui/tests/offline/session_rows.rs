@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ccm_domain::backend::meta::SessionMeta;
 use ccm_domain::backend::settings::{Config, FONT_SIZE_RANGE};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use rune::Runtime;
 
 use crate::support::{
@@ -50,7 +50,7 @@ fn rows_carry_three_tag_chips_then_a_count_archived_ones_included_and_the_note_m
 #[test]
 fn the_model_and_effort_open_the_facts_line_named_as_the_chip_names_them() {
     let mut app = crate::chat::start_tabs::every_cached().with_codex().size(TALL).start();
-    app.pump_until("every provider's models", |rt| rt.state.data().infos.len() == ccm_domain::Provider::ALL.len());
+    app.pump_until("every provider's models", |rt| rt.state.session().data().infos.len() == ccm_domain::Provider::ALL.len());
     let tree = elements(&app.rt);
     let model = |name: &str| tree.text_in(&app.row(name), "model").map(str::to_owned);
     assert_eq!(model("inbox/login").as_deref(), Some("Haiku 5.5 · medium"), "a model the list lacks, read as a name");
@@ -97,7 +97,7 @@ fn the_model_keeps_the_narrowest_row_beside_every_other_fact() {
             .start();
         let key = app.row("inbox/long-names");
         let rt = &app.rt;
-        let t = ccm_ui::tokens::theme(rt.state.config(), true);
+        let t = ccm_ui::tokens::theme(rt.state.session().config(), true);
         assert_eq!(t.row_model(ccm_ui::tokens::layout::SIDEBAR_MIN as f32, true, true, 0), shown, "{font_size}pt: the theme's budget");
         let [rx, _, rw, _] = crate::support::rect(rt, &key);
         let [ux, _, uw, _] = rect_in(rt, &key, "updated");
@@ -139,7 +139,7 @@ fn fork_long_names(root: &Path, ids: &mut Ids) {
     ids.insert("inbox/long-names-fork".into(), CHILD.into());
 }
 
-fn found_in(rt: &Runtime<State>, scope: &str, key: &str) -> rune::ElementInfo {
+fn found_in(rt: &Runtime<WindowShell>, scope: &str, key: &str) -> rune::ElementInfo {
     let inside = format!("/{scope}/");
     let found = rt.elements().into_iter().find(|e| !e.exiting && e.path.contains(&inside) && e.key.as_deref() == Some(key));
     found.unwrap_or_else(|| panic!("no {key:?} under {scope:?}"))
@@ -169,7 +169,7 @@ fn lineage_badges_name_the_parent_as_its_row_does_and_count_its_forks() {
 }
 
 /// A press at the middle of `child` inside `scope`, past the double-click interval.
-fn press_in(rt: &mut Runtime<State>, scope: &str, child: &str) {
+fn press_in(rt: &mut Runtime<WindowShell>, scope: &str, child: &str) {
     reveal(rt, scope);
     let [x, y, w, h] = rect_in(rt, scope, child);
     let (x, y) = (x + w / 2.0, y + h / 2.0);
@@ -196,7 +196,7 @@ fn the_origin_badge_opens_the_parent_and_lights_only_under_the_pointer() {
     settle(rt);
     assert_eq!(text_color_in(rt, &fork, "from"), Some(p.accent), "the badge under the pointer takes the accent");
     press_in(rt, &fork, "origin");
-    assert_eq!(rt.state.active_id(), Some(&root), "the press opens the parent, not the forked row");
+    assert_eq!(rt.state.session().active_id(), Some(&root), "the press opens the parent, not the forked row");
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn an_origin_the_list_lacks_is_dimmed_and_a_press_on_it_opens_its_own_row() {
     reveal(rt, &fork);
     assert_eq!(elements(rt).label_in(&fork, "origin").map(str::to_owned), Some(format!("Forked from {root} (not in list)")));
     press_in(rt, &fork, "origin");
-    assert_eq!(rt.state.active_id(), Some(&fork_id), "nothing to open: the row's own press");
+    assert_eq!(rt.state.session().active_id(), Some(&fork_id), "nothing to open: the row's own press");
 }
 
 #[test]
@@ -247,7 +247,7 @@ fn an_unread_row_is_bold_until_a_window_shows_it_and_a_newer_turn_makes_it_unrea
     let mut app = Seed::new().copied().size(TALL).start();
     let (_, mut other) = app.second_window(None);
     let target = app.row("inbox/dark");
-    let weight = |rt: &Runtime<State>| {
+    let weight = |rt: &Runtime<WindowShell>| {
         rt.elements()
             .into_iter()
             .find(|e| e.path.ends_with("/title") && e.path.contains(&target))
@@ -263,7 +263,7 @@ fn an_unread_row_is_bold_until_a_window_shows_it_and_a_newer_turn_makes_it_unrea
     assert_eq!(elements(&other).label_in(&target, "status"), Some("unread"), "in every window");
     reveal(&mut app.rt, &target);
     click(&mut app.rt, &target);
-    let read = |rt: &Runtime<State>| elements(rt).label_in(&target, "status") == Some("idle");
+    let read = |rt: &Runtime<WindowShell>| elements(rt).label_in(&target, "status") == Some("idle");
     app.pump_with(&mut [&mut other], "read in every window", |rt, others| read(rt) && read(others[0]));
     for window in [&app.rt, &other] {
         assert_eq!(elements(window).label_in(&target, "status"), Some("idle"), "read in every window");
@@ -275,7 +275,7 @@ fn an_unread_row_is_bold_until_a_window_shows_it_and_a_newer_turn_makes_it_unrea
     app.advance_clock(60_000);
     app.land_turn("inbox/dark");
     assert_eq!(elements(&app.rt).label_in(&target, "status"), Some("unread"), "a turn nobody has seen");
-    assert_eq!(app.rt.state.active_id(), Some(&app.sid("inbox/login")));
+    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid("inbox/login")));
 }
 
 #[test]
@@ -283,18 +283,18 @@ fn a_reply_shown_in_a_window_without_focus_stays_unread_until_that_window_has_fo
     let mut app = Seed::new().copied().size(TALL).start();
     let (target, id) = (app.row("inbox/dark"), app.sid("inbox/dark"));
     let (_, mut other) = app.second_window(Some(id.clone()));
-    app.pump_with(&mut [&mut other], "the other window showing it", |_, others| others[0].state.active_id() == Some(&id));
-    let status = |rt: &Runtime<State>| elements(rt).label_in(&target, "status").map(str::to_owned);
+    app.pump_with(&mut [&mut other], "the other window showing it", |_, others| others[0].state.session().active_id() == Some(&id));
+    let status = |rt: &Runtime<WindowShell>| elements(rt).label_in(&target, "status").map(str::to_owned);
     assert_eq!(status(&app.rt).as_deref(), Some("idle"));
     app.land_turn("inbox/dark");
     app.pump_with(&mut [&mut other], "the turn in both windows", |rt, others| {
-        let last = |rt: &Runtime<State>| rt.state.rows().iter().find(|r| r.id == id).and_then(|r| r.last_event_ms);
+        let last = |rt: &Runtime<WindowShell>| rt.state.session().rows().iter().find(|r| r.id == id).and_then(|r| r.last_event_ms);
         last(rt) == last(others[0])
     });
     // Each window takes what the other marked read on its next frame.
     frames(&mut [&mut app.rt, &mut other]);
     frames(&mut [&mut app.rt, &mut other]);
-    let unread = |rt: &Runtime<State>| rt.state.data().row(&id).is_some_and(|r| rt.state.data().unread(r));
+    let unread = |rt: &Runtime<WindowShell>| rt.state.session().data().row(&id).is_some_and(|r| rt.state.session().data().unread(r));
     assert!(unread(&app.rt) && unread(&other), "shown in a window on another Space, so nobody has read it");
     assert_eq!(status(&app.rt).as_deref(), Some("unread"));
     app.rt.window_focus(false);
@@ -355,10 +355,10 @@ fn the_open_row_draws_the_accent_edge_and_every_row_ends_on_a_hairline() {
 fn a_long_list_mounts_only_the_rows_that_show() {
     let mut app = Seed::new().size(ccm_ui::tokens::MIN_WINDOW).start();
     let rt = &mut app.rt;
-    let total = rt.state.visible_len();
-    let mounted = |rt: &Runtime<State>| elements(rt).session_rows();
+    let total = rt.state.session().visible_len();
+    let mounted = |rt: &Runtime<WindowShell>| elements(rt).session_rows();
     let first = mounted(rt);
-    let newest = rt.state.visible().next().map(|r| r.id.to_string());
+    let newest = rt.state.session().visible().next().map(|r| r.id.to_string());
     assert!(first.len() < total, "{} rows mounted of {total}", first.len());
     assert_eq!(first.first().cloned(), newest);
     let Some((x, y)) = rt.find("session-rows") else { panic!("no list") };
@@ -370,7 +370,7 @@ fn a_long_list_mounts_only_the_rows_that_show() {
         rt.frame(1.0);
     }
     let later = mounted(rt);
-    let oldest = rt.state.visible().last().map(|r| r.id.to_string()).unwrap_or_default();
+    let oldest = rt.state.session().visible().last().map(|r| r.id.to_string()).unwrap_or_default();
     assert!(later.len() < total && !later.contains(&newest.unwrap_or_default()), "{} rows mounted: {later:?}", later.len());
     assert!(later.contains(&oldest), "the end of the list mounted: {later:?}");
 }
@@ -382,9 +382,9 @@ fn a_long_list_mounts_only_the_rows_that_show() {
 fn a_rows_lines_keep_their_padding_and_the_hover_more_button_takes_no_width() {
     let mut app = inbox().start();
     let rt = &mut app.rt;
-    let Some(id) = rt.state.visible().next().map(|r| r.id.clone()) else { panic!("no row") };
+    let Some(id) = rt.state.session().visible().next().map(|r| r.id.clone()) else { panic!("no row") };
     let key = format!("session:{id}");
-    let t = ccm_ui::tokens::theme(rt.state.config(), true);
+    let t = ccm_ui::tokens::theme(rt.state.session().config(), true);
     let [rx, ry, rw, _] = crate::support::rect(rt, &key);
     let near = |a: f32, b: f32| (a - b).abs() < 0.5;
     let [ux, uy, uw, _] = rect_in(rt, &key, "updated");
@@ -392,7 +392,7 @@ fn a_rows_lines_keep_their_padding_and_the_hover_more_button_takes_no_width() {
     let [tx, ..] = rect_in(rt, &key, "title");
     assert!(near(tx, rx + ccm_ui::tokens::size::ROW_RAIL + t.space.lg), "the name starts `space.lg` past the rail: {tx}");
     assert!(near(uy, ry + t.space.sm), "the head starts `space.sm` down: {uy} in a row at {ry}");
-    let more = |rt: &Runtime<State>| {
+    let more = |rt: &Runtime<WindowShell>| {
         let found = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(&format!("more:{id}")));
         found.map(|e| (e.rect, e.opacity)).unwrap_or_else(|| panic!("no ⋯"))
     };
@@ -419,11 +419,11 @@ fn a_session_row_shows_a_draft_icon_when_unselected_and_clears_on_send_or_empty(
     click(&mut app.rt, &login);
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "   \n");
-    assert!(!app.rt.state.has_draft(&login_id), "whitespace alone is no draft");
+    assert!(!app.rt.state.session().has_draft(&login_id), "whitespace alone is no draft");
     assert_eq!(elements(&app.rt).label_in(&login, "draft"), None);
 
     type_text(&mut app.rt, "unsent reply");
-    assert!(app.rt.state.has_draft(&login_id), "active session tracks its live draft");
+    assert!(app.rt.state.session().has_draft(&login_id), "active session tracks its live draft");
     assert_eq!(elements(&app.rt).label_in(&login, "draft"), None, "the selected row hides the draft icon");
 
     // Switching away stores the draft on the same frame and shows the icon on the unselected row immediately.
@@ -438,16 +438,16 @@ fn a_session_row_shows_a_draft_icon_when_unselected_and_clears_on_send_or_empty(
     assert!((dy + dh / 2.0 - (uy + uh / 2.0)).abs() < 1.5, "aligned on head line: {dy}+{dh} vs {uy}+{uh}");
     assert_eq!(elements(&app.rt).label_in(&dark, "draft"), None);
 
-    // An image attachment alone counts in State::has_draft while active, and stays hidden on the selected row.
+    // An image attachment alone counts in WindowShell::has_draft while active, and stays hidden on the selected row.
     click(&mut app.rt, "composer");
     crate::chat::images::paste(&mut app, 16);
     crate::chat::images::attached(&mut app, 1);
     app.rt.frame(0.0);
-    assert!(app.rt.state.has_draft(&dark_id));
+    assert!(app.rt.state.session().has_draft(&dark_id));
     assert_eq!(elements(&app.rt).label_in(&dark, "draft"), None);
-    app.rt.update(|s, _| s.remove_attachment(0));
+    app.rt.update(|s, _| s.session_mut().remove_attachment(0));
     app.rt.frame(0.0);
-    assert!(!app.rt.state.has_draft(&dark_id));
+    assert!(!app.rt.state.session().has_draft(&dark_id));
 
     // Returning hides the icon while selected; sending clears the draft so it stays gone after leaving.
     reveal(&mut app.rt, &login);

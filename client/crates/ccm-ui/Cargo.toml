@@ -14,11 +14,14 @@ rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
 pulldown-cmark.workspace = true
 # Tool cards read the calls' JSON input; images arrive base64 in the session file.
 serde_json.workspace = true
+# What a window reopens on is written as JSON.
+serde.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
 # Agy store layouts (`ccm_core::testkit`) for the dock's background tasks.
 ccm-core = { workspace = true, features = ["testkit"] }
+proptest.workspace = true
 tempfile.workspace = true
 # TestApp removes its shared fixture layout at exit (`atexit`).
 libc.workspace = true

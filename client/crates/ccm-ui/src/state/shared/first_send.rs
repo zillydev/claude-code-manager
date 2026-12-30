@@ -187,13 +187,15 @@ impl Shared {
     }
 
     /// The app is quitting: no send goes on, and every draft stays stored for the next launch.
-    pub(in crate::state) fn stop_first_sends(&self) {
+    pub(crate) fn stop_first_sends(&self) {
         self.quitting.store(true, Ordering::SeqCst);
     }
 
     /// The session the start screen under `key` waited for, for the window that shows it.
-    pub(in crate::state) fn take_first(&self, key: &str) -> Option<Started> {
-        if self.quitting.load(Ordering::SeqCst) {
+    pub(in crate::state) fn take_first(&self, window: &WindowKey, key: &str) -> Option<Started> {
+        if self.quitting.load(Ordering::SeqCst)
+            || !lock(&self.registry).windows.get(window).is_some_and(|s| s.mounted && s.kind.capabilities().hosts_sessions)
+        {
             return None;
         }
         lock(&self.catalog).take_started(key)
@@ -219,8 +221,11 @@ impl Shared {
     /// The open window a send of `window`'s speaks through: that one, else the one focused last, else any.
     fn stand_in(&self, window: &WindowKey) -> Option<WindowKey> {
         let registry = lock(&self.registry);
-        let open = |key: &&WindowKey| registry.windows.contains_key(*key);
-        Some(window).filter(open).or(registry.last_focused.as_ref().filter(open)).or_else(|| registry.windows.keys().next()).cloned()
+        if registry.windows.get(window).is_some_and(|s| s.mounted && s.kind.capabilities().hosts_sessions) {
+            Some(window.clone())
+        } else {
+            registry.mounted_host()
+        }
     }
 
     /// Takes each send as far as the backend's answers let it go. One a window shows the start screen of waits for that

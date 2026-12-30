@@ -3,7 +3,7 @@
 
 use ccm_domain::Provider;
 use ccm_domain::backend::settings::Config;
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::tokens::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
 use rune::{Key, Mods, Runtime};
 
@@ -17,7 +17,7 @@ const ROOMY: (f32, f32) = (1280.0, 1800.0);
 fn opened(size: (f32, f32)) -> TestApp {
     let mut app = inbox().size(size).start();
     cmd(&mut app.rt, ',');
-    assert!(app.rt.state.settings_open());
+    assert!(app.rt.state.session().settings_open());
     app
 }
 
@@ -29,11 +29,11 @@ fn saved_as(app: &mut TestApp, what: &str, want: &Config) {
 
 /// Presses `key` and checks it saved exactly what was stored with `change` applied, and the window reads it back.
 fn saves(app: &mut TestApp, key: &str, change: impl FnOnce(&mut Config)) {
-    let mut want = app.rt.state.config().clone();
+    let mut want = app.rt.state.session().config().clone();
     change(&mut want);
     click(&mut app.rt, key);
     saved_as(app, &format!("{key} saving the whole document with one change"), &want);
-    app.pump_until(&format!("{key} read back"), |rt| rt.state.config() == &want);
+    app.pump_until(&format!("{key} read back"), |rt| rt.state.session().config() == &want);
 }
 
 /// Opens the picker keyed `picker` and picks its item labelled `label`.
@@ -41,15 +41,15 @@ fn pick(app: &mut TestApp, picker: &str, label: &str, change: impl FnOnce(&mut C
     click(&mut app.rt, picker);
     let item = menu_item(&app.rt, label);
     saves(app, &item, change);
-    assert!(app.rt.state.open_menu_kind().is_none(), "a pick closes the picker");
+    assert!(app.rt.state.session().open_menu_kind().is_none(), "a pick closes the picker");
 }
 
-fn enter(rt: &mut Runtime<State>) {
+fn enter(rt: &mut Runtime<WindowShell>) {
     press(rt, Key::Enter, Mods::default());
 }
 
 /// Focuses the agy binary field with what it holds selected, so typing replaces it.
-fn agy_field(rt: &mut Runtime<State>) {
+fn agy_field(rt: &mut Runtime<WindowShell>) {
     click(rt, "agy-binary");
     press(rt, Key::Command('a'), CMD);
 }
@@ -62,25 +62,25 @@ fn cmd_comma_opens_and_closes_settings_with_or_without_focus() {
     cmd(rt, ',');
     assert!(elements(rt).has("settings"));
     cmd(rt, ',');
-    assert!(!rt.state.settings_open(), "⌘, from the dialog's own preview closes it");
+    assert!(!rt.state.session().settings_open(), "⌘, from the dialog's own preview closes it");
 
     click(rt, "session-filter");
     assert_eq!(focused(rt).as_deref(), Some("session-filter"));
     cmd(rt, ',');
-    assert!(rt.state.settings_open(), "the root's preview takes ⌘, from a focused field");
+    assert!(rt.state.session().settings_open(), "the root's preview takes ⌘, from a focused field");
     click(rt, "agy-binary");
     assert_eq!(focused(rt).as_deref(), Some("agy-binary"));
     cmd(rt, ',');
-    assert!(!rt.state.settings_open(), "⌘, closes it from its own field");
+    assert!(!rt.state.session().settings_open(), "⌘, closes it from its own field");
 
     cmd(rt, ',');
     click(rt, "settings-default-mode");
-    assert!(rt.state.open_menu_kind().is_some());
+    assert!(rt.state.session().open_menu_kind().is_some());
     escape(rt);
-    assert!(rt.state.open_menu_kind().is_none() && rt.state.settings_open(), "Escape closes the picker first");
+    assert!(rt.state.session().open_menu_kind().is_none() && rt.state.session().settings_open(), "Escape closes the picker first");
     click(rt, "settings-default-mode");
     cmd(rt, ',');
-    assert!(rt.state.overlays.layers().is_empty(), "⌘, closes the dialog and the picker over it");
+    assert!(rt.state.session().overlays.layers().is_empty(), "⌘, closes the dialog and the picker over it");
 }
 
 #[test]
@@ -100,8 +100,8 @@ fn every_control_saves_the_whole_document() {
     pick(&mut app, "settings-default-project", "core", |c| c.ui.default_project = "name:core".into());
     pick(&mut app, "settings-default-project", "None", |c| c.ui.default_project.clear());
     pick(&mut app, "settings-default-provider", "Antigravity (agy)", |c| c.ui.default_provider = Some(Provider::Agy));
-    assert_eq!(app.rt.state.filters.provider, None, "changing default provider leaves the current window unfiltered");
-    assert_eq!(app.rt.state.config().ui.default_new_provider, Provider::Claude, "default_new_provider stays independent");
+    assert_eq!(app.rt.state.session().filters.provider, None, "changing default provider leaves the current window unfiltered");
+    assert_eq!(app.rt.state.session().config().ui.default_new_provider, Provider::Claude, "default_new_provider stays independent");
     pick(&mut app, "settings-default-provider", "All providers", |c| c.ui.default_provider = None);
     saves(&mut app, "setting-skip-permissions", |c| c.sessions.even_more_dangerously_skip_permissions = true);
     for retired in ["setting-chat-pane", "setting-capture-chats"] {
@@ -116,7 +116,7 @@ fn every_control_saves_the_whole_document() {
 
     agy_field(&mut app.rt);
     type_text(&mut app.rt, " ~/bin/agy ");
-    let mut want = app.rt.state.config().clone();
+    let mut want = app.rt.state.session().config().clone();
     want.sessions.agy.binary_path = "~/bin/agy".into();
     enter(&mut app.rt);
     saved_as(&mut app, "the trimmed path on Return", &want);
@@ -129,7 +129,7 @@ fn a_custom_font_is_typed_into_its_own_field() {
     pick(&mut app, "settings-mono-font", "Custom…", |c| c.typography.mono_font.clear());
     assert_eq!(focused(&app.rt).as_deref(), Some("mono-font-custom"), "picking Custom… focuses the family field");
     type_text(&mut app.rt, "Iosevka");
-    let mut want = app.rt.state.config().clone();
+    let mut want = app.rt.state.session().config().clone();
     want.typography.mono_font = "Iosevka".into();
     enter(&mut app.rt);
     saved_as(&mut app, "the custom family", &want);
@@ -143,18 +143,18 @@ fn a_custom_font_is_typed_into_its_own_field() {
 #[test]
 fn escape_in_the_binary_field_puts_it_back_and_keeps_the_dialog() {
     let mut app = opened(ROOMY);
-    let stored = app.rt.state.config().sessions.agy.binary_path.clone();
+    let stored = app.rt.state.session().config().sessions.agy.binary_path.clone();
     agy_field(&mut app.rt);
     type_text(&mut app.rt, "/tmp/agy");
     escape(&mut app.rt);
     let rt = &app.rt;
-    assert!(rt.state.settings_open(), "the field took Escape");
-    assert_eq!(rt.state.settings_drafts.edit(ccm_ui::state::TextSetting::AgyBinary).text, stored, "back to what is stored");
+    assert!(rt.state.session().settings_open(), "the field took Escape");
+    assert_eq!(rt.state.session().settings_drafts.edit(ccm_ui::state::TextSetting::AgyBinary).text, stored, "back to what is stored");
     assert_ne!(focused(rt).as_deref(), Some("agy-binary"), "and focus left it");
     saves(&mut app, "density-compact", |c| c.typography.density = "compact".into());
     assert_eq!(stored_settings(&app).sessions.agy.binary_path, stored, "nothing was saved, not even on the blur");
     escape(&mut app.rt);
-    assert!(!app.rt.state.settings_open(), "the next Escape closes the dialog");
+    assert!(!app.rt.state.session().settings_open(), "the next Escape closes the dialog");
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn a_press_that_blurs_a_typed_field_keeps_both_changes() {
     type_text(&mut app.rt, "/opt/agy");
     click(&mut app.rt, "setting-agy-sandbox");
     let config = app.config.clone();
-    let both = move |_: &Runtime<State>| {
+    let both = move |_: &Runtime<WindowShell>| {
         let last = ccm_core::persist::ConfigStore::new(config.config_json()).load();
         (last.sessions.agy.binary_path.as_str(), last.sessions.agy.sandbox) == ("/opt/agy", true)
     };
@@ -177,7 +177,7 @@ fn the_font_size_stops_at_its_range() {
     for _ in 0..8 {
         click(&mut app.rt, "font-size-up");
     }
-    assert_eq!(app.rt.state.config().typography.font_size, 18);
+    assert_eq!(app.rt.state.session().config().typography.font_size, 18);
     assert_eq!(elements(&app.rt).text_in("font-size", "value"), Some("18 pt"));
     let config = app.config.clone();
     app.pump_until("18 pt saved", move |_| ccm_core::persist::ConfigStore::new(config.config_json()).load().typography.font_size == 18);
@@ -189,12 +189,12 @@ fn the_sidebar_width_stops_at_the_range_a_drag_has() {
     for _ in 0..16 {
         click(&mut app.rt, "sidebar-width-up");
     }
-    assert_eq!(app.rt.state.config().ui.sidebar_width, SIDEBAR_MAX);
+    assert_eq!(app.rt.state.session().config().ui.sidebar_width, SIDEBAR_MAX);
     assert_eq!(elements(&app.rt).text_in("sidebar-width", "value"), Some("600 pt"));
     for _ in 0..24 {
         click(&mut app.rt, "sidebar-width-down");
     }
-    assert_eq!(app.rt.state.config().ui.sidebar_width, SIDEBAR_MIN);
+    assert_eq!(app.rt.state.session().config().ui.sidebar_width, SIDEBAR_MIN);
     let config = app.config.clone();
     app.pump_until("200 pt saved", move |_| {
         ccm_core::persist::ConfigStore::new(config.config_json()).load().ui.sidebar_width == SIDEBAR_MIN
@@ -208,7 +208,7 @@ fn the_dialog_fits_a_small_window_and_scrolls_to_about() {
     let [x, y, w, h] = rect(rt, "settings");
     assert!(x >= 0.0 && y >= 0.0 && x + w <= NARROW.0 && y + h <= NARROW.1, "the dialog inside the window: {:?}", [x, y, w, h]);
     let body = rect(rt, "settings-body");
-    let about = |rt: &Runtime<State>| rect(rt, "about-version")[1];
+    let about = |rt: &Runtime<WindowShell>| rect(rt, "about-version")[1];
     assert!(about(rt) > body[1] + body[3], "About starts below the fold");
     for _ in 0..40 {
         rt.wheel(body[0] + body[2] / 2.0, body[1] + body[3] / 2.0, -200.0);
@@ -233,7 +233,7 @@ fn the_scroll_bar_runs_down_the_cards_edge_clear_of_every_text_and_control() {
 /// The body's scroll bar shows at rest while it overflows and runs down the card's own right edge, in a gutter of its
 /// own: no text or control reaches under it, at the top of the body or scrolled to its end, since the body keeps its
 /// padding inside the scroll.
-fn bar_clear(rt: &Runtime<State>, when: &str) {
+fn bar_clear(rt: &Runtime<WindowShell>, when: &str) {
     let all = rt.elements();
     let in_body = |path: &str, part: &str| path.contains(&format!("settings-body-scroll-area/{part}"));
     let Some(bar) = all.iter().find(|e| !e.exiting && in_body(&e.path, "scroll-bar") && e.key.as_deref() == Some("scroll-bar")) else {
@@ -275,7 +275,7 @@ fn about_names_the_build_and_integrations_the_status_file() {
 }
 
 /// The family the element keyed `key` is drawn in, as the text stack resolved it.
-fn family(rt: &Runtime<State>, key: &str) -> Option<String> {
+fn family(rt: &Runtime<WindowShell>, key: &str) -> Option<String> {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)?.text_style?.family
 }
 
@@ -284,7 +284,7 @@ fn the_ui_and_mono_fonts_reach_what_the_window_draws() {
     let mut app = Seed::new().size(ROOMY).start();
     let login = app.row("inbox/login");
     click(&mut app.rt, &login);
-    let cwd = |rt: &mut Runtime<State>| {
+    let cwd = |rt: &mut Runtime<WindowShell>| {
         click(rt, "header-details");
         let family = family(rt, "details-cwd");
         escape(rt);
@@ -307,14 +307,14 @@ fn settings_close_a_menu_open_under_them() {
     click(rt, "filter-time");
     assert!(elements(rt).has("menu"));
     cmd(rt, ',');
-    assert!(rt.state.settings_open() && !elements(rt).has("menu"), "⌘, from inside a menu leaves no menu under Settings");
+    assert!(rt.state.session().settings_open() && !elements(rt).has("menu"), "⌘, from inside a menu leaves no menu under Settings");
     escape(rt);
-    assert!(!rt.state.settings_open() && !elements(rt).has("menu"), "Escape leaves nothing behind");
+    assert!(!rt.state.session().settings_open() && !elements(rt).has("menu"), "Escape leaves nothing behind");
 }
 
 #[test]
 fn the_agy_binary_says_which_agy_it_runs_or_why_none() {
-    let says = |rt: &Runtime<State>| elements(rt).text("agy-resolved").map(str::to_owned).unwrap_or_default();
+    let says = |rt: &Runtime<WindowShell>| elements(rt).text("agy-resolved").map(str::to_owned).unwrap_or_default();
     let mut refused = opened(ROOMY);
     refused.pump_until("why this copy runs no agy", |rt| says(rt).contains("Set CCM_AGY_HOME to a separate home"));
 
@@ -331,7 +331,7 @@ fn the_agy_binary_says_which_agy_it_runs_or_why_none() {
 /// The Codex hint says what the two checkboxes make Codex do now, never a setting and its alternative.
 #[test]
 fn the_codex_hint_says_what_codex_does_for_each_pair_of_checkboxes() {
-    let says = |rt: &Runtime<State>| elements(rt).text("codex-hint").map(str::to_owned).unwrap_or_default();
+    let says = |rt: &Runtime<WindowShell>| elements(rt).text("codex-hint").map(str::to_owned).unwrap_or_default();
     let after = " Applies to sessions started after the change.";
     let mut app = opened(ROOMY);
     let want = format!(

@@ -26,7 +26,7 @@ fn opened(name: &str) -> TestApp {
 
 /// The follower can deliver usage without a new message or a sidebar refresh.
 pub fn context_update(app: &mut TestApp, tokens: u64) {
-    let state = &app.rt.state;
+    let state = app.rt.state.session();
     let tr = state.transcript().unwrap();
     let mut stats = tr.stats.clone();
     stats.context_tokens = tokens;
@@ -64,15 +64,15 @@ fn codex_rows_carry_codex_s_mark_and_the_provider_menu_narrows_to_them() {
     assert_eq!(app.listed("codex-commands").provider, Provider::Codex);
     let row = app.row("codex-commands");
     assert_eq!(elements(&app.rt).label_in(&row, "provider"), Some("codex"), "the row's mark");
-    assert!(!app.rt.state.rows().iter().any(|r| r.id.as_str() == "01a24d63-694b-70e1-bf18-58f3b284b54e"), "no spawned agent");
+    assert!(!app.rt.state.session().rows().iter().any(|r| r.id.as_str() == "01a24d63-694b-70e1-bf18-58f3b284b54e"), "no spawned agent");
     let rt = &mut app.rt;
     click(rt, "filter-provider");
     assert_eq!(labels(rt), ["All providers", "Claude Code", "Antigravity (agy)", "Codex", "OpenCode"]);
     escape(rt);
     pick_provider(rt, "Codex");
-    let shown: Vec<Provider> = rt.state.visible().map(|r| r.provider).collect();
+    let shown: Vec<Provider> = rt.state.session().visible().map(|r| r.provider).collect();
     assert!(!shown.is_empty() && shown.iter().all(|p| *p == Provider::Codex), "{shown:?}");
-    assert!(rt.state.visible().any(|r| r.id.as_str() == id));
+    assert!(rt.state.session().visible().any(|r| r.id.as_str() == id));
     assert_eq!(elements(rt).label_in("filter-provider", "provider"), Some("codex"), "the set filter shows Codex's mark");
 }
 
@@ -82,11 +82,12 @@ fn a_codex_session_opens_with_its_tool_cards_under_a_composer() {
     let tree = elements(&app.rt);
     assert!(tree.has("composer"), "a box to send from");
     assert!(!tree.has("read-only-banner"));
-    assert_eq!(app.rt.state.chat_provider(), Some(Provider::Codex), "it chats with Codex");
-    assert_eq!(app.rt.state.shown_provider(), Some(Provider::Codex));
+    assert_eq!(app.rt.state.session().chat_provider(), Some(Provider::Codex), "it chats with Codex");
+    assert_eq!(app.rt.state.session().shown_provider(), Some(Provider::Codex));
     let names: Vec<String> = app
         .rt
         .state
+        .session()
         .transcript_view()
         .turns()
         .iter()
@@ -103,11 +104,11 @@ fn a_codex_session_opens_with_its_tool_cards_under_a_composer() {
 
 /// Each turn row's key with whether it is a reply and whether its menu offers Fork from here.
 fn fork_offers(app: &TestApp) -> Vec<(String, bool, bool)> {
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let turns = tv.rows().iter().filter(|r| matches!(r.kind, RowKind::Turn(_)));
     let offers = turns.filter_map(|r| {
         let reply = matches!(tv.turns().get(r.turn)?.kind, TurnKind::Assistant { .. });
-        Some((r.key.clone(), reply, app.rt.state.turn_actions(&r.key).contains(&TurnAction::Fork)))
+        Some((r.key.clone(), reply, app.rt.state.session().turn_actions(&r.key).contains(&TurnAction::Fork)))
     });
     offers.collect()
 }
@@ -142,7 +143,7 @@ fn a_codex_turn_still_running_offers_no_fork() {
 #[test]
 fn a_codex_fork_shows_its_parent_s_turns_above_the_marker() {
     let app = opened("codex-fork");
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     let origin = tv.rows().iter().find_map(|r| match &r.kind {
         RowKind::Origin { parent, says, listed, .. } => Some((parent.to_string(), *says, *listed)),
         _ => None,
@@ -169,7 +170,7 @@ fn a_codex_fork_whose_parent_is_gone_says_so_at_its_head() {
         }
     }));
     open(&mut app, "codex-fork");
-    let tv = app.rt.state.transcript_view();
+    let tv = app.rt.state.session().transcript_view();
     assert!(
         matches!(tv.rows().first().map(|r| &r.kind), Some(RowKind::Origin { says: OriginSays::NotOnDisk, .. })),
         "{:?}",

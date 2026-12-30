@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use ccm_domain::{Provider, SessionId};
-use ccm_ui::State;
+use ccm_ui::WindowShell;
 use ccm_ui::list::ProjectPick;
 use rune::{FileDialogKind, Key, Mods, Runtime};
 
@@ -22,43 +22,43 @@ fn app() -> TestApp {
 }
 
 /// "+ New" under All projects: the folder popover.
-fn folders(rt: &mut Runtime<State>) {
+fn folders(rt: &mut Runtime<WindowShell>) {
     click(rt, "new-session");
     settle(rt);
-    assert_eq!(rt.state.open_menu_kind(), Some(Menu::NewSession), "with no folder filtered, the folders first");
+    assert_eq!(rt.state.session().open_menu_kind(), Some(Menu::NewSession), "with no folder filtered, the folders first");
 }
 
 /// The label of the folder popover's highlighted item.
-fn highlighted(rt: &Runtime<State>) -> Option<String> {
-    rt.state.menu_items(Menu::NewSession).into_iter().nth(rt.state.menu.cursor).map(|i| i.label)
+fn highlighted(rt: &Runtime<WindowShell>) -> Option<String> {
+    rt.state.session().menu_items(Menu::NewSession).into_iter().nth(rt.state.session().menu.cursor).map(|i| i.label)
 }
 
 /// Frames until a session the list does not hold opens here: the one `SessionCreated` named.
 fn created(app: &mut TestApp) -> SessionId {
-    let listed = |rt: &Runtime<State>, id: &SessionId| rt.state.rows().iter().any(|r| &r.id == id);
-    app.pump_until("the new session", |rt| rt.state.active_id().is_some_and(|id| !listed(rt, id)));
-    app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no new session"))
+    let listed = |rt: &Runtime<WindowShell>, id: &SessionId| rt.state.session().rows().iter().any(|r| &r.id == id);
+    app.pump_until("the new session", |rt| rt.state.session().active_id().is_some_and(|id| !listed(rt, id)));
+    app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("no new session"))
 }
 
 /// Whether the window shows a session the list does not hold yet.
-fn fresh(rt: &Runtime<State>) -> bool {
-    rt.state.active_id().is_some_and(|id| !rt.state.rows().iter().any(|r| &r.id == id))
+fn fresh(rt: &Runtime<WindowShell>) -> bool {
+    rt.state.session().active_id().is_some_and(|id| !rt.state.session().rows().iter().any(|r| &r.id == id))
 }
 
 /// Whether the window draws a new session's pane: its header over its box, never the empty state.
-fn new_pane_up(rt: &Runtime<State>) -> bool {
+fn new_pane_up(rt: &Runtime<WindowShell>) -> bool {
     let tree = elements(rt);
     tree.has("new-session-header") && tree.has("composer") && !tree.has("empty-state")
 }
 
 /// `path` as the app shows it: under the user's home with `~`.
-fn shown(rt: &Runtime<State>, path: &str) -> String {
+fn shown(rt: &Runtime<WindowShell>, path: &str) -> String {
     let home = rt.state.shared().home().map(str::to_owned);
     ccm_ui::list::paths::abbreviate(path, home.as_deref())
 }
 
 /// What the start screen says of the new session: its facts' texts.
-fn facts(rt: &Runtime<State>) -> Vec<String> {
+fn facts(rt: &Runtime<WindowShell>) -> Vec<String> {
     elements(rt).texts_under("start-facts").into_iter().map(str::to_owned).collect()
 }
 
@@ -69,12 +69,13 @@ fn a_new_session_answered_after_another_was_opened_leaves_that_one_open() {
     let cwd = app.listed("inbox/discovery").cwd.unwrap_or_default();
     let open = opened.clone();
     app.rt.update(move |s, _| {
+        let s = s.session_mut();
         s.new_session_on(&ccm_domain::MachineId::Local, &cwd);
         s.select(&open);
     });
-    app.pump_until("the late answer", |rt| !rt.state.data().created.is_empty());
+    app.pump_until("the late answer", |rt| !rt.state.session().data().created.is_empty());
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.active_id(), Some(&opened));
+    assert_eq!(app.rt.state.session().active_id(), Some(&opened));
 }
 
 #[test]
@@ -92,14 +93,14 @@ fn under_a_project_new_opens_the_start_screen_there_carrying_the_filters_tags() 
     assert_eq!(elements(rt).label_in("filter-controls", "new-session"), Some("New session"));
     assert_eq!(elements(rt).text_in("new-session", "value"), Some("+ New"), "one button, no CLI named");
     click(rt, "new-session");
-    assert_eq!(rt.state.open_menu_kind(), None, "the filter already names the folder: no folder list");
+    assert_eq!(rt.state.session().open_menu_kind(), None, "the filter already names the folder: no folder list");
     let made = created(&mut app);
     let tree = elements(&app.rt);
     assert_eq!(tree.texts_under("new-session-header"), ["core", "New session"], "the folder's name, then the session's");
     assert_eq!(tree.label_in("new-session-header", "provider"), Some("claude"));
     assert!(facts(&app.rt).contains(&core), "the start screen names the folder: {:?}", facts(&app.rt));
     let config = app.config.clone();
-    let tagged = move |_: &Runtime<State>| {
+    let tagged = move |_: &Runtime<WindowShell>| {
         let doc = ccm_core::persist::MetaStore::new(config.meta_json()).load().map(|s| s.doc).unwrap_or_default();
         doc.sessions.get(made.as_str()).is_some_and(|m| m.tags == ["bug"])
     };
@@ -111,10 +112,10 @@ fn under_all_projects_new_offers_the_folders_on_the_default_project() {
     let seed = inbox().size(TALL).settings(|c| c.ui.default_project = "name:docs-site".into());
     let mut app = seed.start();
     let docs = app.listed("inbox/links").cwd.unwrap_or_default();
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     folders(&mut app.rt);
-    let items = app.rt.state.menu_items(Menu::NewSession);
-    let at = app.rt.state.menu.cursor;
+    let items = app.rt.state.session().menu_items(Menu::NewSession);
+    let at = app.rt.state.session().menu.cursor;
     assert!(at > 0, "not merely the first folder: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
     assert_eq!(
         items.get(at).map(|i| &i.pick),
@@ -124,7 +125,7 @@ fn under_all_projects_new_offers_the_folders_on_the_default_project() {
     assert_eq!(items.get(at).map(|i| i.label.as_str()), Some("docs-site"), "on its row under Projects, which reads by name");
     assert!(elements(&app.rt).has(&ccm_ui::state::menus::item_key(at)), "drawn");
     press(&mut app.rt, Key::Enter, Mods::default());
-    assert_eq!(app.rt.state.open_menu_kind(), None);
+    assert_eq!(app.rt.state.session().open_menu_kind(), None);
     created(&mut app);
     assert_eq!(elements(&app.rt).texts_under("new-session-header"), ["docs-site", "New session"], "Enter starts there");
     assert!(facts(&app.rt).contains(&shown(&app.rt, &docs)), "{:?}", facts(&app.rt));
@@ -133,7 +134,7 @@ fn under_all_projects_new_offers_the_folders_on_the_default_project() {
 #[test]
 fn with_no_default_project_the_newest_sessions_folder_is_highlighted() {
     let mut app = app();
-    let newest = app.rt.state.visible().next().and_then(|r| r.cwd.clone()).unwrap_or_default();
+    let newest = app.rt.state.session().visible().next().and_then(|r| r.cwd.clone()).unwrap_or_default();
     folders(&mut app.rt);
     assert_eq!(highlighted(&app.rt), Some(shown(&app.rt, &newest)));
     press(&mut app.rt, Key::Enter, Mods::default());
@@ -145,35 +146,35 @@ fn with_no_default_project_the_newest_sessions_folder_is_highlighted() {
 fn the_menu_lists_recent_folders_and_starts_in_a_typed_tilde_path() {
     let mut app = app();
     let mut recent: Vec<String> = Vec::new();
-    for cwd in app.rt.state.visible().filter_map(|r| r.cwd.as_deref().map(|c| shown(&app.rt, c))) {
+    for cwd in app.rt.state.session().visible().filter_map(|r| r.cwd.as_deref().map(|c| shown(&app.rt, c))) {
         if !recent.contains(&cwd) {
             recent.push(cwd);
         }
     }
     folders(&mut app.rt);
-    let Some(menu) = app.rt.state.open_menu_kind() else { panic!("no menu") };
-    let items: Vec<String> = app.rt.state.menu_items(menu).into_iter().map(|i| i.label).collect();
+    let Some(menu) = app.rt.state.session().open_menu_kind() else { panic!("no menu") };
+    let items: Vec<String> = app.rt.state.session().menu_items(menu).into_iter().map(|i| i.label).collect();
     assert_eq!(items[..3], recent[..3], "the folders the newest sessions ran in");
     assert_eq!(items.last().map(String::as_str), Some("Other folder…"));
     type_text(&mut app.rt, "~/scratch/demo");
-    let first = app.rt.state.menu_items(menu).into_iter().next().map(|i| i.label);
+    let first = app.rt.state.session().menu_items(menu).into_iter().next().map(|i| i.label);
     assert_eq!(first.as_deref(), Some("Start in ~/scratch/demo"));
     press(&mut app.rt, Key::Enter, Mods::default());
-    assert_eq!(app.rt.state.open_menu_kind(), None);
+    assert_eq!(app.rt.state.session().open_menu_kind(), None);
     created(&mut app);
     assert_eq!(elements(&app.rt).texts_under("new-session-header"), ["demo", "New session"]);
 }
 
 /// The open menu's items under `section`, by label.
-fn in_section(rt: &Runtime<State>, section: &str) -> Vec<String> {
-    let Some(menu) = rt.state.open_menu_kind() else { panic!("no menu") };
-    rt.state.menu_items(menu).into_iter().filter(|i| i.section.as_deref() == Some(section)).map(|i| i.label).collect()
+fn in_section(rt: &Runtime<WindowShell>, section: &str) -> Vec<String> {
+    let Some(menu) = rt.state.session().open_menu_kind() else { panic!("no menu") };
+    rt.state.session().menu_items(menu).into_iter().filter(|i| i.section.as_deref() == Some(section)).map(|i| i.label).collect()
 }
 
 #[test]
 fn with_no_project_picked_the_folder_menu_offers_every_project_and_starts_in_its_folder() {
     let mut app = app();
-    let mut projects: Vec<String> = app.rt.state.rows().iter().filter(|r| r.cwd.is_some()).map(|r| r.project.clone()).collect();
+    let mut projects: Vec<String> = app.rt.state.session().rows().iter().filter(|r| r.cwd.is_some()).map(|r| r.project.clone()).collect();
     projects.sort_by_key(|p| p.to_lowercase());
     projects.dedup();
     folders(&mut app.rt);
@@ -182,7 +183,7 @@ fn with_no_project_picked_the_folder_menu_offers_every_project_and_starts_in_its
     let at = in_section(&app.rt, "Recent").len();
     assert_eq!(elements(&app.rt).text_in(&format!("menu-section-{at}"), "section-name"), Some("FOLDERS"));
     let docs = app.listed("inbox/links").cwd.unwrap_or_default();
-    let item = app.rt.state.menu_items(Menu::NewSession).into_iter().find(|i| i.label == "docs-site");
+    let item = app.rt.state.session().menu_items(Menu::NewSession).into_iter().find(|i| i.label == "docs-site");
     assert_eq!(item.and_then(|i| i.help), Some(docs), "its folder the tooltip");
     type_text(&mut app.rt, "docs");
     assert_eq!(in_section(&app.rt, "Folders"), ["docs-site"], "typing narrows the projects by name");
@@ -200,20 +201,22 @@ fn a_picked_project_that_names_no_one_folder_lists_only_its_folders_on_its_newes
     let newest = app
         .rt
         .state
+        .session()
         .rows()
         .iter()
         .find(|r| core.admits(r, ccm_domain::backend::projects::Place::Stray, &Default::default()))
         .and_then(|r| r.cwd.clone())
         .unwrap_or_default();
-    app.rt.update(|s, _| s.set_project(Some(ProjectPick::Name("core".into()))));
+    app.rt.update(|s, _| s.session_mut().set_project(Some(ProjectPick::Name("core".into()))));
     folders(&mut app.rt);
     assert!(in_section(&app.rt, "Folders").is_empty());
-    let Some(menu) = app.rt.state.open_menu_kind() else { panic!("no menu") };
-    let items = app.rt.state.menu_items(menu);
+    let Some(menu) = app.rt.state.session().open_menu_kind() else { panic!("no menu") };
+    let items = app.rt.state.session().menu_items(menu);
     assert!(items.iter().all(|i| i.section.is_none()), "nor a header over the recent folders");
     let core_folders = |f: &String| {
         app.rt
             .state
+            .session()
             .rows()
             .iter()
             .any(|r| core.admits(r, ccm_domain::backend::projects::Place::Stray, &Default::default()) && r.cwd.as_ref() == Some(f))
@@ -228,13 +231,13 @@ fn a_path_under_another_users_home_is_never_offered_or_started() {
     let mut app = app();
     folders(&mut app.rt);
     type_text(&mut app.rt, "~bob/code");
-    let Some(menu) = app.rt.state.open_menu_kind() else { panic!("no menu") };
-    let labels: Vec<String> = app.rt.state.menu_items(menu).into_iter().map(|i| i.label).collect();
+    let Some(menu) = app.rt.state.session().open_menu_kind() else { panic!("no menu") };
+    let labels: Vec<String> = app.rt.state.session().menu_items(menu).into_iter().map(|i| i.label).collect();
     assert!(!labels.iter().any(|l| l.starts_with("Start in")), "{labels:?}");
-    app.rt.update(|s, _| s.new_session("~bob/code"));
-    app.rt.update(|s, _| s.new_session("code/web"));
+    app.rt.update(|s, _| s.session_mut().new_session("~bob/code"));
+    app.rt.update(|s, _| s.session_mut().new_session("code/web"));
     app.rt.frame(0.0);
-    assert_eq!(app.rt.state.active_id(), None, "a folder that is not absolute starts nothing");
+    assert_eq!(app.rt.state.session().active_id(), None, "a folder that is not absolute starts nothing");
 }
 
 #[test]
@@ -271,7 +274,7 @@ fn an_agy_first_send_follows_agys_own_id_with_the_pane_and_box_up_before_any_lis
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "hi");
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("agy's own id", |rt| rt.state.active_id().is_some_and(|id| *id != minted));
+    app.pump_until("agy's own id", |rt| rt.state.session().active_id().is_some_and(|id| *id != minted));
     assert!(fresh(&app.rt), "no list holds agy's id yet");
     assert!(new_pane_up(&app.rt), "the pane and box stay up through the rekey: {:?}", elements(&app.rt).texts_under("main"));
     assert_eq!(elements(&app.rt).label_in("new-session-header", "provider"), Some("agy"));
@@ -283,23 +286,25 @@ fn two_windows_each_keep_the_unsent_session_they_started() {
     let (_, mut other) = app.second_window(None);
     new_session(&mut app.rt);
     app.pump_until("the first window's new session", fresh);
-    let first = app.rt.state.active_id().cloned();
+    let first = app.rt.state.session().active_id().cloned();
     new_session(&mut other);
     app.pump_with(&mut [&mut other], "the second window's new session", |_, others| fresh(others[0]));
-    assert_eq!(app.rt.state.active_id(), first.as_ref(), "the first window still shows its own");
-    assert_ne!(other.state.active_id(), first.as_ref());
+    assert_eq!(app.rt.state.session().active_id(), first.as_ref(), "the first window still shows its own");
+    assert_ne!(other.state.session().active_id(), first.as_ref());
     for rt in [&app.rt, &other] {
         assert!(new_pane_up(rt), "a session started in another window leaves this one's up");
     }
 
     // Input frames can deliver a reply. Hold both until the two requests are outstanding together.
-    let ask = |rt: &Runtime<State>| rt.state.active_id().and_then(|id| rt.state.data().created.get(id)).map(|made| made.ask);
+    let ask = |rt: &Runtime<WindowShell>| {
+        rt.state.session().active_id().and_then(|id| rt.state.session().data().created.get(id)).map(|made| made.ask)
+    };
     let before = ask(&app.rt).unwrap().max(ask(&other).unwrap());
     app.rt.state.shared().hold_events_for_test(true);
     new_session(&mut app.rt);
     new_session(&mut other);
     app.rt.state.shared().hold_events_for_test(false);
-    let moved = |rt: &Runtime<State>| ask(rt).is_some_and(|n| n > before);
+    let moved = |rt: &Runtime<WindowShell>| ask(rt).is_some_and(|n| n > before);
     app.pump_with(&mut [&mut other], "both new sessions", |rt, others| moved(rt) && moved(others[0]));
     app.quiet();
     other.frame(0.0);
@@ -312,7 +317,7 @@ fn two_windows_each_keep_the_unsent_session_they_started() {
 }
 
 /// Picks the filter tag `name`, so a new session takes it.
-fn filter_by_tag(rt: &mut Runtime<State>, name: &str) {
+fn filter_by_tag(rt: &mut Runtime<WindowShell>, name: &str) {
     click(rt, "filter-tags");
     let item = menu_item(rt, name);
     click(rt, &item);
@@ -329,15 +334,15 @@ fn an_agy_session_keeps_the_filters_tags_through_the_rekey_its_first_send_brings
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "hi");
     press(&mut app.rt, Key::Enter, Mods::default());
-    app.pump_until("agy's own id", |rt| rt.state.active_id().is_some_and(|id| *id != minted));
-    let agys = app.rt.state.active_id().cloned().unwrap_or_else(|| panic!("no session"));
+    app.pump_until("agy's own id", |rt| rt.state.session().active_id().is_some_and(|id| *id != minted));
+    let agys = app.rt.state.session().active_id().cloned().unwrap_or_else(|| panic!("no session"));
     let config = app.config.clone();
     let (to, from) = (agys.clone(), minted.clone());
     app.pump_until("the tags stored under agy's id", move |_| {
         let doc = ccm_core::persist::MetaStore::new(config.meta_json()).load().map(|s| s.doc).unwrap_or_default();
         doc.sessions.get(to.as_str()).is_some_and(|m| m.tags == ["bug"]) && !doc.sessions.contains_key(from.as_str())
     });
-    let shown = app.rt.state.data().meta.sessions.get(agys.as_str()).map(|m| m.tags.clone());
+    let shown = app.rt.state.session().data().meta.sessions.get(agys.as_str()).map(|m| m.tags.clone());
     assert_eq!(shown, Some(vec!["bug".to_owned()]), "every window's copy follows too, so the filter keeps admitting it");
 }
 
@@ -346,11 +351,11 @@ fn a_new_sessions_first_reply_landing_while_its_window_has_no_focus_reads_unread
     let mut app = inbox().copied().size(TALL).start();
     new_session(&mut app.rt);
     let made = created(&mut app);
-    let cwd = app.rt.state.fresh_session().map(str::to_owned).unwrap_or_else(|| panic!("not a new session"));
+    let cwd = app.rt.state.session().fresh_session().map(str::to_owned).unwrap_or_else(|| panic!("not a new session"));
     app.advance_clock(1_000);
     app.rt.window_focus(false);
     app.land_first_turn(&made, &cwd);
-    let unread = |rt: &Runtime<State>| rt.state.data().row(&made).is_some_and(|r| rt.state.data().unread(r));
+    let unread = |rt: &Runtime<WindowShell>| rt.state.session().data().row(&made).is_some_and(|r| rt.state.session().data().unread(r));
     assert!(unread(&app.rt), "the first reply landed on another Space, so nobody has read it");
     app.rt.window_focus(true);
     app.rt.frame(0.0);

@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use ccm_domain::backend::projects::{ArchiveBlocker, ProjectsDoc, RepoRecord, SpaceView, WorkspaceKind, WorkspaceRecord, WorkspaceRepo};
+use ccm_domain::backend::projects::{
+    ArchiveBlocker, Held, ProjectsDoc, RepoRecord, SpaceView, WorkspaceKind, WorkspaceRecord, WorkspaceRepo,
+};
 use claude_code_manager_core::registry::{self as stored, Registry, Space, Workspace};
 use uuid::Uuid;
 
@@ -110,7 +112,17 @@ pub(in crate::real) fn workspace(id: Uuid, w: &Workspace, kb: Option<Uuid>) -> W
 }
 
 pub(super) fn blockers(todos: Vec<stored::ArchiveBlocker>) -> Vec<ArchiveBlocker> {
-    todos.into_iter().map(|t| ArchiveBlocker { id: t.id, title: t.title }).collect()
+    todos
+        .into_iter()
+        .map(|t| ArchiveBlocker {
+            id: t.id,
+            title: t.title,
+            held: match t.held {
+                stored::Held::Scoped => Held::Scoped,
+                stored::Held::Claimed { repo, session } => Held::Claimed { repo, session },
+            },
+        })
+        .collect()
 }
 
 #[cfg(test)]

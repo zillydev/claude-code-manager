@@ -26,7 +26,7 @@ fn chip(app: &TestApp) -> String {
 fn switch(app: &mut TestApp, kind: &str) {
     click(&mut app.rt, "start-kind");
     settle(&mut app.rt);
-    let at = app.rt.state.menu_items(Menu::Kind).iter().position(|i| i.label == kind).unwrap();
+    let at = app.rt.state.session().menu_items(Menu::Kind).iter().position(|i| i.label == kind).unwrap();
     click(&mut app.rt, &ccm_ui::state::menus::item_key(at));
     settle(&mut app.rt);
 }
@@ -38,7 +38,7 @@ fn section(app: &TestApp, label: &str) -> Option<String> {
 
 /// The label of the highlighted row.
 fn lit(app: &TestApp) -> String {
-    labels(app)[app.rt.state.menu.cursor].clone()
+    labels(app)[app.rt.state.session().menu.cursor].clone()
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn each_row_of_new_makes_its_type_where_it_says() {
     ] {
         let mut app = start(playing(registry_seed()));
         click(&mut app.rt, "new-session");
-        let at = app.rt.state.menu_items(Menu::NewSession).iter().position(|i| i.label == row).unwrap();
+        let at = app.rt.state.session().menu_items(Menu::NewSession).iter().position(|i| i.label == row).unwrap();
         click(&mut app.rt, &ccm_ui::state::menus::item_key(at));
         settle(&mut app.rt);
         assert_eq!((says(&app, "start-lead"), says(&app, "start-project")), (format!("New {kind} in"), space.to_owned()));
@@ -77,18 +77,18 @@ fn the_chip_switches_between_two_types_through_its_menu_and_keeps_the_draft() {
     type_text(&mut app.rt, "Keep me");
     switch(&mut app, "Feature");
     assert_eq!((chip(&app).as_str(), says(&app, "start-lead").as_str()), ("Type: feature. Change type", "New feature in"));
-    assert_eq!((app.rt.state.chat.draft.text.as_str(), app.rt.state.open_menu_kind()), ("Keep me", None));
+    assert_eq!((app.rt.state.session().chat.draft.text.as_str(), app.rt.state.session().open_menu_kind()), ("Keep me", None));
     type_text(&mut app.rt, " too");
-    assert_eq!(app.rt.state.chat.draft.text, "Keep me too", "the box never lost the keys");
+    assert_eq!(app.rt.state.session().chat.draft.text, "Keep me too", "the box never lost the keys");
 
     // Left and come back to, the draft is still a feature's.
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     settle(&mut app.rt);
     let row = app.row("session-6");
     reveal(&mut app.rt, &row);
     click(&mut app.rt, &row);
     new_under(&mut app, ProjectPick::Space("personal".into()));
-    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.chat.draft.text.as_str()), ("New feature in", "Keep me too"));
+    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.session().chat.draft.text.as_str()), ("New feature in", "Keep me too"));
 
     let held = hold_repo(&app, "wb");
     click(&mut app.rt, "composer");
@@ -111,7 +111,7 @@ fn a_start_screen_reopens_as_the_type_last_chosen_over_the_one_an_attempt_failed
     let personal = || ProjectPick::Space("personal".into());
     let lead = |app: &TestApp| says(app, "start-lead");
     let away = |app: &mut TestApp| {
-        app.rt.update(|s, _| s.set_project(None));
+        app.rt.update(|s, _| s.session_mut().set_project(None));
         settle(&mut app.rt);
         let row = app.row("session-6");
         reveal(&mut app.rt, &row);
@@ -133,7 +133,7 @@ fn a_start_screen_reopens_as_the_type_last_chosen_over_the_one_an_attempt_failed
     away(&mut app);
     let (_, mut other) = app.second_window(None);
     let target = ccm_ui::state::chat::lazy::LazyTarget::space("personal");
-    other.update(move |s, _| s.open_lazy(target));
+    other.update(move |s, _| s.session_mut().open_lazy(target));
     settle(&mut other);
     assert_eq!(elements(&other).text("start-lead"), Some("New feature in"));
     other.update(ccm_ui::state::on_close);
@@ -144,7 +144,7 @@ fn a_start_screen_reopens_as_the_type_last_chosen_over_the_one_an_attempt_failed
     app.pump_until("the prompt", |rt| went(rt, "Try me"));
     let id = made(&app)[0].file_name().unwrap().to_str().unwrap().to_owned();
     assert_eq!(crate::registry::all_stored(&app)["workspaces"][&id]["kind"], json!("feature"));
-    app.rt.update(|s, _| s.set_project(None));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
     new_under(&mut app, personal());
     assert_eq!(lead(&app), "New spike in", "with nothing waiting, work starts as the space's default");
 }
@@ -156,19 +156,20 @@ fn a_repo_starts_the_type_grouped_by_repo_and_locks_the_chip() {
     assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in", "acme-core"));
     assert_eq!(chip(&app), "Type: feature");
     assert!(has(&app, "start-repo"));
-    assert!(app.rt.state.lazy_kinds().is_empty());
+    assert!(app.rt.state.session().lazy_kinds().is_empty());
 
     // Clicking the chip or trying to switch its kind leaves it on feature.
     click(&mut app.rt, "start-kind");
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.open_menu_kind(), None);
-    app.rt.update(|s, _| s.set_lazy_kind("case"));
+    assert_eq!(app.rt.state.session().open_menu_kind(), None);
+    app.rt.update(|s, _| s.session_mut().set_lazy_kind("case"));
     settle(&mut app.rt);
     assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in", "Type: feature"));
 
     // Opening a repo target tagged with another kind still resolves to the type grouped by repo.
-    let target = ccm_ui::state::chat::lazy::LazyTarget::repo(app.rt.state.data().projects.repo(&pid("core")).unwrap()).of_kind("case");
-    app.rt.update(move |s, _| s.open_lazy(target));
+    let target =
+        ccm_ui::state::chat::lazy::LazyTarget::repo(app.rt.state.session().data().projects.repo(&pid("core")).unwrap()).of_kind("case");
+    app.rt.update(move |s, _| s.session_mut().open_lazy(target));
     settle(&mut app.rt);
     assert_eq!((says(&app, "start-lead").as_str(), chip(&app).as_str()), ("New feature in", "Type: feature"));
 }
@@ -194,21 +195,21 @@ fn the_chip_s_menu_works_from_the_keyboard_and_lists_every_type() {
     assert_eq!(chip(&app), "Type: case. Change type");
     to_chip(&mut app);
     key(&mut app, Key::Enter);
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Kind));
-    let items: Vec<(String, bool)> = app.rt.state.menu_items(Menu::Kind).into_iter().map(|i| (i.label, i.checked)).collect();
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Kind));
+    let items: Vec<(String, bool)> = app.rt.state.session().menu_items(Menu::Kind).into_iter().map(|i| (i.label, i.checked)).collect();
     assert_eq!(items, [("Feature".into(), false), ("Case".into(), true), ("Bug hunt".into(), false)]);
     key(&mut app, Key::Down);
     key(&mut app, Key::Enter);
-    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.open_menu_kind()), ("New bug hunt in", None));
+    assert_eq!((says(&app, "start-lead").as_str(), app.rt.state.session().open_menu_kind()), ("New bug hunt in", None));
     type_text(&mut app.rt, "Go");
-    assert_eq!(app.rt.state.chat.draft.text, "Go", "the box has the keys again");
+    assert_eq!(app.rt.state.session().chat.draft.text, "Go", "the box has the keys again");
 }
 
 #[test]
 fn the_type_a_harness_keeps_for_automations_starts_no_work() {
     let mut app = start(three_kinds_seed());
     let rows = |app: &TestApp| -> Vec<String> {
-        app.rt.state.menu_items(Menu::NewSession).into_iter().map(|i| i.label).filter(|l| l.ends_with(" in Acme")).collect()
+        app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| i.label).filter(|l| l.ends_with(" in Acme")).collect()
     };
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
@@ -216,7 +217,7 @@ fn the_type_a_harness_keeps_for_automations_starts_no_work() {
     escape(&mut app.rt);
     // The harness names it in a commit, which leaves the registry as it was.
     commit(&folder(&app.root, "acme-harness"), &[("space.toml", ACME), ("automation-kind", "bug-hunt\n")]);
-    app.poll_until("the harness's word", |rt| rt.state.data().projects.space("acme").unwrap().automation_kind.is_some());
+    app.poll_until("the harness's word", |rt| rt.state.session().data().projects.space("acme").unwrap().automation_kind.is_some());
     click(&mut app.rt, "new-session");
     settle(&mut app.rt);
     assert_eq!(rows(&app), ["Feature in Acme", "Case in Acme"]);
@@ -224,11 +225,11 @@ fn the_type_a_harness_keeps_for_automations_starts_no_work() {
 
     new_under(&mut app, acme());
     assert_eq!(chip(&app), "Type: case. Change type");
-    let others: Vec<&str> = app.rt.state.lazy_kinds().into_iter().map(|k| k.key.as_str()).collect();
+    let others: Vec<&str> = app.rt.state.session().lazy_kinds().into_iter().map(|k| k.key.as_str()).collect();
     assert_eq!(others, ["feature"]);
     click(&mut app.rt, "start-kind");
     settle(&mut app.rt);
-    let items: Vec<String> = app.rt.state.menu_items(Menu::Kind).into_iter().map(|i| i.label).collect();
+    let items: Vec<String> = app.rt.state.session().menu_items(Menu::Kind).into_iter().map(|i| i.label).collect();
     assert_eq!(items, ["Feature", "Case"]);
 }
 
@@ -242,23 +243,31 @@ fn change_type_moves_the_row_to_its_section_and_keeps_it_highlighted() {
     assert!(has(&app, "project-kinds") && has(&app, "kind:feature") && !has(&app, "kind:case"), "the others only");
     click(&mut app.rt, "kind:feature");
     app.pump_until("its new section", |rt| {
-        rt.state.picker_rows().iter().any(|r| r.label.name == "Checkout timeout" && r.section.as_deref() == Some("Acme · Features"))
+        rt.state
+            .session()
+            .picker_rows()
+            .iter()
+            .any(|r| r.label.name == "Checkout timeout" && r.section.as_deref() == Some("Acme · Features"))
     });
     settle(&mut app.rt);
     assert_eq!((stored(&app, "checkout")["kind"].clone(), lit(&app).as_str()), (json!("feature"), "Checkout timeout"));
-    assert!(!rows(&app)[app.rt.state.menu.cursor].child, "a repo open in it places it under none");
-    assert_eq!(app.rt.state.open_menu_kind(), Some(Menu::Project));
+    assert!(!rows(&app)[app.rt.state.session().menu.cursor].child, "a repo open in it places it under none");
+    assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Project));
 
     // Back again, by keys alone.
     edit_entry(&mut app, "checkout", |w| w["kind"] = json!("case"));
     settle(&mut app.rt);
-    app.rt.state.menu.cursor = labels(&app).iter().position(|l| l == "Checkout timeout").unwrap();
+    app.rt.state.session_mut().menu.cursor = labels(&app).iter().position(|l| l == "Checkout timeout").unwrap();
     press(&mut app.rt, Key::Command('k'), Mods { cmd: true, ..Mods::default() });
     for k in [Key::Down, Key::Down, Key::Enter, Key::Enter] {
         key(&mut app, k);
     }
     app.pump_until("the row back among the features", |rt| {
-        rt.state.picker_rows().iter().any(|r| r.label.name == "Checkout timeout" && r.section.as_deref() == Some("Acme · Features"))
+        rt.state
+            .session()
+            .picker_rows()
+            .iter()
+            .any(|r| r.label.name == "Checkout timeout" && r.section.as_deref() == Some("Acme · Features"))
     });
     settle(&mut app.rt);
     assert_eq!(lit(&app), "Checkout timeout");
@@ -270,7 +279,7 @@ fn a_type_changed_by_the_cli_moves_the_row_under_an_open_selector() {
     open_picker(&mut app);
     pill(&mut app, "personal");
     assert_eq!(section(&app, "Rune Virtualizer").as_deref(), Some("Spikes"));
-    app.rt.state.menu.cursor = labels(&app).iter().position(|l| l == "Rune Virtualizer").unwrap();
+    app.rt.state.session_mut().menu.cursor = labels(&app).iter().position(|l| l == "Rune Virtualizer").unwrap();
     edit_entry(&mut app, "rune", |w| w["kind"] = json!("feature"));
     settle(&mut app.rt);
     assert_eq!((section(&app, "Rune Virtualizer").as_deref(), lit(&app).as_str()), (Some("Features"), "Rune Virtualizer"));
@@ -282,7 +291,7 @@ fn a_type_changed_by_the_cli_moves_the_row_under_an_open_selector() {
     edit_entry(&mut app, "rune", |w| w["kind"] = json!("probe"));
     settle(&mut app.rt);
     assert_eq!((section(&app, "Rune Virtualizer").as_deref(), lit(&app).as_str()), (Some("probe"), "Rune Virtualizer"));
-    assert!(has(&app, "project-name") && app.rt.state.menu.picker.field.text == "Recycler");
+    assert!(has(&app, "project-name") && app.rt.state.session().menu.picker.field.text == "Recycler");
     escape(&mut app.rt);
     act(&mut app, "Rune Virtualizer");
     click(&mut app.rt, "project-kind");
@@ -297,19 +306,19 @@ fn a_highlighted_row_the_cli_moves_under_a_folded_repo_is_unfolded_and_one_it_ar
     let fold = row_key(&app, "acme-core").replace("menu-item", "project-fold");
     let at = |app: &TestApp, label: &str| labels(app).iter().position(|l| l == label);
     click(&mut app.rt, &fold);
-    app.rt.state.menu.cursor = at(&app, "Checkout timeout").unwrap();
+    app.rt.state.session_mut().menu.cursor = at(&app, "Checkout timeout").unwrap();
     edit_entry(&mut app, "checkout", |w| {
         w["kind"] = json!("feature");
         w["linked_repo"] = json!(pid("core"));
     });
     settle(&mut app.rt);
     assert_eq!(lit(&app), "Checkout timeout");
-    assert!(rows(&app)[app.rt.state.menu.cursor].child && at(&app, "API-534").is_some(), "its repo is open around it");
+    assert!(rows(&app)[app.rt.state.session().menu.cursor].child && at(&app, "API-534").is_some(), "its repo is open around it");
 
     edit_entry(&mut app, "checkout", |w| w["kind"] = json!("case"));
     settle(&mut app.rt);
     click(&mut app.rt, &fold);
-    app.rt.state.menu.cursor = at(&app, "Checkout timeout").unwrap();
+    app.rt.state.session_mut().menu.cursor = at(&app, "Checkout timeout").unwrap();
     edit_entry(&mut app, "checkout", |w| {
         w["kind"] = json!("feature");
         w["archived_at"] = w["created_at"].clone();
