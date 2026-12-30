@@ -1,4 +1,4 @@
-//! The Workers popover over 86 workers two deep: what it opens on, its folds, its keys, its filter and Delete finished….
+//! The Workers popover over 86 workers two deep: what it opens on, its folds, its keys and its filter.
 
 use ccm_domain::SessionState;
 use ccm_domain::backend::settings::FONT_SIZE_RANGE;
@@ -172,31 +172,10 @@ fn opening_on_a_deep_worker_reveals_its_branch_and_marks_it_checked() {
 }
 
 #[test]
-fn delete_finished_asks_for_those_with_nothing_live_below_them() {
-    let mut app = running(family(small()).size(TALL), "Rows", "end").start();
-    prompt(&mut app, "Rows", SessionState::Running);
-    opened(&mut app, ROOT);
-    click(&mut app.rt, "workers-delete");
-    let tree = elements(&app.rt);
-    assert_eq!(tree.text("delete-title"), Some("Delete 3 workers?"));
-    for (name, goes) in [("Header", true), ("Lint sweep", true), ("Docs phase", true), ("Rows", false), ("Build phase", false)] {
-        assert_eq!(tree.has(&format!("deleting:{}", app.id(name))), goes, "{name}");
-    }
-    click(&mut app.rt, "delete-confirm");
-    let gone = app.sid("Header");
-    app.pump_until("the finished ones gone", |rt| {
-        rt.state.session().data().row(&gone).is_none() && rt.state.session().workers.graph().total_attached() == 2
-    });
-    assert!(app.rt.state.session().data().row(&app.sid(ROOT)).is_some());
-}
-
-#[test]
-fn delete_finished_is_off_while_every_worker_runs_and_the_popover_closes_with_the_last_worker() {
+fn the_popover_closes_with_the_last_worker() {
     let mut app = running(family(vec![worker("Rows", ROOT, MIN)]).size(TALL), "Rows", "end").start();
     prompt(&mut app, "Rows", SessionState::Running);
     opened(&mut app, ROOT);
-    let off = app.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("workers-delete")).unwrap();
-    assert!(!off.focusable);
     let rows = app.sid("Rows");
     app.rt.update(|s, _| s.session_mut().set_promoted(rows.clone(), true));
     settle(&mut app.rt);
@@ -225,17 +204,13 @@ fn return_presses_the_button_tab_reached_and_the_line_only_from_the_popover() {
     key(rt, Key::Enter);
     assert_eq!(lines(rt), ["Build phase", "  Rows", "  Header", "Lint sweep", "Docs phase"], "the fold it is on opens");
     assert!(rt.state.session().workers_open());
-    tab_to(rt, "workers-delete");
     key(rt, Key::Down);
     assert_eq!(cursor(rt).as_deref(), Some("Rows"), "the arrows still move from a button");
     key(rt, Key::Enter);
-    assert_eq!(elements(rt).text("delete-title"), Some("Delete 5 workers?"));
+    assert_eq!(lines(rt), ["Build phase", "Lint sweep", "Docs phase"], "Return is still the fold's, not the marked line's");
     let root = app.sid(ROOT);
     assert_eq!(app.rt.state.session().active_id(), Some(&root), "no worker opened");
-    escape(&mut app.rt);
-    cmd(&mut app.rt, 'j');
-    settle(&mut app.rt);
-    tab_to(&mut app.rt, "workers-delete");
+    assert_eq!(focused(&app.rt).as_deref(), Some("fold"));
     cmd(&mut app.rt, 'j');
     assert!(!app.rt.state.session().workers_open(), "⌘J closes it from a button too");
 }

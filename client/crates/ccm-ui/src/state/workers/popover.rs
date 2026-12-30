@@ -124,20 +124,6 @@ impl State {
             fold => self.fold_workers(fold, entry.open != Some(true)),
         }
     }
-
-    /// The workers under the open session's owner with nothing left to do, in themselves or below them.
-    pub fn finished_workers(&self) -> Vec<SessionId> {
-        self.with_tree(|tree| tree.finished()).unwrap_or_default()
-    }
-
-    /// Delete finished…: asks first.
-    pub fn ask_delete_finished(&mut self) {
-        let finished = self.finished_workers();
-        if !finished.is_empty() {
-            self.close_menu();
-            self.overlays.open(Surface::ConfirmDelete(finished));
-        }
-    }
 }
 
 /// The popover's `on_key_preview`: ↑/↓ move, ←/→ fold and unfold, Return on the popover surface takes the line (and on

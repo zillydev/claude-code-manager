@@ -1,6 +1,6 @@
-//! The Workers popover under the header, matching the project selector's visual language: a compact summary bar with a
-//! `Delete finished` pill over a hairline, uppercase section heads when live, full-bleed rows on vertical guide lines
-//! with overlaid fold chevrons and a check on the viewed worker, and the key legend under a hairline.
+//! The Workers popover under the header, matching the project selector's visual language: a compact summary bar
+//! over a hairline, uppercase section heads when live, full-bleed rows on vertical guide lines with overlaid fold
+//! chevrons and a check on the viewed worker, and the key legend under a hairline.
 
 use crate::WindowShell;
 use ccm_domain::{SessionId, SessionRow, SessionState};
@@ -18,7 +18,7 @@ use crate::state::workers::{WORKERS_POPOVER, entry_key, on_workers_key, workers}
 use crate::state::{State, row_model_name};
 use crate::tokens::glyphs::chat::CHEVRON_DOWN;
 use crate::tokens::glyphs::{CHEVRON_RIGHT, WORKERS};
-use crate::tokens::{Theme, Tone, ems, opacity, radii, size};
+use crate::tokens::{Theme, Tone, ems, radii, size};
 
 /// The default legend under the rows.
 const LEGEND: [(&str, &str); 4] = [("↑↓", "move"), ("←→", "fold"), ("↵", "open"), ("⌘J", "close")];
@@ -66,7 +66,7 @@ fn section_of(s: &State, entry: &Entry) -> Option<&'static str> {
     }
 }
 
-/// `Workers · 86` and live counts on the left; `Delete finished` pill on the right.
+/// `Workers · 86` and the live counts.
 fn head(s: &State, owner: &SessionId, t: &Theme) -> El {
     let tally = s.workers.tally(owner).cloned().unwrap_or_default();
     let title = text(format!("Workers · {}", tally.total)).key("workers-title").font(t.font.control_strong).color(t.p.text);
@@ -80,15 +80,6 @@ fn head(s: &State, owner: &SessionId, t: &Theme) -> El {
         let prefix = if running > 0 { "· " } else { "" };
         summary = summary.child(says("workers-waiting", format!("{prefix}{} waiting", tally.waiting), t.p.warning));
     }
-    let left = row()
-        .shrink()
-        .min_w(size::ZERO)
-        .gap(t.space.xs + t.space.xxs)
-        .center_y()
-        .child(glyph(&WORKERS, size::META_ICON).color(t.p.accent))
-        .child(title)
-        .child(summary);
-    let delete = delete_pill(s, t);
     // The surface already pads its top by `xs`, matching the project picker's top bar.
     row()
         .key("workers-head")
@@ -96,34 +87,11 @@ fn head(s: &State, owner: &SessionId, t: &Theme) -> El {
         .px(t.space.sm)
         .pt(t.space.sm - t.space.xs)
         .pb(t.space.sm)
-        .gap(t.space.sm)
+        .gap(t.space.xs + t.space.xxs)
         .center_y()
-        .child(left)
-        .child(el().grow(size::FILL))
-        .child(delete)
-}
-
-fn delete_pill(s: &State, t: &Theme) -> El {
-    let label = "Delete finished";
-    let enabled = !s.finished_workers().is_empty();
-    let shape = row()
-        .key("workers-delete")
-        .label(label)
-        .px(t.space.sm)
-        .py(t.space.xxs)
-        .center_y()
-        .radius(radii::PILL)
-        .border(size::BORDER, t.p.border);
-    let text_el = text(label).font(t.font.control).color(if enabled { t.p.danger } else { t.p.muted });
-    if enabled {
-        button(shape)
-            .hover_fill(t.p.hover)
-            .hover_border(t.p.danger)
-            .on_press(|w: &mut WindowShell| w.session_mut().ask_delete_finished())
-            .child(text_el)
-    } else {
-        shape.role("button").disabled(true).opacity(opacity::DISABLED).child(text_el)
-    }
+        .child(glyph(&WORKERS, size::META_ICON).color(t.p.accent))
+        .child(title)
+        .child(summary)
 }
 
 /// One full-bleed row matching the project picker: a `lead` column with vertical guide line for nested rows, overlaid

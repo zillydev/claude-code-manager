@@ -63,12 +63,6 @@ impl<'a> Tree<'a> {
         out
     }
 
-    /// The workers with nothing left to do, in themselves or below them.
-    pub fn finished(&self) -> Vec<SessionId> {
-        let asked: BTreeSet<SessionId> = self.waiting.iter().flat_map(|id| self.graph.breadcrumb(id)).collect();
-        self.all.iter().filter(|id| !self.live.contains(*id) && !asked.contains(*id)).cloned().collect()
-    }
-
     /// The folds that bring `id`'s line into view.
     pub fn revealing(&self, id: &SessionId) -> Folds {
         let mut folds = Folds::new();

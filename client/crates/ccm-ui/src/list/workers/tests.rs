@@ -58,8 +58,6 @@ fn a_worker_waiting_deep_down_shows_alone_over_a_finished_orchestrator() {
     let (graph, owner) = (family(FAMILY), OWNER());
     let tree = Tree::new(&graph, &owner, state(&[(221, SessionState::AwaitingInput)]));
     assert_eq!(drawn(&tree, &Folds::new()), ["s221", "> 4+5 finished"]);
-    let gone: Vec<String> = tree.finished().iter().map(ToString::to_string).collect();
-    assert_eq!(gone, ["s1", "s3", "s4", "s11", "s12", "s13", "s21"], "what leads to a waiting worker is not finished");
 }
 
 #[test]
@@ -68,7 +66,6 @@ fn with_nothing_live_the_direct_workers_show_and_their_own_stay_folded() {
     let tree = Tree::new(&graph, &owner, state(&[]));
     assert_eq!(drawn(&tree, &Folds::new()), ["> s1", "> s2", "s3", "s4"]);
     assert_eq!(drawn(&tree, &tree.revealing(&id(221))), ["> s1", "v s2", "  s21", "  v s22", "    s221", "s3", "s4"]);
-    assert_eq!(tree.finished().len(), 10);
 }
 
 #[test]

@@ -27,7 +27,7 @@ stateDiagram-v2
     Attached --> Promoted: user sends message OR Keep in sidebar
     Promoted --> Attached: Return to workers
     Attached --> HiddenOrphan: parent deleted externally
-    Attached --> [*]: deleted with parent or Delete finished
+    Attached --> [*]: deleted with parent or from its header menu
 ```
 
 ### Status & tier roll-up
@@ -50,7 +50,7 @@ Escalation checks the worker's **direct supervisor** (immediate `spawned_by` par
 ## UI Surface (`ccm-ui`)
 
 - **Sidebar rows:** Top-level owners only (orphans whose parent was deleted stay hidden); row height never changes. Facts line adds a clickable workers indicator (`⛬ 4/86` active, `⛬ 1 waiting` amber, muted `⛬ 27` resting, the icon and whole count in one colour) using a distinct three-node icon (never `⑂`). Clicking the indicator opens that session and its Workers popover. While viewing an attached worker, its owner stays highlighted with `⛬ viewing <worker>` in the prompt slot.
-- **Header & Workers popover (`⌘J`):** A `[⛬ 4/86]` / `[⛬ 27]` button left of `[⑂ Tree]` (only when workers exist) opens a popover as wide as Details (560 pt, or what a narrower pane leaves) matching the project selector's visual language: compact summary bar with a **Delete finished** pill on the right, uppercase section headers (`WAITING`, `RUNNING`, `FINISHED`) when live, full-bleed rows on vertical guide lines with overlaid fold chevrons and a check on the viewed worker, compact right-aligned `dot + model · ago` tails that stay whole while a long worker name truncates, keyboard nav (`↑↓ ←→ ↵ ⌘J`), and a key-hints footer.
+- **Header & Workers popover (`⌘J`):** A `[⛬ 4/86]` / `[⛬ 27]` button left of `[⑂ Tree]` (only when workers exist) opens a popover as wide as Details (560 pt, or what a narrower pane leaves) matching the project selector's visual language: compact summary bar, uppercase section headers (`WAITING`, `RUNNING`, `FINISHED`) when live, full-bleed rows on vertical guide lines with overlaid fold chevrons and a check on the viewed worker, compact right-aligned `dot + model · ago` tails that stay whole while a long worker name truncates, keyboard nav (`↑↓ ←→ ↵ ⌘J`), and a key-hints footer.
 - **Worker view & promotion:** Opening a worker (from popover, deep link `claude-code-manager://session/<id>`, or Find) shows its normal transcript directly (no extra banner strip) and reveals its owner in the sidebar with `⛬ viewing <name>`. Sending a message from the app's composer auto-promotes the worker (`SetPromoted { promoted: true }`); right-clicking its header offers **Keep in sidebar**, and a promoted worker's row menu offers **Return to workers**.
 - **Filters, counts, Open tab, Delete:**
   - Footer reads `N/M sessions · K workers` (omitting `· K workers` when 0); Work picker counts exclude attached workers while live dots include them.
@@ -62,5 +62,5 @@ Escalation checks the worker's **direct supervisor** (immediate `spawned_by` par
 
 - **L1 Pure domain (`ccm-domain`):** unit + `proptest` invariants in `workers.rs` covering cycles, depth-2+ trees, promoted subtree ownership split, escalation thresholds, unread suppression, and delete expansion.
 - **L2 Persistence & daemon (`ccm-core`, `crates/orch`):** `ParentsStore` atomic write/rekey/backfill-before-prune tests; `SessionMeta::promoted` 3-way merge & rekey tests; wire-compat serde tests; `make test`.
-- **L3 Headless UI & snapshots (`ccm-ui`):** offline tests for sidebar hiding/tiering, `⌘J` popover open/fold/filter/delete-finished, breadcrumb/deep-link/auto-promote/return, Open tab folding & Close idle guard, delete confirm with workers, and dark/light PNGs compared 2× against `screenshots/grouped-workers/target.png`; `make perf`.
+- **L3 Headless UI & snapshots (`ccm-ui`):** offline tests for sidebar hiding/tiering, `⌘J` popover open/fold/filter, breadcrumb/deep-link/auto-promote/return, Open tab folding & Close idle guard, delete confirm with workers, and dark/light PNGs compared 2× against `screenshots/grouped-workers/target.png`; `make perf`.
 - **L4 Live smoke (`make test-live`):** verify real CLI spawns populate `spawn-parents.json` and survive daemon restart.

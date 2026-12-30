@@ -16,7 +16,7 @@ pub const CASES: [Case; 6] = [
         name: "workers-popover",
         seed: at_work,
         setup: popover,
-        shows: &["workers-popover", "viewing-line", "workers-waiting", "workers-delete"],
+        shows: &["workers-popover", "viewing-line", "workers-waiting"],
         sidebar: false,
     },
     Case { name: "workers-finished", seed: finished, setup: all_finished, shows: &["workers-popover"], sidebar: false },
