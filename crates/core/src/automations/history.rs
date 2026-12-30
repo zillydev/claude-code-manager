@@ -35,6 +35,21 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The one row of a slot that never ran.
+    pub fn unrun(run_id: Uuid, slot: Slot, outcome: Outcome, at_ms: i64) -> Self {
+        Self {
+            number: 0,
+            run_id,
+            attempt: 1,
+            transition: "settled".into(),
+            at_ms,
+            slot: Some(slot),
+            outcome: Some(outcome),
+            sessions: vec![],
+            extra: Extra::new(),
+        }
+    }
+
     fn key(&self) -> (Uuid, u32, &str) {
         (self.run_id, self.attempt, &self.transition)
     }
@@ -100,27 +115,29 @@ impl History {
         Ok(self.read()?.0)
     }
 
+    /// The row is on disk once this answers, false when it was there already.
     pub fn append(&self, entry: &Entry) -> Result<bool> {
         json_file::locked(&self.path, || {
             let (entries, valid) = self.read()?;
-            if entries.iter().any(|old| old.key() == entry.key()) {
-                return Ok(false);
-            }
-            let mut entry = entry.clone();
-            entry.number = number_of(&entries, entry.run_id);
-            let mut bytes = serde_json::to_vec(&entry)?;
-            bytes.push(b'\n');
             let mut file = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&self.path)?;
-            if file.metadata()?.len() != valid {
-                file.set_len(valid)?;
+            let new = !entries.iter().any(|old| old.key() == entry.key());
+            if new {
+                let mut entry = entry.clone();
+                entry.number = number_of(&entries, entry.run_id);
+                let mut bytes = serde_json::to_vec(&entry)?;
+                bytes.push(b'\n');
+                if file.metadata()?.len() != valid {
+                    file.set_len(valid)?;
+                }
+                file.write_all(&bytes)?;
             }
-            file.write_all(&bytes)?;
+            // A row found here can be one whose writer died before its sync.
             file.sync_data()?;
             sync_parent(&self.path)?;
-            Ok(true)
+            Ok(new)
         })
     }
 

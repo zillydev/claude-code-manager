@@ -1,4 +1,5 @@
-//! Archive and prompt admission share the host lock, including in the embedded backend.
+//! Archive and prompt admission share the host lock, including in the embedded backend. What is reserved here ends with
+//! this process; the registry's `ArchiveLease`, which `admit_session` checks, holds across a daemon's replacement.
 use super::{Hosts, State};
 use ccm_domain::backend::chat::HostPhase;
 use claude_code_manager_core::registry::RegistryStore;
@@ -27,7 +28,12 @@ impl Hosts {
 
     /// Fence archive between the scheduler's admission check and its durable claim.
     pub fn claim_workspace(&self, workspace: Uuid) -> Option<WorkspaceReservation> {
-        self.inner.lock().reserved.insert(workspace).then(|| WorkspaceReservation { hosts: self.clone(), workspace })
+        let mut state = self.inner.lock();
+        // What cannot be read here fails the claim itself, which says why.
+        if state.workspaces.as_ref().is_some_and(|store| store.archiving(workspace).is_ok_and(|held| held)) {
+            return None;
+        }
+        state.reserved.insert(workspace).then(|| WorkspaceReservation { hosts: self.clone(), workspace })
     }
 
     pub fn reserve_workspace<'a>(

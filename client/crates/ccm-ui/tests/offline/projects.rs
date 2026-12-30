@@ -1614,6 +1614,38 @@ fn a_repo_that_cannot_be_opened_leaves_no_workspace_and_the_draft_to_try_again()
 }
 
 #[test]
+fn a_send_retried_after_a_lost_answer_goes_to_the_workspace_already_made() {
+    let space = LazyTarget::space("personal");
+    for target in [space.clone(), space.automating()] {
+        let mut app = start(playing(registry_seed()).on_fleet());
+        let automation = target.automation;
+        app.rt.update(move |s, _| s.session_mut().open_lazy(target));
+        settle(&mut app.rt);
+        for _ in 0..2 {
+            app.fleet.as_ref().unwrap().lose_prepared();
+        }
+        send_first(&mut app, "Keep me");
+        app.pump_until("the lost answer", |rt| elements(rt).has("lazy-again"));
+        let first = made(&app);
+        assert_eq!(first.len(), 1, "the daemon made it before the connection dropped");
+        // Edited before it is sent again, it is still the same start.
+        type_text(&mut app.rt, " too");
+        press(&mut app.rt, Key::Enter, Mods::default());
+        app.pump_until("the second lost answer", |rt| elements(rt).has("lazy-again"));
+        click(&mut app.rt, "lazy-again");
+        app.pump_until("the prompt", |rt| went(rt, "Keep me too"));
+        assert_eq!(made(&app), first, "automation {automation}: every retry reuses it");
+
+        // What comes next is another start.
+        app.rt.update(|s, _| s.session_mut().open_lazy(LazyTarget::space("personal")));
+        settle(&mut app.rt);
+        send_first(&mut app, "Another");
+        app.pump_until("the next prompt", |rt| went(rt, "Another"));
+        assert_eq!(made(&app).len(), 2);
+    }
+}
+
+#[test]
 fn a_checkout_with_unsaved_work_refuses_an_archive_that_nothing_forces() {
     let mut app = start(registry_seed());
     let checkout = open_in(&app, "cm", "selector");

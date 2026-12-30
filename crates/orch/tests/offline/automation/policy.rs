@@ -84,6 +84,44 @@ fn cancellation_recovers_a_stopped_supervisor_and_leaves_no_live_group() {
 }
 
 #[test]
+fn a_history_that_cannot_be_written_never_holds_up_a_cancel() {
+    use claude_code_manager_core::automations::{history::Entry, plan::Slot};
+    let mut site = Site::new("exec /bin/sleep 90", "");
+    site.start(None);
+    let run = site.run();
+    let files = site.running(run, 1);
+    site.until(|r| {
+        r.active
+            .as_ref()
+            .is_some_and(|a| a.extra.contains_key("started_at"))
+    });
+    let history = site.db.history(site.id);
+    let held = fs::read_to_string(history.path()).unwrap();
+    fs::write(history.path(), format!("{held}not a row\n")).unwrap();
+    let missed = Uuid::now_v7();
+    site.db
+        .transition(site.id, |r| {
+            let slot = Slot::new(site.id, r.generation, 60_000, None);
+            r.unwritten
+                .push(Entry::unrun(missed, slot, Outcome::Missed, 60_000));
+            Ok(())
+        })
+        .unwrap();
+    site.cli(&["cancel", &run.to_string()]);
+    let ended = poll_until(NEVER, || !files.held().unwrap());
+    let kept = site.state().unwritten;
+    // Restored before any assertion, so a failure still leaves a run that can be cleaned up.
+    fs::write(history.path(), held).unwrap();
+    assert!(ended, "the supervisor never heard of the cancel");
+    assert_eq!(kept.iter().map(|e| e.run_id).collect::<Vec<_>>(), [missed]);
+    site.until(|r| r.unwritten.is_empty() && r.active.is_none());
+    let rows = history.entries().unwrap();
+    let landed: Vec<_> = rows.iter().filter(|e| e.run_id == missed).collect();
+    assert_eq!(landed.len(), 1);
+    assert_eq!(landed[0].outcome, Some(Outcome::Missed));
+}
+
+#[test]
 fn lost_supervisor_after_quiet_does_not_count_as_success() {
     let mut site = Site::new(
         "ccm automation report --quiet --summary ready\nexec /bin/sleep 90",

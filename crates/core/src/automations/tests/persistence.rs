@@ -356,8 +356,9 @@ fn an_enabled_automation_is_archived_only_with_its_pause() {
         force: true,
         pause: false,
     };
+    let lease = reg.lease_archive(id).unwrap();
     assert!(matches!(
-        reg.archive_with(id, forced).unwrap(),
+        reg.archive_with(&lease, forced).unwrap(),
         ArchiveResult::Enabled
     ));
     assert!(db.load().unwrap().automations[&id].enabled);
@@ -366,7 +367,7 @@ fn an_enabled_automation_is_archived_only_with_its_pause() {
         pause: true,
     };
     assert!(matches!(
-        reg.archive_with(id, paused).unwrap(),
+        reg.archive_with(&lease, paused).unwrap(),
         ArchiveResult::Archived(..)
     ));
     assert!(!db.load().unwrap().automations[&id].enabled);
@@ -415,6 +416,57 @@ fn a_live_transcript_keeps_the_successful_retry_of_an_old_failed_attempt() {
         (2, Some(Outcome::Quiet))
     );
     assert_eq!(rows[0].number, rows[1].number);
+}
+
+#[test]
+fn slots_that_never_ran_are_saved_with_the_mark_until_the_history_holds_them() {
+    let (_dir, reg, id) = fixture();
+    let db = reg.automations();
+    let mut cfg = config();
+    cfg.config.policy.missed = Missed::Skip;
+    db.apply(id, cfg, 100).unwrap();
+    db.enable(id, 100).unwrap();
+    let state = || db.load().unwrap().automations[&id].clone();
+    let slot = |at| Slot::new(id, state().generation, at, None);
+    let run = Uuid::from_u128;
+    let rows = |rows: &[Entry]| -> Vec<_> {
+        rows.iter()
+            .map(|e| (e.run_id, e.slot.as_ref().unwrap().at_ms, e.outcome.unwrap()))
+            .collect()
+    };
+    // A pending run gives way to a newer slot, itself too late to run.
+    db.claim(id, slot(200), run(1), 200).unwrap();
+    db.claim(id, slot(300), run(2), 200_000).unwrap();
+    let late = [
+        (run(1), 200, Outcome::Missed),
+        (run(2), 300, Outcome::Missed),
+    ];
+    assert_eq!((state().consumed, state().active), (Some(300), None));
+    assert_eq!(rows(&state().unwritten), late);
+    // One passes a run under way.
+    db.claim_manual(id, run(3)).unwrap();
+    db.transition(id, |r| r.active.as_mut().unwrap().start())
+        .unwrap();
+    db.claim(id, slot(200_100), run(4), 200_100).unwrap();
+    let all = [late[0], late[1], (run(4), 200_100, Outcome::Skipped)];
+    assert_eq!(rows(&state().unwritten), all);
+
+    // The writer died between a row and the save that forgets it.
+    let history = db.history(id);
+    history.append(&state().unwritten[0]).unwrap();
+    db.write_history(id).unwrap();
+    assert_eq!(rows(&history.entries().unwrap()), all);
+    assert!(state().unwritten.is_empty());
+
+    // What cannot be written is not forgotten.
+    db.claim(id, slot(200_200), run(5), 200_200).unwrap();
+    let kept = fs::read(history.path()).unwrap();
+    fs::write(history.path(), "not a row\n").unwrap();
+    assert!(db.write_history(id).is_err());
+    assert_eq!(state().unwritten.len(), 1);
+    fs::write(history.path(), kept).unwrap();
+    db.write_history(id).unwrap();
+    assert_eq!(history.entries().unwrap().len(), 4);
 }
 
 #[test]

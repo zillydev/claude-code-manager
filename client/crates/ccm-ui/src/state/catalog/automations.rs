@@ -19,24 +19,27 @@ pub struct Runs {
     listed: BTreeMap<u64, RunView>,
     /// Runs asked for by id, which may lie past the listed ones.
     found: BTreeMap<String, RunView>,
+    /// Why each run asked for by id could not be read, until it is asked for again.
+    failed: BTreeMap<String, String>,
     /// Older ones can be asked for.
     pub more: bool,
     pub loaded: bool,
+    /// Why the last page of the list could not be read.
     pub error: Option<String>,
 }
 
 impl Runs {
     fn take(&mut self, page: RunsPage) {
-        self.error = page.error;
-        if self.error.is_some() {
-            return;
-        }
-        match page.wanted {
-            RunsWanted::One { run } => {
+        match (page.wanted, page.error) {
+            (RunsWanted::One { run }, Some(error)) => drop(self.failed.insert(run, error)),
+            (RunsWanted::Page { .. }, Some(error)) => self.error = Some(error),
+            (RunsWanted::One { run }, None) => {
+                self.failed.remove(&run);
                 let found = page.runs.into_iter().next().unwrap_or_else(|| RunView { id: run.clone(), ..RunView::default() });
                 self.found.insert(run, found);
             }
-            RunsWanted::Page { before } => {
+            (RunsWanted::Page { before }, None) => {
+                self.error = None;
                 let oldest = page.runs.last().map(|r| r.number);
                 // A newest page that no longer reaches the listed ones would leave a gap.
                 let joins = oldest.is_some_and(|n| self.listed.keys().next_back().is_some_and(|newest| n <= newest + 1));
@@ -105,6 +108,20 @@ impl Data {
         said.chain(listed).find(|r| r.id == run).or_else(|| runs?.found.get(run))
     }
 
+    /// Why `run` of `automation` could not be read when it was last asked for.
+    pub fn run_failure(&self, automation: &str, run: &str) -> Option<&str> {
+        self.runs.get(automation)?.failed.get(run).map(String::as_str)
+    }
+
+    pub(in crate::state) fn forget_run_failure(&mut self, automation: &str, run: &str) {
+        if self.run_failure(automation, run).is_some()
+            && let Some(runs) = Arc::make_mut(&mut self.runs).get_mut(automation)
+        {
+            runs.failed.remove(run);
+            self.versions.automations += 1;
+        }
+    }
+
     /// Parts the registry by which workspaces are automations'.
     pub(super) fn part_projects(&mut self) {
         let part = |automations: bool| {
@@ -124,6 +141,22 @@ mod tests {
     fn page(before: Option<u64>, numbers: std::ops::RangeInclusive<u64>, more: bool) -> RunsPage {
         let runs = numbers.rev().map(|number| RunView { id: number.to_string(), number, ..RunView::default() }).collect();
         RunsPage { automation: "a".into(), wanted: RunsWanted::Page { before }, runs, more, error: None }
+    }
+
+    #[test]
+    fn a_run_that_fails_to_read_is_no_failure_of_the_list_and_the_other_way_round() {
+        let one = |error: Option<&str>| {
+            let wanted = RunsWanted::One { run: "7".into() };
+            RunsPage { automation: "a".into(), wanted, runs: vec![], more: false, error: error.map(str::to_owned) }
+        };
+        let mut runs = Runs::default();
+        runs.take(one(Some("busy")));
+        assert_eq!((runs.failed.get("7").map(String::as_str), &runs.error), (Some("busy"), &None));
+        runs.take(RunsPage { error: Some("gone".into()), ..page(None, 1..=1, false) });
+        runs.take(one(None));
+        assert_eq!((runs.failed.len(), runs.found.len(), runs.error.as_deref()), (0, 1, Some("gone")));
+        runs.take(page(None, 1..=1, false));
+        assert_eq!(runs.error, None);
     }
 
     #[test]

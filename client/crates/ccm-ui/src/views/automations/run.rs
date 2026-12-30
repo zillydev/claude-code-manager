@@ -9,9 +9,11 @@ use ccm_domain::backend::automations::{AttemptView, RunStatus, RunView};
 use ccm_domain::backend::request::RequestBody;
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 
-use super::super::parts::{button, dot, glyph, hairline, name_text, provider_glyph, transcript_scrolling};
+use super::super::parts::{
+    button, dot, failure_card, glyph, hairline, name_text, padded_scrolling, provider_glyph, text_button, transcript_scrolling,
+};
 use super::overview::forward;
-use super::{action, back, bar, caption, facts, more, path, run_name, section_gap, status_pill};
+use super::{action, back, bar, blocks, caption, facts, more, path, run_name, section_gap, status_pill};
 use crate::list::automations::{Start, lasted, ran_ms, run_says, script, starts};
 use crate::list::time::{MINUTE_MS, ago};
 use crate::state::automations::{LogLine, Page, RunLog};
@@ -25,7 +27,12 @@ pub(super) fn run(s: &State, automation: &str, page: &Page, t: &Theme) -> El {
     let head = head(s, automation, page, shown.map(|(run, _)| run), t);
     let page = col().child(head).child(hairline(t));
     let Some((run, number)) = shown else {
-        return page.child(col().w_full().grow(size::FILL).center().child(quiet("Reading the run…", "run-reading", t)));
+        let Some(why) = s.run_failure() else {
+            return page.child(col().w_full().grow(size::FILL).center().child(quiet("Reading the run…", "run-reading", t)));
+        };
+        let retry = text_button("run-retry", "Retry", t).on_press(|w: &mut WindowShell| w.session_mut().read_run_again());
+        let card = failure_card("run", "Couldn’t read this run", why, vec![row().child(retry)], t);
+        return page.child(padded_scrolling(col().w_full().grow(size::FILL).min_h(size::ZERO).child(blocks(vec![card], t)), t));
     };
     let attempt = number.and_then(|n| run.attempt(n));
     let mut body = col().key("run-body").w_full().grow(size::FILL).min_h(size::ZERO).px(t.space.lg).pt(t.space.lg + t.space.xs);

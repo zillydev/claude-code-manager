@@ -61,7 +61,13 @@ pub(crate) fn space(name: &str, root: &str) -> SpaceView {
 fn every_action_and_outcome_survives_both_encodings() {
     let (project, name) = ("id".to_owned(), "Name".to_owned());
     let actions = [
-        ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("one".into()), automation: true },
+        ProjectAction::CreateWorkspace {
+            space: "dev".into(),
+            repo: None,
+            kind: Some("one".into()),
+            automation: true,
+            creation: Some("c".into()),
+        },
         ProjectAction::SetKind { workspace: project.clone(), kind: "two".into() },
         ProjectAction::SetLinkedRepo { workspace: project.clone(), repo: Some(name.clone()) },
         ProjectAction::SetLinkedRepo { workspace: project.clone(), repo: None },
@@ -83,6 +89,9 @@ fn every_action_and_outcome_survives_both_encodings() {
     // An older daemon reads what it always did, unless asked for something only a newer one does.
     let plain = serde_json::to_value(ProjectAction::Archive { workspace: "id".into(), force: true, pause: false });
     assert_eq!(plain.unwrap_or_default(), json!({"act": "archive", "workspace": "id", "force": true}));
+    let older = json!({"act": "create_workspace", "kind": null, "space": "dev", "repo": null});
+    let read = ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false, creation: None };
+    assert_eq!(serde_json::from_value::<ProjectAction>(older).ok(), Some(read));
 
     let outcomes = [
         ProjectActionOutcome::Prepared { workspace: WorkspacePrep { id: project, path: "/w/id".into() } },

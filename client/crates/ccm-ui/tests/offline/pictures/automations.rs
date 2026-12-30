@@ -1,5 +1,5 @@
 //! Automations' picture cases: the two pinned pages, each group and card of the tab and the overview, runs folded and
-//! opened, a run retried, failed and never started, a question that outlived its run, a workspace's sessions at work, folded, unfolded and none, the
+//! opened, a run retried, failed, never started and unreadable, a question that outlived its run, a workspace's sessions at work, folded, unfolded and none, the
 //! setup's popover, the ⋯ with Pause & archive, and a run's session under its way back.
 
 use serde_json::json;
@@ -12,7 +12,7 @@ const fn case(name: &'static str, seed: fn() -> Seed, setup: fn(&mut TestApp, (f
     Case { name, seed, setup, shows, sidebar: false }
 }
 
-pub const CASES: [Case; 21] = [
+pub const CASES: [Case; 22] = [
     Case {
         name: "automations-tab",
         seed: pinned,
@@ -50,6 +50,7 @@ pub const CASES: [Case; 21] = [
     case("automations-run", asking, asked, &["run-strip", "run-log", "run-log-foot", "run-session-open"]),
     case("automations-run-retried", others, retried, &["attempt-before", "run-log-foot"]),
     case("automations-run-missed", pinned, |app, _| run_page(app, 1, 1), &["run-never"]),
+    case("automations-run-unread", long, |app, _| _ = unread(app), &["run-failed", "run-why", "run-retry"]),
     case("automations-new", pinned, new, &["menu-query"]),
     case("automations-start", pinned, start, &["start-screen"]),
     case("automations-survivor", surviving, survivor, &["automations-badge", "need-answer", "automation-setup"]),

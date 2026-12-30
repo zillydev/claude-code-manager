@@ -161,6 +161,65 @@ fn reservation_outlives_idle_timeout_and_ends_on_disconnect() {
     rig.exited();
 }
 
+/// Holds the archive of `id` at its checkouts' locks, before it saves anything.
+fn paused_archive(
+    config: &std::path::Path,
+    id: uuid::Uuid,
+) -> (std::fs::File, std::path::PathBuf) {
+    let store = RegistryStore::new(config);
+    let space = store.load().unwrap().spaces["dev"].clone();
+    // Its lock is the first thing an archive waits for that the daemon never takes.
+    let file = config.join("registry.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    doc["workspaces"][id.to_string()]["repos"] =
+        serde_json::json!([{"repo": space.harness, "dir": "kit", "branch": null}]);
+    std::fs::write(&file, doc.to_string()).unwrap();
+    let held = std::fs::File::create(
+        space
+            .repo_path(space.harness)
+            .with_added_extension("lock"),
+    )
+    .unwrap();
+    held.lock().unwrap();
+    (held, space.root.join("w").join(format!("{id}.lock")))
+}
+
+#[test]
+fn a_replacement_daemon_admits_nothing_where_an_archive_still_runs() {
+    let (mut rig, id) = workspace();
+    let uuid: uuid::Uuid = id.parse().unwrap();
+    let (held, working) = paused_archive(&rig.cfg.config_dir, uuid);
+    let archive = {
+        let (cfg, store) = (rig.cfg.clone(), RegistryStore::new(&rig.cfg.config_dir));
+        let id = id.clone();
+        std::thread::spawn(move || {
+            let lease = client::reserve_workspace(&cfg, id, None).unwrap();
+            let result = store.archive(uuid, false);
+            drop(lease);
+            result
+        })
+    };
+    assert!(ccm_core::timing::poll_until(NEVER, || {
+        std::fs::File::open(&working).is_ok_and(|f| f.try_lock().is_err())
+    }));
+    rig.daemon.take().unwrap().shutdown().unwrap();
+    crate::rekey::restart(&mut rig);
+    let reply = rig.one(spawn(&rig));
+    assert!(
+        matches!(&reply, Response::Error { message, .. } if message.contains("reserved for archive")),
+        "{reply:?}"
+    );
+    drop(held);
+    archive.join().unwrap().unwrap();
+    let reply = rig.one(spawn(&rig));
+    assert!(
+        matches!(&reply, Response::Error { message, .. } if message.contains("is archived")),
+        "{reply:?}"
+    );
+    assert!(rig.started.try_recv().is_err());
+}
+
 #[test]
 fn a_link_inside_an_active_workspace_cannot_start_a_host_in_a_reserved_or_archived_one() {
     let (rig, id) = workspace();

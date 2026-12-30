@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::projects::{ProjectAction, ProjectActionOutcome, ProjectsCommand, ProjectsDoc, WorkspacePrep, WorkspaceRecord};
 use ccm_domain::{Event, SessionId, SessionRow};
-use claude_code_manager_core::registry::{AliasConflict, ArchiveOptions, ArchiveResult, Edit, Registry, RegistryStore, Space};
+use claude_code_manager_core::registry::{
+    AliasConflict, ArchiveOptions, ArchiveResult, Edit, NewWorkspace, Registry, RegistryStore, Space,
+};
 use uuid::Uuid;
 
 use crate::hosts::MovedTo;
@@ -106,13 +108,11 @@ impl Projects {
         }
         match action {
             ProjectAction::CheckArchive { .. } => Ok(ProjectActionOutcome::Done),
-            ProjectAction::CreateWorkspace { space, repo, kind, automation } => {
-                let (id, w) = match repo {
-                    repo if automation => self.store.init_automation(&space, "", repo.as_deref()),
-                    Some(repo) => self.store.create_kind_with_repo(&space, &repo, kind.as_deref()),
-                    None => self.store.create_kind(&space, "", &[], kind.as_deref()),
-                }
-                .map_err(|e| format!("{e:#}"))?;
+            ProjectAction::CreateWorkspace { space, repo, kind, automation, creation } => {
+                let creation = creation.map(|c| Uuid::parse_str(&c).map_err(|_| format!("invalid creation id {c}"))).transpose()?;
+                let (repo, kind) = (repo.as_deref(), kind.as_deref().filter(|_| !automation));
+                let new = NewWorkspace { space: &space, repo, kind, automation, creation, ..NewWorkspace::default() };
+                let (id, w) = self.store.create_new(&new).map_err(|e| format!("{e:#}"))?;
                 Ok(ProjectActionOutcome::Prepared { workspace: WorkspacePrep { id: id.to_string(), path: w.path.display().to_string() } })
             }
             ProjectAction::SetKind { workspace, kind } => {
@@ -146,12 +146,13 @@ impl Projects {
                 Ok(ProjectActionOutcome::Done)
             }
             ProjectAction::Archive { workspace, force, pause } => {
+                let lease = self.store.lease_archive(id(&workspace)?).map_err(|e| format!("{e:#}"))?;
                 let _reservation: Box<dyn Send> = match self.reserve.get() {
                     Some(reserve) => reserve(workspace.clone())?,
                     None => Box::new(hosts.reserve_workspace(&workspace, None, std::iter::empty())?),
                 };
                 let options = ArchiveOptions { force, pause };
-                match self.store.archive_with(id(&workspace)?, options).map_err(|e| format!("{e:#}"))? {
+                match self.store.archive_with(&lease, options).map_err(|e| format!("{e:#}"))? {
                     ArchiveResult::Enabled => Ok(ProjectActionOutcome::AutomationEnabled),
                     ArchiveResult::Unsafe(copies) => Ok(ProjectActionOutcome::UnsafeCopies {
                         blockers: copies

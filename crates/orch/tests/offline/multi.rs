@@ -641,6 +641,7 @@ fn project_commands_reach_only_this_macs_registry_whatever_machine_they_name() {
         let action = ProjectAction::CreateWorkspace {
             kind: None,
             automation: false,
+            creation: None,
             repo: None,
             space: "mac".into(),
         };

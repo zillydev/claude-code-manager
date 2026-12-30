@@ -4,7 +4,7 @@ use ccm_core::run::{Marker, Receipt};
 use claude_code_manager_core::automations::{
     Extra,
     history::Entry,
-    plan::{Outcome, Replacement, Slot},
+    plan::{Outcome, Replacement},
 };
 use serde_json::json;
 use std::{collections::HashSet, fs};
@@ -88,25 +88,8 @@ fn entry(a: &Active, transition: &str, now: i64) -> Entry {
 }
 
 impl Worker {
-    pub(super) fn skipped(
-        &self,
-        id: Uuid,
-        run_id: Uuid,
-        slot: Slot,
-        outcome: Outcome,
-        now: i64,
-    ) -> Result<()> {
-        self.db.history(id).append(&Entry {
-            number: 0,
-            run_id,
-            attempt: 1,
-            transition: "settled".into(),
-            at_ms: now,
-            slot: Some(slot),
-            outcome: Some(outcome),
-            sessions: vec![],
-            extra: Extra::new(),
-        })?;
+    pub(super) fn write_history(&self, id: Uuid) -> Result<()> {
+        self.db.write_history(id)?;
         self.retain(id)
     }
     pub(super) fn running(&self, id: Uuid, a: &Active, m: &Marker, now: i64) -> Result<()> {
@@ -307,7 +290,7 @@ impl Worker {
 mod tests {
     use super::*;
     use claude_code_manager_core::{
-        automations::config::Snapshot,
+        automations::{config::Snapshot, plan::Slot},
         registry::{RegistryStore, testkit},
     };
 

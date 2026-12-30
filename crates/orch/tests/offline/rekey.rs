@@ -9,7 +9,7 @@ use claude_code_manager_orch::protocol::{Listing, LsSpec, Request, Response, Sta
 
 use crate::{Rig, script, send, wait};
 
-fn restart(rig: &mut Rig) {
+pub fn restart(rig: &mut Rig) {
     let (factory, started) = script::Factory::new();
     rig.started = started;
     rig.daemon =

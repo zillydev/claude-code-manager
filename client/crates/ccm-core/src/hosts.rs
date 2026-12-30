@@ -56,6 +56,11 @@ pub fn new_prompt_id() -> ccm_domain::backend::chat::PromptId {
     ccm_domain::backend::chat::PromptId(uuid::Uuid::new_v4().to_string())
 }
 
+/// A fresh id for a workspace the app asks for (`ProjectAction::CreateWorkspace`).
+pub fn new_creation_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
 /// Where the backend's events go, in order; called under the hosts' lock, so it must never call back into `Hosts`.
 pub type EventSink = Arc<dyn Fn(Vec<Event>) + Send + Sync>;
 

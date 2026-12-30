@@ -1,4 +1,4 @@
-use super::{git, Registry, RegistryStore, Space, Workspace};
+use super::{git, NewWorkspace, Registry, RegistryStore, Space, Workspace};
 use crate::automations::store::Store;
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -33,7 +33,13 @@ impl RegistryStore {
         name: &str,
         repo: Option<&str>,
     ) -> Result<(Uuid, Workspace)> {
-        self.create_selected(key, repo, name, &[], None, true)
+        self.create_new(&NewWorkspace {
+            space: key,
+            repo,
+            name,
+            automation: true,
+            ..NewWorkspace::default()
+        })
     }
 }
 

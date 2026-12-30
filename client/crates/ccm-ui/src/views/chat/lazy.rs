@@ -2,14 +2,13 @@
 //! on from there. The prompt stays in the box under either.
 
 use crate::WindowShell;
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, row, text};
 
 use crate::state::State;
 use crate::state::chat::lazy::LazyStep;
 use crate::tokens::glyphs::Status;
-use crate::tokens::glyphs::chat::TRIANGLE_ALERT;
-use crate::tokens::{Theme, Tone, radii, size};
-use crate::views::parts::{choice, dot, glyph};
+use crate::tokens::{Theme, Tone, size};
+use crate::views::parts::{choice, dot, failure_card};
 
 pub(super) fn banner(s: &State, t: &Theme) -> Option<El> {
     Some(match s.lazy_step()? {
@@ -32,14 +31,8 @@ fn waiting(says: String, t: &Theme) -> El {
 /// What failed in its own words, what became of the prompt, then the ways on: `kept` when the box holds one to send again,
 /// `restores` when it lacks some of the one that was pressed.
 fn failed(error: &str, kept: bool, restores: bool, t: &Theme) -> El {
-    let p = t.p;
-    let title = text("Couldn’t create the workspace").key("lazy-title").grow(size::FILL).min_w(size::ZERO).wrap();
-    let mark = glyph(&TRIANGLE_ALERT, size::TOOL_ICON).color(p.danger);
-    let title = row().w_full().gap(t.space.sm).center_y().child(mark).child(title.font(t.font.name).color(p.text));
-    let why = text(error.to_owned()).key("lazy-why").w_full().wrap_anywhere().selectable(true).selection_color(p.text_selection);
-    let why = why.font(t.font.mono_control).color(p.danger);
     let note = if kept { "Nothing was sent. Your draft is below." } else { "Nothing was sent." };
-    let note = text(note).key("lazy-note").w_full().wrap().font(t.font.t.meta).color(p.muted);
+    let note = text(note).key("lazy-note").w_full().wrap().font(t.font.t.meta).color(t.p.muted);
     let copied = error.to_owned();
     let again = || choice("lazy-again", "Try again", Tone::Text, true, t).on_press(|s: &mut WindowShell| _ = s.session_mut().submit(false));
     let copy =
@@ -48,17 +41,5 @@ fn failed(error: &str, kept: bool, restores: bool, t: &Theme) -> El {
         || choice("lazy-restore", "Restore prompt", Tone::Text, false, t).on_press(|w: &mut WindowShell| w.session_mut().restore_pressed());
     let actions = row().key("lazy-actions").w_full().flex_wrap().gap(t.space.sm).center_y();
     let actions = actions.children(kept.then(again)).children(restores.then(restore)).child(copy);
-    let gap = t.space.xs + t.space.xxs;
-    let rest = col().w_full().pl(size::TOOL_ICON + t.space.sm).gap(gap).child(why).child(note).child(actions);
-    col()
-        .key("lazy-failed")
-        .role("alert")
-        .w_full()
-        .padding(t.space.md)
-        .gap(gap)
-        .radius(radii::CARD)
-        .fill(p.tag_fill(p.danger))
-        .border(size::BORDER, p.tag_border(p.danger))
-        .child(title)
-        .child(rest)
+    failure_card("lazy", "Couldn’t create the workspace", error, vec![note, actions], t)
 }

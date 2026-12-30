@@ -339,6 +339,27 @@ pub fn pinned() -> Seed {
     seed(jobs(), &CHATS).files(|config, _| write(&log_path(config, 1, WAITING, 1), &output()))
 }
 
+/// An automation with more runs than its overview lists at first, so an old one's page asks for that run by id.
+pub fn long() -> Seed {
+    let history = (1..=130).map(|n| ran(n, NINE - (131 - n as i64) * HOUR, "quiet", "Already on v7.1.1 (no-op)")).collect();
+    seed(vec![Job { history, ..job(1, "Upstream sync") }], &[])
+}
+
+/// A run of `long`'s that its overview does not list.
+pub const OLD: u64 = 5;
+
+/// Opens `OLD`'s page while the history cannot be read; what the history held.
+pub fn unread(app: &mut TestApp) -> String {
+    overview(app, 1);
+    let path = home(&app.config, 1).join("runs.jsonl");
+    let held = std::fs::read_to_string(&path).unwrap();
+    write(&path, "half a row\n");
+    app.rt.update(|s, _| s.session_mut().open_run(&automation(1), &run_id(1, OLD)));
+    app.pump_until("the failure", |rt| crate::support::elements(rt).has("run-failed"));
+    app.settle();
+    held
+}
+
 /// `pinned`, whose session `name` works until `end` is released once `work` prompts it.
 pub fn working(name: &'static str) -> Seed {
     crate::workers::running(pinned(), name, "end")

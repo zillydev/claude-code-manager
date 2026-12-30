@@ -7,7 +7,6 @@ use ccm_core::{
 use chrono::DateTime;
 use claude_code_manager_core::automations::{
     config::Wake,
-    plan::{Decision, Outcome},
     view::STUCK_CANCEL,
 };
 use std::os::unix::net::UnixStream;
@@ -28,7 +27,7 @@ impl Worker {
         let mut wait = 60_000;
         let records = self.db.load()?.automations;
         for (id, r) in records {
-            if !r.enabled && r.active.is_none() {
+            if !r.enabled && r.active.is_none() && r.unwritten.is_empty() {
                 continue;
             }
             match self.one(id, r, now) {
@@ -42,8 +41,22 @@ impl Worker {
         Ok(wait)
     }
 
+    /// How soon to try again. A history that cannot be written never holds up the run under way.
+    fn flush_history(&self, id: Uuid, record: &Record) -> u64 {
+        if record.unwritten.is_empty() {
+            return 60_000;
+        }
+        match self.write_history(id) {
+            Ok(()) => 60_000,
+            Err(e) => {
+                eprintln!("ccm: automation {id}: {e:#}");
+                1000
+            }
+        }
+    }
+
     fn one(&mut self, id: Uuid, mut record: Record, now: i64) -> Result<u64> {
-        let mut delay = 60_000;
+        let mut delay = self.flush_history(id, &record);
         if record.enabled && !record.clock_error(now) {
             let cfg = &record.applied.as_ref().context("missing config")?.config;
             let wall = DateTime::from_timestamp_millis(now).context("invalid wall time")?;
@@ -53,30 +66,16 @@ impl Worker {
                 let Some(_claim) = self.hosts.claim_workspace(id) else {
                     return Ok(250);
                 };
-                let run = Uuid::now_v7();
-                let old = record.active.as_ref().map(|a| a.run_id);
-                let result = self.db.claim(id, slot.clone(), run, now)?;
-                if let Some(s) = result.superseded {
-                    self.skipped(
-                        id,
-                        old.filter(|_| result.decision == Decision::Claimed)
-                            .unwrap_or_else(Uuid::now_v7),
-                        s,
-                        Outcome::Missed,
-                        now,
-                    )?;
-                }
-                match result.decision {
-                    Decision::Missed => self.skipped(id, run, slot, Outcome::Missed, now)?,
-                    Decision::Skipped => self.skipped(id, run, slot, Outcome::Skipped, now)?,
-                    _ => {}
-                }
+                self.db.claim(id, slot, Uuid::now_v7(), now)?;
+                #[cfg(debug_assertions)]
+                self.checkpoint("consumed");
                 record = self
                     .db
                     .load()?
                     .automations
                     .remove(&id)
                     .context("automation removed")?;
+                delay = delay.min(self.flush_history(id, &record));
             } else if let Some(next) = cfg
                 .next_slots(id, record.generation, wall.max(mark), 1)?
                 .first()

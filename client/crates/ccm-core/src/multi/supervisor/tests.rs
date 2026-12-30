@@ -510,7 +510,7 @@ fn a_dropped_connection_fails_an_automation_action_and_an_older_daemon_is_sent_n
     use ccm_domain::backend::{AutomationsCommand, ProjectAction, automations::AutomationAction};
     let act = |ask| Command::Automations(AutomationsCommand::Act { ask, action: AutomationAction::Pause { automation: "a".into() } });
     let project = |ask, action| Command::Projects(ProjectsCommand::Act { ask, action });
-    let create = ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: true };
+    let create = ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: true, creation: None };
     let archive = ProjectAction::Archive { workspace: "a".into(), force: false, pause: true };
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let runtime = dir.path().join("run");

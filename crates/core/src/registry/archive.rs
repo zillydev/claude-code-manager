@@ -4,7 +4,7 @@ use super::{
     git::{branch, quoted},
     removal::{finish_removals, removing},
     reopen::{fetch_or_warn, reopen, Reopened},
-    ArchiveOptions, ArchiveResult, Link, RegistryStore, Workspace,
+    ArchiveLease, ArchiveOptions, ArchiveResult, Link, RegistryStore, Workspace,
 };
 use crate::{
     store::{json_file, paths::registry_json},
@@ -38,7 +38,7 @@ impl RegistryStore {
             force,
             pause: force,
         };
-        let outcome = self.archive_with(id, options)?;
+        let outcome = self.archive_with(&self.lease_archive(id)?, options)?;
         ensure!(
             !matches!(outcome, ArchiveResult::Enabled),
             "automation {id} is enabled. Use --force to pause and archive"
@@ -46,7 +46,12 @@ impl RegistryStore {
         Ok(outcome)
     }
 
-    pub fn archive_with(&self, id: Uuid, options: ArchiveOptions) -> Result<ArchiveResult> {
+    pub fn archive_with(
+        &self,
+        lease: &ArchiveLease,
+        options: ArchiveOptions,
+    ) -> Result<ArchiveResult> {
+        let id = lease.id;
         let ArchiveOptions { force, pause } = options;
         let (_, s) = self.location(id)?;
         let _workspace = s.lock_workspace(id, None)?;

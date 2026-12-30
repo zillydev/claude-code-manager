@@ -1,4 +1,7 @@
+use ccm_core::Command;
 use ccm_domain::SessionState;
+use ccm_domain::backend::AutomationsCommand;
+use ccm_domain::backend::automations::RunsWanted;
 use ccm_ui::list::automations::{Group, RunFilter};
 use ccm_ui::state::automations::Page;
 use rune::{Key, Mods};
@@ -83,6 +86,49 @@ fn the_output_follows_new_lines_and_ends_with_the_run() {
     std::fs::write(&file, doc.to_string()).unwrap();
     app.poll_until("the end", |rt| rt.state.session().run_log().is_some_and(|log| !log.live));
     assert_eq!(lines(&app), 208);
+}
+
+#[test]
+fn a_run_that_cannot_be_read_says_why_until_a_retry_reads_it() {
+    let mut app = long().on_fleet().start();
+    let held = unread(&mut app);
+    let path = home(&app.config, 1).join("runs.jsonl");
+    let fleet = std::sync::Arc::clone(app.fleet.as_ref().unwrap());
+    let asked = || {
+        let one = |c: &Command| matches!(c, Command::Automations(AutomationsCommand::Runs { wanted: RunsWanted::One { .. }, .. }));
+        fleet.sent_to("This Mac").iter().filter(|c| one(c)).count()
+    };
+    let e = elements(&app.rt);
+    assert!(e.text("run-why").is_some_and(|why| why.contains("runs.jsonl line 1")), "{:?}", e.text("run-why"));
+    assert!(!e.has("run-reading"));
+    settle(&mut app.rt);
+    assert_eq!(asked(), 1, "nothing asks again by itself");
+
+    // Still broken, a retry says so again; so does coming back to the page.
+    click(&mut app.rt, "run-retry");
+    app.pump_until("the second failure", |rt| elements(rt).has("run-failed"));
+    assert_eq!(asked(), 2);
+    app.rt.update(|s, _| {
+        s.session_mut().open_automation(&automation(1));
+        s.session_mut().open_run(&automation(1), &run_id(1, OLD));
+    });
+    app.pump_until("the third failure", |rt| elements(rt).has("run-failed"));
+    assert_eq!(asked(), 3);
+    assert_eq!(app.rt.state.session().data().runs_of(&automation(1)).unwrap().error, None, "the list it left is still good");
+
+    std::fs::write(&path, &held).unwrap();
+    click(&mut app.rt, "run-retry");
+    app.pump_until("the run", |rt| rt.state.session().shown_run().is_some());
+    settle(&mut app.rt);
+    let e = elements(&app.rt);
+    assert_eq!((e.text("run-number"), e.has("run-failed")), (Some("Run #5"), false));
+
+    // The automations themselves can fail to read under an open page.
+    std::fs::write(&path, "half a row\n").unwrap();
+    app.poll_until("the unreadable automations", |rt| elements(rt).has("run-failed"));
+    std::fs::write(&path, &held).unwrap();
+    click(&mut app.rt, "run-retry");
+    app.pump_until("the run again", |rt| rt.state.session().shown_run().is_some());
 }
 
 #[test]

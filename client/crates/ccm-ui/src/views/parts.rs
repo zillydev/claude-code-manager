@@ -7,6 +7,7 @@ use rune::{Align, Cursor, Direction, El, Icon, ScrollSpec, TextEdit, TextStyle, 
 use rune_kit::ScrollBar;
 
 use crate::list::registry::Label;
+use crate::tokens::glyphs::chat::TRIANGLE_ALERT;
 use crate::tokens::glyphs::{self, CLOSE, Status};
 use crate::tokens::{SHORT_TEXT_CHARS, Theme, Tone, bars, radii, size};
 
@@ -48,6 +49,29 @@ pub(super) fn text_button(key: &str, label: &str, t: &Theme) -> El {
         .hover_fill(t.p.hover)
         .focus_border(t.p.accent)
         .child(text(label.to_owned()).font(t.font.control).color(t.p.muted))
+}
+
+/// A card of something that failed, `<name>-failed`: what did, `why` in its own words, then what is left and the ways on.
+pub(super) fn failure_card(name: &str, title: &str, why: &str, rest: Vec<El>, t: &Theme) -> El {
+    let p = t.p;
+    let title = text(title.to_owned()).key(format!("{name}-title")).grow(size::FILL).min_w(size::ZERO).wrap();
+    let mark = glyph(&TRIANGLE_ALERT, size::TOOL_ICON).color(p.danger);
+    let title = row().w_full().gap(t.space.sm).center_y().child(mark).child(title.font(t.font.name).color(p.text));
+    let why = text(why.to_owned()).key(format!("{name}-why")).w_full().wrap_anywhere().selectable(true).selection_color(p.text_selection);
+    let why = why.font(t.font.mono_control).color(p.danger);
+    let gap = t.space.xs + t.space.xxs;
+    let rest = col().w_full().pl(size::TOOL_ICON + t.space.sm).gap(gap).child(why).children(rest);
+    col()
+        .key(format!("{name}-failed"))
+        .role("alert")
+        .w_full()
+        .padding(t.space.md)
+        .gap(gap)
+        .radius(radii::CARD)
+        .fill(p.tag_fill(p.danger))
+        .border(size::BORDER, p.tag_border(p.danger))
+        .child(title)
+        .child(rest)
 }
 
 /// A dialog's main action, filled in `tone`'s emphasis (Save in the accent, Delete in danger).

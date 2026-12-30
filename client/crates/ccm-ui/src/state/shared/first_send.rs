@@ -13,7 +13,7 @@ use ccm_domain::backend::{MetaCommand, ProjectsCommand};
 use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 
 use ccm_core::Command;
-use ccm_core::hosts::new_prompt_id;
+use ccm_core::hosts::{new_creation_id, new_prompt_id};
 
 use super::{Ran, Shared, WindowEvent, lock};
 use crate::state::catalog::Data;
@@ -57,6 +57,9 @@ pub struct FirstSend {
     pub step: LazyStep,
     /// The images its box held when its screen was left; they were pressed with it until then.
     pub left: Vec<Attached>,
+    /// What the registry knows its workspace's making by. A send tried again keeps it, as an answer can be lost once the
+    /// workspace is made.
+    creation: String,
     window: WindowKey,
 }
 
@@ -94,16 +97,20 @@ impl Shared {
     pub(in crate::state) fn press_first(&self, window: &WindowKey, target: LazyTarget, pressed: Arc<Pressed>) -> bool {
         let (ask, key) = (self.next_number(), target.key());
         let LazyTarget { space, repo, kind, automation, .. } = target.clone();
-        {
+        let creation = {
             let mut catalog = lock(&self.catalog);
-            if catalog.first_sends.get(&key).is_some_and(FirstSend::under_way) {
+            let before = catalog.first_sends.get(&key);
+            if before.is_some_and(FirstSend::under_way) {
                 return false;
             }
+            let creation = before.map_or_else(new_creation_id, |failed| failed.creation.clone());
             let left = pressed.images.clone();
-            let send = FirstSend { target, pressed, step: LazyStep::Making { ask }, left, window: window.clone() };
+            let send =
+                FirstSend { target, pressed, step: LazyStep::Making { ask }, left, creation: creation.clone(), window: window.clone() };
             catalog.first_sends_mut().insert(key, send);
-        }
-        let action = ProjectAction::CreateWorkspace { space, repo, kind, automation };
+            creation
+        };
+        let action = ProjectAction::CreateWorkspace { space, repo, kind, automation, creation: Some(creation) };
         self.send_on(&MachineId::Local, Command::Projects(ProjectsCommand::Act { ask, action }));
         self.wake_all(None);
         true

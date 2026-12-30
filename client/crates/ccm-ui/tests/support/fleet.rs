@@ -11,6 +11,7 @@ use ccm_core::real::{AGY_HOME_REFUSAL, LoginEnv, RealBackend, RealConfig, agy_st
 use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
+use ccm_domain::backend::projects::ProjectActionOutcome;
 use ccm_domain::backend::wire::{CLAIM_HOSTS, OPENCODE, PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{AutomationsCommand, ComposerCommand, MetaCommand, SessionActivity};
 use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionState};
@@ -129,6 +130,8 @@ pub struct Fleet {
     /// This Mac's session lists kept back (`Seed::late_list`), as when its first one is still being read.
     late: Mutex<Option<Vec<Event>>>,
     acts_held: Mutex<bool>,
+    /// How many of This Mac's `Prepared` answers are still to be lost (`lose_prepared`).
+    unprepared: Mutex<usize>,
     /// What This Mac's daemon said it offers (`local_offers`).
     offered: Mutex<Option<Vec<String>>>,
     /// Every command sent to a machine by name, or to This Mac by none, in order.
@@ -157,6 +160,7 @@ impl Fleet {
             wakers: Mutex::new(Vec::new()),
             late: Mutex::new(None),
             acts_held: Mutex::new(false),
+            unprepared: Mutex::new(0),
             offered: Mutex::new(None),
             sent: Mutex::new(Vec::new()),
             _dirs: dirs,
@@ -182,6 +186,12 @@ impl Fleet {
     /// From now on the test answers This Mac's automation actions as its scheduler would, with `push_local`.
     pub fn hold_automation_acts(&self) {
         *lock(&self.acts_held) = true;
+    }
+
+    /// The connection drops after This Mac's daemon makes the next workspace and before it says so, as its supervisor
+    /// reports an ask it lost.
+    pub fn lose_prepared(&self) {
+        *lock(&self.unprepared) += 1;
     }
 
     /// Keeps This Mac's session lists back from now on.
@@ -423,6 +433,15 @@ impl Backend for Fleet {
         }
         if let Some(late) = lock(&self.late).as_mut() {
             late.extend(local.extract_if(.., |e| matches!(e, Event::Sessions(_))));
+        }
+        for event in &mut local {
+            let mut left = lock(&self.unprepared);
+            if let Event::ProjectAction { outcome: outcome @ ProjectActionOutcome::Prepared { .. }, .. } = event
+                && *left > 0
+            {
+                *left -= 1;
+                *outcome = ProjectActionOutcome::Failed { error: "The connection was lost before an answer.".into() };
+            }
         }
         out.extend(local);
         for m in &self.machines {

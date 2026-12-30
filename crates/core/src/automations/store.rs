@@ -1,7 +1,8 @@
 //! Registry writers acquire the automation lock last. Readers see complete immutable snapshots.
 use super::{
     config::Snapshot,
-    plan::{Change, Record, Slot},
+    history::Entry,
+    plan::{Change, Decision, Outcome, Record, Slot},
     Extra,
 };
 use crate::{
@@ -229,7 +230,39 @@ impl Store {
     }
 
     pub fn claim(&self, id: Uuid, slot: Slot, run: Uuid, now: i64) -> Result<Change> {
-        self.admitted(id, |record| record.offer(id, slot, run, now))
+        self.admitted(id, |record| {
+            let before = record.active.as_ref().map(|a| a.run_id);
+            let change = record.offer(id, slot.clone(), run, now)?;
+            let after = record.active.as_ref().map(|a| a.run_id);
+            if let Some(slot) = change.superseded.clone() {
+                // Either the pending run gave way, or a replacement that had no run yet.
+                let run = before
+                    .filter(|_| before != after)
+                    .unwrap_or_else(Uuid::now_v7);
+                let missed = Entry::unrun(run, slot, Outcome::Missed, now);
+                record.unwritten.push(missed);
+            }
+            let outcome = match change.decision {
+                Decision::Missed => Some(Outcome::Missed),
+                Decision::Skipped => Some(Outcome::Skipped),
+                Decision::Ignored | Decision::Claimed | Decision::CancelPrevious => None,
+            };
+            let row = outcome.map(|outcome| Entry::unrun(run, slot, outcome, now));
+            record.unwritten.extend(row);
+            Ok(change)
+        })
+    }
+
+    /// Moves the rows `claim` left into the history, forgetting them only once they are on disk there.
+    pub fn write_history(&self, id: Uuid) -> Result<()> {
+        self.transition(id, |record| {
+            let history = self.history(id);
+            for row in &record.unwritten {
+                history.append(row)?;
+            }
+            record.unwritten.clear();
+            Ok(())
+        })
     }
 
     pub fn claim_manual(&self, id: Uuid, run: Uuid) -> Result<()> {

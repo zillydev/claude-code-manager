@@ -412,12 +412,13 @@ impl Workspaces {
             Op::Alias(Alias::Rm(a)) => edit(&a.reference, Edit::RemoveAliases(&a.alias)),
             Op::Archive { reference, force } => {
                 let id = resolve(reference.as_deref())?;
+                let lease = store.lease_archive(id)?;
                 let _reservation = activity::reserve(id)?;
                 let options = ArchiveOptions {
                     force: *force,
                     pause: *force,
                 };
-                match store.archive_with(id, options)? {
+                match store.archive_with(&lease, options)? {
                     ArchiveResult::Enabled => {
                         bail!("automation {id} is enabled. Use --force to pause and archive")
                     }

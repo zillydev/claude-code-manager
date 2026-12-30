@@ -135,6 +135,14 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Links inside the automation store are guarded like the rest of it.** An agent can no longer edit through, replace or remove a link placed in the store, wherever the link leads. It is pointed to `ccm automation` instead.
 
+- **Sending again after a lost connection no longer makes a second workspace.** If the connection to the session daemon drops while **+ New** makes a workspace or an automation, sending the prompt again uses the one it already made.
+
+- **No session starts in a workspace that is being archived, even if the session daemon restarts meanwhile.** Prompts and automation runs are refused there until the archive ends.
+
+- **A run that can’t be read says why, with Retry.** An automation's run page shows the error instead of staying on “Reading the run…”, and **Retry** or opening the page again reads it once more.
+
+- **A missed or skipped automation run always reaches its history.** The run list keeps its row even if the session daemon stops the moment the slot passes.
+
 - **Landed worktrees no longer linger in a workspace.** `ccm repo land` takes the worktree it deleted off the workspace's list, and archiving and unarchiving keep only worktrees that can be opened, so Open in Zed offers none that are gone. Searching or filtering by a landed repo still finds the workspace and its sessions. A worktree deleted by hand leaves the menu too. Run `ccm space sync` once to clean up older entries, which `ccm space doctor` reports.
 
 - **A branch that unarchive could not reopen comes back with one command.** The warning names a `ccm repo add <repo> --as <dir> --branch <branch>` command to run once the way is clear, and the worktree is then listed in the workspace. Use `--branch` to open any existing branch.

@@ -139,6 +139,54 @@ fn daemon_death_at_every_publication_preserves_one_attempt() {
 }
 
 #[test]
+fn daemon_death_after_a_slot_is_consumed_keeps_its_missed_row() {
+    let now = chrono::Utc::now();
+    let due = now - chrono::Duration::minutes(10);
+    let site = Site::new(
+        "exit 0",
+        &format!(
+            "[[schedule]]\ncron='{} * * * *'\ntimezone='UTC'\n[policy]\nmissed='skip'",
+            due.format("%-M")
+        ),
+    );
+    let before = now - chrono::Duration::minutes(30);
+    site.db.enable(site.id, before.timestamp_millis()).unwrap();
+    site.cfg.prepare_runtime().unwrap();
+    let socket = site.cfg.runtime_dir.join("test.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let daemon = start(&site);
+    let mut accepted = None;
+    assert!(
+        poll_until(NEVER, || {
+            accepted = listener.accept().ok();
+            accepted.is_some()
+        }),
+        "consumed never reached"
+    );
+    let (stream, _) = accepted.unwrap();
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(NEVER)).unwrap();
+    let mut message = String::new();
+    BufReader::new(&stream).read_line(&mut message).unwrap();
+    assert!(message.starts_with("consumed "), "{message}");
+    fs::remove_file(&socket).unwrap();
+    drop(daemon);
+    let consumed = site.state().consumed.unwrap();
+    assert!(consumed > before.timestamp_millis(), "its slot is spent");
+
+    let _daemon = start(&site);
+    let rows = || site.db.history(site.id).entries().unwrap();
+    poll_until(std::time::Duration::from_secs(5), || !rows().is_empty());
+    let rows = rows();
+    let told: Vec<_> = rows
+        .iter()
+        .map(|e| (e.outcome, e.slot.as_ref().map(|s| s.at_ms)))
+        .collect();
+    assert_eq!(told, [(Some(Outcome::Missed), Some(consumed))]);
+}
+
+#[test]
 fn supervisor_death_before_marker_after_marker_and_after_receipt() {
     for step in ["locked", "marker", "receipt"] {
         crash_at(step, true);

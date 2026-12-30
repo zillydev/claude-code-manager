@@ -144,6 +144,96 @@ fn an_interrupted_unpublished_workspace_is_kept_and_blocks_nothing() {
 }
 
 #[test]
+fn a_creation_asked_for_again_is_the_workspace_it_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = RegistryStore::new(tmp.path());
+    testkit::space(&store, "dev", tmp.path()).unwrap();
+    let new = NewWorkspace {
+        space: "dev",
+        creation: Some(Uuid::now_v7()),
+        ..NewWorkspace::default()
+    };
+    let ids: HashSet<Uuid> = std::thread::scope(|s| {
+        let asks: Vec<_> = (0..4)
+            .map(|_| s.spawn(|| store.create_new(&new).unwrap().0))
+            .collect();
+        asks.into_iter().map(|ask| ask.join().unwrap()).collect()
+    });
+    assert_eq!((ids.len(), store.load().unwrap().workspaces.len()), (1, 1));
+    let (id, w) = store
+        .create_new(&NewWorkspace {
+            kind: Some("review"),
+            ..new
+        })
+        .unwrap();
+    assert!(ids.contains(&id));
+    assert_eq!(w.kind, "review", "the type chosen since");
+    assert!(w.path.join("title").is_file());
+
+    let other = NewWorkspace {
+        creation: Some(Uuid::now_v7()),
+        ..new
+    };
+    assert_ne!(store.create_new(&other).unwrap().0, id);
+    store.archive(id, false).unwrap();
+    assert_ne!(
+        store.create_new(&new).unwrap().0,
+        id,
+        "one put away since takes no session"
+    );
+}
+
+/// Holds an archive lease for the test below, in a process of its own to kill.
+#[test]
+fn lease_holder() {
+    let Some(dir) = std::env::var_os("CCM_TEST_LEASE") else {
+        return;
+    };
+    let store = RegistryStore::new(dir);
+    let id = *store.load().unwrap().workspaces.keys().next().unwrap();
+    let _lease = store.lease_archive(id).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn an_archive_lease_keeps_sessions_out_until_its_process_ends() {
+    use std::process::{Command, Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = RegistryStore::new(tmp.path());
+    testkit::space(&store, "dev", tmp.path()).unwrap();
+    let (id, w) = store.create("dev", "one", &[]).unwrap();
+    let admitted = || store.admit_session(&w.path).map(|(_, owner)| owner);
+    assert_eq!(admitted().unwrap(), Some(id));
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "registry::tests::lease_holder"])
+        .env("CCM_TEST_LEASE", tmp.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = |held: bool| {
+        (0..2000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            store.archiving(id).unwrap() == held
+        })
+    };
+    let taken = until(true);
+    let refused = admitted();
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert!(taken);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("reserved for archive"), "{refused}");
+    assert!(until(false), "the kernel lets go of a dead process's lease");
+    assert_eq!(admitted().unwrap(), Some(id));
+
+    // The archive that holds it may still go on.
+    let lease = store.lease_archive(id).unwrap();
+    assert!(admitted().is_err());
+    let archived = store.archive_with(&lease, ArchiveOptions::default());
+    assert!(matches!(archived.unwrap(), ArchiveResult::Archived(..)));
+}
+
+#[test]
 fn kinds_require_one_default_valid_keys_titles_and_unique_repo_grouping() {
     let parse =
         |table: &str| SpaceConfig::parse(&format!("clone='x'\ngithub_account='a'\n{table}"));

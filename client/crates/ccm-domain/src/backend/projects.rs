@@ -340,6 +340,10 @@ pub enum ProjectAction {
         /// Makes it an automation, of the type the harness names for those. Needs `wire::AUTOMATIONS`.
         #[serde(default, skip_serializing_if = "is_false")]
         automation: bool,
+        /// The app's own UUID for this creation: asked again under it, the workspace already made is the answer. An older
+        /// daemon ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        creation: Option<String>,
     },
     SetKind {
         workspace: String,

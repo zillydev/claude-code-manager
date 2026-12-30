@@ -1,6 +1,7 @@
 //! Deterministic transitions over a persisted record. All times are supplied UTC epoch milliseconds.
 use super::{
     config::{Missed, Overlap, Policy, Snapshot},
+    history::Entry,
     Extra,
 };
 use anyhow::{ensure, Context, Result};
@@ -256,6 +257,9 @@ pub struct Record {
     pub unresolved: Vec<Finding>,
     pub last_resolved_key: Option<String>,
     pub active: Option<Active>,
+    /// Rows of slots that never ran, saved with the mark that consumed them until the history holds them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unwritten: Vec<Entry>,
     #[serde(flatten)]
     pub extra: Extra,
 }

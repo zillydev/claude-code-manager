@@ -3,6 +3,7 @@ mod archive;
 mod automation;
 mod catalog;
 mod copies;
+mod create;
 mod file;
 pub(crate) mod git;
 pub mod guard;
@@ -24,8 +25,10 @@ mod template;
 
 pub use archive::{CopyBlocker, Restored};
 pub use catalog::{Catalog, CatalogEntry};
+pub use create::NewWorkspace;
 pub use kinds::{KindSettings, WorkspaceKind};
 pub use land::Landed;
+pub use locks::ArchiveLease;
 pub use open::Opened;
 
 use anyhow::{ensure, Context, Result};
@@ -106,6 +109,9 @@ pub struct Workspace {
     /// The repos it is done with, the knowledge base aside, which still find it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub landed_repos: Vec<Uuid>,
+    /// `NewWorkspace::creation` as it was made, so asking again finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

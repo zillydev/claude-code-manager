@@ -74,7 +74,7 @@ pub struct Automations {
     /// The run whose page asked to run again and the one started for it, until the scheduler has that one.
     next: Option<(String, String)>,
     read: Option<Mark>,
-    /// The runs asked for by id.
+    /// The runs asked for by id and not failed since.
     found: BTreeSet<String>,
     /// The findings this window already said it opened.
     seen: BTreeSet<String>,
@@ -239,7 +239,7 @@ impl State {
         self.automations.page = Some(page);
         self.automations.from = None;
         self.acknowledge();
-        self.follow_page();
+        self.read_run_again();
     }
 
     pub fn open_automation(&mut self, automation: &str) {
@@ -285,6 +285,29 @@ impl State {
         let run = self.data.run(automation, run)?;
         let latest = || run.last_attempt().map(|a| a.number);
         Some((run, attempt.filter(|n| run.attempt(*n).is_some()).or_else(latest)))
+    }
+
+    /// Why the page's run cannot be shown: it could not be read, or none of the automations can.
+    pub fn run_failure(&self) -> Option<&str> {
+        let Some(Page::Run { automation, run, .. }) = &self.automations.page else { return None };
+        self.data.run_failure(automation, run).or(self.data.automations.error.as_deref())
+    }
+
+    /// Reads what the page shows, a run that failed to read once more.
+    pub fn read_run_again(&mut self) {
+        if let Some(Page::Run { automation, run, .. }) = self.automations.page.clone()
+            && self.run_failure().is_some()
+        {
+            self.automations.found.remove(&run);
+            self.shared.forget_run_failure(&automation, &run);
+            if let Some(data) = self.shared.data_since(self.seen) {
+                self.data = data;
+            }
+            if self.data.automations.error.is_some() {
+                self.ask_automations(AutomationsCommand::Load);
+            }
+        }
+        self.follow_page();
     }
 
     /// The overview's lines over `Data::listed_runs`, as the filter and the folds leave them.
@@ -392,11 +415,13 @@ impl State {
             self.automations.read = Some(mark);
             self.ask_automations(AutomationsCommand::Runs { automation: id.clone(), wanted: RunsWanted::Page { before: None } });
         }
-        if let Page::Run { run, .. } = &page
-            && self.data.run(&id, run).is_none()
-            && self.automations.found.insert(run.clone())
-        {
-            self.ask_automations(AutomationsCommand::Runs { automation: id, wanted: RunsWanted::One { run: run.clone() } });
+        if let Page::Run { run, .. } = &page {
+            if self.data.run_failure(&id, run).is_some() {
+                // Only a retry asks again, or a broken history would be read on every frame.
+                self.automations.found.remove(run);
+            } else if self.data.run(&id, run).is_none() && self.automations.found.insert(run.clone()) {
+                self.ask_automations(AutomationsCommand::Runs { automation: id, wanted: RunsWanted::One { run: run.clone() } });
+            }
         }
         self.follow_output();
     }

@@ -82,12 +82,17 @@ impl RegistryStore {
     /// Returns one snapshot for admission and any further checks on the same working directory.
     pub fn admit_session(&self, cwd: &Path) -> Result<(Registry, Option<Uuid>)> {
         let registry = self.load()?;
-        let index = registry.session_index();
-        let owner = index.session_owner(cwd);
-        if let Some(id) = owner {
-            registry.admit_workspace(id)?;
-        }
-        Ok((registry, owner))
+        let Some(id) = registry.session_index().session_owner(cwd) else {
+            return Ok((registry, None));
+        };
+        ensure!(
+            !registry.archiving(id)?,
+            "workspace {id} is reserved for archive"
+        );
+        // An archive that let go since the first read shows only in a later one.
+        let registry = self.load()?;
+        registry.admit_workspace(id)?;
+        Ok((registry, Some(id)))
     }
 
     pub(super) fn update<T>(

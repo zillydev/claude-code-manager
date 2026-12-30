@@ -54,7 +54,7 @@ impl Rig {
     }
 
     fn create(&mut self, ask: u64) -> WorkspacePrep {
-        self.act(ask, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false });
+        self.act(ask, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false, creation: None });
         self.prepared(ask)
     }
 
@@ -111,7 +111,7 @@ fn the_poller_sends_outside_edits_once_and_names_a_broken_file_without_touching_
     rig.backend.poll_now();
     let broken = rig.projects_until("the broken file", |doc| doc.error.is_some());
     assert!(broken.workspaces.is_empty() && broken.error.is_some_and(|e| e.contains("registry.json")));
-    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false });
+    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false, creation: None });
     assert!(matches!(rig.outcome(1), ProjectActionOutcome::Failed { error } if error.contains("registry.json")));
     assert_eq!(std::fs::read(&registry).unwrap_or_else(|e| panic!("{e}")), b"{", "never overwritten");
 
@@ -232,7 +232,10 @@ fn a_held_registry_stalls_no_other_command_and_one_workspace_s_edits_keep_their_
 fn kind_changes_wait_their_turn_off_worker() {
     let mut rig = rig();
     let dirs = rig.dirs();
-    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()), automation: false });
+    rig.act(
+        1,
+        ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()), automation: false, creation: None },
+    );
     let made = rig.prepared(1);
     let workspace = made.id;
     rig.act(2, ProjectAction::SetKind { workspace: workspace.clone(), kind: "sample".into() });
@@ -360,7 +363,10 @@ fn a_title_generated_outside_the_app_names_its_workspace_and_a_prompt_never_does
 fn a_live_agy_session_names_its_untitled_workspace_from_its_first_title() {
     let mut rig = rig();
     rig.window("main#1");
-    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()), automation: false });
+    rig.act(
+        1,
+        ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()), automation: false, creation: None },
+    );
     let made = rig.prepared(1);
     rig.send(Command::NewSession { cwd: made.path.clone(), ask: 2 });
     let Event::SessionCreated { session, .. } = rig.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) else {
@@ -382,7 +388,7 @@ fn failed_creation_returns_a_refusal_and_leaves_no_workspace() {
     let space = &reg.spaces["dev"];
     let template = space.repo_path(space.harness).join("kinds/sample/template");
     std::fs::rename(&template, template.with_file_name("missing")).unwrap_or_else(|e| panic!("{e}"));
-    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false });
+    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false, creation: None });
     assert!(matches!(rig.outcome(1),ProjectActionOutcome::Failed{error} if error.contains("template")));
     assert!(store.load().unwrap_or_else(|e| panic!("{e:#}")).workspaces.is_empty());
     assert_eq!(std::fs::read_dir(space.root.join("w")).unwrap_or_else(|e| panic!("{e}")).count(), 0);
@@ -420,8 +426,13 @@ fn first_repo_and_copy_blockers_reach_the_window() {
     git(&["clone", "--bare", ".", &path(&remote)]);
     let store = store(&dirs);
     let space = store.add_space("dev", &dirs.work, &path(&remote)).unwrap_or_else(|e| panic!("{e:#}"));
-    let action =
-        || ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: Some(space.harness.to_string()), automation: false };
+    let action = || ProjectAction::CreateWorkspace {
+        kind: None,
+        space: "dev".into(),
+        repo: Some(space.harness.to_string()),
+        automation: false,
+        creation: None,
+    };
     rig.act(
         9,
         ProjectAction::CreateWorkspace {
@@ -429,6 +440,7 @@ fn first_repo_and_copy_blockers_reach_the_window() {
             space: "dev".into(),
             repo: Some(space.harness.to_string()),
             automation: false,
+            creation: None,
         },
     );
     assert!(matches!(rig.outcome(9), ProjectActionOutcome::Failed { error } if error.contains("\"other\"") && error.contains("sample")));
@@ -477,7 +489,7 @@ fn an_automations_sessions_are_marked_as_its_workspace_and_its_links_change() {
         write_session(&dirs.claude, "-work-app", RICH_ID, RICH);
     });
     let db = store(&rig.dirs()).automations();
-    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: true });
+    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: true, creation: None });
     let made = rig.prepared(1);
     let id = Uuid::parse_str(&made.id).unwrap();
     rig.send(Command::Projects(ProjectsCommand::Load));

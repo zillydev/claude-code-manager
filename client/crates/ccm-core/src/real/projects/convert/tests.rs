@@ -22,6 +22,7 @@ fn listed(path: &Path) -> (Workspace, [Uuid; 3]) {
         linked_repo: None,
         repos: links.collect(),
         landed_repos: vec![],
+        creation: None,
     };
     (w, ids)
 }

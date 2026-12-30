@@ -1,7 +1,7 @@
-use super::{aliases, label, space::directory, Registry, RegistryStore, Workspace};
+use super::{aliases, label, Registry, RegistryStore, Workspace};
 use crate::session::summary::truncate_title;
 use anyhow::{ensure, Context, Result};
-use chrono::{Local, Utc};
+use chrono::Local;
 use std::{fmt, fs, path::Path};
 use uuid::Uuid;
 
@@ -90,58 +90,6 @@ impl Registry {
 }
 
 impl RegistryStore {
-    pub fn create(&self, space: &str, name: &str, values: &[String]) -> Result<(Uuid, Workspace)> {
-        self.create_kind(space, name, values, None)
-    }
-
-    pub fn create_kind(
-        &self,
-        space: &str,
-        name: &str,
-        values: &[String],
-        kind: Option<&str>,
-    ) -> Result<(Uuid, Workspace)> {
-        self.create_selected(space, None, name, values, kind, false)
-    }
-
-    pub(super) fn build(
-        reg: &Registry,
-        rollback: &mut super::file::Rollback,
-        space: &str,
-        name: &str,
-        values: &[String],
-        creation: &super::automation::Creation,
-    ) -> Result<(Uuid, Workspace)> {
-        let s = reg
-            .spaces
-            .get(space)
-            .with_context(|| format!("unknown space {space:?}"))?;
-        let kind = s.kind(&creation.kind)?;
-        let (name, aliases) = reg.new_labels(space, name, values)?;
-        let id = Uuid::now_v7();
-        let base = s.root.join("w");
-        directory(&base)?;
-        let path = base.join(id.to_string());
-        rollback.create(&path)?;
-        let template = s.kind_dir(&kind.key).join("template");
-        copy_template(&template, &path, &name)?;
-        let w = Workspace {
-            former_paths: Vec::new(),
-            kind: kind.key.clone(),
-            space: space.into(),
-            path,
-            name,
-            aliases,
-            created_at: Utc::now(),
-            archived_at: None,
-            linked_repo: creation.linked,
-            repos: vec![],
-            landed_repos: vec![],
-        };
-        creation.prepare(&w)?;
-        Ok((id, w))
-    }
-
     pub fn edit(&self, id: Uuid, edit: Edit<'_>) -> Result<Workspace> {
         self.update(|reg, _| {
             let mut w = reg

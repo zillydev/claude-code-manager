@@ -347,6 +347,12 @@ impl Shared {
         ticket
     }
 
+    /// `run` of `automation` can be asked for again.
+    pub(super) fn forget_run_failure(&self, automation: &str, run: &str) {
+        lock(&self.catalog).forget_run_failure(automation, run);
+        self.wake_all(None);
+    }
+
     /// Takes Open in Zed's last failure away in every window.
     pub(super) fn dismiss_zed_failure(&self) {
         let dismissed = lock(&self.catalog).take_zed_failure().is_some();
