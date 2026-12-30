@@ -31,10 +31,12 @@ pub const WINDOWS: [Case; 5] = [
         seed: spaces,
         setup: |app, _| {
             ready(app);
-            press(&mut app.rt, Key::Left, Mods::default());
+            click(&mut app.rt, "fold");
+            app.settle();
+            press(&mut app.rt, Key::Right, Mods::default());
             app.settle();
         },
-        shows: &["fold", "space-head", "space-rule"],
+        shows: &["fold", "space-head", "space-rule", "ring"],
         sidebar: false,
     },
     Case {

@@ -130,19 +130,26 @@ fn the_picker_counts_todos_searches_and_shows_archived_work() {
 }
 
 #[test]
-fn spaces_stand_apart_even_with_repos_folded() {
+fn spaces_stand_apart_with_headings_and_todo_rings_aligned() {
     let mut app = start(
-        vec![Todo::new("ac0001", "Build", 1).repo("cm"), Todo::new("ac0002", "Ship", 2).space("acme").repo("core")],
+        vec![
+            Todo::new("ac0001", "Build", 1).repo("cm"),
+            Todo::new("ac0002", "Ship", 2).space("acme").repo("core"),
+            Todo::new("ac0003", "Plan", 3),
+        ],
         on(TodoScope::All),
     );
+    let left = rect_in(&app.rt, "space-head", "section-name")[0];
+    assert_eq!(rect_in(&app.rt, "fold", "name")[0], left, "align the repo name with its space");
+    assert_eq!(rect_in(&app.rt, "todo:ac0002", "ring")[0], left, "align the top-level todo circle with its repo");
+    assert_eq!(rect_in(&app.rt, "todos-loose:personal", "section-name")[0], left, "keep No repo on the same edge");
     key(&mut app, Key::Left);
-    let [left, _, _, _] = rect(&app.rt, "section-name");
     let [repo, top, _, height] = rect(&app.rt, "fold");
-    assert!(rect_in(&app.rt, "fold", "name")[0] > left, "indent repo names under their space");
+    assert_eq!(rect_in(&app.rt, "fold", "name")[0], left, "folding a repo must preserve its alignment");
     let [x, y, _, _] = rect(&app.rt, "space-rule");
     assert!(x > repo && y > top + height, "leave room for a divider after a folded repo");
     key(&mut app, Key::Right);
-    assert!(has(&app, "line") && has(&app, "space-rule"), "keep the divider when a repo opens");
+    assert!(has(&app, "todo:ac0002") && has(&app, "space-rule"), "keep the divider when a repo opens");
 }
 
 #[test]
