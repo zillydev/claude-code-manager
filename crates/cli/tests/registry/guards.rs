@@ -172,6 +172,17 @@ fn removing_a_folder_above_a_main_copy_or_store_is_refused() {
                 "main copy of kit",
             ),
             (
+                format!("find {} -exec sudo rm -rf {{}} +", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!(
+                    "find {}/config -type f -exec sh -c 'rm \"$@\"' _ {{}} +",
+                    s.root.display()
+                ),
+                "registry.json",
+            ),
+            (
                 format!("mv {}/repos{{,.bak}}", space.display()),
                 "main copy of kit",
             ),
@@ -188,6 +199,8 @@ fn removing_a_folder_above_a_main_copy_or_store_is_refused() {
             "rm -rf scratch".into(),
             "rm -rf scratch/* && find . -name '*.pyc' -delete".into(),
             format!("rm {}/*.tmp", space.display()),
+            format!("find {} -exec sudo grep -l rm {{}} +", space.display()),
+            "find scratch -exec env rm {} +".into(),
             format!("cd {} && rm -f *; rm -rf [0-9]*", space.display()),
             format!("mv -t {} notes", space.display()),
             format!("mv notes {}/", space.display()),
@@ -210,6 +223,54 @@ fn a_linked_config_folder_is_protected_with_its_link() {
     for path in ["config", "config/", "dotfiles"] {
         let cmd = format!("rm -rf {}/{path}", s.root.display());
         s.refuse("claude", input("claude", &s.cwd, &cmd), "registry.json");
+    }
+}
+
+#[test]
+fn a_link_inside_the_automation_store_does_not_lead_an_edit_past_it() {
+    let s = guarded();
+    let (store, outside) = (s.root.join("config/automations"), s.root.join("outside"));
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, store.join("out")).unwrap();
+    symlink(s.root.join("fresh"), store.join("dangling")).unwrap();
+    symlink(store.join("out"), s.cwd.join("hop")).unwrap();
+    symlink(&store, s.cwd.join("alias")).unwrap();
+    symlink(store.join("new.toml"), s.cwd.join("late")).unwrap();
+    for client in CLIENTS {
+        for path in [
+            store.join("new.toml"),
+            store.join("out"),
+            store.join("out/state.toml"),
+            store.join("out/../state.toml"),
+            store.join("dangling"),
+            "hop/state.toml".into(),
+            "alias/out/state.toml".into(),
+            "late".into(),
+        ] {
+            s.refuse(client, edit(client, &s.cwd, &path), "ccm automation");
+        }
+        for cmd in [
+            format!("touch {}/out/state.toml", store.display()),
+            format!("cd {}/out && touch state.toml", store.display()),
+            format!("rm {}/out", store.display()),
+        ] {
+            s.refuse(client, input(client, &s.cwd, &cmd), "ccm automation");
+        }
+        s.refuse(
+            client,
+            input(client, &store.join("out"), "touch state.toml"),
+            "ccm automation",
+        );
+        for path in [
+            outside.join("state.toml"),
+            store.join("../notes"),
+            s.cwd.join("notes"),
+        ] {
+            let out = s.hook(client, edit(client, &s.cwd, &path));
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(!text.contains("deny"), "{client} {path:?}: {text}");
+        }
     }
 }
 

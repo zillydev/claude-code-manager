@@ -1,14 +1,17 @@
 //! Launch policy follows the session even when a tool works in another directory.
 mod agents;
 mod lexer;
+mod links;
 mod log;
 mod shell;
+mod wrappers;
 use super::{catalog::main_of, Registry, RegistryStore};
 use crate::store::{opencode::BUNDLED_AT, paths};
 use anyhow::{ensure, Context, Result};
+use links::{canonical, follow, placed};
 pub use log::{Entry, Log};
 use serde_json::Value;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Client {
@@ -40,30 +43,6 @@ fn deny(rule: &'static str, reason: impl Into<String>) -> Refusal {
         rule,
         reason: reason.into(),
     }
-}
-
-fn canonical(path: &Path) -> PathBuf {
-    if let Ok(p) = path.canonicalize() {
-        return p;
-    }
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::CurDir => (),
-            _ => {
-                resolved.push(component);
-                if resolved.is_symlink() {
-                    if let Ok(target) = resolved.canonicalize() {
-                        resolved = target;
-                    }
-                }
-            }
-        }
-    }
-    resolved
 }
 
 fn patch_paths(patch: &str) -> impl Iterator<Item = &str> {
@@ -146,7 +125,7 @@ impl<'a> Call<'a> {
         let workdir = field(args, &["Cwd", "workdir", "cwd"])
             .or_else(|| field(event, &["exec_cwd"]))
             .unwrap_or("");
-        let cwd = canonical(&located(cwd, workdir, home));
+        let cwd = located(cwd, workdir, home);
         let mut paths = Vec::new();
         let mut texts = Vec::new();
         let mut command = None;
@@ -264,7 +243,7 @@ impl RegistryStore {
             .context("missing registry.json. Restore the registry from backup")?;
         let mut files = Vec::new();
         for raw in &call.paths {
-            files.push(canonical(&located(&call.cwd, raw, home)));
+            files.push(located(&call.cwd, raw, home));
         }
         for (name, space) in &reg.spaces {
             let config = space.config().map_err(|_| {
@@ -281,7 +260,7 @@ impl RegistryStore {
                     || call.texts.iter().any(|t| t.contains(name))
                     || files
                         .iter()
-                        .any(|p| p.file_name().is_some_and(|n| n == name))
+                        .any(|p| canonical(p).file_name().is_some_and(|n| n == name))
                 {
                     return Ok(Some(deny(
                         "protected-file",
@@ -311,10 +290,10 @@ impl RegistryStore {
                     shell::Action::Launch(dir) => {
                         launch(&reg, Placing::Start, dir.as_deref(), &call.session)
                     }
-                    shell::Action::Write(file) => self.edit_block(&reg, &call, &canonical(&file)),
+                    shell::Action::Write(file) => self.edit_block(&reg, &call, &file),
                     shell::Action::Remove(removal) => {
                         let all = protected.get_or_insert_with(|| self.protected(&reg));
-                        self.edit_block(&reg, &call, &canonical(&removal.path))
+                        self.edit_block(&reg, &call, &removal.path)
                             .or_else(|| parent_block(all, &removal))
                     }
                 };
@@ -329,11 +308,18 @@ impl RegistryStore {
     fn edit_block(&self, reg: &Registry, call: &Call<'_>, path: &Path) -> Option<Refusal> {
         let hint = |main: &Path, name: &str| {
             reg.containing(&call.session)
-                .and_then(|(_, w)| w.edit_hint(main, &call.cwd))
+                .and_then(|(_, w)| w.edit_hint(main, &canonical(&call.cwd)))
                 .unwrap_or_else(|| format!("Run ccm repo add {name} and edit its worktree."))
         };
-        let automations = self.dir.join("automations");
-        if path.starts_with(canonical(&automations)) {
+        let automations = canonical(&self.dir.join("automations"));
+        let (links, _) = follow(path);
+        let path = canonical(path);
+        // A link in the store is part of it, wherever it leads.
+        if links
+            .iter()
+            .chain([&path])
+            .any(|p| p.starts_with(&automations))
+        {
             return Some(deny(
                 "store-edit",
                 "Use ccm automation to change the automation store.",
@@ -347,7 +333,7 @@ impl RegistryStore {
                 ));
             }
         }
-        if let Some((_, w)) = reg.containing(path) {
+        if let Some((_, w)) = reg.containing(&path) {
             if let Ok(rel) = path.strip_prefix(w.path.join("read")) {
                 let main = rel
                     .iter()
@@ -450,14 +436,6 @@ struct Protected {
     path: PathBuf,
     rule: &'static str,
     what: String,
-}
-
-/// A path with links resolved except in its last component.
-fn placed(path: &Path) -> PathBuf {
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => canonical(parent).join(name),
-        _ => canonical(path),
-    }
 }
 
 fn parent_block(all: &[Protected], removal: &shell::Removal) -> Option<Refusal> {

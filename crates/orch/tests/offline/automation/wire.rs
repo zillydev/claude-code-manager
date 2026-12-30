@@ -20,6 +20,9 @@ ccm automation report --summary answered --quiet
     let code = include_str!("../../../../cli/tests/live/stand_in_claude.py");
     fs::write(&cli, format!("#!/usr/bin/python3 -I\n{code}")).unwrap();
     fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let owners = site.cfg.claude_root.join("projects/-owner");
+    fs::create_dir_all(&owners).unwrap();
+    fs::write(owners.join("owner.jsonl"), "").unwrap();
     site.start(None);
     let run = site.run();
     let files = site.running(run, 1);

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -208,25 +209,42 @@ pub fn resolve_session(roots: &Roots, session: &str) -> anyhow::Result<(PathBuf,
     if super::exists(&direct) {
         return Ok((direct, session.to_string()));
     }
-    if !names_a_session(session) {
-        let after = if id_starts_with(session, OPENCODE_PREFIX) { " after 'ses_'" } else { "" };
-        return Err(anyhow::anyhow!("'{session}' is too short to name a session: give 4 or more characters of its id{after}"));
-    }
     let (files, searched) = all_session_files(roots);
-    let hits: Vec<&(PathBuf, String)> = files.iter().filter(|(_, id)| id_starts_with(id, session)).collect();
-    let exact = hits.iter().find(|(_, id)| id.eq_ignore_ascii_case(session));
-    match (exact, hits.as_slice()) {
-        (Some((path, id)), _) | (None, [(path, id)]) => {
-            let mut name = short_id(id, files.iter().filter(|(p, _)| p != path).map(|(_, other)| other.as_str()));
-            name.truncate(session.len());
-            Ok((path.clone(), name))
-        }
-        (None, []) => Err(anyhow::anyhow!(
-            "session '{}' not found: not an existing path, and no session id under {} starts with it",
-            session,
+    let (path, id) = the_one(&files, session, &searched)?;
+    let mut name = short_id(id, files.iter().filter(|(p, _)| p != path).map(|(_, other)| other.as_str()));
+    name.truncate(session.len());
+    Ok((path.clone(), name))
+}
+
+/// Resolve a session path, id or unique id prefix to the full id. `known` pairs the id of each session that may have
+/// no file yet with a name it goes by.
+pub fn resolve_session_id(roots: &Roots, known: Vec<(String, String)>, session: &str) -> anyhow::Result<String> {
+    let direct = Path::new(session);
+    let named = super::exists(direct).then(|| session_id(direct)).flatten();
+    let (files, searched) = all_session_files(roots);
+    let stored = files.into_iter().map(|(_, id)| (id.clone(), id));
+    let all: Vec<_> = known.into_iter().chain(stored).collect();
+    the_one(&all, named.as_deref().unwrap_or(session), &searched).map(|(id, _)| id.clone())
+}
+
+/// The session `typed` names among `all`, each beside a name it goes by: the one whose name it is, else the only one
+/// whose name starts with it.
+fn the_one<'a, T: Ord>(all: &'a [(T, String)], typed: &str, searched: &[String]) -> anyhow::Result<&'a (T, String)> {
+    if !names_a_session(typed) {
+        let after = if id_starts_with(typed, OPENCODE_PREFIX) { " after 'ses_'" } else { "" };
+        return Err(anyhow::anyhow!("'{typed}' is too short to name a session: give 4 or more characters of its id{after}"));
+    }
+    if let Some(exact) = all.iter().find(|(_, name)| name.eq_ignore_ascii_case(typed)) {
+        return Ok(exact);
+    }
+    let hits: BTreeMap<&T, &(T, String)> = all.iter().filter(|(_, name)| id_starts_with(name, typed)).map(|hit| (&hit.0, hit)).collect();
+    match (hits.len(), hits.into_values().next()) {
+        (1, Some(hit)) => Ok(hit),
+        (0, _) | (_, None) => Err(anyhow::anyhow!(
+            "session '{typed}' not found: not an existing path, and no session id under {} starts with it",
             searched.join(" or ")
         )),
-        (None, many) => Err(anyhow::anyhow!("'{}' matches {} sessions: use more characters of the id", session, many.len())),
+        (many, _) => Err(anyhow::anyhow!("'{typed}' matches {many} sessions: use more characters of the id")),
     }
 }
 
@@ -250,9 +268,19 @@ pub fn names_a_session(typed: &str) -> bool {
 
 /// The shortest prefix of `id`, from [`short_len`], that none of `others` starts with in any case.
 pub fn short_id<'a>(id: &str, others: impl IntoIterator<Item = &'a str>) -> String {
-    let shared = |other: &str| id.bytes().zip(other.bytes()).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count();
-    let longest = others.into_iter().filter(|o| *o != id).map(shared).max().unwrap_or(0);
-    id.get(..(longest + 1).max(short_len(id))).unwrap_or(id).to_string()
+    let longest = others.into_iter().filter(|o| *o != id).map(|other| shared_len(id, other)).max().unwrap_or(0);
+    short_past(id, longest).to_string()
+}
+
+/// How many characters two ids open with in common, in any case.
+pub fn shared_len(a: &str, b: &str) -> usize {
+    a.chars().zip(b.chars()).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count()
+}
+
+/// `id` up to the first character past the `shared` ones, and no shorter than [`short_len`].
+pub fn short_past(id: &str, shared: usize) -> &str {
+    let chars = (shared + 1).max(short_len(id));
+    id.char_indices().nth(chars).map_or(id, |(end, _)| &id[..end])
 }
 
 /// A session's id from its path: the stem of a Claude Code `.jsonl` or an Antigravity `.db`, the uuid ending a Codex
@@ -426,6 +454,22 @@ mod tests {
         let short = resolve_session(&roots, "ses_0d4").unwrap_err().to_string();
         assert!(short.ends_with("too short to name a session: give 4 or more characters of its id after 'ses_'"), "{short}");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_short_id_is_cut_between_characters_where_no_other_id_follows() {
+        for (id, others, want) in [
+            ("1234567é90", &[][..], "1234567é"),
+            ("1234567é90", &["1234567é91"], "1234567é90"),
+            ("1234567é90", &["1234567è90"], "1234567é"),
+            ("1234567é", &["1234567é"], "1234567é"),
+            ("ééééééééé", &[], "éééééééé"),
+            ("ses_1234567é90", &["SES_1234567É90"], "ses_1234567é"),
+            ("日本", &["日本語"], "日本"),
+            ("", &["a"], ""),
+        ] {
+            assert_eq!(short_id(id, others.iter().copied()), want, "{id} {others:?}");
+        }
     }
 
     #[test]

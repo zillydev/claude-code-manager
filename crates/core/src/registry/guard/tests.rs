@@ -209,6 +209,91 @@ fn a_patch_names_files_only_in_its_headers() {
 }
 
 #[test]
+fn find_removes_its_folders_however_it_runs_the_removal() {
+    let removes = |cmd: &str| {
+        actions(cmd, Path::new("/w"), Path::new("/home/test"))
+            .iter()
+            .any(|a| matches!(a, Action::Remove(r) if r.path == Path::new("/x") && r.folders))
+    };
+    for run in [
+        "rm -rf {}",
+        "/bin/rm -rf {}",
+        "mv {} /tmp",
+        "rmdir {}",
+        "sudo rm -rf {}",
+        "sudo -nu root -- /bin/rm {}",
+        "sudo --prompt x rm {}",
+        "env rm {}",
+        "/usr/bin/env -i -u HOME A=1 rm {}",
+        "env -S 'rm -rf' {}",
+        "env -iS'A=1 rm -rf' {}",
+        "env --split-string='-u HOME rm' {}",
+        "command rm {}",
+        "nohup nice -n 5 rm {}",
+        "nice -5 rm {}",
+        "timeout -k 1 10s rm {}",
+        "time -p caffeinate -t 5 rm {}",
+        "xargs -0I % rm {}",
+        "sh -c 'rm -rf {}'",
+        "sudo bash -ec 'for f; do rm -rf \"$f\"; done' _ {}",
+        "sh -c 'echo {} | xargs rm'",
+        "find {} -delete",
+    ] {
+        for flag in ["-exec", "-execdir", "-ok", "-okdir"] {
+            for end in ["\\;", "';'", "+"] {
+                let cmd = format!("find /x -name y {flag} {run} {end}");
+                // `+` ends the command only after `{}`, so elsewhere it is one more word.
+                assert!(removes(&cmd), "{cmd}");
+            }
+        }
+    }
+    assert!(removes("find /x -exec echo + \\; -exec sudo rm {} +"));
+    assert!(removes("find /x -exec echo {} + -delete"));
+    // What a predicate takes is no action, even when it is spelled like one.
+    let mut named = vec![
+        "find /x ! -name -exec -delete",
+        "find /x -name -exec -o -delete",
+        "find /x -name -exec -exec sudo rm {} \\;",
+    ];
+    named.retain(|cmd| !removes(cmd));
+    assert!(named.is_empty(), "missed {named:?}");
+    let mut named = vec!["find /x -name -delete -print", "find /x -name -exec -print"];
+    named.retain(|cmd| removes(cmd));
+    assert!(named.is_empty(), "refused {named:?}");
+    for run in [
+        "ls {}",
+        "echo rm {}",
+        "grep -l rm {}",
+        "sudo ls {}",
+        "env A=rm cat {}",
+        "command -v rm",
+        "cp {} /tmp",
+        "sh -c 'echo rm \"$1\"' _ {}",
+        "echo -delete {}",
+        "git log --grep mv {}",
+    ] {
+        let cmd = format!("find /x -name rm -exec {run} \\; -print");
+        assert!(!removes(&cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn a_command_find_runs_is_checked_like_any_other() {
+    let found = |cmd: &str| actions(cmd, Path::new("/w"), Path::new("/home/test"));
+    assert!(found("find . -exec rm -rf /x/repos \\;")
+        .iter()
+        .any(|a| matches!(a, Action::Remove(r) if r.path == Path::new("/x/repos"))));
+    assert!(found("find . -exec cp {} /x/main \\;")
+        .iter()
+        .any(|a| matches!(a, Action::Write(p) if p == Path::new("/x/main"))));
+    assert_eq!(launches("find . -exec env codex \\;"), [Some("/w".into())]);
+    assert_eq!(launches("find . -execdir codex \\;"), [None]);
+    assert_eq!(launches("env -S 'A=1 codex exec' hi"), [Some("/w".into())]);
+    let deep = format!("find /x {}rm {{}}", "-exec find {} ".repeat(5000));
+    assert!(found(&deep).iter().any(|a| matches!(a, Action::Remove(_))));
+}
+
+#[test]
 fn removals_name_what_a_glob_a_brace_or_find_reaches() {
     let removed = |cmd: &str| {
         actions(cmd, Path::new("/w"), Path::new("/home/test"))

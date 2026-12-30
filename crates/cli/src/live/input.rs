@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use claude_code_manager_core::registry::RegistryStore;
+use claude_code_manager_core::store::paths::{resolve_session_id, Roots};
+use claude_code_manager_orch::journal::Journal;
 use claude_code_manager_orch::protocol::AnswerSpec;
+use claude_code_manager_orch::OrchConfig;
 
 /// A prompt: the argument, `-` to read stdin, or `--file`.
 #[derive(Args, Debug)]
@@ -241,14 +244,41 @@ pub fn own_sessions(var: impl Fn(&str) -> Option<String>) -> impl Iterator<Item 
         .filter(|v| !v.is_empty())
 }
 
-/// What a spawn nests under: `--parent`, else the caller's own session from the first nonblank variable.
+/// What a spawn nests under: the full id of the session `--parent` names, else the caller's own session from the first
+/// nonblank variable.
 pub fn spawn_parent(
     explicit: Option<&str>,
+    cfg: &OrchConfig,
     var: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
-    explicit
-        .map(str::to_owned)
-        .or_else(|| own_sessions(var).next())
+) -> Result<Option<String>> {
+    let mut own = own_sessions(var);
+    let Some(named) = explicit else {
+        return Ok(own.next());
+    };
+    let roots = Roots {
+        claude: Some(cfg.claude_root.clone()),
+        agy: Some(cfg.agy_root.clone()),
+        codex: Some(cfg.codex_root.clone()),
+        opencode: cfg.opencode.clone(),
+    };
+    // A worker is journaled before its CLI writes a file, and a renamed one still answers to its first id.
+    let journaled = Journal::new(&cfg.state_dir).load().into_iter();
+    let mut known: Vec<(String, String)> = journaled
+        .flat_map(|s| {
+            let names = s.aliases.into_iter().chain([s.session.clone()]);
+            names
+                .map(|name| (s.session.clone(), name))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for id in own {
+        let journaled = known.iter().find(|(_, name)| *name == id);
+        let session = journaled.map_or_else(|| id.clone(), |(session, _)| session.clone());
+        known.push((session, id));
+    }
+    resolve_session_id(&roots, known, named.trim())
+        .map(Some)
+        .map_err(|e| anyhow!("--parent: {e}"))
 }
 
 /// How `ccm session answer` was told to answer.
@@ -315,6 +345,7 @@ impl AnswerFlags<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use claude_code_manager_orch::{machine::Entry, Provider};
 
     #[test]
     fn a_duration_takes_a_unit_or_is_seconds() {
@@ -340,7 +371,7 @@ mod tests {
     fn each_harness_names_the_callers_own_session() {
         for k in OWN_SESSION_VARS {
             let var = |n: &str| (n == k).then(|| format!("{k}-id"));
-            assert_eq!(spawn_parent(None, var), Some(format!("{k}-id")), "{k}");
+            assert_eq!(own_sessions(var).next(), Some(format!("{k}-id")), "{k}");
         }
     }
 
@@ -358,7 +389,7 @@ mod tests {
                 let var = all[at..].iter().find(|(name, _)| *name == key);
                 var.map(|(_, id)| (*id).to_owned())
             };
-            assert_eq!(spawn_parent(None, set).as_deref(), Some(*first));
+            assert_eq!(own_sessions(set).next().as_deref(), Some(*first));
         }
     }
 
@@ -371,15 +402,96 @@ mod tests {
             ("ANTIGRAVITY_CONVERSATION_ID", "\t\n"),
             ("CODEX_THREAD_ID", " codex "),
         ]);
-        assert_eq!(spawn_parent(None, blanks).as_deref(), Some("codex"));
-        assert_eq!(spawn_parent(None, |_| Some(" ".to_owned())), None);
-        assert_eq!(spawn_parent(None, |_| None), None);
+        assert_eq!(own_sessions(blanks).next().as_deref(), Some("codex"));
+        assert_eq!(own_sessions(|_| Some(" ".to_owned())).next(), None);
+        assert_eq!(own_sessions(|_| None).next(), None);
+    }
+
+    const PARENTS: [&str; 3] = [
+        "aaaaaaaa-1111-0000-0000-000000000000",
+        "aaaaaaaa-2222-0000-0000-000000000000",
+        "bbbbbbbb-3333-0000-0000-000000000000",
+    ];
+
+    /// Sessions stored under `dir`, one more only in the journal, and one there that was renamed.
+    fn sessions(dir: &Path) -> OrchConfig {
+        let cfg = OrchConfig::in_dir(dir);
+        let project = cfg.claude_root.join("projects/-work");
+        std::fs::create_dir_all(&project).unwrap();
+        for id in PARENTS {
+            std::fs::write(project.join(format!("{id}.jsonl")), "").unwrap();
+        }
+        let journal = Journal::new(&cfg.state_dir);
+        for id in ["cccccccc-worker", "dddddddd-minted"] {
+            let known = Entry::Known {
+                provider: Provider::Codex,
+                cwd: "/w".into(),
+            };
+            journal.append(id, 0, known).unwrap();
+        }
+        journal
+            .rekey("dddddddd-minted", "eeeeeeee-native", 1)
+            .unwrap();
+        cfg
     }
 
     #[test]
-    fn an_explicit_parent_wins_over_every_variable() {
+    fn an_explicit_parent_is_a_full_id_whatever_named_it_and_wins_over_every_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = sessions(dir.path());
         let all = env(&[("CCM_SESSION_ID", "worker"), ("CODEX_THREAD_ID", "codex")]);
-        assert_eq!(spawn_parent(Some("mine"), all).as_deref(), Some("mine"));
+        let file = cfg
+            .claude_root
+            .join(format!("projects/-work/{}.jsonl", PARENTS[2]));
+        for (typed, id) in [
+            (PARENTS[0], PARENTS[0]),
+            ("aaaaaaaa-1", PARENTS[0]),
+            ("BBBB", PARENTS[2]),
+            (" bbbbbbbb ", PARENTS[2]),
+            (file.to_str().unwrap(), PARENTS[2]),
+            ("cccc", "cccccccc-worker"),
+            ("dddddddd-minted", "eeeeeeee-native"),
+            ("dddd", "eeeeeeee-native"),
+            ("eeee", "eeeeeeee-native"),
+            ("codex", "codex"),
+        ] {
+            let parent = spawn_parent(Some(typed), &cfg, &all).unwrap();
+            assert_eq!(parent.as_deref(), Some(id), "{typed}");
+        }
+        assert_eq!(
+            spawn_parent(None, &cfg, &all).unwrap().as_deref(),
+            Some("worker"),
+            "the caller's own session needs no file"
+        );
+        let renamed = env(&[
+            ("CCM_SESSION_ID", "dddddddd-minted"),
+            ("CODEX_THREAD_ID", "eeeeeeee-native"),
+        ]);
+        for typed in ["dddd", "dddddddd-minted", "eeee"] {
+            let parent = spawn_parent(Some(typed), &cfg, &renamed).unwrap();
+            assert_eq!(parent.as_deref(), Some("eeeeeeee-native"), "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_parent_that_names_no_single_session_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = sessions(dir.path());
+        for (typed, why) in [
+            ("aaaaaaaa", "matches 2 sessions"),
+            ("ffffffff", "session 'ffffffff' not found"),
+            ("1234567é", "session '1234567é' not found"),
+            ("bbb", "too short"),
+            ("", "too short"),
+        ] {
+            let error = spawn_parent(Some(typed), &cfg, |_| None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.starts_with("--parent: ") && error.contains(why),
+                "{typed}: {error}"
+            );
+        }
     }
 
     #[test]

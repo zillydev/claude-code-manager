@@ -39,11 +39,36 @@ fn spawn_nests_under_the_callers_agy_or_codex_session_and_an_explicit_parent_win
         spawn_parent(&env, &blank_agy, &[]).as_deref(),
         Some("codex-thread")
     );
-    assert_eq!(
-        spawn_parent(&env, &both, &["--parent", "mine"]).as_deref(),
-        Some("mine")
-    );
     assert_eq!(spawn_parent(&env, &[], &[]), None);
+    let mine = stored(&env, "aaaaaaaa-1111-0000-0000-000000000000");
+    assert_eq!(spawn_parent(&env, &both, &["--parent", &mine]), Some(mine));
+}
+
+/// A Claude Code session with this id in the sandbox's store.
+fn stored(env: &Env, id: &str) -> String {
+    let project = env.path("claude/projects/-elsewhere");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{id}.jsonl")), "").unwrap();
+    id.to_owned()
+}
+
+#[test]
+fn a_parent_named_by_a_prefix_is_recorded_under_its_full_id() {
+    let env = Env::sandboxed();
+    let parent = stored(&env, "aaaaaaaa-1111-0000-0000-000000000000");
+    stored(&env, "aaaaaaaa-2222-0000-0000-000000000000");
+    let named = spawn_parent(&env, &[], &["--parent", "aaaaaaaa-1"]);
+    assert_eq!(named.as_deref(), Some(parent.as_str()));
+    let recorded = std::fs::read_to_string(env.path("config/spawn-parents.json")).unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(&recorded).unwrap();
+    let parents = recorded["parents"].as_object().unwrap();
+    assert_eq!(parents.values().collect::<Vec<_>>(), [&parent], "{recorded}");
+
+    for (typed, why) in [("aaaaaaaa", "matches 2 sessions"), ("ffffffff", "not found")] {
+        let out = env.run(&["session", "spawn", "--provider", "claude", "--parent", typed, "hello"]);
+        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        assert!(stderr(&out).contains("--parent: ") && stderr(&out).contains(why), "{}", stderr(&out));
+    }
 }
 
 /// The service sets it on each command a session runs, while the session's `CCM_SESSION_ID` is that of the last terminal

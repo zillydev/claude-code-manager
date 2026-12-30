@@ -129,6 +129,12 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **`ccm sessions list` is easier to read.** Titles line up under their heading however long a workspace's name is, and one session, prompt or document is counted in the singular.
 
+- **`ccm session spawn --parent` takes a short ID.** Give a unique prefix, a full ID or a session file and the worker nests under that session. A parent that matches no session, or several, is refused before anything starts.
+
+- **The guard sees a removal however `find` runs it.** `find <folder> -exec sudo rm -rf {} +` is refused above a main copy or store like the plain `rm` form, as are `env`, `command`, `nohup`, `timeout`, `/bin/rm`, `sh -c` and the `-execdir`, `-ok` and `-okdir` flags. Agent launches, and edits to a path the command spells out, are checked when `find` or `env -S` runs them.
+
+- **Links inside the automation store are guarded like the rest of it.** An agent can no longer edit through, replace or remove a link placed in the store, wherever the link leads. It is pointed to `ccm automation` instead.
+
 - **Landed worktrees no longer linger in a workspace.** `ccm repo land` takes the worktree it deleted off the workspace's list, and archiving and unarchiving keep only worktrees that can be opened, so Open in Zed offers none that are gone. Searching or filtering by a landed repo still finds the workspace and its sessions. A worktree deleted by hand leaves the menu too. Run `ccm space sync` once to clean up older entries, which `ccm space doctor` reports.
 
 - **A branch that unarchive could not reopen comes back with one command.** The warning names a `ccm repo add <repo> --as <dir> --branch <branch>` command to run once the way is clear, and the worktree is then listed in the workspace. Use `--branch` to open any existing branch.

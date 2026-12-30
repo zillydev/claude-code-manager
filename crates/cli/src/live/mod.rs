@@ -57,9 +57,9 @@ pub enum LiveOp {
         allow_unregistered: bool,
         #[command(flatten)]
         prompt: PromptArgs,
-        /// The session this one works for (default: the session this command runs in, from `OPENCODE_SESSION_ID`,
-        /// `CCM_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID`, first set
-        /// wins).
+        /// The session this one works for: its id, a unique prefix of it or its file (default: the session this command
+        /// runs in, from `OPENCODE_SESSION_ID`, `CCM_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`,
+        /// `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID`, first set wins).
         #[arg(long, value_name = "SESSION")]
         parent: Option<String>,
         #[arg(long)]
@@ -414,7 +414,7 @@ fn request(
                 .canonicalize()
                 .with_context(|| format!("{} is not a folder", cwd.display()))?;
             check_spawn_cwd(&cwd, &cfg.config_dir, *allow_worktree, *allow_unregistered)?;
-            let parent = spawn_parent(parent.as_deref(), var);
+            let parent = spawn_parent(parent.as_deref(), cfg, var)?;
             let request = Request::Spawn {
                 automation: claude_code_manager_orch::protocol::Attempt::from_vars(var)
                     .map_err(|e| anyhow!(e))?,

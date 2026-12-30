@@ -1,6 +1,7 @@
 use super::{
     agents,
     lexer::{scan, Part},
+    wrappers::unwrap,
 };
 use std::path::{Path, PathBuf};
 
@@ -137,7 +138,7 @@ pub(super) fn matches(glob: &str, name: &str) -> bool {
     glob[g..].iter().all(|t| matches!(t, Token::Any))
 }
 
-fn basename(s: &str) -> &str {
+pub(super) fn basename(s: &str) -> &str {
     s.rsplit('/').next().unwrap_or(s)
 }
 
@@ -187,69 +188,24 @@ pub(super) fn option<'a>(args: &'a [String], names: &[&str]) -> Option<(&'a str,
     None
 }
 
-fn assigned(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(k, _)| {
-        !k.is_empty() && k.chars().all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-    })
-}
+/// How deep commands may run one another before the guard stops reading them.
+const MAX_DEPTH: usize = 24;
 
-fn unwrap<'a>(mut words: &'a [String], cwd: &mut Option<PathBuf>, home: &Path) -> &'a [String] {
-    while let Some(word) = words.first() {
-        if matches!(
-            word.as_str(),
-            "!" | "{" | "}" | "if" | "elif" | "then" | "else" | "do" | "while" | "until"
-        ) || assigned(word)
-        {
-            words = &words[1..];
-            continue;
-        }
-        let name = basename(word);
-        let values: &[&str] = match name {
-            "env" => &["-u", "--unset", "-P", "-S"],
-            "exec" => &["-a"],
-            "nohup" | "command" | "builtin" => &[],
-            "time" => &["-f", "-o", "--format", "--output"],
-            "sudo" => &[
-                "-u", "--user", "-g", "--group", "-C", "-h", "-p", "-r", "-t", "-U", "-T",
-            ],
-            "xargs" => &["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"],
-            "nice" => &["-n", "--adjustment"],
-            "timeout" | "gtimeout" => &["-k", "-s", "--signal", "--kill-after"],
-            "caffeinate" => &["-t", "-w"],
-            _ => break,
-        };
-        words = &words[1..];
-        while let Some(flag) = words.first().filter(|s| s.starts_with('-') && s.len() > 1) {
-            if name == "command" && flag.contains(['v', 'V']) {
-                return &[];
-            }
-            let dirs: &[&str] = match name {
-                "env" => &["-C", "--chdir"],
-                "sudo" => &["-D", "--chdir"],
-                _ => &[],
-            };
-            let consumed = if let Some((value, n)) = option(words, dirs) {
-                *cwd = resolve(cwd.as_deref(), value, home);
-                n
-            } else {
-                1 + usize::from(values.contains(&flag.as_str()))
-            };
-            words = words.get(consumed..).unwrap_or_default();
-            if flag == "--" {
-                break;
-            }
-        }
-        if matches!(name, "timeout" | "gtimeout") {
-            words = words.get(1..).unwrap_or_default();
-        }
-    }
-    words
-}
+/// The `find` primaries that take one word, besides `-newer` and its variants. `-depth` takes one only on BSD.
+#[rustfmt::skip]
+const FIND_OPERANDS: &[&str] = &[
+    "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex",
+    "-lname", "-ilname", "-samefile", "-anewer", "-cnewer", "-mnewer", "-user", "-group", "-uid",
+    "-gid", "-perm", "-size", "-type", "-xtype", "-links", "-inum", "-fstype", "-flags",
+    "-maxdepth", "-mindepth", "-mtime", "-atime", "-ctime", "-Btime", "-mmin", "-amin", "-cmin",
+    "-Bmin", "-used", "-printf", "-fprint", "-fprint0", "-fls", "-regextype",
+];
 
 pub(super) fn actions(command: &str, cwd: &Path, home: &Path) -> Vec<Action> {
     let mut shell = Shell {
         home,
         actions: vec![],
+        removed: false,
     };
     shell.script(command, Some(cwd.to_owned()), 0);
     shell.actions
@@ -258,11 +214,13 @@ pub(super) fn actions(command: &str, cwd: &Path, home: &Path) -> Vec<Action> {
 struct Shell<'a> {
     home: &'a Path,
     actions: Vec<Action>,
+    /// Whether a command deleted or moved away files, even ones no action can name.
+    removed: bool,
 }
 
 impl Shell<'_> {
     fn script(&mut self, text: &str, cwd: Option<PathBuf>, depth: usize) -> Option<PathBuf> {
-        if depth < 24 {
+        if depth < MAX_DEPTH {
             if let Some((parts, incomplete)) = scan(text) {
                 let start = self.actions.len();
                 let end = self.walk(parts, cwd, depth);
@@ -391,7 +349,7 @@ impl Shell<'_> {
                     }
                     _ => match agents::launch(cmd, rest, here.as_deref(), self.home) {
                         Some(launch) => self.actions.push(launch),
-                        None => self.edits(cmd, rest, here.as_deref()),
+                        None => self.edits(cmd, rest, here.as_deref(), depth),
                     },
                 }
             }
@@ -413,10 +371,50 @@ impl Shell<'_> {
         cwd
     }
 
-    fn edits(&mut self, cmd: &str, rest: &[String], cwd: Option<&Path>) {
+    /// Checks a command another one runs. Returns whether it deletes or moves away files.
+    fn removes(&mut self, words: &[String], cwd: Option<&Path>, depth: usize) -> bool {
+        if depth >= MAX_DEPTH {
+            return true;
+        }
+        let part = Part {
+            words: words.to_vec(),
+            ..Part::default()
+        };
+        let before = std::mem::take(&mut self.removed);
+        self.walk(vec![part], cwd.map(Path::to_owned), depth + 1);
+        std::mem::replace(&mut self.removed, before)
+    }
+
+    /// Whether `find` deletes with `-delete` or a command it runs.
+    fn find_removes(&mut self, mut args: &[String], cwd: Option<&Path>, depth: usize) -> bool {
+        let mut removes = false;
+        while let Some((word, after)) = args.split_first() {
+            args = after;
+            if word.starts_with("-newer") || FIND_OPERANDS.contains(&word.as_str()) {
+                args = args.get(1..).unwrap_or_default();
+                continue;
+            }
+            removes |= word == "-delete";
+            if matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                let ends = |i: &usize| {
+                    args[*i] == ";" || args[*i] == "+" && *i > 0 && args[*i - 1] == "{}"
+                };
+                let end = (0..args.len()).find(ends).unwrap_or(args.len());
+                let (run, after) = args.split_at(end);
+                // The `dir` forms run in the folder of each match, which is unknown.
+                let here = cwd.filter(|_| !word.ends_with("dir"));
+                removes |= self.removes(run, here, depth);
+                args = after;
+            }
+        }
+        removes
+    }
+
+    fn edits(&mut self, cmd: &str, rest: &[String], cwd: Option<&Path>, depth: usize) {
         let operands = || rest.iter().filter(|v| !v.starts_with('-'));
         match cmd {
             "rm" | "rmdir" => {
+                self.removed = true;
                 let folders = rest.iter().any(|a| {
                     a == "--recursive"
                         || a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R'])
@@ -426,6 +424,7 @@ impl Shell<'_> {
                 }
             }
             "mv" => {
+                self.removed = true;
                 let words: Vec<_> = rest.iter().flat_map(|w| alternatives(w)).collect();
                 let mut files = Vec::new();
                 let mut target = None;
@@ -457,12 +456,8 @@ impl Shell<'_> {
                     self.write(cwd, target);
                 }
             }
-            "find"
-                if rest.iter().any(|a| a == "-delete")
-                    || rest
-                        .windows(2)
-                        .any(|w| w[0].starts_with("-exec") && matches!(basename(&w[1]), "rm" | "mv")) =>
-            {
+            "find" if self.find_removes(rest, cwd, depth) => {
+                self.removed = true;
                 // Options such as -L come before the folders, and -f names one.
                 let leading = |a: &&String| {
                     a.len() > 1 && a.starts_with('-') && a[1..].chars().all(|c| "HLPEXdfsx".contains(c))

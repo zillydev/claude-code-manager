@@ -10,10 +10,9 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use rusqlite::{params, Connection};
 
-use claude_code_manager_core::store::paths::{id_starts_with, short_id, short_len};
+use claude_code_manager_core::store::paths::{id_starts_with, shared_len, short_id, short_past};
 use claude_code_manager_core::store::Provider;
 
-use crate::derive::head;
 use crate::out::{commas, plural, Commands};
 use crate::rows::iso;
 use crate::workers;
@@ -104,18 +103,17 @@ fn before(a: &Stored, b: &Stored) -> bool {
     (a.birth_ns, &a.id) < (b.birth_ns, &b.id)
 }
 
-/// The shortest prefix of each id, from [`short_len`], that no other id shares in any case.
+/// Each id's [`short_id`] among the rest.
 fn short_ids(ids: &[&str]) -> HashMap<String, String> {
     let mut sorted: Vec<&str> = ids.to_vec();
     sorted.sort_by_cached_key(|id| id.to_ascii_lowercase());
-    let shared = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count();
     sorted
         .iter()
         .enumerate()
         .map(|(i, id)| {
-            let prev = i.checked_sub(1).map_or(0, |p| shared(id, sorted[p]));
-            let next = sorted.get(i + 1).map_or(0, |n| shared(id, n));
-            (id.to_string(), head(id, (prev.max(next) + 1).max(short_len(id))).to_string())
+            let prev = i.checked_sub(1).map_or(0, |p| shared_len(id, sorted[p]));
+            let next = sorted.get(i + 1).map_or(0, |n| shared_len(id, n));
+            (id.to_string(), short_past(id, prev.max(next)).to_string())
         })
         .collect()
 }
