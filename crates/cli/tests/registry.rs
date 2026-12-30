@@ -20,6 +20,8 @@ fn idle(row: &Value) -> Value {
 
 #[path = "support/archive.rs"]
 mod archive;
+#[path = "support/bare_repo.rs"]
+mod bare_repo;
 
 struct Sandbox {
     daemon: std::sync::OnceLock<archive::Daemon>,
@@ -63,37 +65,9 @@ impl Sandbox {
         cmd
     }
     fn bare(&self, name: &str, files: &[(&str, &str)]) -> String {
-        let work = self.root.join(name);
-        fs::create_dir(&work).unwrap();
-        let git = |args: &[&str]| {
-            let out = self
-                .command("git")
-                .current_dir(&work)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        for (name, text) in files {
-            let path = work.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, text).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        git(&["add", "."]);
-        git(&[
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.org",
-            "commit",
-            "-qm",
-            "fixture",
-        ]);
-        let bare = self.root.join(format!("{name}.git")).display().to_string();
-        git(&["clone", "-q", "--bare", ".", &bare]);
-        bare
+        let bare = self.root.join(format!("{name}.git"));
+        bare_repo::create(&bare, &self.root, files);
+        bare.display().to_string()
     }
     fn cli(&self) -> Command {
         self.command(env!("CARGO_BIN_EXE_ccm"))

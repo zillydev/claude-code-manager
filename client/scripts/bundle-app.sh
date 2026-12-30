@@ -100,8 +100,11 @@ grep -q '^    s\.shutdown();$' <<<"$(sed -n '/^pub fn on_quit(/,/^}/p' "$CLIENT/
 "$CLIENT/../scripts/own-target.sh" "$CLIENT/.."
 cd "$CLIENT"
 if [[ "${CCM_SKIP_TEARDOWN:-}" != 1 ]]; then
+  # This command alone, not scripts/cool.sh, which would hold the release builds below at utility QoS too.
+  cool=()
+  if [[ -z "${CCM_NO_COOL:-}" ]] && command -v taskpolicy >/dev/null 2>&1; then cool=(taskpolicy -c utility); fi
   set +e
-  teardown="$(cargo test -p ccm-core --test offline --locked -- --exact "${TEARDOWN_TESTS[@]}" 2>&1)"
+  teardown="$(${cool[@]+"${cool[@]}"} cargo test -p ccm-core -p ccm-ui --test offline --locked -- --exact "${TEARDOWN_TESTS[@]}" 2>&1)"
   status=$?
   set -e
   [[ "$status" -eq 0 && "$teardown" == *"test result: ok. ${#TEARDOWN_TESTS[@]} passed"* ]] ||

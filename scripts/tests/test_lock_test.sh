@@ -235,14 +235,16 @@ case_sig_HUP() { run_signal_case HUP; }
 case_sig_QUIT() { run_signal_case QUIT; }
 
 # A signal during the spawn, before the fork or just after it, stops the command before it starts: a copy of
-# test-lock.sh signals itself at each point, since the window is too short to hit from outside.
+# test-lock.sh whose lock-lib.sh signals itself at each point, since the window is too short to hit from outside.
 run_spawn_signal_case() {
 	local at="$1" status
-	awk -v at="$at" '{ print } $0 == at { print "kill -HUP $$"; n++ } END { exit n != 1 }' "$LOCK_SH" >"$TMP/spawn-lock.sh" \
-		|| fail "test-lock.sh has no line '$at' to signal at"
+	mkdir "$TMP/spawn"
+	cp "$LOCK_SH" "$TMP/spawn/"
+	awk -v at="$at" '{ print; sub(/^\t+/, "") } $0 == at { print "kill -HUP $$"; n++ } END { exit n != 1 }' \
+		"$(dirname "$LOCK_SH")/lock-lib.sh" >"$TMP/spawn/lock-lib.sh" || fail "lock-lib.sh has no line '$at' to signal at"
 	for _ in 1 2 3 4 5; do
 		set +e
-		perl -e '$SIG{HUP} = "DEFAULT"; exec @ARGV' "$BASH" "$TMP/spawn-lock.sh" sh -c "sleep 1; touch '$TMP/spawn-ran'"
+		perl -e '$SIG{HUP} = "DEFAULT"; exec @ARGV' "$BASH" "$TMP/spawn/test-lock.sh" sh -c "sleep 1; touch '$TMP/spawn-ran'"
 		status=$?
 		set -e
 		[ "$status" = 129 ] && [ ! -e "$TMP/spawn-ran" ] || fail "HUP at '$at': exit status $status, and the command ran on"
@@ -364,7 +366,7 @@ case_makefile_targets() {
 	done
 	[ ! -e "$fx/cargo-ran" ] || fail "a client target ran cargo outside the heavy-test lock: $(cat "$fx/cargo-ran")"
 	# Untimed client targets never queue behind another checkout's lock, so sibling worktrees build and test at once.
-	for t in test-client test-live app install test-client-live build-client-app install-client-app; do
+	for t in test-client _test-client _test test-live app install test-client-live build-client-app install-client-app; do
 		recipe="$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$fx" "$t" </dev/null 2>&1)" || fail "make -n $t failed: $recipe"
 		case "$recipe" in
 		*test-lock.sh*) fail "make $t goes through scripts/test-lock.sh; nothing in it is timed, so run its body directly" ;;

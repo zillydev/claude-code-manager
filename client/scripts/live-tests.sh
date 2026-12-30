@@ -23,6 +23,8 @@
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=../../scripts/cool.sh
+source "$CLIENT/../scripts/cool.sh"
 
 say() { printf '\033[1;35m[live]\033[0m %s\n' "$*" >&2; }
 # shellcheck source=live-signins.sh
@@ -111,8 +113,8 @@ live_versions
 "$CLIENT/../scripts/own-target.sh" "$CLIENT"
 "$CLIENT/../scripts/own-target.sh" "$CLIENT/.."
 cd "$CLIENT"
-# Built first, so a compile error spends no model turn.
-cargo test -q -p ccm-core --locked --test integration --no-run
+# Built first, so a compile error spends no model turn. ccm-core goes with ccm-ui, whose features match the workspace's.
+cargo test -q -p ccm-core -p ccm-ui --locked --test integration --no-run
 cargo test -q -p ccm-app --locked --no-run
 
 app_filters=("$@")
@@ -124,10 +126,10 @@ say "running the trees (deadline ${DEADLINE}s); their logs follow once all end"
 set +e
 # OpenCode's tests come last by name and wait for no model, so beside the others they add nothing to the run's time. Four at
 # once, since each has a service of up to 350 MB.
-own_group cargo test -p ccm-core --locked --test integration -- --ignored --nocapture --skip opencode_ ${1+"$@"} >"$RUN/core.log" 2>&1 &
+own_group cargo test -p ccm-core -p ccm-ui --locked --test integration -- --ignored --nocapture --skip opencode_ ${1+"$@"} >"$RUN/core.log" 2>&1 &
 core=$!
 WORKERS+=("$core")
-own_group cargo test -p ccm-core --locked --test integration -- --ignored --nocapture --test-threads 4 \
+own_group cargo test -p ccm-core -p ccm-ui --locked --test integration -- --ignored --nocapture --test-threads 4 \
   --skip claude_ --skip agy_ --skip codex_ ${1+"$@"} >"$RUN/opencode.log" 2>&1 &
 opencode=$!
 WORKERS+=("$opencode")

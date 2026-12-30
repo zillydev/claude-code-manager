@@ -556,6 +556,7 @@ dependencies = [
  "ccm-domain",
  "ccm-ui",
  "libc",
+ "proptest",
  "rune",
  "rune-notify",
  "serde_json",

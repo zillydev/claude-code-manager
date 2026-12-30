@@ -34,7 +34,7 @@ CONSUMERS = [
      lambda a: "lib" in a["target"]["kind"] and a["profile"]["test"],
      ["a_capture_renders", "--ignored"]),
     ("translator", os.path.join(CHECKOUT, "client"), "CCM_WIRE_TRANSLATOR_BIN",
-     ["cargo", "test", "-q", "-p", "ccm-core", "--locked", "--test", "offline", "--no-run", "--message-format=json"],
+     ["cargo", "test", "-q", "-p", "ccm-core", "-p", "ccm-ui", "--locked", "--test", "offline", "--no-run", "--message-format=json"],
      lambda a: a["target"]["name"] == "offline" and a["profile"]["test"],
      ["a_capture_holds", "--ignored"]),
 ]

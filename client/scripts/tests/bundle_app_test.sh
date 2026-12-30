@@ -32,7 +32,7 @@ git -C "$CLIENT" -c user.name=t -c user.email=t@example.invalid commit -qm fixtu
 SCRIPT="$CLIENT/scripts/bundle-app.sh"
 
 export HOME="$TMP/home" BUNDLE_DIR="$TMP/build" CARGO_TARGET_DIR="$TMP/target"
-unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET CARGO_HOME CCM_SKIP_TEARDOWN
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET CARGO_HOME CCM_SKIP_TEARDOWN CCM_NO_COOL
 for name in $(compgen -e | grep -E '^CARGO_PROFILE_|^CARGO_TARGET_.*_RUSTFLAGS$' || true); do unset "$name"; done
 mkdir -p "$HOME" "$TMP/bin"
 # cargo logs each call; `test` reports STUB_PASSED passed tests, `build` writes a release binary that refuses every
@@ -42,6 +42,7 @@ BIN="$TMP/artifacts/ccm-app-0123abcd"
 cat >"$TMP/bin/cargo" <<EOF
 #!/usr/bin/env bash
 echo "\$1" >>"$TMP/cargo.log"
+echo "\$1 \${STUB_QOS:-normal}" >>"$TMP/qos.log"
 printf '%s|%s|%s\n' "\$1" "\$(pwd -P)" "\$*" >>"$TMP/cargo-calls.log"
 if [[ "\$1" == test ]]; then echo "test result: ok. \${STUB_PASSED:-4} passed; 0 failed"; exit 0; fi
 [[ " \$* " == *" --message-format=json-render-diagnostics "* ]] || { echo "no --message-format=json: \$*" >&2; exit 9; }
@@ -72,6 +73,8 @@ echo '{"reason":"compiler-artifact","target":{"name":"ccm_core","kind":["lib"]},
 [[ -n "\${STUB_NO_ARTIFACT:-}" ]] || echo '{"reason":"compiler-artifact","target":{"name":"ccm-app","kind":["bin"]},"executable":"$BIN"}'
 echo '{"reason":"build-finished","success":true}'
 EOF
+# taskpolicy marks what it runs, and all that starts, with the QoS it was asked for.
+printf '#!/bin/sh\n[ "$1" = -c ] || exit 9\nexport STUB_QOS="$2"\nshift 2\nexec "$@"\n' >"$TMP/bin/taskpolicy"
 # mv of the staging copy into place fails under STUB_MV_FAILS, and first sends its caller a TERM under STUB_MV_TERMS.
 cat >"$TMP/bin/mv" <<'EOF'
 #!/usr/bin/env bash
@@ -111,6 +114,8 @@ cmp -s "$app/Contents/MacOS/ClaudeCodeManager" "$BIN" || fail "the executable is
 [[ "$(cat "$TMP/ran.log")" == $'--snap /dev/null\n--tree /dev/null\n--script /dev/null' ]] ||
   fail "the binary wasn't asked for each headless run: $(cat "$TMP/ran.log")"
 [[ "$(cat "$TMP/cargo.log")" == $'test\nbuild\nbuild' ]] || fail "the teardown tests didn't run before the build: $(cat "$TMP/cargo.log")"
+[[ "$(cat "$TMP/qos.log")" == $'test utility\nbuild normal\nbuild normal' ]] ||
+  fail "only the teardown tests run at utility QoS, never the release builds: $(cat "$TMP/qos.log")"
 [[ "$(cat "$TMP/own.log")" == "own $CLIENT"$'\n'"own $TMP" ]] || fail "both target dirs weren't checked before cargo ran: $(cat "$TMP/own.log")"
 grep -Fq "build|$CLIENT|" "$TMP/cargo-calls.log" || fail "ccm-app did not build from client/: $(cat "$TMP/cargo-calls.log")"
 grep -Fq "build|$TMP|" "$TMP/cargo-calls.log" || fail "ccm did not build from the repo root: $(cat "$TMP/cargo-calls.log")"
@@ -127,6 +132,12 @@ CCM_SKIP_TEARDOWN=1 "$SCRIPT" >"$TMP/out" 2>&1 || fail "CCM_SKIP_TEARDOWN=1 fail
 rm -rf "$app" "$TMP/cargo.log"
 CCM_SKIP_TEARDOWN=0 "$SCRIPT" >"$TMP/out" 2>&1 || fail "CCM_SKIP_TEARDOWN=0 failed: $(cat "$TMP/out")"
 [[ "$(cat "$TMP/cargo.log")" == $'test\nbuild\nbuild' ]] || fail "CCM_SKIP_TEARDOWN=0 skipped teardown tests: $(cat "$TMP/cargo.log")"
+
+# CCM_NO_COOL=1 leaves the teardown tests at normal QoS as well.
+rm -rf "$app" "$TMP/qos.log"
+CCM_NO_COOL=1 "$SCRIPT" >"$TMP/out" 2>&1 || fail "CCM_NO_COOL=1 failed: $(cat "$TMP/out")"
+[[ "$(cat "$TMP/qos.log")" == $'test normal\nbuild normal\nbuild normal' ]] || fail "CCM_NO_COOL=1 changed a QoS: $(cat "$TMP/qos.log")"
+
 dry="$("$SCRIPT" --dry-run)"
 [[ "$(sed -n 's/^bundle_id=//p' <<<"$dry")" == dev.zilly.claude-code-manager &&
   "$(sed -n 's/^schemes=//p' <<<"$dry")" == "claude-code-manager ccm" ]] || fail "--dry-run's identity differs: $dry"

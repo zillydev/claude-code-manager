@@ -17,6 +17,8 @@ serde_json.workspace = true
 [dev-dependencies]
 # The dry Agy walk lays out the conversation database its replay appends.
 ccm-core = { workspace = true, features = ["testkit"] }
+# Unused: with it `-p ccm-app` resolves getrandom as the workspace does, so app-tests.sh reuses the workspace's builds.
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]

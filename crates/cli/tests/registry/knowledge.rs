@@ -234,7 +234,7 @@ fn kb_land_relays_post_merge_output_on_stderr() {
 fn kb_land_keeps_notes_in_a_merge_of_the_default_branch() {
     let s = Sandbox::knowledge();
     let work = s.kb_open();
-    let source = s.root.join("manual");
+    let source = s.source("group", "manual");
     let remote = s.root.join("group/manual.git");
     s.commit(&work, "guides/local.md", NOTE);
     s.commit(&source, "tools/upstream.md", NOTE);
@@ -352,7 +352,7 @@ fn stale_fetch_reads_the_new_remote_commit_without_touching_main_files() {
     let s = Sandbox::knowledge();
     let main = s.kb_main();
     let remote = s.root.join("group/manual.git");
-    let source = s.root.join("manual");
+    let source = s.source("group", "manual");
     assert!(s.run(&["kb", "show", "sample"], 0).contains("unique"));
     s.commit(
         &source,

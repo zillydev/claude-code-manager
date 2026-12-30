@@ -1,6 +1,6 @@
 # claude-code-manager
 
-The product is the Rust + Rune app in `client/`, its own Cargo workspace (run cargo from `client/`, `cargo fmt --check` and never `--all`), bundled as `Claude Code Manager.app`. `crates/core`, `crates/query` and `crates/cli` are the shared crates in the root workspace; `scripts/` holds the shared tooling (the checker, the recording tools, the CLI lanes, the test lock and `land.sh`).
+The product is the Rust + Rune app in `client/`, its own Cargo workspace (run cargo from `client/`, `cargo fmt --check` and never `--all`), bundled as `Claude Code Manager.app`. `crates/core`, `crates/query` and `crates/cli` are the shared crates in the root workspace; `scripts/` holds the shared tooling (the checker, the recording tools, the CLI lanes, the test lock, the work slots and `land.sh`).
 
 ## Loop: align first, build fast
 
@@ -22,7 +22,8 @@ Design Pass -> Build -> Verify against reality -> 1–3 screenshots -> the user 
 - Never run `ccm-app` yourself: only through `client/scripts/app-tests.sh`, which runs it headless (`--snap`, `--tree`, `--script`). The release binary runs only inside `make app`'s refusal probe; never `open` the built `Claude Code Manager.app`, and install it only through `scripts/land.sh` on a user-approved merge.
 - `client/scripts/profiles.sha256` pins the cargo profiles, build flags and Rune features that keep headless runs windowless. Change them only with the user's sign-off, in the same commit.
 - Other sessions work in sibling worktrees at the same time: a test keeps its files, CLI config dirs and homes in its own `TempDir`, never at a fixed path under `/tmp`, `~/.config` or `client/target`; whatever it draws on the GPU holds a GPU slot (`ccm-ui/tests/shared/gpu_slot.rs`, rule `rust-test-gpu-slot`), and `app-tests.sh` refuses a cargo target dir shared with another checkout.
-- `make perf` queues behind other checkouts' runs (`scripts/test-lock.sh`); a wait there is not a hang.
+- `make perf` queues behind other checkouts' runs (`scripts/test-lock.sh`), and `make test` and `make test-client` take one of this Mac's 3 work slots (`scripts/work-slot.sh`, `CCM_WORK_SLOTS`); a wait there is not a hang.
+- Everything untimed runs at utility QoS (`$(COOL)`, `scripts/cool.sh`) with 4 compiler jobs per checkout (`.cargo/config.toml`). In `client/`, test ccm-core as `cargo test -p ccm-core -p ccm-ui --lib --test offline`: alone, it resolves other features and compiles the shared crates again.
 
 ## Code
 

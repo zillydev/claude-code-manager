@@ -75,9 +75,10 @@ HOME_DIR="$TMP/home"
 AUTH="$HOME_DIR/.config/claude-code-manager/agents/agy-home/.gemini"
 mkdir -p "$TMP/client/scripts" "$TMP/bin" "$AUTH/antigravity-cli"
 cp "$CLIENT/scripts/live-tests.sh" "$CLIENT/scripts/live-signins.sh" "$TMP/client/scripts/"
+mkdir -p "$TMP/scripts"
+cp "$CLIENT/../scripts/cool.sh" "$TMP/scripts/"
 # What the shells of the user's own terminals export.
 for file in .zshenv .zprofile .zshrc .bash_profile; do echo 'export OPENCODE_CONFIG=/elsewhere/own.json' >"$HOME_DIR/$file"; done
-mkdir -p "$TMP/scripts"
 printf '#!/bin/sh\n' >"$TMP/scripts/own-target.sh"
 chmod +x "$TMP/scripts/own-target.sh"
 CODEX_AUTH="$HOME_DIR/.codex/auth.json"

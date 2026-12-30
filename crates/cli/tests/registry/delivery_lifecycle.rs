@@ -38,7 +38,7 @@ fn repo_add_reports_only_the_opened_checkout_on_stderr_and_preserves_stdout() {
         b"Opened `worktrees/kit` without repo instructions.\n"
     );
 
-    let source = s.root.join("app");
+    let source = s.source("alice", "app");
     fs::create_dir(source.join(".claude")).unwrap();
     s.commit(&source, ".claude/CLAUDE.md", "native fallback");
     s.git(

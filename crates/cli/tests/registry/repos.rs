@@ -27,6 +27,13 @@ impl Sandbox {
         fs::rename(original, &path).unwrap();
         path.display().to_string()
     }
+    /// A work tree of the remote `owner/name`, on `main`, to push someone else's change from.
+    fn source(&self, owner: &str, name: &str) -> PathBuf {
+        let path = self.root.join(name);
+        self.git(&self.root, &["clone", "-q", &format!("{owner}/{name}.git"), name]);
+        self.git(&path, &["branch", "-M", "main"]);
+        path
+    }
     fn repos() -> Self {
         let mut s = Self::new();
         fs::write(
@@ -213,7 +220,7 @@ fn reads_are_detached_stable_unlinked_and_interruptible() {
         s.run(&["repo", "read", "app"], 0),
         path.display().to_string()
     );
-    let source = s.root.join("app");
+    let source = s.source("alice", "app");
     s.commit(&source, "file", "new");
     s.git(
         &source,
@@ -367,7 +374,7 @@ fn prune_restore_and_delete_only_unused_generated_branches() {
 fn unsafe_submodules_block_removal_even_when_ignored() {
     let s = Sandbox::repos();
     let sub = s.remote("lib", "alice", &[("inner", "base"), (".gitignore", ".env")]);
-    let src = s.root.join("app");
+    let src = s.source("alice", "app");
     s.git(&src, &["submodule", "add", &sub, "lib"]);
     s.git(&src, &["commit", "-am", "submodule"]);
     s.git(
@@ -431,7 +438,7 @@ fn conflict_or_push_refusal_leaves_main_and_hooks_untouched() {
         s.commit(&work, "file", "mine");
         executable(&main.join(".git/hooks/post-merge"), "touch \"$HOME/ran\"");
         if conflict {
-            let src = s.root.join("app");
+            let src = s.source("alice", "app");
             s.commit(&src, "file", "theirs");
             s.git(&src, &["push", origin.to_str().unwrap(), "main"]);
         } else {

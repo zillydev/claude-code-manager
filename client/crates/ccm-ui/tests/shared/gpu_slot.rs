@@ -1,21 +1,31 @@
 //! This Mac's GPU slots, shared by every checkout's tests: whatever draws on the GPU (a `ccm-app` run, an offscreen
-//! picture, a Copy as image) holds one, so sibling worktrees' suites together stay at one suite's GPU load, past which
-//! macOS resets the GPU ("victim of GPU error/recovery"). A slot is an flock on `<dir>/slot-<i>`, freed with its process.
+//! picture, a Copy as image) holds one, so sibling worktrees' suites together stay at a few GPU clients: many starve the
+//! desktop, and past that macOS resets the GPU ("victim of GPU error/recovery"). A slot is an flock on `<dir>/slot-<i>`,
+//! freed with its process.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 const DIR: &str = "/tmp/ccm-gpu-slots";
+
+/// How often a waiter tries every slot again: a blocking flock on one would sleep through another freeing.
+const RETRY: Duration = Duration::from_millis(25);
 
 /// Held while drawing; dropping it closes the file, which releases the lock.
 pub struct GpuSlot {
     _file: File,
 }
 
-/// Twice the cores: the most GPU clients one suite runs at once.
+/// The most GPU clients at once on this Mac, unless `CCM_GPU_SLOTS` holds another positive count.
+const SLOTS: usize = 4;
+
+pub fn count_from(set: Option<&str>) -> usize {
+    set.and_then(|v| v.trim().parse().ok()).filter(|n| *n > 0).unwrap_or(SLOTS)
+}
+
 fn count() -> usize {
-    std::thread::available_parallelism().map_or(8, |n| n.get()) * 2
+    count_from(std::env::var("CCM_GPU_SLOTS").ok().as_deref())
 }
 
 fn open(dir: &Path, i: usize) -> (File, PathBuf) {
@@ -37,15 +47,17 @@ pub fn try_take_in(dir: &Path, n: usize) -> Option<GpuSlot> {
     })
 }
 
-/// Waits for one of this Mac's slots: a free one, or else blocks on one slot, a different one per waiter so waiters
-/// spread out rather than queueing on slot 0.
-pub fn take() -> GpuSlot {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let (dir, n) = (Path::new(DIR), count());
-    if let Some(slot) = try_take_in(dir, n) {
-        return slot;
+/// Waits for whichever of `dir`'s `n` slots frees first.
+pub fn take_in(dir: &Path, n: usize) -> GpuSlot {
+    loop {
+        if let Some(slot) = try_take_in(dir, n) {
+            return slot;
+        }
+        ccm_core::timing::poll_interval(RETRY);
     }
-    let (file, path) = open(dir, (std::process::id() as usize + NEXT.fetch_add(1, Ordering::Relaxed)) % n);
-    file.lock().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    GpuSlot { _file: file }
+}
+
+/// One of this Mac's slots, waiting while other runs, of any checkout, hold them all.
+pub fn take() -> GpuSlot {
+    take_in(Path::new(DIR), count())
 }

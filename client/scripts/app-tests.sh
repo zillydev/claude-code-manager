@@ -7,6 +7,8 @@
 set -euo pipefail
 
 CLIENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=../../scripts/cool.sh
+source "$CLIENT/../scripts/cool.sh"
 
 for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS $(compgen -e | grep -E '^CARGO_PROFILE_|^CARGO_TARGET_.*_RUSTFLAGS$' || true); do
   if [[ -n "${!name+set}" ]]; then
@@ -59,12 +61,18 @@ fi
 # support::spawn refuses to start ccm-app without CCM_APP_TESTS, so a bare `cargo test -p ccm-app` fails instead of
 # skipping these checks; support::bare hands every run CCM_REQUIRE_HEADLESS, on which ccm-app refuses to start unless
 # Rune sees the run as headless, so a malformed test flag never opens a window.
-# Run from the repo root so rustup picks the root toolchain instead of client/rust-toolchain.toml.
-helper="$(cd "$CLIENT/.." && cargo build --manifest-path "$CLIENT/../Cargo.toml" -p claude-code-manager-cli --bin ccm --locked --message-format=json-render-diagnostics | python3 -I -c 'import json, sys
+# A caller that just built this checkout's own ccm (make test-client) hands it down; any other path could be a stale or
+# foreign helper, so it is built here, from the repo root so rustup picks the root toolchain.
+root="$(cd "$CLIENT/.." && pwd -P)"
+helper="${CCM_TEST_HELPER:-}"
+resolved="$(cd "$(dirname "${helper:-/}")" 2>/dev/null && pwd -P || true)/$(basename "$helper")"
+if [[ "$resolved" != "$root/target/debug/ccm" || ! -f "$resolved" || -L "$resolved" || ! -x "$resolved" ]]; then
+  resolved="$(cd "$root" && cargo build --manifest-path "$root/Cargo.toml" -p claude-code-manager-cli --bin ccm --locked --message-format=json-render-diagnostics | python3 -I -c 'import json, sys
 for line in sys.stdin:
     m=json.loads(line)
     if m.get("reason")=="compiler-artifact" and m["target"]["name"]=="ccm" and m.get("executable"):
         print(m["executable"])
 ')"
-[[ -x "$helper" ]] || { echo "app-tests: cargo did not report the ccm helper" >&2; exit 1; }
-CCM_TEST_HELPER="$helper" CCM_APP_TESTS=1 CCM_REQUIRE_HEADLESS=1 exec cargo test -p ccm-app --locked ${args[@]+"${args[@]}"}
+fi
+[[ -x "$resolved" ]] || { echo "app-tests: cargo did not report the ccm helper" >&2; exit 1; }
+CCM_TEST_HELPER="$resolved" CCM_APP_TESTS=1 CCM_REQUIRE_HEADLESS=1 exec cargo test -p ccm-app --locked ${args[@]+"${args[@]}"}

@@ -67,7 +67,7 @@ fn filtered(name: &str, script: &str) -> Sandbox {
     );
     let text = fs::read_to_string(&config).unwrap();
     fs::write(config, text + &smudge).unwrap();
-    let source = s.root.join("app");
+    let source = s.source("alice", "app");
     s.commit(&source, ".gitattributes", "file filter=odd\n");
     let remote = s.root.join("alice/app.git");
     s.git(&source, &["push", remote.to_str().unwrap(), "main"]);
@@ -160,7 +160,7 @@ fn a_checkout_killed_half_way_is_made_again_on_retry() {
         let args = match case {
             "add" | "record" => vec!["repo", "add", "app", "--as", "topic"],
             "read" => {
-                let source = s.root.join("app");
+                let source = s.source("alice", "app");
                 s.commit(&source, "file", "new");
                 let remote = s.root.join("alice/app.git");
                 s.git(&source, &["push", remote.to_str().unwrap(), "main"]);

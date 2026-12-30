@@ -7,6 +7,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=cool.sh
+source "$ROOT/scripts/cool.sh"
 CLIENT="$ROOT/client"
 
 say() { printf '\033[1;35m[orch-live]\033[0m %s\n' "$*" >&2; }

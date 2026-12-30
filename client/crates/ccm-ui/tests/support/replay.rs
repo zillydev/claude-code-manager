@@ -228,19 +228,21 @@ pub fn at_hold(fifo: &Path) -> Release {
 }
 
 /// `ccm-replay`'s copy (`replay_copy.rs`), built once per test process by cargo itself, so it is never older than its
-/// source. `CARGO_BIN_EXE_*` names only a test's own package's binaries, and the build is a no-op when it is current.
+/// source. `CARGO_BIN_EXE_*` names only a test's own package's binaries; `cargo build` would compile ccm-core again without
+/// its test features, while this selection is what the workspace's tests build, a no-op when it is current.
 fn replay_bin() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let out = std::process::Command::new(cargo)
-            .args(["build", "-p", "ccm-core", "--bin", "ccm-replay", "--locked", "--message-format=json-render-diagnostics"])
+            .args(["test", "-p", "ccm-core", "-p", "ccm-ui", "--test", "integration", "--no-run", "--locked"])
+            .arg("--message-format=json-render-diagnostics")
             .current_dir(&workspace)
             .output()
-            .unwrap_or_else(|e| panic!("cargo build ccm-replay: {e}"));
+            .unwrap_or_else(|e| panic!("building ccm-replay: {e}"));
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "cargo build ccm-replay:\n{stderr}");
+        assert!(out.status.success(), "building ccm-replay:\n{stderr}");
         let found = String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())

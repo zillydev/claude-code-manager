@@ -33,7 +33,7 @@ for _env_var, _match, _cwd, _argv in (
     ("CCM_WIRE_TRANSLATOR_BIN",
      lambda a: a["target"]["name"] == "offline" and a["profile"]["test"],
      os.path.join(checkout, "client"),
-     ["cargo", "test", "-q", "-p", "ccm-core", "--locked", "--test", "offline", "--no-run", "--message-format=json"]),
+     ["cargo", "test", "-q", "-p", "ccm-core", "-p", "ccm-ui", "--locked", "--test", "offline", "--no-run", "--message-format=json"]),
 ):
     _out_path = os.path.join(tmp, f"wire-build-{_env_var}.out")
     _err_path = os.path.join(tmp, f"wire-build-{_env_var}.err")
