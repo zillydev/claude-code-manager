@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # test-lock.sh on a throwaway lock path: a second holder waits (naming the first) and runs after it, the command's
 # exit status comes back, a dead or recycled holder pid and a nameless lock are reclaimed with exactly one waiter in at
-# a time while a failing ps never frees a live lock, TERM, INT, HUP and QUIT stop the whole command (one sent during the
-# spawn too) and release the lock after its last process, a holder killed outright keeps the lock until its command
-# ends (a nested call inside that command still running straight through), an unmakeable lock path fails, a nested
-# call under the holder runs straight through, and the Makefile's heavy client targets run their bodies only through it.
+# a time while a failing ps never frees a live lock, a stalled reaper keeps the reap mutex (which a release waits for)
+# and a killed one frees it, TERM, INT, HUP and QUIT stop the whole command (one sent during the spawn too) and release
+# the lock after its last process, a holder killed outright keeps the lock until its command ends (a nested call inside
+# that command still running straight through), an unmakeable lock path fails, a nested call under the holder runs
+# straight through, and the Makefile's heavy client targets run their bodies only through it.
 # test-lock.sh runs under this test's own bash, and a run under another bash runs again under /bin/bash (macOS's 3.2).
 set -euo pipefail
 
@@ -168,15 +169,13 @@ run_three_waiters() {
 case " $* " in *" $SHIM_STALE "*) ;; *) exec /bin/ps "$@" ;; esac
 n=1
 until mkdir "$SHIM_DIR/arrival.$n" 2>/dev/null; do n=$((n + 1)); done
-# With FROM=4, synchronize both the initial stale check (1..3) and the reclaim check (4..6) so every waiter
-# reaches both ps queries on the stale holder before any reclaims, even under heavy CPU contention.
-if [ "$SHIM_FROM" = 4 ]; then
-	target=""
-	if [ "$n" -le 3 ]; then target=3; elif [ "$n" -le 6 ]; then target=6; fi
-	if [ -n "$target" ]; then
-		i=0
-		while [ ! -d "$SHIM_DIR/arrival.$target" ] && [ "$i" -lt 200 ]; do sleep 0.02; i=$((i + 1)); done
-	fi
+# No waiter's first question (1..3) is answered before all three have asked, however late one starts; with FROM=4 the
+# next three (4..6) wait for each other too, so every waiter has judged the lock stale before any reclaims.
+target=""
+if [ "$n" -le 3 ]; then target=3; elif [ "$SHIM_FROM" = 4 ] && [ "$n" -le 6 ]; then target=6; fi
+if [ -n "$target" ]; then
+	i=0
+	while [ ! -d "$SHIM_DIR/arrival.$target" ] && [ "$i" -lt 500 ]; do sleep 0.02; i=$((i + 1)); done
 fi
 k=$((n - SHIM_FROM + 1))
 if [ "$k" -ge 1 ] && [ "$k" -le 3 ]; then sleep "$(awk -v k="$k" 'BEGIN { print k * 0.25 }')"; fi
@@ -206,6 +205,65 @@ SHIM
 case_three_waiters_from_1() { run_three_waiters 1; }
 case_three_waiters_from_4() { run_three_waiters 4; }
 
+# A stale lock (held by a live pid that is no test-lock.sh) and waiter A, leading its own group, stopped inside its reap:
+# a ps shim holds A's second question about that pid, the one asked under the reap mutex, until reap-go exists.
+pause_a_reaper() {
+	mkdir "$TMP/bin" "$LOCK"
+	cat >"$TMP/bin/ps" <<'SHIM'
+#!/bin/sh
+case " $* " in *" $SHIM_STALE "*) ;; *) exec /bin/ps "$@" ;; esac
+echo asked >>"$SHIM_ASKED"
+if [ "$(wc -l <"$SHIM_ASKED")" -eq "${SHIM_PAUSE_AT:-0}" ]; then
+	: >"$SHIM_DIR/paused"
+	i=0
+	until [ -e "$SHIM_DIR/reap-go" ] || [ "$i" -ge 1500 ]; do sleep 0.02; i=$((i + 1)); done
+fi
+exec /bin/ps "$@"
+SHIM
+	chmod +x "$TMP/bin/ps"
+	sleep 300 &
+	export SHIM_STALE=$! SHIM_DIR="$TMP"
+	echo "pid=$SHIM_STALE" >"$LOCK/holder.$SHIM_STALE"
+	PATH="$TMP/bin:$PATH" SHIM_ASKED="$TMP/a.asked" SHIM_PAUSE_AT=2 perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' \
+		"$BASH" "$LOCK_SH" sh -c "echo A-in >>'$TMP/reaps'; sleep 0.3; echo A-out >>'$TMP/reaps'" &
+	reaper=$!
+	orphans="$orphans $reaper"
+	until_true "A to stop inside its reap" test -e "$TMP/paused"
+}
+
+# A live reaper keeps the reap mutex however long it stalls: waiter B, whose clock runs an hour ahead, asks again and again
+# but neither reaps the lock nor runs, and the resumed reaper removes no lock taken since.
+case_stalled_reaper_keeps_the_mutex() {
+	local reaper b order
+	pause_a_reaper
+	mkdir "$TMP/late"
+	printf '#!/bin/sh\n[ "$*" = +%%s ] || exec /bin/date "$@"\necho $(($(/bin/date +%%s) + 3600))\n' >"$TMP/late/date"
+	chmod +x "$TMP/late/date"
+	PATH="$TMP/late:$TMP/bin:$PATH" SHIM_ASKED="$TMP/b.asked" spawn sh -c "echo B-in >>'$TMP/reaps'; sleep 0.3; echo B-out >>'$TMP/reaps'" 2>/dev/null
+	b=$!
+	b_asked_or_ran() { [ -e "$TMP/reaps" ] || [ "$(cat "$TMP/b.asked" 2>/dev/null | wc -l)" -ge 6 ]; }
+	until_true "B to try the reap mutex" b_asked_or_ran
+	[ ! -e "$TMP/reaps" ] || fail "B took the reap mutex of a live reaper"
+	touch "$TMP/reap-go"
+	wait "$reaper" "$b" || fail "a waiter failed after the stalled reap"
+	order="$(tr '\n' ' ' <"$TMP/reaps")"
+	case "$order" in "A-in A-out B-in B-out " | "B-in B-out A-in A-out ") ;; *) fail "order after the stalled reap: $order" ;; esac
+	[ ! -e "$LOCK" ] || fail "the lock outlived the waiters after a stalled reap"
+}
+
+# A reaper killed mid-reap leaves no mutex behind: the next waiter reaps the lock at once.
+case_killed_reaper_frees_the_mutex() {
+	local reaper b
+	pause_a_reaper
+	kill -KILL -- -"$reaper"
+	wait "$reaper" 2>/dev/null || true
+	spawn true 2>/dev/null
+	b=$!
+	until_true "B to reap the lock a killed reaper left" gone "$b"
+	wait "$b" || fail "B failed after the killed reaper"
+	[ ! -e "$LOCK" ] || fail "the lock outlived B after a killed reaper"
+}
+
 # Each signal reaches the command, and the lock is released only once it has ended, with its exit status.
 run_signal_case() {
 	local sig="$1" p status
@@ -234,17 +292,95 @@ case_sig_INT() { run_signal_case INT; }
 case_sig_HUP() { run_signal_case HUP; }
 case_sig_QUIT() { run_signal_case QUIT; }
 
-# A signal during the spawn, before the fork or just after it, stops the command before it starts: a copy of
-# test-lock.sh whose lock-lib.sh signals itself at each point, since the window is too short to hit from outside.
+# AT LINE: puts a copy of test-lock.sh in $TMP/spliced whose lock-lib.sh also runs LINE right after its one line AT, for a
+# window too short to hit from outside.
+splice() {
+	mkdir "$TMP/spliced"
+	cp "$LOCK_SH" "$TMP/spliced/"
+	SPLICE_AT="$1" SPLICE_LINE="$2" awk '{ print; sub(/^\t+/, "") } $0 == ENVIRON["SPLICE_AT"] { print ENVIRON["SPLICE_LINE"]; n++ } END { exit n != 1 }' \
+		"$(dirname "$LOCK_SH")/lock-lib.sh" >"$TMP/spliced/lock-lib.sh" || fail "lock-lib.sh does not have the line '$1' exactly once"
+}
+
+# Waiter W stalls each time it has read who holds the lock: first on a dead holder, while H2 reaps the lock and takes it,
+# then under the reap mutex on H2, while H2 ends and H3 waits. What W then judges stale is never H3's lock.
+case_release_waits_for_a_reaper() {
+	local dead w h2 h3 order log="$TMP/release.log"
+	# shellcheck disable=SC2016 # lock-lib.sh's own variables
+	splice 'f="$(holder_file)"' '[ -z "${STALL_DIR:-}" ] || { asks=$((${asks:-0} + 1)); : >"$STALL_DIR/stalled.$asks"; i=0; until [ "$asks" -gt 2 ] || [ -e "$STALL_DIR/go.$asks" ] || [ "$i" -ge 1500 ]; do sleep 0.02; i=$((i + 1)); done; }'
+	mkdir "$LOCK"
+	dead="$(dead_pid)"
+	printf 'pid=%s\npstart=Thu Jan 1 00:00:00 1970\n' "$dead" >"$LOCK/holder.$dead"
+	STALL_DIR="$TMP" "$BASH" "$TMP/spliced/test-lock.sh" sh -c "echo W-in >>'$log'; sleep 0.3; echo W-out >>'$log'" 2>/dev/null &
+	w=$!
+	until_true "W to stall on the dead holder" test -e "$TMP/stalled.1"
+	spawn sh -c "i=0; until [ -e '$TMP/h2-go' ] || [ \$i -ge 1500 ]; do sleep 0.02; i=\$((i + 1)); done" 2>/dev/null
+	h2=$!
+	until_true "H2 to take the lock" holder_is "$h2"
+	touch "$TMP/go.1"
+	until_true "W to stall on H2 inside its reap" test -e "$TMP/stalled.2"
+	# H3 gives W a second to barge in, then says whether the lock is still its own.
+	spawn sh -c "echo H3-in >>'$log'; touch '$TMP/h3-in'; i=0; until grep -q W-in '$log' || [ \$i -ge 50 ]; do sleep 0.02; i=\$((i + 1)); done
+		[ -f '$LOCK/holder.'\$CCM_HEAVY_LOCK_HELD ] || echo H3-lost >>'$log'; echo H3-out >>'$log'" 2>"$TMP/h3.err"
+	h3=$!
+	until_true "H3 to wait on H2" grep -q "held by pid $h2 " "$TMP/h3.err"
+	touch "$TMP/h2-go"
+	h2_blocked_or_h3_in() { [ -e "$TMP/h3-in" ] || pgrep -P "$h2" perl >/dev/null; }
+	until_true "H2 to wait for the reaper, or H3 to take the lock" h2_blocked_or_h3_in
+	touch "$TMP/go.2"
+	wait "$h2" "$h3" || fail "a holder failed beside a stalled reaper"
+	wait "$w" || fail "the stalled reaper failed"
+	order="$(tr '\n' ' ' <"$log")"
+	case "$order" in "H3-in H3-out W-in W-out " | "W-in W-out H3-in H3-out ") ;; *) fail "a reaper stalled on the previous holder removed a live lock: $order" ;; esac
+	[ ! -e "$LOCK" ] || fail "the lock outlived its holders beside a stalled reaper"
+}
+
+# A command that ends while the signal trap still runs keeps its own exit status, though the trap cut the wait short.
+case_status_across_a_slow_trap() {
+	local p status
+	# shellcheck disable=SC2016 # lock-lib.sh's own variables
+	splice 'kill -"$1" -- -"$child" 2>/dev/null' 'while kill -0 "$child" 2>/dev/null; do sleep 0.02; done; : >"$TRAP_OUTLASTED"'
+	TRAP_OUTLASTED="$TMP/outlasted" "$BASH" "$TMP/spliced/test-lock.sh" \
+		sh -c "trap 'exit 3' TERM; echo up >'$TMP/child'; while :; do sleep 0.02; done" &
+	p=$!
+	until_true "the command" grep -qs up "$TMP/child"
+	kill -TERM "$p"
+	set +e
+	wait "$p"
+	status=$?
+	set -e
+	[ -e "$TMP/outlasted" ] || fail "the trap did not outlast the command"
+	[ "$status" = 3 ] || fail "exit status $status, not the command's 3"
+	[ ! -e "$LOCK" ] || fail "a slow trap left the lock behind"
+}
+
+# The command starts though the holder stalls halfway through writing it `go`, as one short of CPU does.
+case_split_go() {
+	local status=0
+	# shellcheck disable=SC2016 # lock-lib.sh's own variables
+	splice '} >"$LOCK/.holder.$$" && mv "$LOCK/.holder.$$" "$LOCK/holder.$$"' 'printf g >&8; sleep 2.2; echo() { builtin echo o; }'
+	"$BASH" "$TMP/spliced/test-lock.sh" sh -c "touch '$TMP/split-ran'; exit 7" || status=$?
+	[ "$status" = 7 ] && [ -e "$TMP/split-ran" ] || fail "a go written in two parts: exit status $status, not the command's 7"
+	[ ! -e "$LOCK" ] || fail "a go written in two parts left the lock behind"
+}
+
+# A holder killed outright before it says `go` takes the waiting subshell with it, and the command never starts.
+case_holder_killed_in_spawn() {
+	# shellcheck disable=SC2016 # lock-lib.sh's own variables
+	splice 'set +m' 'echo "$child" >"$SPAWNED_PID"; kill -KILL $$'
+	SPAWNED_PID="$TMP/spawned.pid" "$BASH" "$TMP/spliced/test-lock.sh" touch "$TMP/killed-ran" 2>/dev/null || true
+	until_true "the subshell of a killed holder to end" gone "$(cat "$TMP/spawned.pid")"
+	[ ! -e "$TMP/killed-ran" ] || fail "the command of a holder killed before its go ran"
+	"$BASH" "$LOCK_SH" true || fail "the lock of a holder killed in its spawn was not reclaimed"
+}
+
+# A signal during the spawn, before the fork or just after it, stops the command before it starts.
 run_spawn_signal_case() {
 	local at="$1" status
-	mkdir "$TMP/spawn"
-	cp "$LOCK_SH" "$TMP/spawn/"
-	awk -v at="$at" '{ print; sub(/^\t+/, "") } $0 == at { print "kill -HUP $$"; n++ } END { exit n != 1 }' \
-		"$(dirname "$LOCK_SH")/lock-lib.sh" >"$TMP/spawn/lock-lib.sh" || fail "lock-lib.sh has no line '$at' to signal at"
+	# shellcheck disable=SC2016 # lock-lib.sh's own $$
+	splice "$at" 'kill -HUP $$'
 	for _ in 1 2 3 4 5; do
 		set +e
-		perl -e '$SIG{HUP} = "DEFAULT"; exec @ARGV' "$BASH" "$TMP/spawn/test-lock.sh" sh -c "sleep 1; touch '$TMP/spawn-ran'"
+		perl -e '$SIG{HUP} = "DEFAULT"; exec @ARGV' "$BASH" "$TMP/spliced/test-lock.sh" sh -c "sleep 1; touch '$TMP/spawn-ran'"
 		status=$?
 		set -e
 		[ "$status" = 129 ] && [ ! -e "$TMP/spawn-ran" ] || fail "HUP at '$at': exit status $status, and the command ran on"
@@ -258,15 +394,21 @@ case_spawn_signal_post() { run_spawn_signal_case 'child=$!'; }
 # passing it on, and the lock outlives the one that ignores it.
 case_orphan_ignores_term() {
 	local p
-	spawn sh -c "(trap '' TERM; sleep 0.3; touch '$TMP/last') & sleep 30 & echo \$! >'$TMP/orphan'; wait"
+	# The process that ignores TERM says so before the test sends it, then holds on until the test has looked at the lock.
+	spawn sh -c "(trap '' TERM; touch '$TMP/ignoring'; i=0; until [ -e '$TMP/last-go' ] || [ \$i -ge 1500 ]; do sleep 0.02; i=\$((i + 1)); done; touch '$TMP/last') &
+		sleep 30 & echo \$! >'$TMP/orphan'; wait"
 	p=$!
 	until_true "the orphaning holder" holder_is "$p"
 	until_true "the orphaning command" test -s "$TMP/orphan"
+	until_true "the command's process to ignore TERM" test -e "$TMP/ignoring"
 	kill -TERM "$p"
+	until_true "TERM to reach a process the command's shell left behind" gone "$(cat "$TMP/orphan")"
+	sleep 0.1
+	holder_is "$p" || fail "TERM released the lock while a process of the command still ran"
+	touch "$TMP/last-go"
 	until_true "the holder to end long before its 30 s orphan" gone "$p"
 	wait "$p" || true
 	[ -e "$TMP/last" ] || fail "TERM released the lock before the command's last process ended"
-	gone "$(cat "$TMP/orphan")" || fail "TERM did not reach a process the command's shell left behind"
 	[ ! -e "$LOCK" ] || fail "TERM to an orphaning command left the lock behind"
 }
 
@@ -302,6 +444,7 @@ case_unstamped_group() {
 	perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' sleep 300 &
 	g=$!
 	orphans="$orphans $g"
+	until_true "the group to have its leader" kill -0 -- -"$g"
 	mkdir "$LOCK"
 	dead="$(dead_pid)"
 	printf 'pid=%s\npstart=Thu Jan 1 00:00:00 1970\ngroup=%s\ngstart=\n' "$dead" "$g" >"$LOCK/holder.$dead"
@@ -401,10 +544,16 @@ for name in \
 	case_nameless_grace \
 	case_three_waiters_from_1 \
 	case_three_waiters_from_4 \
+	case_stalled_reaper_keeps_the_mutex \
+	case_killed_reaper_frees_the_mutex \
+	case_release_waits_for_a_reaper \
 	case_sig_TERM \
 	case_sig_INT \
 	case_sig_HUP \
 	case_sig_QUIT \
+	case_status_across_a_slow_trap \
+	case_split_go \
+	case_holder_killed_in_spawn \
 	case_spawn_signal_pre \
 	case_spawn_signal_post \
 	case_orphan_ignores_term \

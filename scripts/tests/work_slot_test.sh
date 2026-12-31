@@ -140,11 +140,11 @@ case_killed_holder() {
 }
 
 # Each signal to the holder reaches the command's whole group, and the slot frees only after its last process. perl gives
-# the sleep back the INT and QUIT that sh starts a background job ignoring.
+# the sleep back the INT and QUIT that sh starts a background job ignoring, and only then names its pid.
 run_signal() {
 	local sig="$1" p status=0
 	perl -e '$SIG{HUP} = "DEFAULT"; exec @ARGV' "$BASH" "$SLOT_SH" \
-		sh -c "(trap '' HUP INT QUIT TERM; touch '$TMP/up'; sleep 0.5; ls '$CCM_WORK_SLOTS_DIR' >'$TMP/last') & perl -e '\$SIG{INT} = \$SIG{QUIT} = \"DEFAULT\"; exec @ARGV' sleep 30 & echo \$! >'$TMP/sleeper'; wait" &
+		sh -c "(trap '' HUP INT QUIT TERM; touch '$TMP/up'; sleep 0.5; ls '$CCM_WORK_SLOTS_DIR' >'$TMP/last') & perl -e '\$SIG{INT} = \$SIG{QUIT} = \"DEFAULT\"; open my \$f, \">\", shift; print \$f \$\$; close \$f; exec @ARGV' '$TMP/sleeper' sleep 30 & wait" &
 	p=$!
 	until_true "the $sig command" test -e "$TMP/up"
 	until_true "the $sig command's child" test -s "$TMP/sleeper"

@@ -10,13 +10,15 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
   GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
-# A lander a test holds in its hook is let go and waited for first, so a failed test leaves no process behind.
+# A lander a test holds in its hook is let go and waited for first, or killed with its whole group, so a failed test
+# leaves no process behind.
 cleanup() {
   local d
   if [[ -n "${GO:-}" ]]; then
     touch "$GO"
     wait
   fi
+  [[ -z "${LANDER:-}" ]] || kill -KILL -- -"$LANDER" 2>/dev/null || true
   for d in "${TMPS[@]+"${TMPS[@]}"}"; do rm -rf "$d"; done
 }
 
@@ -315,21 +317,24 @@ two_landers_never_both_merge() {
 # main, the branch and its worktree as they were, with no squash staged and no lock.
 an_interrupt_during_the_commit_hook_leaves_main_as_it_was() {
   fixture
-  local before lander rc=0 i
-  printf '#!/bin/sh\ntouch "%s/in-hook"\nuntil [ -e "%s/go" ]; do sleep 0.05; done\n' "$ROOT" "$ROOT" >"$ROOT/hooks/pre-commit"
+  local before rc=0 i
+  # The hook forks nothing and becomes the sleep: a shell whose child ends just as ^C lands takes the ^C as handled and
+  # runs on.
+  printf '#!/bin/sh\n: >"%s/in-hook"\nexec sleep 30\n' "$ROOT" >"$ROOT/hooks/pre-commit"
   chmod +x "$ROOT/hooks/pre-commit"
-  GO="$ROOT/go"
   before="$(state)"
-  # Its own process group, with INT at its default (bash ignores it in a script's background jobs).
-  (cd "$REPO" && trap - INT && exec perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' "$BASH" "$LAND" "$BR" "Land it" \
+  # Its own process group, with INT reset by perl: a background job can start with INT ignored, and no shell can trap or
+  # reset a signal ignored on entry.
+  (cd "$REPO" && exec perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV' "$BASH" "$LAND" "$BR" "Land it" \
     >"$ROOT/land.out" 2>&1) &
-  lander=$!
+  LANDER=$!
   for i in $(seq 200); do [[ -e "$ROOT/in-hook" ]] && break; sleep 0.05; done
   [[ -e "$ROOT/in-hook" ]] || fail "the lander never reached its commit hook: $(cat "$ROOT/land.out")"
   [[ -n "$(git -C "$REPO" diff --cached --name-only)" ]] || fail "no squash staged while the hook runs"
-  kill -INT -- -"$lander"
-  wait "$lander" || rc=$?
-  [[ "$rc" != 0 ]] || fail "an interrupted land exited 0: $(cat "$ROOT/land.out")"
+  kill -INT -- -"$LANDER"
+  wait "$LANDER" || rc=$?
+  LANDER=""
+  [[ "$rc" == 130 ]] || fail "exit $rc, not 130, so land.sh's INT trap did not run: $(cat "$ROOT/land.out")"
   [[ "$(state)" == "$before" ]] || fail "an interrupted land changed main: $(git -C "$REPO" status --short) $(cat "$ROOT/land.out")"
   [[ ! -e "$REPO/.git/SQUASH_MSG" ]] || fail "squash message left behind"
   no_lock

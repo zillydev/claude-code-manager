@@ -101,6 +101,7 @@ _test: lint
 	run file-size 'bash scripts/tests/file_size_test.sh'; \
 	run test-lock 'bash scripts/tests/test_lock_test.sh'; \
 	run work-slot 'bash scripts/tests/work_slot_test.sh'; \
+	run cargo-runner 'bash scripts/tests/cargo_runner_test.sh'; \
 	run own-target 'bash scripts/tests/own_target_test.sh'; \
 	run land 'bash scripts/tests/land_test.sh'; \
 	run make-help 'bash scripts/tests/make_help_test.sh'; \

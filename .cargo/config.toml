@@ -2,6 +2,11 @@
 [build]
 jobs = 4
 
+# Queues a bare `cargo test` of the shared crates with the other checkouts' suites, as `make test` is; the work slots are
+# built on macOS tools.
+[target.'cfg(target_os = "macos")']
+runner = "scripts/cargo-runner.sh"
+
 # Strip the checkout root from sccache cache keys so sibling worktrees share build-script crate caches.
 [env]
 SCCACHE_BASEDIRS = { value = ".", relative = true }

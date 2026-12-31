@@ -4,13 +4,18 @@
 # A lock is the directory $LOCK, made with an atomic mkdir; inside it, holder.<pid> names the shell holding it (pid, its
 # ps start time, checkout, label, start) and, before CMD starts, CMD's process group (group, gstart). A holder whose pid
 # is gone (or was recycled) while its group has no process left, or a lock that names no holder for GRACE_S, is
-# reclaimed under the lock's reap mutex (mkdir <lock>/reap), so two waiters never both reclaim it and a lock taken in
-# between is never removed; a holder killed outright (SIGKILL) keeps the lock until the last process of CMD ends.
+# reclaimed; a holder killed outright (SIGKILL) keeps the lock until the last process of CMD ends. Reclaiming and
+# releasing both remove the lock under its reap mutex, so the lock a reaper judges is the one it removes, never one taken
+# since. The mutex is a flock on the lock dir itself: the kernel keeps it for its owner however long that stalls and
+# frees it the moment the owner dies.
 
 # How often the waiting message repeats while the same holders keep the lock.
 NOTE_EVERY_S=60
-# A reap mutex this old belongs to a reaper that died mid-reap (a reap takes milliseconds).
-REAP_STALE_S=30
+# LOCK [wait]: takes the reap mutex on fd 9, which the shell keeps open past perl's exit, waiting for it only when told to;
+# fails when the dir fd 9 opened is no longer the one at LOCK, since a mutex on a removed dir guards nothing.
+# shellcheck disable=SC2016 # perl's own variables
+REAP_MUTEX='use Fcntl ":flock"; open my $dir, "<&=", 9 or exit 1; flock $dir, LOCK_EX | ($ARGV[1] ? 0 : LOCK_NB) or exit 1;
+	my @held = stat $dir; my @now = stat $ARGV[0]; exit !(@held && @now && "@held[0, 1]" eq "@now[0, 1]")'
 # Which of several locks $LOCK is now; each has its own nameless grace.
 SLOT=0
 
@@ -47,7 +52,6 @@ alive() {
 	[ -z "$now" ] || [ "$now" = "$(field pstart "$2")" ]
 }
 inode() { stat -f %i "$1" 2>/dev/null || stat -c %i "$1" 2>/dev/null; }
-mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null; }
 # The lock's holder file and its pid, or empty when it names none (or several, which only a corrupt lock does).
 holder_file() {
 	local f found=""
@@ -97,12 +101,14 @@ spawning=""
 forwarding=""
 pending=""
 signalled=""
+interrupted=""
 # A HUP, INT, QUIT or TERM before CMD is spawned releases the lock and exits 128+n; one during the spawn is held until
 # CMD's subshell reports in, which then exits 128+n without starting CMD; from then on each goes to CMD's whole process
 # group, waited out before the release.
 on_signal() {
 	if [ -n "$forwarding" ]; then
 		signalled=1
+		interrupted=1
 		kill -"$1" -- -"$child" 2>/dev/null
 	elif [ -n "$spawning" ]; then
 		pending="$1"
@@ -111,30 +117,26 @@ on_signal() {
 	fi
 }
 release() {
-	if [ -n "$acquired" ] && [ -f "$LOCK/holder.$$" ]; then
-		rm -rf "$LOCK"
+	if [ -n "$acquired" ] && { exec 9<"$LOCK"; } 2>/dev/null; then
+		# Without perl the lock is still removed: one left behind would only wait to be reaped.
+		perl -e "$REAP_MUTEX" "$LOCK" wait
+		[ ! -f "$LOCK/holder.$$" ] || rm -rf "$LOCK"
+		exec 9<&-
 	fi
 	acquired=""
 }
 
-# Reclaims the stale lock when, holding its reap mutex, this waiter still judges it stale (a dir retaken since names a
-# live holder, or is a new inode); fails when another waiter is reaping it or it is no longer stale.
+# Reclaims the stale lock when, holding its reap mutex, this waiter still judges it stale; fails when another waiter is
+# reaping it or it is no longer stale.
 reclaim() {
-	local m
-	if ! mkdir "$LOCK/reap" 2>/dev/null; then
-		m="$(mtime "$LOCK/reap")"
-		# A dead reaper's mutex: renaming it is the exclusive claim on clearing it.
-		if [ -n "$m" ] && [ $(($(date +%s) - m)) -ge "$REAP_STALE_S" ] && mv "$LOCK/reap" "$LOCK/reap.dead.$$" 2>/dev/null; then
-			rm -rf "$LOCK/reap.dead.$$"
-		fi
-		return 1
-	fi
-	if stale; then
+	local status=1
+	{ exec 9<"$LOCK"; } 2>/dev/null || return 1
+	if perl -e "$REAP_MUTEX" "$LOCK" && stale; then
 		rm -rf "$LOCK"
-		return 0
+		status=0
 	fi
-	rmdir "$LOCK/reap" 2>/dev/null
-	return 1
+	exec 9<&-
+	return "$status"
 }
 
 nameless_inode=()
@@ -208,36 +210,35 @@ note() {
 
 # Runs CMD under the lock acquire took and exits with its status.
 run_held() {
-	# The spawn handshake's `read -t` bound: bash 3.2 takes whole seconds only, so POLL_S rounded up, at least 1. A read
-	# returns as soon as its line comes; the bound only paces the check that the other side is alive.
-	local status read_s="${POLL_S%%.*}"
-	case "$POLL_S" in *.*[1-9]*) read_s=$((${read_s:-0} + 1)) ;; esac
-	[ "${read_s:-0}" -ge 1 ] || read_s=1
+	local status spawned="$LOCK/spawned.$$" verdict="$LOCK/verdict.$$"
 	# CMD is its own background process group, so a signal here is handled at once and forwarded to all of it (a make
 	# recipe shell dies on TERM without passing it on); that group would stop on SIGTTIN reading a terminal stdin.
 	[ ! -t 0 ] || exec </dev/null
 	spawning=1
-	# bash's fresh subshell swallows a signal that lands before its `trap -`, so nothing is forwarded until it has reported
-	# in on fd 9 (or died). It then waits on fd 8 for `go`, or for the name of a signal that came during the spawn, which it
-	# exits on: one forwarded while it execs CMD can be lost (seen under fork-heavy load), so the spawn's own never is. Both
-	# pipes are closed again before CMD starts. The holder file records the group before `go`, so CMD never runs unrecorded;
-	# a subshell whose holder dies before `go` ($$ is the holder's pid there) exits instead of holding the lock forever.
-	if ! { mkfifo "$LOCK/spawned" "$LOCK/verdict" && exec 9<>"$LOCK/spawned" 8<>"$LOCK/verdict" && rm "$LOCK/spawned" "$LOCK/verdict"; }; then
+	# bash's fresh subshell swallows a signal that lands before its `trap -`, so none is forwarded until it reports in on
+	# fd 9; fd 8 then says `go`, or names a signal that came meanwhile, since one sent while it execs CMD can be lost.
+	if ! { mkfifo "$spawned" "$verdict" && exec 9<>"$spawned" 8<>"$verdict"; }; then
 		echo "$NAME: cannot make the spawn pipes in $LOCK" >&2
 		exit 1
 	fi
+	# Each side then keeps only its own end, so either one's death ends the other's read; a `read -t` that expires
+	# mid-line would drop what it had read.
 	set -m
 	(
 		trap - HUP INT QUIT TERM
+		{ exec 9>"$spawned" 8<"$verdict"; } 2>/dev/null || exit 1
 		echo >&9
-		until read -r -t "$read_s" verdict <&8; do kill -0 $$ 2>/dev/null || exit 1; done
-		[ "$verdict" = go ] || exit $((128 + $(kill -l "$verdict")))
-		exec "${CMD[@]}" 8>&- 9>&-
+		read -r word <&8 || exit 1
+		[ "$word" = go ] || exit $((128 + $(kill -l "$word")))
+		exec "${CMD[@]}" 8<&- 9>&-
 	) &
 	child=$!
 	set +m
-	until read -r -t "$read_s" -u 9 _; do kill -0 "$child" 2>/dev/null || break; done
-	exec 9>&-
+	exec 9<"$spawned"
+	until read -r -u 9 _; do kill -0 "$child" 2>/dev/null || break; done
+	exec 9<&-
+	rm -f "$spawned" "$verdict"
+	# Recorded before `go`, so CMD never runs in a group no waiter knows of.
 	{
 		cat "$LOCK/holder.$$"
 		echo "group=$child"
@@ -247,10 +248,12 @@ run_held() {
 	exec 8>&-
 	forwarding=1
 	[ -z "$pending" ] || on_signal "$pending"
+	# A wait a trap cut short returns 128+n even when CMD has ended by then; bash keeps CMD's status for the next wait.
 	while :; do
+		interrupted=""
 		wait "$child"
 		status=$?
-		kill -0 "$child" 2>/dev/null || break
+		[ -n "$interrupted" ] || kill -0 "$child" 2>/dev/null || break
 	done
 	# After a signal, the group's processes the dead leader orphaned still hold the cores until they end.
 	if [ -n "$signalled" ]; then
