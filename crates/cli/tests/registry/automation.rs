@@ -2,19 +2,10 @@ use super::*;
 use claude_code_manager_core::registry::RegistryStore;
 use uuid::Uuid;
 
-fn setup(marker: Option<&str>) -> Sandbox {
+fn setup() -> Sandbox {
     let mut s = Sandbox::new();
-    let mut files=vec![
-        ("space.toml","clone='foo/{name}'\ngithub_account='foo'\n[kinds.work]\ntitle='Work'\ndefault=true\n[kinds.timed]\ntitle='Scheduled'\n[kinds.other]\ntitle='Other'"),
-        ("kinds/work/template/AGENTS.md","work"),
-        ("kinds/timed/template/AGENTS.md","tasks"),
-        ("kinds/timed/rules.md","local tasks"),
-        ("kinds/other/template/AGENTS.md","other"),
-    ];
-    if let Some(marker) = marker {
-        files.push(("automation-kind", marker));
-    }
-    let harness = s.bare("kit", &files);
+    let config = "clone='foo/{name}'\ngithub_account='foo'";
+    let harness = s.bare("kit", &[("space.toml", config)]);
     s.add("dev", &harness);
     s.cwd = s.root.join("dev");
     s
@@ -26,11 +17,11 @@ fn db(s: &Sandbox) -> PathBuf {
 
 #[test]
 fn six_verbs_share_previews_and_keep_applied_state_separate_from_edits() {
-    let mut s = setup(Some("timed\n"));
+    let mut s = setup();
     let made = s.ok(&["automation", "init", "--name", "Morning", "--repo", "kit"]);
     let id = made["id"].as_str().unwrap();
     let repo = &s.registry()["spaces"]["dev"]["harness"];
-    assert_eq!(made["kind"], "timed");
+    assert!(made.get("kind").is_none(), "{made}");
     assert_eq!(&made["linked_repo"], repo);
     s.cwd = PathBuf::from(made["path"].as_str().unwrap());
     for path in [
@@ -43,7 +34,7 @@ fn six_verbs_share_previews_and_keep_applied_state_separate_from_edits() {
     ] {
         assert!(s.cwd.join(path).exists(), "{path}");
     }
-    assert!(s.context(&s.cwd).contains("local tasks"));
+    assert!(!s.cwd.join("notes").exists());
     assert_eq!(s.ok(&["automation", "get"])["status"], "draft");
     assert_eq!(s.ok(&["automation", "validate"])["next"], json!([]));
     let file = s.cwd.join("automation.toml");
@@ -119,40 +110,18 @@ fn six_verbs_share_previews_and_keep_applied_state_separate_from_edits() {
 }
 
 #[test]
-fn committed_kind_marks_workspace_creation_and_keeps_links_across_kind_changes() {
-    let mut s = setup(Some("timed"));
-    let registry = s.registry();
-    let repo = registry["spaces"]["dev"]["harness"].as_str().unwrap();
-    let harness = s.root.join("dev/repos").join(repo);
-    fs::write(harness.join("automation-kind"), "other").unwrap();
-    let w = s.ok(&[
-        "workspace",
-        "create",
-        "--kind",
-        "timed",
-        "--repo",
-        "kit",
-        "--alias",
-        "task",
-    ]);
-    let id = w["id"].as_str().unwrap();
-    assert_eq!(w["linked_repo"], repo);
-    assert_eq!(s.ok(&["automation", "get", "task"])["id"], id);
-    s.cwd = w["path"].as_str().unwrap().into();
-    s.ok(&["workspace", "set-kind", "other"]);
-    assert_eq!(s.ok(&["workspace", "get"])["linked_repo"], repo);
-    s.ok(&["workspace", "unlink"]);
+fn an_automation_links_to_repos_as_any_workspace_does() {
+    let mut s = setup();
+    let made = s.ok(&["automation", "init", "--name", "Task"]);
+    let id = made["id"].as_str().unwrap();
+    let other = s.ok(&["workspace", "create", "--name", "regular"]);
+    s.cwd = made["path"].as_str().unwrap().into();
+    assert_eq!(s.ok(&["automation", "get"])["repo"], Value::Null);
     s.ok(&["workspace", "link", "kit"]);
     assert_eq!(s.ok(&["automation", "get"])["repo"], "kit");
+    s.ok(&["workspace", "unlink"]);
+    assert_eq!(s.ok(&["automation", "get"])["repo"], Value::Null);
     assert!(s.registry()["workspaces"][id].get("automation").is_none());
-    let other = s.ok(&[
-        "workspace",
-        "create",
-        "--kind",
-        "other",
-        "--name",
-        "regular",
-    ]);
     assert!(s
         .error(&["automation", "get", other["id"].as_str().unwrap()])
         .contains("not an automation"));
@@ -160,9 +129,9 @@ fn committed_kind_marks_workspace_creation_and_keeps_links_across_kind_changes()
 }
 
 #[test]
-fn fallback_uses_the_default_kind_without_promoting_ordinary_workspaces() {
-    let mut s = setup(None);
-    let plain = s.ok(&["workspace", "create", "--kind", "work"]);
+fn only_init_makes_an_automation_and_never_in_the_knowledge_base() {
+    let mut s = setup();
+    let plain = s.ok(&["workspace", "create"]);
     assert!(!db(&s).exists());
     assert!(s
         .error(&["automation", "get", plain["id"].as_str().unwrap()])
@@ -173,7 +142,7 @@ fn fallback_uses_the_default_kind_without_promoting_ordinary_workspaces() {
         0,
     );
     let info = s.ok(&["automation", "get", &path]);
-    assert_eq!(info["kind"], "work");
+    assert!(info.get("kind").is_none(), "{info}");
     assert_eq!(info["repo"], "kit");
     assert_eq!(info["enabled"], false);
     let kb = Sandbox::setup();
@@ -184,26 +153,20 @@ fn fallback_uses_the_default_kind_without_promoting_ordinary_workspaces() {
 }
 
 #[test]
-fn invalid_marker_and_failed_rule_delivery_publish_nothing() {
-    let s = setup(Some("missing"));
-    assert!(s.error(&["automation", "init"]).contains("automation-kind"));
-    assert!(!db(&s).exists());
-    let s = setup(Some("timed"));
-    let repo = s.registry()["spaces"]["dev"]["harness"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let main = s.root.join("dev/repos").join(repo);
-    fs::create_dir(main.join("skills")).unwrap();
-    fs::write(main.join("kinds/timed/template/.agents"), "clash").unwrap();
-    let _ = s.error(&["automation", "init", "--repo", "kit"]);
+fn an_automation_whose_rules_cannot_be_delivered_is_not_made() {
+    let s = setup();
+    let repo = &s.registry()["spaces"]["dev"]["harness"];
+    let main = s.root.join("dev/repos").join(repo.as_str().unwrap());
+    fs::write(main.join("skills"), "no folder").unwrap();
+    let error = s.error(&["automation", "init", "--repo", "kit"]);
+    assert!(error.contains("skills"), "{error}");
     assert!(s.registry()["workspaces"].as_object().unwrap().is_empty());
     assert!(!db(&s).exists());
 }
 
 #[test]
 fn protected_store_covers_nested_edits_commands_and_parent_removal() {
-    let mut s = setup(Some("timed"));
+    let mut s = setup();
     let init = s.ok(&["automation", "init"]);
     s.cwd = init["path"].as_str().unwrap().into();
     let dir = s.root.join("config/automations");
@@ -234,7 +197,7 @@ fn protected_store_covers_nested_edits_commands_and_parent_removal() {
 #[test]
 fn a_manual_run_blocks_forced_archive_and_get_shows_the_latest_history_entry() {
     use claude_code_manager_core::automations::{history::Entry, plan::Outcome};
-    let mut s = setup(Some("timed"));
+    let mut s = setup();
     let made = s.ok(&["automation", "init"]);
     s.cwd = made["path"].as_str().unwrap().into();
     s.ok(&["automation", "apply"]);
@@ -268,7 +231,7 @@ fn a_manual_run_blocks_forced_archive_and_get_shows_the_latest_history_entry() {
 #[test]
 fn logs_finds_a_run_past_another_automations_unreadable_history() {
     use claude_code_manager_core::automations::{history::Entry, plan::Outcome};
-    let s = setup(Some("timed"));
+    let s = setup();
     let db = RegistryStore::new(s.root.join("config")).automations();
     let made = ["A", "B"].map(|name| {
         let made = s.ok(&["automation", "init", "--name", name]);

@@ -4,7 +4,7 @@ use claude_code_manager_core::store::paths::CONFIG_DIR_VAR;
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;
 
@@ -118,15 +118,11 @@ impl Sandbox {
     fn setup() -> Self {
         let s = Self::new();
         let kb = s.bare("guide", &[("note.md", "text")]);
-        let config = format!("clone='example/{{name}}'\ngithub_account='first'\nkb='{kb}'\nprotected_files=['example']\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true");
+        let config = format!("clone='example/{{name}}'\ngithub_account='first'\nkb='{kb}'\nprotected_files=['example']");
         let harness = s.bare(
             "kit",
             &[
                 ("space.toml", &config),
-                (
-                    "kinds/sample/template/notes/run",
-                    "{{NAME}} {{DATE}} {{NAME}}",
-                ),
                 ("setup", "#!/bin/sh\nexit 0"),
             ],
         );
@@ -162,10 +158,7 @@ fn registration_and_workspace_lifecycle_preserve_paths_and_files() {
         0,
     ));
     let run = path.join("notes/run");
-    let text = fs::read_to_string(&run).unwrap();
-    assert_eq!(text.len(), "Issue {{DATE}} 2026-01-01 Issue {{DATE}}".len());
-    assert!(text.starts_with("Issue {{DATE}} 20") && text.ends_with(" Issue {{DATE}}"));
-    assert_ne!(fs::metadata(&run).unwrap().permissions().mode() & 0o111, 0);
+    fs::write(&run, "kept").unwrap();
     s.cwd = path.join("notes");
     let w = s.ok(&["workspace", "get"]);
     let id = w["id"].as_str().unwrap();
@@ -214,7 +207,7 @@ fn registration_and_workspace_lifecycle_preserve_paths_and_files() {
         s.registry(),
         json!({"version":1,"repos":{},"workspaces":{},"spaces":{}})
     );
-    assert_eq!(fs::read_to_string(run).unwrap(), text);
+    assert_eq!(fs::read_to_string(run).unwrap(), "kept");
     assert_eq!(
         fs::read_to_string(
             s.root
@@ -272,9 +265,8 @@ fn collisions_are_scoped_and_ambiguities_list_all_candidates() {
         &[
             (
                 "space.toml",
-                "clone='example/{name}'\ngithub_account='second'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true",
+                "clone='example/{name}'\ngithub_account='second'",
             ),
-            ("kinds/sample/template/file", "text"),
         ],
     );
     assert!(s.add("alt", &other)["kb"].is_null());
@@ -364,13 +356,13 @@ fn space_roots_must_be_disjoint_even_through_symlinks() {
 fn failed_harness_or_kb_leaves_no_registration_or_clone() {
     let s = Sandbox::new();
     for (name, config) in [
-        ("bad", "unknown=1\nclone='x'\ngithub_account='a'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true"),
+        ("bad", "unknown=1\nclone='x'\ngithub_account='a'"),
         (
             "missing",
-            "clone='x'\ngithub_account='a'\nkb='missing-kb.git'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true",
+            "clone='x'\ngithub_account='a'\nkb='missing-kb.git'",
         ),
     ] {
-        let harness = s.bare(name, &[("space.toml", config),("kinds/sample/template/a","")]);
+        let harness = s.bare(name, &[("space.toml", config)]);
         s.error(&[
             "space",
             "add",
@@ -469,8 +461,8 @@ mod delivery;
 #[path = "registry/guards.rs"]
 mod guards;
 
-#[path = "registry/kinds.rs"]
-mod kinds;
+#[path = "registry/workspaces.rs"]
+mod workspaces;
 
 #[path = "registry/automation.rs"]
 mod automation;

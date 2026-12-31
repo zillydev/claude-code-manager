@@ -58,8 +58,8 @@ fn each_row_offers_only_the_links_it_can_change() {
     for (label, shown) in [
         ("Selector Redesign", [false, true, true]),
         ("Shared Hooks", [true, false, false]),
-        ("Rune Virtualizer", [false; 3]),
-        ("Checkout timeout", [false; 3]),
+        ("Rune Virtualizer", [true, false, false]),
+        ("Checkout timeout", [true, false, false]),
         ("Todo Claims", [false; 3]),
         ("claude-manager", [false; 3]),
     ] {
@@ -134,7 +134,7 @@ fn linking_by_keys_moves_the_row_its_labels_and_its_sessions_under_the_repo_and_
     let fold = row_key(&app, "workbench");
     assert_eq!(rows(&app).iter().find(|r| r.label.name == "workbench").unwrap().open, Some(false), "folded");
     act(&mut app, "Shared Hooks");
-    for k in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+    for k in [Key::Down, Key::Down, Key::Enter] {
         key(&mut app, k);
     }
     type_text(&mut app.rt, "bench");
@@ -220,8 +220,6 @@ fn a_press_on_a_repo_far_down_a_long_list_links_to_it() {
 /// answer, as a slow frame gives them.
 fn moved_in_one_refresh(label: &str, edits: &[&str]) {
     let mut app = start(crowded_features_seed());
-    // Where its type puts it once that is grouped by repo.
-    edit_entry(&mut app, "rune", |w| w["linked_repo"] = json!(pid("wb")));
     let (_, mut other) = app.second_window(None);
     personal(&mut app);
     let workbench = |app: &TestApp| rows(app).into_iter().find(|r| r.label.name == "workbench").unwrap();
@@ -249,11 +247,6 @@ fn moved_in_one_refresh(label: &str, edits: &[&str]) {
 #[test]
 fn a_linked_row_is_scrolled_to_when_its_move_and_the_answer_come_at_once() {
     moved_in_one_refresh("Loose 24", &["project-link", &repo_key(&pid("wb"))]);
-}
-
-#[test]
-fn a_retyped_row_is_scrolled_to_when_its_move_and_the_answer_come_at_once() {
-    moved_in_one_refresh("Rune Virtualizer", &["project-kind", "kind:feature"]);
 }
 
 #[test]

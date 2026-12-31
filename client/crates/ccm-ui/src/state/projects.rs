@@ -1,11 +1,11 @@
 //! The project selector's popover over a registry: the space its pills browse, its rows, their folds, and the edits made
-//! in place on them (the ⋯ menu, rename, aliases, type, linked repo, an archive's refusal). Every edit is a
+//! in place on them (the ⋯ menu, rename, aliases, linked repo, an archive's refusal). Every edit is a
 //! `ProjectAction` the backend answers under its own ask (`asks`); the registry it sends back redraws the rows.
 
 use std::collections::BTreeMap;
 
 use ccm_domain::MachineId;
-use ccm_domain::backend::projects::{ArchiveBlocker, CopyBlocker, Place, ProjectAction, WorkspaceKind, WorkspaceRecord};
+use ccm_domain::backend::projects::{ArchiveBlocker, CopyBlocker, Place, ProjectAction, WorkspaceRecord};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use super::names::run_status;
@@ -33,8 +33,6 @@ pub enum Inline {
     Rename { refused: Option<String> },
     /// The row's aliases as chips over a field; `refused` says whose the last one typed is.
     Aliases { refused: Option<String> },
-    /// The types the ⋯'s Change type offers, its highlighted one.
-    Kinds { cursor: usize },
     /// The repos the ⋯'s Link to repo and Change repo offer, by the field over them, the highlighted one.
     Repos { cursor: usize },
     /// Something short of lost work refused an archive; `force` when Archive anyway has the keys rather than Keep
@@ -58,7 +56,6 @@ pub enum Refusal {
 pub enum ProjectEdit {
     Rename,
     Aliases,
-    Kind,
     Link,
     Relink,
     Unlink,
@@ -73,7 +70,6 @@ impl ProjectEdit {
         match self {
             ProjectEdit::Rename => "project-rename",
             ProjectEdit::Aliases => "project-aliases",
-            ProjectEdit::Kind => "project-kind",
             ProjectEdit::Link => "project-link",
             ProjectEdit::Relink => "project-relink",
             ProjectEdit::Unlink => "project-unlink",
@@ -86,7 +82,6 @@ impl ProjectEdit {
         match self {
             ProjectEdit::Rename => "Rename",
             ProjectEdit::Aliases => "Edit aliases",
-            ProjectEdit::Kind => "Change type",
             ProjectEdit::Link => "Link to repo",
             ProjectEdit::Relink => "Change repo",
             ProjectEdit::Unlink => "Unlink from repo",
@@ -379,7 +374,7 @@ impl State {
     }
 
     /// The ⋯'s actions for `p`: a repo's names come from GitHub, so it is only put away and brought back, and only an
-    /// active workspace changes type or repo.
+    /// active workspace changes repo.
     pub fn project_edits(&self, p: Project<'_>) -> Vec<ProjectEdit> {
         let archived = p.archived_at_ms().is_some();
         let away = match archived {
@@ -389,19 +384,11 @@ impl State {
         };
         match p {
             Project::Workspace(w) => {
-                let kind = (!archived && !self.other_kinds(p.id()).is_empty()).then_some(ProjectEdit::Kind);
                 let link = if archived { Vec::new() } else { self.link_edits(w) };
-                [ProjectEdit::Rename, ProjectEdit::Aliases].into_iter().chain(kind).chain(link).chain([away]).collect()
+                [ProjectEdit::Rename, ProjectEdit::Aliases].into_iter().chain(link).chain([away]).collect()
             }
             Project::Repo(_) => vec![away],
         }
-    }
-
-    /// The types of its space `workspace` is not.
-    pub fn other_kinds(&self, workspace: &str) -> Vec<&WorkspaceKind> {
-        let doc = &self.data.projects;
-        let Some(w) = doc.workspace(workspace) else { return Vec::new() };
-        doc.space(&w.space).into_iter().flat_map(|s| &s.kinds).filter(|k| k.key != w.kind).collect()
     }
 
     pub fn open_project_menu(&mut self, project: &str) {
@@ -434,19 +421,11 @@ impl State {
         match edit {
             ProjectEdit::Rename => open(self, Inline::Rename { refused: None }, named),
             ProjectEdit::Aliases => open(self, Inline::Aliases { refused: None }, String::new()),
-            ProjectEdit::Kind => self.menu.picker.inline = Some((project.to_owned(), Inline::Kinds { cursor: 0 })),
             ProjectEdit::Link | ProjectEdit::Relink => open(self, Inline::Repos { cursor: 0 }, String::new()),
             ProjectEdit::Unlink => self.set_linked_repo(project, None),
             ProjectEdit::Archive | ProjectEdit::PauseArchive => self.archive_project(project, false),
             ProjectEdit::Unarchive => self.unarchive_project(project),
         }
-    }
-
-    /// Makes `workspace` one of type `kind`; its row moves to that section.
-    pub fn change_kind(&mut self, workspace: &str, kind: &str) {
-        self.leave_inline();
-        let workspace = workspace.to_owned();
-        self.ask_project(ProjectAction::SetKind { workspace: workspace.clone(), kind: kind.to_owned() }, Asked::Kind { workspace });
     }
 
     /// The row the highlight is on.
@@ -662,20 +641,6 @@ fn on_inline_key(s: &mut State, project: &str, inline: Inline, ev: &KeyEvent, tx
                 Key::Enter if plain => {
                     if let Some(edit) = edits.get(cursor) {
                         s.take_project_edit(project, *edit);
-                    }
-                }
-                Key::Command(c) if c.eq_ignore_ascii_case(&'k') => s.leave_inline(),
-                _ => return false,
-            }
-        }
-        Inline::Kinds { cursor } => {
-            let kinds: Vec<String> = s.other_kinds(project).into_iter().map(|k| k.key.clone()).collect();
-            match &ev.key {
-                Key::Down if plain => set(s, Inline::Kinds { cursor: (cursor + 1).min(kinds.len().saturating_sub(1)) }),
-                Key::Up if plain => set(s, Inline::Kinds { cursor: cursor.saturating_sub(1) }),
-                Key::Enter if plain => {
-                    if let Some(kind) = kinds.get(cursor) {
-                        s.change_kind(project, kind);
                     }
                 }
                 Key::Command(c) if c.eq_ignore_ascii_case(&'k') => s.leave_inline(),

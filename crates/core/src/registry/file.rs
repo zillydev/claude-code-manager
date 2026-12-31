@@ -61,7 +61,11 @@ impl RegistryStore {
     }
 
     pub fn load(&self) -> Result<Registry> {
-        Ok(self.read_registry()?.unwrap_or_default())
+        let mut registry = self.read_registry()?.unwrap_or_default();
+        // Only what an untitled workspace is called rests on this, so an unreadable store names it a workspace.
+        let automations = self.automations().load().unwrap_or_default().automations;
+        registry.automations = automations.into_keys().collect();
+        Ok(registry)
     }
 
     pub(super) fn read_registry(&self) -> Result<Option<Registry>> {
@@ -71,7 +75,7 @@ impl RegistryStore {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        let registry: Registry = serde_json::from_slice(&bytes)
+        let registry = super::legacy::registry(&bytes)
             .with_context(|| format!("parsing {}", path.display()))?;
         registry
             .validate()
@@ -133,7 +137,6 @@ impl RegistryStore {
 
 #[derive(Default)]
 pub(super) struct Rollback {
-    pub(super) changes: super::template::Changes,
     dirs: Vec<PathBuf>,
     first: Option<(PathBuf, super::Opened)>,
     pub(super) delivery: Option<PathBuf>,
@@ -141,7 +144,6 @@ pub(super) struct Rollback {
 
 impl Rollback {
     pub(super) fn commit(&mut self) {
-        self.changes = Default::default();
         self.dirs.clear();
         self.delivery = None;
         self.first = None;
@@ -158,7 +160,6 @@ impl Rollback {
     }
 
     pub(super) fn remove(&mut self) -> Result<()> {
-        self.changes.undo()?;
         if let Some((main, opened)) = self.first.take() {
             // Preserve the whole workspace if the checkout has acquired work since creation.
             let dirs = std::mem::take(&mut self.dirs);

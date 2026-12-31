@@ -12,7 +12,6 @@ fn listed(path: &Path) -> (Workspace, [Uuid; 3]) {
     let links = NAMES.iter().zip(ids).map(|(dir, repo)| Link { repo, dir: (*dir).into(), branch: None });
     let w = Workspace {
         former_paths: vec![],
-        kind: "sample".into(),
         space: "dev".into(),
         path: path.into(),
         name: "One".into(),

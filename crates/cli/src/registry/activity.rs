@@ -139,8 +139,8 @@ impl Row<'_> {
                 |ids| joined(&ids.iter().map(String::as_str).collect::<Vec<_>>()),
             )
         };
-        format!("Name    {}\nType    {}\nSpace   {}\nID      {}\nPath    {}\nAliases {}\nLinked  {}\nRepos   {}\nStatus  {}\nSessions {}\nRunning {}\nLast    {}",
-            self.work.name,w.kind,w.space,self.id,w.path.display(),ids(Some(&w.aliases)),self.work.linked_repo.unwrap_or("-"),joined(&self.work.repos),
+        format!("Name    {}\nSpace   {}\nID      {}\nPath    {}\nAliases {}\nLinked  {}\nRepos   {}\nStatus  {}\nSessions {}\nRunning {}\nLast    {}",
+            self.work.name,w.space,self.id,w.path.display(),ids(Some(&w.aliases)),self.work.linked_repo.unwrap_or("-"),joined(&self.work.repos),
             if w.archived_at.is_some(){"archived"}else{"active"},self.count(),ids(self.running.as_ref()),self.age())
     }
 }
@@ -149,7 +149,7 @@ fn table(rows: &[Row<'_>]) -> String {
     let multiple = rows
         .iter()
         .any(|r| r.work.workspace.space != rows[0].work.workspace.space);
-    let mut lines = vec![["NAME", "TYPE", "REPOS", "SESSIONS", "LAST"]
+    let mut lines = vec![["NAME", "REPOS", "SESSIONS", "LAST"]
         .map(str::to_owned)
         .to_vec()];
     if multiple {
@@ -159,7 +159,6 @@ fn table(rows: &[Row<'_>]) -> String {
         let w = row.work;
         let mut line = vec![
             w.name.clone(),
-            w.workspace.kind.clone(),
             joined(&w.repos),
             row.count(),
             row.age(),
@@ -201,14 +200,12 @@ impl Workspaces {
         } else if let super::Op::Ls {
             text,
             space,
-            kind,
             repo,
             archived,
         } = &self.op
         {
             let filter = WorkFilter {
                 repo: repo.clone(),
-                kind: kind.clone(),
                 space: space.clone(),
                 workspace: None,
             };

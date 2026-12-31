@@ -1,18 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use ccm_domain::backend::projects::{
-    ArchiveBlocker, Held, ProjectsDoc, RepoRecord, SpaceView, WorkspaceKind, WorkspaceRecord, WorkspaceRepo,
-};
-use claude_code_manager_core::registry::{self as stored, Registry, Space, Workspace};
+use ccm_domain::backend::projects::{ArchiveBlocker, Held, ProjectsDoc, RepoRecord, SpaceView, WorkspaceRecord, WorkspaceRepo};
+use claude_code_manager_core::registry::{self as stored, Registry, Workspace};
 use uuid::Uuid;
 
-/// The type each space's harness keeps for automations. One it does not name, or names wrongly, is none.
-pub(super) fn automation_kinds(spaces: &BTreeMap<String, Space>) -> BTreeMap<String, String> {
-    spaces.iter().filter_map(|(name, s)| Some((name.clone(), s.automation_kind().ok()??))).collect()
-}
-
-pub(super) fn doc(registry: Result<Registry, String>, automations: &BTreeSet<String>, kinds: &BTreeMap<String, String>) -> ProjectsDoc {
+pub(super) fn doc(registry: Result<Registry, String>, automations: &BTreeSet<String>) -> ProjectsDoc {
     let registry = match registry {
         Ok(registry) => registry,
         Err(error) => return ProjectsDoc { error: Some(error), ..ProjectsDoc::default() },
@@ -21,21 +14,10 @@ pub(super) fn doc(registry: Result<Registry, String>, automations: &BTreeSet<Str
         .spaces
         .iter()
         .map(|(name, s)| SpaceView {
-            kinds: s
-                .kinds
-                .iter()
-                .map(|k| WorkspaceKind {
-                    key: k.key.clone(),
-                    title: k.settings.title.clone(),
-                    by_repo: k.settings.by_repo,
-                    default: k.settings.default,
-                })
-                .collect(),
             name: name.clone(),
             root: s.root.display().to_string(),
             harness: s.harness.to_string(),
             kb: s.kb.map(|id| id.to_string()),
-            automation_kind: kinds.get(name).cloned(),
         })
         .collect();
     let repos = registry
@@ -97,7 +79,6 @@ pub(in crate::real) fn workspace(id: Uuid, w: &Workspace, kb: Option<Uuid>) -> W
     WorkspaceRecord {
         id: id.to_string(),
         space: w.space,
-        kind: w.kind,
         former_paths: w.former_paths.iter().map(|p| p.display().to_string()).collect(),
         name: w.name,
         aliases: w.aliases,

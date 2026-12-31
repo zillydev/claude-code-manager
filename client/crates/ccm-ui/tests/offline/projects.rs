@@ -223,7 +223,7 @@ fn reopening_the_selector_under_a_space_filter_opens_on_that_space() {
     assert_eq!((lit.label.name.as_str(), lit.checked), ("Other", true));
     escape(&mut app.rt);
 
-    // A workspace (spike, feature, case) or repo reopens on its owning space with that row checked and highlighted.
+    // A workspace or repo reopens on its owning space with that row checked and highlighted.
     for (pick, space, label) in [
         (project("rune"), Some("personal"), "Rune Virtualizer"),
         (project("selector"), Some("personal"), "Selector Redesign"),
@@ -657,7 +657,10 @@ fn arrows_fold_repos_and_the_toggle_resets_when_the_popover_reopens() {
     assert!(labels(&app).contains(&"UUID Projects".into()) && !labels(&app).contains(&"Proj KB Audit".into()));
     key(&mut app, Key::Left);
     assert!(!labels(&app).contains(&"UUID Projects".into()));
-    key(&mut app, Key::Down);
+    let workbench = labels(&app).iter().position(|l| l == "workbench").unwrap();
+    while app.rt.state.session().menu.cursor < workbench {
+        key(&mut app, Key::Down);
+    }
     key(&mut app, Key::Right);
     assert!(labels(&app).contains(&"Proj KB Audit".into()));
     key(&mut app, Key::Down);
@@ -838,7 +841,7 @@ fn a_rename_keeps_the_old_name_as_an_alias_and_an_empty_or_unchanged_one_does_no
     let p = stored(&app, "selector");
     assert_eq!((&p["name"], &p["aliases"]), (&json!("Project Selector"), &json!(["picker", "2e41", "Selector Redesign"])));
 
-    act(&mut app, "New spike");
+    act(&mut app, "New workspace");
     key(&mut app, Key::Enter);
     assert_eq!(says(&app, "project-name-note"), "A name you type is never replaced by the AI title");
     type_text(&mut app.rt, "Fonts");
@@ -1291,9 +1294,14 @@ fn a_search_folds_archived_matches_and_unarchives_from_there() {
 fn rows_and_the_header_drop_what_the_filter_already_says() {
     let mut app = start(registry_seed());
     let all = shown_projects(&app);
-    for label in
-        ["claude-manager · UUID Projects", "acme-core · API-534", "Shared Hooks", "Personal · New spike", "Acme · New case", "usage-tiers"]
-    {
+    for label in [
+        "claude-manager · UUID Projects",
+        "acme-core · API-534",
+        "Shared Hooks",
+        "Personal · New workspace",
+        "Acme · New workspace",
+        "usage-tiers",
+    ] {
         assert!(all.contains(&label.to_owned()), "{label} in {all:#?}");
     }
     let row = app.row("session-2");
@@ -1319,7 +1327,7 @@ fn rows_and_the_header_drop_what_the_filter_already_says() {
     }
     app.rt.update(|s, _| s.session_mut().set_project(Some(ProjectPick::Space("personal".into()))));
     let personal = shown_projects(&app);
-    assert!(personal.contains(&"New spike".into()) && personal.contains(&"workbench · Proj KB Audit".into()), "{personal:#?}");
+    assert!(personal.contains(&"New workspace".into()) && personal.contains(&"workbench · Proj KB Audit".into()), "{personal:#?}");
     let accent = app.rt.state.session().config().theme.clone();
     assert_eq!(accent, "github-dark");
     let dark = ccm_ui::tokens::palette(true);
@@ -1329,7 +1337,7 @@ fn rows_and_the_header_drop_what_the_filter_already_says() {
 }
 
 #[test]
-fn new_offers_a_workspace_per_space_and_type_the_recent_ones_and_one_in_the_repo_typed() {
+fn new_offers_a_workspace_per_space_the_recent_ones_and_one_in_the_repo_typed() {
     let mut app = start(registry_seed());
     click(&mut app.rt, "new-session");
     let offered = |app: &TestApp| -> Vec<(Option<String>, String)> {
@@ -1337,7 +1345,7 @@ fn new_offers_a_workspace_per_space_and_type_the_recent_ones_and_one_in_the_repo
     };
     let items = offered(&app);
     let fresh: Vec<&str> = items.iter().filter(|(s, _)| s.as_deref() == Some("New")).map(|(_, l)| l.as_str()).collect();
-    assert_eq!(fresh, ["Feature in Acme", "Case in Acme", "Feature in Personal", "Spike in Personal"]);
+    assert_eq!(fresh, ["Workspace in Acme", "Workspace in Personal"]);
     let recent: Vec<&str> = items.iter().filter(|(s, _)| s.as_deref() == Some("Recent workspaces")).map(|(_, l)| l.as_str()).collect();
     assert_eq!(recent[..3], ["UUID Projects", "API-534", "Selector Redesign"]);
     assert_eq!(items.last().map(|(_, l)| l.as_str()), Some("Other folder…"));
@@ -1350,11 +1358,11 @@ fn new_offers_a_workspace_per_space_and_type_the_recent_ones_and_one_in_the_repo
     assert!((time[0] - dot[0] - dot[2] - 6.0).abs() < 0.6, "the dot sits beside its time, as in the selector: {dot:?} {time:?}");
     type_text(&mut app.rt, "workb");
     let found = app.rt.state.session().menu_items(Menu::NewSession);
-    assert_eq!((found[0].section.as_deref(), found[0].label.as_str()), (Some("New"), "Feature in workbench"));
+    assert_eq!((found[0].section.as_deref(), found[0].label.as_str()), (Some("New"), "Workspace in workbench"));
     key(&mut app, Key::Enter);
     let target = app.rt.state.session().chat.lazy.as_ref().map(|l| l.target.clone()).unwrap();
     assert_eq!((target.space.as_str(), target.repo), ("personal", Some(pid("wb"))));
-    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in", "workbench"));
+    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New workspace in", "workbench"));
     assert!(has(&app, "start-repo"));
 }
 
@@ -1418,7 +1426,7 @@ fn new_never_starts_in_a_knowledge_base_or_a_repo_s_main_copy() {
         let mut app = start(registry_seed());
         let repo = at(&app, "cm");
         if typed {
-            assert_eq!(offered(&mut app, &repo)[0], "Feature in claude-manager");
+            assert_eq!(offered(&mut app, &repo)[0], "Workspace in claude-manager");
             key(&mut app, Key::Enter);
         } else {
             app.rt.update(move |s, _| s.session_mut().new_session(&format!("{repo}/../{}/", pid("cm"))));
@@ -1549,16 +1557,16 @@ fn the_first_send_makes_the_workspace_opens_its_repo_and_starts_the_session_ther
     app.pump_until("the prompt", |rt| went(rt, "Reply with ok"));
     let workspace = made(&app);
     assert_eq!(workspace.len(), 1, "one send, one workspace");
-    assert!(workspace[0].join("worktrees/switchboard/README.md").is_file() && workspace[0].join("AGENTS.md").is_file());
+    assert!(workspace[0].join("worktrees/switchboard/README.md").is_file() && workspace[0].join("notes").is_dir());
     let id = app.rt.state.session().active_id().cloned().unwrap();
     assert_eq!(app.rt.state.session().data().created.get(&id).map(|c| c.cwd.clone()), Some(workspace[0].display().to_string()));
     assert_eq!(app.rt.state.session().chat.draft.text, "Reply with ok please", "what was typed after the press waits in the session's box");
     assert!(app.rt.state.session().chat.lazy.is_none());
     assert!(!app.rt.state.shared().composer_doc().drafts.keys().any(|k| k.starts_with("lazy:")), "its draft is spent");
-    assert_eq!(says(&app, "session-project"), "New feature", "under its repo's filter the repo goes unsaid");
+    assert_eq!(says(&app, "session-project"), "New workspace", "under its repo's filter the repo goes unsaid");
     open_picker(&mut app);
     let at = labels(&app).iter().position(|l| l == "switchboard").unwrap();
-    assert_eq!((labels(&app)[at + 1].as_str(), rows(&app)[at + 1].child), ("New feature", true), "listed under its repo");
+    assert_eq!((labels(&app)[at + 1].as_str(), rows(&app)[at + 1].child), ("New workspace", true), "listed under its repo");
 }
 
 #[test]
@@ -1574,7 +1582,7 @@ fn a_repo_with_a_main_copy_opens_with_no_word_of_a_clone() {
 }
 
 #[test]
-fn a_space_s_new_workspace_is_of_its_default_type() {
+fn a_space_s_new_workspace_is_listed_under_no_repo() {
     let mut app = start(playing(registry_seed()));
     start_on(&mut app, ProjectPick::Space("personal".into()));
     click(&mut app.rt, "new-session");
@@ -1586,7 +1594,7 @@ fn a_space_s_new_workspace_is_of_its_default_type() {
     let id = path.file_name().unwrap().to_str().unwrap().to_owned();
     open_picker(&mut app);
     let row = rows(&app).into_iter().find(|r| r.project.as_ref() == Some(&id)).unwrap();
-    assert_eq!((row.section.as_deref(), row.label.untitled), (Some("Spikes"), true));
+    assert_eq!((row.child, row.section.as_deref(), row.label.untitled), (false, None, true));
 }
 
 #[test]

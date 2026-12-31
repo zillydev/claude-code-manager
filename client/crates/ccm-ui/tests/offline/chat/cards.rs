@@ -312,7 +312,7 @@ impl Painter {
 }
 
 /// An option's preview as Claude writes one: columns with an indent, a list marker and a rule, and no code fence.
-const MOCKUP: &str = "New feature in [ app v ]\n  +--------------------+\n  | REPOS              |\n  |   app-core     12m |\n  + Spike in Personal  |\n\n    Other folder...    |\n---";
+const MOCKUP: &str = "New workspace in [ app v ]\n  +--------------------+\n  | REPOS              |\n  |   app-core     12m |\n  + Work in Personal   |\n\n    Other folder...    |\n---";
 
 /// A mockup taller than half of either picture size, so its card scrolls.
 pub(crate) fn tall_mockup() -> String {

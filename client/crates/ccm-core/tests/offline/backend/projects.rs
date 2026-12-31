@@ -54,7 +54,7 @@ impl Rig {
     }
 
     fn create(&mut self, ask: u64) -> WorkspacePrep {
-        self.act(ask, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false, creation: None });
+        self.act(ask, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, automation: false, creation: None });
         self.prepared(ask)
     }
 
@@ -93,11 +93,6 @@ fn the_poller_sends_outside_edits_once_and_names_a_broken_file_without_touching_
     let doc = rig.projects_until("the edit another process made", |doc| !doc.workspaces.is_empty());
     let space = &doc.spaces[0];
     assert_eq!(space.name, "dev");
-    assert_eq!(
-        space.kinds.iter().map(|k| (k.key.as_str(), k.title.as_str(), k.default, k.by_repo)).collect::<Vec<_>>(),
-        [("sample", "Samples", true, true), ("review", "Reviews", false, false)]
-    );
-    assert_eq!(find(&doc, &id).kind, "sample");
     assert_eq!(space.root, path(&dirs.work));
     assert_eq!(doc.repos[0].id, space.harness);
     let w = find(&doc, &id);
@@ -111,7 +106,7 @@ fn the_poller_sends_outside_edits_once_and_names_a_broken_file_without_touching_
     rig.backend.poll_now();
     let broken = rig.projects_until("the broken file", |doc| doc.error.is_some());
     assert!(broken.workspaces.is_empty() && broken.error.is_some_and(|e| e.contains("registry.json")));
-    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false, creation: None });
+    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, automation: false, creation: None });
     assert!(matches!(rig.outcome(1), ProjectActionOutcome::Failed { error } if error.contains("registry.json")));
     assert_eq!(std::fs::read(&registry).unwrap_or_else(|e| panic!("{e}")), b"{", "never overwritten");
 
@@ -129,7 +124,7 @@ fn each_action_stores_its_change_and_answers_its_own_ask() {
     let dirs = rig.dirs();
     let (other, _) = workspace(&dirs, "Base");
     let made = rig.create(1);
-    assert!(Path::new(&made.path).join("AGENTS.md").is_file());
+    assert!(Path::new(&made.path).join("notes").is_dir() && !Path::new(&made.path).join("AGENTS.md").exists());
     let id = made.id;
     let project = || id.clone();
     rig.rewind(0);
@@ -229,32 +224,28 @@ fn a_held_registry_stalls_no_other_command_and_one_workspace_s_edits_keep_their_
 }
 
 #[test]
-fn kind_changes_wait_their_turn_off_worker() {
+fn a_workspace_s_changes_wait_their_turn_off_worker() {
     let mut rig = rig();
     let dirs = rig.dirs();
-    rig.act(
-        1,
-        ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()), automation: false, creation: None },
-    );
+    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, automation: false, creation: None });
     let made = rig.prepared(1);
     let workspace = made.id;
-    rig.act(2, ProjectAction::SetKind { workspace: workspace.clone(), kind: "sample".into() });
-    assert_eq!(rig.outcome(2), ProjectActionOutcome::Done);
-    let title = Path::new(&made.path).join("title");
-    std::fs::remove_file(&title).unwrap();
+    assert!(Path::new(&made.path).join("notes").is_dir());
     let held = hold(&dirs.config.join("registry.json.lock"));
-    rig.act(3, ProjectAction::Rename { workspace: workspace.clone(), name: "During".into() });
-    rig.act(4, ProjectAction::SetKind { workspace: workspace.clone(), kind: "review".into() });
-    rig.act(5, ProjectAction::Rename { workspace: workspace.clone(), name: "After".into() });
+    let names = ["During", "Again", "After"];
+    for (ask, name) in (2..).zip(names) {
+        rig.act(ask, ProjectAction::Rename { workspace: workspace.clone(), name: name.into() });
+    }
     rig.send(Command::LoadSettings);
     rig.until("worker remains responsive", |e| matches!(e, Event::Settings(_)));
     drop(held);
-    for ask in 3..=5 {
+    for ask in 2..=4 {
         assert_eq!(rig.outcome(ask), ProjectActionOutcome::Done);
     }
-    assert_eq!(std::fs::read_to_string(title).unwrap(), "During");
-    rig.act(6, ProjectAction::Archive { workspace, force: false, pause: false });
-    assert_eq!(rig.outcome(6), ProjectActionOutcome::Done);
+    let stored = store(&dirs).load().unwrap().workspaces.into_values().next().unwrap();
+    assert_eq!((stored.name.as_str(), stored.aliases.as_slice()), ("After", &["During", "Again"].map(str::to_owned)[..]));
+    rig.act(5, ProjectAction::Archive { workspace, force: false, pause: false });
+    assert_eq!(rig.outcome(5), ProjectActionOutcome::Done);
 }
 
 #[test]
@@ -363,10 +354,7 @@ fn a_title_generated_outside_the_app_names_its_workspace_and_a_prompt_never_does
 fn a_live_agy_session_names_its_untitled_workspace_from_its_first_title() {
     let mut rig = rig();
     rig.window("main#1");
-    rig.act(
-        1,
-        ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, kind: Some("review".into()), automation: false, creation: None },
-    );
+    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, automation: false, creation: None });
     let made = rig.prepared(1);
     rig.send(Command::NewSession { cwd: made.path.clone(), ask: 2 });
     let Event::SessionCreated { session, .. } = rig.until("the new session", |e| matches!(e, Event::SessionCreated { .. })) else {
@@ -376,7 +364,7 @@ fn a_live_agy_session_names_its_untitled_workspace_from_its_first_title() {
     rig.prompt(&session, "Reply with exactly: ok");
     let doc = rig.projects_until("Agy's live title", |doc| named(doc, &made.id, "Ok Command Response"));
     let stored = find(&doc, &made.id);
-    assert_eq!((stored.kind.as_str(), stored.aliases.as_slice()), ("review", &[][..]));
+    assert!(stored.aliases.is_empty());
 }
 
 #[test]
@@ -386,10 +374,9 @@ fn failed_creation_returns_a_refusal_and_leaves_no_workspace() {
     let store = store(&dirs);
     let reg = store.load().unwrap_or_else(|e| panic!("{e:#}"));
     let space = &reg.spaces["dev"];
-    let template = space.repo_path(space.harness).join("kinds/sample/template");
-    std::fs::rename(&template, template.with_file_name("missing")).unwrap_or_else(|e| panic!("{e}"));
-    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: false, creation: None });
-    assert!(matches!(rig.outcome(1),ProjectActionOutcome::Failed{error} if error.contains("template")));
+    std::fs::write(space.repo_path(space.harness).join("skills"), "no folder").unwrap_or_else(|e| panic!("{e}"));
+    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, automation: false, creation: None });
+    assert!(matches!(rig.outcome(1),ProjectActionOutcome::Failed{error} if error.contains("skills")));
     assert!(store.load().unwrap_or_else(|e| panic!("{e:#}")).workspaces.is_empty());
     assert_eq!(std::fs::read_dir(space.root.join("w")).unwrap_or_else(|e| panic!("{e}")).count(), 0);
 }
@@ -411,47 +398,23 @@ fn first_repo_and_copy_blockers_reach_the_window() {
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(out.status.success(), "{args:?} {out:?}");
     };
-    std::fs::create_dir_all(source.join("kinds/sample/template")).unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(
-        source.join("space.toml"),
-        "clone='local/{name}'\ngithub_account='test'\n[kinds.sample]\ntitle='Samples'\nby_repo=true\n[kinds.other]\ntitle='Others'\ndefault=true",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    std::fs::write(source.join("kinds/sample/template/AGENTS.md"), "hello").unwrap_or_else(|e| panic!("{e}"));
-    std::fs::create_dir_all(source.join("kinds/other/template")).unwrap();
-    std::fs::write(source.join("kinds/other/template/AGENTS.md"), "other").unwrap();
+    std::fs::create_dir_all(&source).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(source.join("space.toml"), "clone='local/{name}'\ngithub_account='test'").unwrap_or_else(|e| panic!("{e}"));
     git(&["init", "-b", "main"]);
     git(&["add", "."]);
     git(&["-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-m", "seed"]);
     git(&["clone", "--bare", ".", &path(&remote)]);
     let store = store(&dirs);
     let space = store.add_space("dev", &dirs.work, &path(&remote)).unwrap_or_else(|e| panic!("{e:#}"));
-    let action = || ProjectAction::CreateWorkspace {
-        kind: None,
-        space: "dev".into(),
-        repo: Some(space.harness.to_string()),
-        automation: false,
-        creation: None,
-    };
-    rig.act(
-        9,
-        ProjectAction::CreateWorkspace {
-            kind: Some("other".into()),
-            space: "dev".into(),
-            repo: Some(space.harness.to_string()),
-            automation: false,
-            creation: None,
-        },
-    );
-    assert!(matches!(rig.outcome(9), ProjectActionOutcome::Failed { error } if error.contains("\"other\"") && error.contains("sample")));
-    assert!(store.load().unwrap_or_else(|e| panic!("{e}")).workspaces.is_empty());
-    let collision = space.repo_path(space.harness).join("kinds/sample/template/worktrees/starter");
-    std::fs::create_dir_all(&collision).unwrap_or_else(|e| panic!("{e}"));
+    let action =
+        || ProjectAction::CreateWorkspace { space: "dev".into(), repo: Some(space.harness.to_string()), automation: false, creation: None };
+    let skills = space.repo_path(space.harness).join("skills");
+    std::fs::write(&skills, "no folder").unwrap_or_else(|e| panic!("{e}"));
     rig.act(1, action());
-    assert!(matches!(rig.outcome(1),ProjectActionOutcome::Failed{error} if error.contains("--as")));
+    assert!(matches!(rig.outcome(1), ProjectActionOutcome::Failed { error } if error.contains("skills")));
     assert!(store.load().unwrap_or_else(|e| panic!("{e}")).workspaces.is_empty());
-    assert_eq!(std::fs::read_dir(space.root.join("w")).unwrap_or_else(|e| panic!("{e}")).count(), 0);
-    std::fs::remove_dir(collision).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(std::fs::read_dir(space.root.join("w")).unwrap_or_else(|e| panic!("{e}")).count(), 0, "nor the checkout it had opened");
+    std::fs::remove_file(skills).unwrap_or_else(|e| panic!("{e}"));
     rig.act(2, action());
     let made = rig.prepared(2);
     let checkout = Path::new(&made.path).join("worktrees/starter");
@@ -489,7 +452,7 @@ fn an_automations_sessions_are_marked_as_its_workspace_and_its_links_change() {
         write_session(&dirs.claude, "-work-app", RICH_ID, RICH);
     });
     let db = store(&rig.dirs()).automations();
-    rig.act(1, ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: true, creation: None });
+    rig.act(1, ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, automation: true, creation: None });
     let made = rig.prepared(1);
     let id = Uuid::parse_str(&made.id).unwrap();
     rig.send(Command::Projects(ProjectsCommand::Load));

@@ -192,22 +192,22 @@ order by blocked desc, errors desc, runs desc, hook, event",
 
 /// The views, the conventions, the functions and worked queries.
 pub const SCHEMA: &str = r#"Views (scope flags narrow every one; copied turns are left out unless --copies)
-sessions   sid id provider workspace repos kind space label cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows workers child_calls child_failed child_in_tok child_out_tok swarms in_tok out_tok cache_write cache_read read_chars forked_from spawned_by spawn_root versions error
-turns      sid n id at ts provider workspace repos kind space turn_kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
-prompts    sid n at ts provider workspace repos kind space turn_kind source after_interrupt text chars reply_to last_call
-replies    sid n at ts provider workspace repos kind space trigger turns calls failed out_tok duration_ms closing
-calls      sid n k at ts provider workspace repos kind space tool op summary input input_chars program programs path is_error tool_failed exit_code rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
-questions  sid n k q at ts provider workspace repos kind space header question options answer rejected wait_ms
-events     sid n at ts provider workspace repos kind space type data
+sessions   sid id provider workspace repos space label cwd branch title started ended turns copied prompts calls failed compactions abandoned subagents workflows workers child_calls child_failed child_in_tok child_out_tok swarms in_tok out_tok cache_write cache_read read_chars forked_from spawned_by spawn_root versions error
+turns      sid n id at ts provider workspace repos space turn_kind text chars copy reply_n model effort skill version interrupted calls failed in_tok out_tok cache_write cache_read
+prompts    sid n at ts provider workspace repos space turn_kind source after_interrupt text chars reply_to last_call
+replies    sid n at ts provider workspace repos space trigger turns calls failed out_tok duration_ms closing
+calls      sid n k at ts provider workspace repos space tool op summary input input_chars program programs path is_error tool_failed exit_code rejected signature result_head result_tail result_chars result_lines duration_ms meta skill model
+questions  sid n k q at ts provider workspace repos space header question options answer rejected wait_ms
+events     sid n at ts provider workspace repos space type data
 commands   calls where op = 'shell', plus command
 failures   calls where is_error = 1 and rejected = 0
-children   sid addr provider workspace repos kind space child child_kind parent workflow call_at name role model state turns calls failed in_tok out_tok cache_write cache_read duration_ms
-workflows  sid addr workspace repos kind space wf call_at name status summary model phases agents calls tokens duration_ms error result_head
-swarms     sid addr provider workspace repos kind space swarm_id title goal members posts inherited
-board      sid addr at seq ts workspace repos kind space post_kind agent mentions text
+children   sid addr provider workspace repos space child child_kind parent workflow call_at name role model state turns calls failed in_tok out_tok cache_write cache_read duration_ms
+workflows  sid addr workspace repos space wf call_at name status summary model phases agents calls tokens duration_ms error result_head
+swarms     sid addr provider workspace repos space swarm_id title goal members posts inherited
+board      sid addr at seq ts workspace repos space post_kind agent mentions text
 
 Conventions
-- workspace is the current name or outside folder. sessions.label adds the single counted repo for types grouped by repo. repos lists linked names separated by commas. kind and space are registry keys.
+- workspace is the current name or outside folder. sessions.label is `<repo> · <workspace>` when the workspace is linked to a repo. repos lists the repos opened or landed in the workspace, separated by commas, and leaves out one it is only linked to. space is a registry key.
 - Join on (sid,n), plus k for a call. Use at with ccm session show.
 - UTC ISO-8601 ts compares as text. *_tok are reported tokens, *_chars are characters. tok(chars) estimates tokens.
 - provider is claude, agy, codex or opencode. op normalizes tool names across providers.
@@ -223,7 +223,6 @@ x REGEXP 'pattern' (case-insensitive) · regexp_substr(text, 'pattern') (first m
 Examples
 select workspace, max(ended) from sessions group by workspace
 select sid, repos from sessions where instr(','||repos||',', ',app,') > 0
-select kind, count(*) from sessions group by kind
 select space, count(*) from calls group by space
 select provider, program, count(*) n, sum(is_error) failed from commands group by 1, 2 order by failed desc limit 10
 select signature, count(*) n, min(at) example from failures where tool like 'mcp__%' group by 1 order by n desc limit 10

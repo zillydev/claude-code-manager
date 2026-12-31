@@ -33,9 +33,6 @@ pub struct ScopeArgs {
     /// One workspace by ID, path, name or alias.
     #[arg(long)]
     workspace: Option<String>,
-    /// Workspaces of this type.
-    #[arg(long)]
-    kind: Option<String>,
     /// Workspaces registered in this space.
     #[arg(long)]
     space: Option<String>,
@@ -85,7 +82,7 @@ impl ScopeArgs {
         }
         Ok(Scope {
             work: claude_code_manager_core::registry::WorkFilter {
-                repo: self.repo.clone(), workspace: self.workspace.clone(), kind: self.kind.clone(), space: self.space.clone(),
+                repo: self.repo.clone(), workspace: self.workspace.clone(), space: self.space.clone(),
             },
             provider: self.provider.clone(),
             since: self.since.as_deref().map(|s| scope::when(s, false)).transpose()?,
@@ -101,7 +98,7 @@ impl ScopeArgs {
     fn flags(&self) -> String {
         let mut out = String::new();
         let mut add = |name: &str, value: &str| out.push_str(&flag(name, value));
-        for (name, value) in [("--repo",&self.repo),("--workspace",&self.workspace),("--kind",&self.kind),("--space",&self.space)] {
+        for (name, value) in [("--repo",&self.repo),("--workspace",&self.workspace),("--space",&self.space)] {
             if let Some(v) = value { add(name,v); }
         }
         if let Some(p) = &self.provider {
@@ -132,7 +129,7 @@ impl ScopeArgs {
     }
 
     fn json(&self, scope: &Scope) -> serde_json::Value {
-        json!({ "repo": self.repo, "workspace": self.workspace, "kind": self.kind, "space": self.space, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies, "workers": self.workers })
+        json!({ "repo": self.repo, "workspace": self.workspace, "space": self.space, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies, "workers": self.workers })
     }
 }
 

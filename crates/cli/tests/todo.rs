@@ -384,7 +384,7 @@ fn an_opencode_claim_uses_the_commands_session_over_the_inherited_client() {
 fn claims_and_archive_groups_are_distinct() {
     let mut s = Sandbox::setup();
     let work = s.linked("work");
-    let notes = s.create("notes");
+    let papers = s.create("papers");
     s.cd(work["path"].as_str().unwrap());
     s.error(&["add", "sessionless", "--claim", "-w"]);
     let a = s.todo(&["add", "first", "--claim", "-w", "--session", "one"]);
@@ -395,7 +395,7 @@ fn claims_and_archive_groups_are_distinct() {
         "claim",
         id(&a),
         "--workspace",
-        "notes",
+        "papers",
         "--force",
         "--session",
         "two",
@@ -418,13 +418,13 @@ fn claims_and_archive_groups_are_distinct() {
     assert_eq!(claimed["claimed_by"]["session"], "two");
     let adopted = call(&["claim", id(&b)]);
     assert_eq!(adopted["claimed_by"]["session"], "two");
-    let other = call(&["claim", id(&b), "--workspace", "notes", "--force"]);
-    assert_eq!(other["claimed_by"]["workspace"], id(&notes));
+    let other = call(&["claim", id(&b), "--workspace", "papers", "--force"]);
+    assert_eq!(other["claimed_by"]["workspace"], id(&papers));
     assert_eq!(other["claimed_by"]["session"], Value::Null);
     let finished = call(&["done", id(&b)]);
-    assert_eq!(finished["done_by"]["workspace"], id(&notes));
+    assert_eq!(finished["done_by"]["workspace"], id(&papers));
     assert_eq!(
-        s.titles(&["ls", "--workspace", "notes", "--done"]),
+        s.titles(&["ls", "--workspace", "papers", "--done"]),
         ["second"]
     );
     s.todo(&["reopen", id(&b)]);
@@ -780,14 +780,14 @@ fn shared_repo_names_need_space_on_every_verb_and_claims_stay_local() {
 fn workspace_short_flag_only_consumes_a_reference_on_lists() {
     let mut s = Sandbox::setup();
     let work = s.create("work");
-    s.create("notes");
+    s.create("papers");
     s.cd(work["path"].as_str().unwrap());
     let task = s.todo(&["add", "-w", "two", "words"]);
-    s.todo(&["add", "elsewhere", "--workspace", "notes"]);
+    s.todo(&["add", "elsewhere", "--workspace", "papers"]);
     for verb in ["ls", "ready"] {
         assert_eq!(s.titles(&[verb, "-w"]), ["two words"]);
-        assert_eq!(s.titles(&[verb, "-w", "notes"]), ["elsewhere"]);
-        s.run("todo", &[verb, "--all", "-w", "notes"], 2);
+        assert_eq!(s.titles(&[verb, "-w", "papers"]), ["elsewhere"]);
+        s.run("todo", &[verb, "--all", "-w", "papers"], 2);
         s.run("todo", &[verb, "--repo", "dev-harness", "-w"], 2);
     }
     s.todo(&["move", "-w", id(&task)]);
@@ -804,11 +804,11 @@ fn workspace_short_flag_only_consumes_a_reference_on_lists() {
 fn workspace_add_records_the_caller_unless_claiming_for_the_destination() {
     let mut s = Sandbox::setup();
     let work = s.create("work");
-    let notes = s.create("notes");
+    let papers = s.create("papers");
     s.cd(work["path"].as_str().unwrap());
     let add = |title: &str, flags: &[&str]| {
         let out = s
-            .command("todo", &["add", title, "--workspace", "notes", "--json"])
+            .command("todo", &["add", title, "--workspace", "papers", "--json"])
             .env("CCM_SESSION_ID", "one")
             .args(flags)
             .output()
@@ -817,17 +817,17 @@ fn workspace_add_records_the_caller_unless_claiming_for_the_destination() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let filed = add("x", &[]);
-    assert_eq!(filed["workspace"], id(&notes));
+    assert_eq!(filed["workspace"], id(&papers));
     assert_eq!(
         filed["updated_by"],
         json!({"workspace":id(&work),"session":"one"})
     );
     let claimed = add("y", &["--claim", "--session", "two"]);
-    assert_eq!(claimed["claimed_by"]["workspace"], id(&notes));
+    assert_eq!(claimed["claimed_by"]["workspace"], id(&papers));
     assert_eq!(claimed["claimed_by"]["session"], "two");
     assert_eq!(
         claimed["updated_by"],
-        json!({"workspace":id(&notes),"session":"two"})
+        json!({"workspace":id(&papers),"session":"two"})
     );
 }
 

@@ -9,7 +9,7 @@ Use `ccm`; if it is missing, tell the user to run `cargo install --git https://g
 
 Workers are ordinary native sessions backed by one shared, auto-started, idle-exiting Unix-socket daemon (`ccm _daemon`). Each works with `session-read` (`ccm session read` / `ccm sessions`) and, where `Claude Code Manager.app` is installed, appears there and opens at `claude-code-manager://session/<id>`.
 
-Before starting new work, use `ccm workspace ls <text>` or `ccm workspace ls --repo <repo>`. If a workspace covers it, tell the user before starting a duplicate. `ccm workspace get <ref>` gives its path and running session IDs. Search its history with `ccm sessions list --workspace <ref>`. Combine `--repo`, `--kind` and `--space` to narrow the search.
+Before starting new work, use `ccm workspace ls <text>` or `ccm workspace ls --repo <repo>`. If a workspace covers it, tell the user before starting a duplicate. `ccm workspace get <ref>` gives its path and running session IDs. Search its history with `ccm sessions list --workspace <ref>`. Combine `--repo` and `--space` to narrow the search.
 
 ## Control loop
 

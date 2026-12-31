@@ -113,7 +113,7 @@ const AUTOMATIONS_SPLIT: (&[Case], &[Case]) = automations::CASES.split_at(10);
 const GROUP_AUTOMATIONS_OVERVIEW: &[Spec] = &[spec(AUTOMATIONS_SPLIT.0, &SIZES)];
 const GROUP_AUTOMATIONS_RUN: &[Spec] = &[spec(AUTOMATIONS_SPLIT.1, &SIZES)];
 // Two balanced halves, which libtest runs side by side.
-const PROJECTS_SPLIT: (&[Case], &[Case]) = projects::CASES.split_at(13);
+const PROJECTS_SPLIT: (&[Case], &[Case]) = projects::CASES.split_at(14);
 const GROUP_PROJECTS_EDITS: &[Spec] = &[fresh_spec(PROJECTS_SPLIT.0, &SIZES)];
 const GROUP_PROJECTS_NEW: &[Spec] = &[fresh_spec(PROJECTS_SPLIT.1, &SIZES)];
 

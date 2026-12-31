@@ -8,8 +8,8 @@ mod file;
 pub(crate) mod git;
 pub mod guard;
 pub mod kb;
-mod kinds;
 mod labels;
+mod legacy;
 mod land;
 mod linked;
 mod locks;
@@ -21,12 +21,10 @@ mod resolve;
 mod sessions;
 mod space;
 mod sync;
-mod template;
 
 pub use archive::{CopyBlocker, Restored};
 pub use catalog::{Catalog, CatalogEntry};
 pub use create::NewWorkspace;
-pub use kinds::{KindSettings, WorkspaceKind};
 pub use land::Landed;
 pub use locks::ArchiveLease;
 pub use open::Opened;
@@ -49,7 +47,6 @@ pub use space::SpaceConfig;
 #[serde(deny_unknown_fields)]
 pub struct Space {
     pub root: PathBuf,
-    pub kinds: Vec<WorkspaceKind>,
     pub harness: Uuid,
     pub kb: Option<Uuid>,
 }
@@ -94,7 +91,6 @@ pub struct Link {
 pub struct Workspace {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub former_paths: Vec<PathBuf>,
-    pub kind: String,
     pub space: String,
     pub path: PathBuf,
     pub name: String,
@@ -121,6 +117,9 @@ pub struct Registry {
     pub spaces: BTreeMap<String, Space>,
     pub repos: BTreeMap<Uuid, Repo>,
     pub workspaces: BTreeMap<Uuid, Workspace>,
+    /// The workspaces with an automation record, as `RegistryStore::load` found them.
+    #[serde(skip)]
+    automations: HashSet<Uuid>,
 }
 
 impl Default for Registry {
@@ -130,6 +129,7 @@ impl Default for Registry {
             spaces: BTreeMap::new(),
             repos: BTreeMap::new(),
             workspaces: BTreeMap::new(),
+            automations: HashSet::new(),
         }
     }
 }
@@ -144,7 +144,6 @@ impl Registry {
         let mut roots = HashSet::new();
         for (key, s) in &self.spaces {
             validate_space_name(key)?;
-            kinds::validate(&s.kinds)?;
             ensure!(
                 s.root.is_absolute()
                     && !s.root.components().any(|c| c == Component::ParentDir)
@@ -216,7 +215,6 @@ impl Registry {
                     }
                 }
             }
-            ensure!(kinds::valid_key(&w.kind), "invalid workspace kind");
             ensure!(label(&w.name, true)? == w.name, "untrimmed workspace name");
             names.insert((&w.space, w.name.to_lowercase()));
             if let Some(repo) = w.linked_repo {

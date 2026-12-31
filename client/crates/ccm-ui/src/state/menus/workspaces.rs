@@ -1,6 +1,5 @@
-//! "+ New", a start screen's types and Settings' default project over a registry: a new workspace per space and type (and
-//! in a repo the query names), the workspaces used last, and every space, repo and workspace a window can start filtered
-//! by.
+//! "+ New" and Settings' default project over a registry: a new workspace per space (and in a repo the query names), the
+//! workspaces used last, and every space, repo and workspace a window can start filtered by.
 
 use ccm_domain::MachineId;
 use ccm_domain::backend::projects::{Place, RepoRecord};
@@ -10,7 +9,7 @@ use super::{MenuItem, Pick};
 use crate::list::ProjectPick;
 use crate::list::paths::absolute;
 use crate::list::projects::Folder;
-use crate::list::registry::{Label, Project, capitalized, kind_name};
+use crate::list::registry::{Label, Project, capitalized};
 use crate::list::time::ago;
 use crate::state::State;
 use crate::state::chat::lazy::LazyTarget;
@@ -21,7 +20,7 @@ const RECENT_WORKSPACES: &str = "Recent workspaces";
 const RECENT: usize = 8;
 
 impl State {
-    /// "+ New"'s items for `query`: a typed path, a new workspace per space and type and in each repo the query names, the
+    /// "+ New"'s items for `query`: a typed path, a new workspace per space and in each repo the query names, the
     /// active workspaces newest first, then the ways to any other folder.
     pub(super) fn new_items(&self, query: &str) -> Vec<MenuItem> {
         let doc = &self.data.work;
@@ -35,12 +34,11 @@ impl State {
         let automated = path.as_ref().and_then(|p| self.data.projects.owner(p)).is_some_and(|w| w.automation);
         let mut items: Vec<MenuItem> = path.iter().filter(|_| hidden.is_none() && !automated).map(|p| start_in(p, home)).collect();
 
-        let fresh = |target: LazyTarget, kind: &str, place: String| {
-            let says = format!("{} in {place}", capitalized(&kind_name(kind)));
-            MenuItem { section: Some(NEW.to_owned()), ..MenuItem::new(Pick::Lazy(target.of_kind(kind)), says, false) }
+        let fresh = |target: LazyTarget, place: &str| {
+            let says = format!("Workspace in {place}");
+            MenuItem { section: Some(NEW.to_owned()), ..MenuItem::new(Pick::Lazy(target), says, false) }
         };
-        let kinds = doc.spaces.iter().flat_map(|s| s.work_kinds().map(move |k| (s, &k.key)));
-        let offered = kinds.map(|(s, kind)| fresh(LazyTarget::space(&s.name), kind, capitalized(&s.name)));
+        let offered = doc.spaces.iter().map(|s| fresh(LazyTarget::space(&s.name), &capitalized(&s.name)));
         items.extend(offered.filter(|item| item.label.to_lowercase().contains(query)));
         let typed_in = |r: &RepoRecord| hidden.is_some_and(|h| h.id == r.id);
         let named = |r: &&RepoRecord| {
@@ -49,11 +47,7 @@ impl State {
         };
         let mut repos: Vec<&RepoRecord> = doc.repos.iter().filter(named).collect();
         repos.sort_by_key(|r| !typed_in(r));
-        items.extend(repos.into_iter().filter_map(|r| {
-            let target = LazyTarget::repo(r);
-            let kind = &target.makes(doc)?.key;
-            Some(fresh(target, kind, r.name.clone()))
-        }));
+        items.extend(repos.into_iter().map(|r| fresh(LazyTarget::repo(r), &r.name)));
 
         let tallies = self.tallies();
         let tally = |p: Project<'_>| tallies.workspaces.get(p.id()).copied().unwrap_or_default();
@@ -75,18 +69,6 @@ impl State {
         }));
         items.extend(self.elsewhere());
         items
-    }
-
-    /// The types of the shown start screen's space, the one it makes checked.
-    pub(super) fn kind_items(&self) -> Vec<MenuItem> {
-        if self.lazy_kinds().is_empty() {
-            return Vec::new();
-        }
-        let doc = &self.data.projects;
-        let Some(target) = self.chat.lazy.as_ref().map(|l| &l.target) else { return Vec::new() };
-        let now = target.makes(doc).map(|k| &k.key);
-        let kinds = doc.space(&target.space).into_iter().flat_map(|s| s.work_kinds());
-        kinds.map(|k| MenuItem::new(Pick::Kind(k.key.clone()), capitalized(&kind_name(&k.key)), Some(&k.key) == now)).collect()
     }
 
     /// Settings' default project: none, then each space with its repos and workspaces under it.

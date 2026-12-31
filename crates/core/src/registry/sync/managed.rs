@@ -225,20 +225,6 @@ impl<'a> Outputs<'a> {
         check: bool,
         build: impl FnOnce(&mut Self),
     ) -> Result<()> {
-        Self::run(root, state, check, true, build)
-    }
-
-    pub fn update(root: &'a Path, state: &Path, build: impl FnOnce(&mut Self)) -> Result<()> {
-        Self::run(root, state, false, false, build)
-    }
-
-    fn run(
-        root: &'a Path,
-        state: &Path,
-        check: bool,
-        prune: bool,
-        build: impl FnOnce(&mut Self),
-    ) -> Result<()> {
         ensure!(
             root.is_dir() && root.canonicalize()? == root,
             "missing or redirected folder {}",
@@ -259,12 +245,8 @@ impl<'a> Outputs<'a> {
                 out.recover(state)?;
             }
             build(&mut out);
-            if prune {
-                while let Some((rel, record)) = out.previous.pop_first() {
-                    out.discard(rel, record);
-                }
-            } else {
-                out.current.extend(std::mem::take(&mut out.previous));
+            while let Some((rel, record)) = out.previous.pop_first() {
+                out.discard(rel, record);
             }
             if !check {
                 out.save(state)?;
@@ -599,7 +581,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = RegistryStore::new(tmp.path().join("config"));
         let space = testkit::space(&store, "dev", &tmp.path().join("dev")).unwrap();
-        let source = space.kind_dir("sample").join("rules.md");
+        let source = space.repo_path(space.harness).join("rules.md");
         fs::write(&source, "first").unwrap();
         let (id, w) = store.create("dev", "demo", &[]).unwrap();
         let state = store.state(id);
@@ -608,7 +590,7 @@ mod tests {
         fs::write(&source, "latest").unwrap();
         assert!(state.with_added_extension("pending").exists());
         assert!(store
-            .session_context(crate::registry::guard::Client::Claude, &w.path)
+            .session_context(crate::registry::guard::Client::Agy, &w.path)
             .unwrap()
             .unwrap()
             .contains("latest"));

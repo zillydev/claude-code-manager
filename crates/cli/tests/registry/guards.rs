@@ -69,9 +69,8 @@ fn guarded() -> Sandbox {
             ("rules.md", "rules"),
             (
                 "space.toml",
-                "clone='owner/{name}'\ngithub_account='user'\nprotected_files=['~/.private-demo']\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true",
+                "clone='owner/{name}'\ngithub_account='user'\nprotected_files=['~/.private-demo']",
             ),
-            ("kinds/sample/template/AGENTS.md", "workspace"),
         ],
     );
     s.add("dev", &kit);

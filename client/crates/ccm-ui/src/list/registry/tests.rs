@@ -1,4 +1,4 @@
-use ccm_domain::backend::projects::{RepoRecord, WorkspaceKind, WorkspaceRepo};
+use ccm_domain::backend::projects::{RepoRecord, WorkspaceRepo};
 
 use super::*;
 use crate::list::time::{DAY_MS, HOUR_MS, MINUTE_MS};
@@ -7,17 +7,8 @@ mod search;
 
 const NOW: i64 = 1_800_000_000_000;
 
-/// A space whose harness defines features, which are grouped by repo, then `other`, which work starts as.
-fn space(name: &str, other: (&str, &str), kb: Option<&str>) -> SpaceView {
-    let kind = |key: &str, title: &str, by_repo| WorkspaceKind { key: key.into(), title: title.into(), by_repo, default: !by_repo };
-    SpaceView {
-        kinds: vec![kind("feature", "Features", true), kind(other.0, other.1, false)],
-        name: name.into(),
-        root: format!("/{name}"),
-        harness: "wb".into(),
-        kb: kb.map(str::to_owned),
-        automation_kind: None,
-    }
+fn space(name: &str, kb: Option<&str>) -> SpaceView {
+    SpaceView { name: name.into(), root: format!("/{name}"), harness: "wb".into(), kb: kb.map(str::to_owned) }
 }
 
 /// Repo `id` in `space`, named `name`, registered a day before `NOW`.
@@ -35,11 +26,10 @@ fn repo(id: &str, space: &str, name: &str) -> RepoRecord {
     }
 }
 
-/// Workspace `id` of type `kind` in `space`, named `name` with `repos` open and linked to none, made a day before `NOW`.
-fn workspace(id: &str, space: &str, kind: &str, name: &str, repos: &[&str]) -> WorkspaceRecord {
+/// Workspace `id` in `space`, named `name` with `repos` open and linked to none, made a day before `NOW`.
+fn workspace(id: &str, space: &str, name: &str, repos: &[&str]) -> WorkspaceRecord {
     WorkspaceRecord {
         former_paths: Vec::new(),
-        kind: kind.into(),
         id: id.into(),
         space: space.into(),
         path: format!("/{space}/w/{id}"),
@@ -56,7 +46,7 @@ fn workspace(id: &str, space: &str, kind: &str, name: &str, repos: &[&str]) -> W
 
 /// Workspace `id` linked to `repo`, which alone it has open.
 fn under(repo: &str, id: &str, space: &str, name: &str) -> WorkspaceRecord {
-    WorkspaceRecord { linked_repo: Some(repo.into()), ..workspace(id, space, "feature", name, &[repo]) }
+    WorkspaceRecord { linked_repo: Some(repo.into()), ..workspace(id, space, name, &[repo]) }
 }
 
 fn archived(w: WorkspaceRecord, ago: i64) -> WorkspaceRecord {
@@ -65,22 +55,19 @@ fn archived(w: WorkspaceRecord, ago: i64) -> WorkspaceRecord {
 
 fn doc() -> ProjectsDoc {
     ProjectsDoc {
-        spaces: vec![space("home", ("spike", "Spikes"), Some("hkb")), space("work", ("case", "Cases"), None)],
+        spaces: vec![space("home", Some("hkb")), space("work", None)],
         repos: vec![repo("cm", "home", "claude-manager"), repo("wb", "home", "wb"), repo("hkb", "home", "kb"), repo("ec", "work", "core")],
         workspaces: vec![
-            WorkspaceRecord {
-                linked_repo: Some("cm".into()),
-                ..workspace("uuid", "home", "feature", "UUID Projects", &["cm", "hkb", "wb"])
-            },
+            WorkspaceRecord { linked_repo: Some("cm".into()), ..workspace("uuid", "home", "UUID Projects", &["cm", "hkb", "wb"]) },
             WorkspaceRecord { aliases: vec!["proj-todo".into()], ..under("cm", "sel", "home", "Selector") },
             archived(under("cm", "old", "home", "Old Todo"), 21 * DAY_MS),
             under("wb", "audit", "home", ""),
-            workspace("both", "home", "feature", "Shared Hooks", &["wb", "cm"]),
-            workspace("rune", "home", "spike", "Rune Virtualizer", &["hkb"]),
-            workspace("fresh", "home", "spike", "", &[]),
+            workspace("both", "home", "Shared Hooks", &["wb", "cm"]),
+            workspace("rune", "home", "Rune Virtualizer", &["hkb"]),
+            workspace("fresh", "home", "", &[]),
             under("ec", "intg", "work", "API-534"),
-            workspace("slow", "work", "case", "Checkout timeout", &["ec"]),
-            workspace("sso", "work", "case", "", &[]),
+            workspace("slow", "work", "Checkout timeout", &["ec"]),
+            workspace("sso", "work", "", &[]),
         ],
         error: None,
     }
@@ -155,26 +142,43 @@ fn lines(doc: &ProjectsDoc, show: &Show) -> Vec<String> {
 }
 
 #[test]
-fn a_workspace_is_listed_once_in_its_type_s_section_with_none_of_its_repos_named() {
+fn repos_and_the_workspaces_under_none_share_one_order_by_what_moved_last() {
     assert_eq!(
         lines(&doc(), &Show::default()),
         [
             "All spaces | 9 sessions",
-            "# Home · Features",
+            "# Home",
             "▸ claude-manager | 3 sessions, 2m",
-            "▸ wb | 1 session, 1d",
             "Shared Hooks | 3h",
-            "# Home · Spikes",
             "Rune Virtualizer | 4h",
-            "New spike | no sessions",
-            "# Work · Features",
+            "▸ wb | 1 session, 1d",
+            "New workspace | no sessions",
+            "# Work",
             "▸ core | 1 session, 12m",
-            "# Work · Cases",
             "Checkout timeout | no sessions",
-            "New case | no sessions",
+            "New workspace | no sessions",
             "▸ Other | 2 unregistered folders, 1d",
         ]
     );
+}
+
+#[test]
+fn automations_and_todos_are_listed_as_sessions_are_but_for_the_knowledge_base_todos_live_in() {
+    let (folds, places) = (Folds { more: [("home".to_owned(), true)].into(), ..Folds::default() }, Places::default());
+    let mut doc = doc();
+    for w in &mut doc.workspaces {
+        w.automation = true;
+    }
+    let listed = |counts| -> Vec<(Option<String>, String)> {
+        let scope = Scope { space: None, query: "", archived: false, picked: None, folds: &folds, places: &places, now_ms: NOW, counts };
+        picker_rows(&doc, &tallies(), scope).into_iter().skip(1).map(|r| (r.section, r.label.name)).collect()
+    };
+    let sessions = listed(Counts::Sessions);
+    assert_eq!(sessions[4], (Some("Home".into()), "New automation".into()));
+    assert_eq!(listed(Counts::Automations), sessions);
+    let mut todos = listed(Counts::Todos);
+    todos.retain(|(_, name)| name != "kb");
+    assert_eq!(todos, sessions);
 }
 
 #[test]
@@ -192,18 +196,16 @@ fn a_repo_opens_when_it_or_a_workspace_under_it_is_picked_until_folded_by_hand()
 }
 
 #[test]
-fn a_type_with_nothing_to_show_has_no_section_and_one_no_longer_defined_comes_last_by_its_key() {
+fn a_repo_none_of_whose_workspaces_ran_stands_where_its_newest_was_made() {
     let mut doc = doc();
-    doc.workspaces.retain(|w| w.kind != "case");
-    doc.workspaces.push(workspace("odd", "work", "bug-hunt", "", &["ec"]));
-    let shown = lines(&doc, &browsing("work"));
-    assert_eq!(shown[1..], ["# Features", "▸ core | 1 session, 12m", "# bug-hunt", "New bug hunt | no sessions"]);
-
-    let mut ungrouped = doc.clone();
-    ungrouped.spaces[1].kinds.retain(|k| !k.by_repo);
-    let shown = lines(&ungrouped, &browsing("work"));
-    assert_eq!(shown[1..3], ["# bug-hunt", "New bug hunt | no sessions"]);
-    assert_eq!(shown[3..], ["# feature", "API-534 | 12m"], "no type groups by repo, so none is listed");
+    let made = |ago: i64, w| WorkspaceRecord { created_at_ms: NOW - ago, ..w };
+    doc.workspaces = vec![
+        made(3 * HOUR_MS, workspace("older", "work", "Older", &[])),
+        made(5 * HOUR_MS, under("ec", "first", "work", "First")),
+        made(HOUR_MS, under("ec", "second", "work", "Second")),
+        made(MINUTE_MS, workspace("newer", "work", "Newer", &[])),
+    ];
+    assert_eq!(lines(&doc, &browsing("work"))[1..], ["Newer | no sessions", "▸ core | no sessions", "Older | no sessions"]);
 }
 
 #[test]
@@ -250,14 +252,12 @@ fn a_browsed_space_drops_its_name_and_lists_only_the_folders_under_it() {
         lines(&doc(), &Show { folds, ..browsing("home") }),
         [
             "All of Home | 6 sessions",
-            "# Features",
             "▸ claude-manager | 3 sessions, 2m",
-            "▾ wb | 1 session, 1d",
-            "  New feature | 1d",
             "Shared Hooks | 3h",
-            "# Spikes",
             "Rune Virtualizer | 4h",
-            "New spike | no sessions",
+            "▾ wb | 1 session, 1d",
+            "  New workspace | 1d",
+            "New workspace | no sessions",
             "▾ Other | 1 unregistered folder, 3d",
             "  claude-manager/worktrees/x | 3d",
         ]
@@ -272,14 +272,14 @@ fn archived_projects_come_back_in_place_after_the_active_ones() {
     assert_eq!(
         shown[1..9],
         [
-            "# Features",
             "▾ claude-manager | 3 sessions, 2m",
             "  UUID Projects | 2m",
             "  Selector | 1h",
             "  Old Todo | archived 3w",
-            "▸ wb | 1 session, 1d",
             "Shared Hooks | 3h",
-            "legacy-tauri | archived 1d",
+            "Rune Virtualizer | 4h",
+            "▸ wb | 1 session, 1d",
+            "New workspace | no sessions",
         ]
     );
 }
@@ -296,9 +296,11 @@ fn crowded(n: usize) -> ProjectsDoc {
 
 #[test]
 fn three_or_more_repos_without_workspaces_fold_under_one_row() {
+    // What follows the workspaces and the repos with one.
     let projects = |doc: &ProjectsDoc, show: Show| -> Vec<String> {
         let shown = lines(doc, &show);
-        shown[2..].iter().take_while(|l| !l.starts_with('#')).cloned().collect()
+        let from = shown.iter().position(|l| l.starts_with("New workspace")).unwrap_or_default();
+        shown[from + 1..].iter().take_while(|l| !l.contains("Other")).cloned().collect()
     };
     let folds = |open: &[&str]| Folds {
         repos: [("cm".to_owned(), false)].into(),
@@ -306,41 +308,31 @@ fn three_or_more_repos_without_workspaces_fold_under_one_row() {
         ..Folds::default()
     };
     let shown = |archived, open: &[&str]| Show { archived, folds: folds(open), ..browsing("home") };
-    let named = ["▸ claude-manager | 3 sessions, 2m", "▸ wb | 1 session, 1d"];
+    assert_eq!(projects(&crowded(3), shown(false, &[])), ["zeta | no sessions", "Alpha | no sessions"], "two stay");
+    assert_eq!(projects(&crowded(4), shown(false, &[])), ["▸ 3 more repos | "]);
     assert_eq!(
-        projects(&crowded(3), shown(false, &[])),
-        [&named[..], &["Shared Hooks | 3h", "zeta | no sessions", "Alpha | no sessions"]].concat(),
-        "two stay"
-    );
-    assert_eq!(projects(&crowded(4), shown(false, &[])), [&named[..], &["Shared Hooks | 3h", "▸ 3 more repos | "]].concat());
-    let open = projects(&crowded(4), shown(false, &["home"]));
-    assert_eq!(
-        open,
-        [&named[..], &["Shared Hooks | 3h", "▾ 3 more repos | ", "  Alpha | ", "  mid | ", "  zeta | "]].concat(),
+        projects(&crowded(4), shown(false, &["home"])),
+        ["▾ 3 more repos | ", "  Alpha | ", "  mid | ", "  zeta | "],
         "by name, with nothing said of sessions"
     );
+    assert_eq!(projects(&crowded(4), shown(false, &["work"])), ["▸ 3 more repos | "], "each space folds alone");
     assert_eq!(
-        projects(&crowded(4), shown(false, &["work"])).last().map(String::as_str),
-        Some("▸ 3 more repos | "),
-        "each space folds alone"
-    );
-    let all = projects(&crowded(4), shown(true, &["home"]));
-    assert_eq!(
-        all[2..],
-        ["Shared Hooks | 3h", "▾ 4 more repos | ", "  Alpha | ", "  mid | ", "  zeta | ", "  beta | archived 1d"],
+        projects(&crowded(4), shown(true, &["home"])),
+        ["▾ 4 more repos | ", "  Alpha | ", "  mid | ", "  zeta | ", "  beta | archived 1d"],
         "the archived join last"
     );
 
     let mut one = crowded(4);
     one.workspaces.push(under("x0", "first", "home", "First"));
-    assert!(projects(&one, shown(false, &[])).iter().any(|l| l.contains("zeta")), "its first workspace takes a repo out: two are left");
+    let left = projects(&one, shown(false, &[]));
+    assert_eq!(left, ["Alpha | no sessions", "mid | no sessions"], "its first workspace takes a repo out: two are left");
     let mut open = crowded(4);
-    open.workspaces.push(workspace("pair", "home", "feature", "Pair", &["x0"]));
+    open.workspaces.push(workspace("pair", "home", "Pair", &["x0"]));
     assert!(projects(&open, shown(false, &[])).contains(&"▸ 3 more repos | ".into()), "one only open somewhere stays idle");
     let mut bare = crowded(4);
     bare.workspaces.clear();
     assert_eq!(projects(&bare, shown(false, &[]))[0], "▸ 5 repos | ", "nothing to be more than");
-    bare.workspaces.push(workspace("loose", "home", "feature", "Loose", &[]));
+    bare.workspaces.push(workspace("loose", "home", "Loose", &[]));
     assert_eq!(projects(&bare, shown(false, &[]))[..2], ["Loose | no sessions", "▸ 5 more repos | "]);
     let (folds, places) = (Folds::default(), Places::default());
     let scope = Scope {
@@ -395,14 +387,16 @@ fn an_archived_repo_takes_the_workspaces_linked_to_it_and_leaves_those_that_only
     let doc = without_cm();
     assert_eq!(lines(&doc, &Show::default())[0], "All spaces | 6 sessions");
     let shown = lines(&doc, &browsing("home"));
-    assert_eq!(shown[..4], ["All of Home | 3 sessions", "# Features", "▸ wb | 1 session, 1d", "Shared Hooks | 3h"]);
+    assert_eq!(shown[..4], ["All of Home | 3 sessions", "Shared Hooks | 3h", "Rune Virtualizer | 4h", "▸ wb | 1 session, 1d"]);
     assert!(!shown.iter().any(|l| l.contains("UUID") || l.contains("Selector")), "{shown:#?}");
 
     let folds = Folds { repos: [("cm".to_owned(), true)].into(), ..Folds::default() };
     let all = Show { archived: true, folds, ..browsing("home") };
     let shown = lines(&doc, &all);
     let cm = ["▾ claude-manager | archived 1d", "  UUID Projects | 2m", "  Selector | 1h", "  Old Todo | archived 3w"];
-    assert_eq!((&shown[3..7], shown[7].as_str()), (&cm.map(str::to_owned)[..], "Shared Hooks | 3h"), "each is listed once: {shown:#?}");
+    let at = shown.iter().position(|l| l == cm[0]).unwrap();
+    assert_eq!(shown[at..at + 4], cm, "each is listed once: {shown:#?}");
+    assert_eq!(shown[at - 1], "New workspace | no sessions", "after the active ones");
 
     let places = Places::default();
     let scope = Scope {
@@ -438,7 +432,7 @@ fn the_pick_is_checked_and_its_repo_or_folder_list_opens() {
         rows.into_iter().filter(|r| r.checked).map(|r| (r.label.text(), r.child)).collect::<Vec<_>>()
     };
     let row = |label: &str, child: bool| vec![(label.to_owned(), child)];
-    assert_eq!(picked(ProjectPick::Project("audit".into())), row("New feature", true), "under a repo closed until then");
+    assert_eq!(picked(ProjectPick::Project("audit".into())), row("New workspace", true), "under a repo closed until then");
     assert_eq!(picked(ProjectPick::Project("both".into())), row("Shared Hooks", false));
     assert_eq!(picked(ProjectPick::Dir(Folder::local("/tmp/bench"))), row("/tmp/bench", true));
     assert_eq!(picked(ProjectPick::Other { space: None }), row("Other", false));
@@ -448,10 +442,10 @@ fn the_pick_is_checked_and_its_repo_or_folder_list_opens() {
 #[test]
 fn equal_recency_puts_the_newest_made_first() {
     let mut doc = doc();
-    doc.workspaces.push(WorkspaceRecord { created_at_ms: NOW, ..workspace("later", "home", "spike", "Later", &[]) });
+    doc.workspaces.push(WorkspaceRecord { created_at_ms: NOW, ..workspace("later", "home", "Later", &[]) });
     let shown = lines(&doc, &browsing("home"));
     let at = |name: &str| shown.iter().position(|l| l.starts_with(name));
-    assert!(at("Rune") < at("Later") && at("Later") < at("New spike"), "{shown:#?}");
+    assert!(at("Rune") < at("Later") && at("Later") < at("New workspace"), "{shown:#?}");
 }
 
 #[test]
@@ -465,14 +459,14 @@ fn a_label_says_what_places_it_and_drops_what_the_filter_says() {
     let project = |id: &str| Some(ProjectPick::Project(id.into()));
     let space = |name: &str| Some(ProjectPick::Space(name.into()));
     assert_eq!(label("uuid", None), ("claude-manager · UUID Projects".into(), false), "the knowledge base beside its repo goes unsaid");
-    assert_eq!(label("audit", None), ("wb · New feature".into(), true));
+    assert_eq!(label("audit", None), ("wb · New workspace".into(), true));
     assert_eq!(label("rune", None), ("Rune Virtualizer".into(), false));
     assert_eq!(label("both", None), ("Shared Hooks".into(), false), "open repos place nothing");
-    assert_eq!(label("slow", None), ("Checkout timeout".into(), false), "a type not grouped by repo names none");
-    assert_eq!(label("fresh", None), ("Home · New spike".into(), true));
+    assert_eq!(label("slow", None), ("Checkout timeout".into(), false), "one open repo is no link");
+    assert_eq!(label("fresh", None), ("Home · New workspace".into(), true));
 
-    assert_eq!(label("fresh", space("home")).0, "New spike");
-    assert_eq!(label("fresh", space("work")).0, "Home · New spike");
+    assert_eq!(label("fresh", space("home")).0, "New workspace");
+    assert_eq!(label("fresh", space("work")).0, "Home · New workspace");
     assert_eq!(label("uuid", space("home")).0, "claude-manager · UUID Projects", "a space's filter keeps the repo");
     assert_eq!(label("uuid", project("cm")).0, "UUID Projects");
     assert_eq!(label("uuid", project("sel")).0, "UUID Projects", "a sibling's filter says the repo too");

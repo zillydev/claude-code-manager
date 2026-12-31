@@ -68,7 +68,8 @@ impl Sandbox {
                 ".opencode/opencode.json",
                 ".opencode/plugins",
                 ".opencode/plugins/ccm-guard.js",
-                "AGENTS.md",
+                "notes",
+                "scratch",
             ]
             .map(PathBuf::from)
         );

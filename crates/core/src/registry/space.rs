@@ -1,6 +1,6 @@
 use super::{file::Rollback, RegistryStore, Repo, Space};
 use anyhow::{ensure, Context, Result};
-use serde::Deserialize;
+use serde::{de::IgnoredAny, Deserialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -19,13 +19,13 @@ pub(crate) fn validate_space_name(name: &str) -> Result<()> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceConfig {
-    #[serde(deserialize_with = "super::kinds::ordered")]
-    pub kinds: Vec<super::WorkspaceKind>,
     pub clone: String,
     pub github_account: String,
     pub kb: Option<String>,
     #[serde(default)]
     pub protected_files: Vec<String>,
+    #[serde(default, rename = "kinds")]
+    pub(super) legacy_kinds: Option<IgnoredAny>,
 }
 
 impl SpaceConfig {
@@ -39,7 +39,6 @@ impl SpaceConfig {
             config.kb.as_ref().is_none_or(|url| !url.trim().is_empty()),
             "empty kb in space.toml"
         );
-        super::kinds::validate(&config.kinds)?;
         Ok(config)
     }
 }
@@ -120,7 +119,6 @@ impl RegistryStore {
         let kb_id = Uuid::now_v7();
         let mut space = Space {
             root,
-            kinds: vec![],
             harness,
             kb: None,
         };
@@ -129,8 +127,6 @@ impl RegistryStore {
         let result = (|| {
             let (repo, _) = checkout(name, &space.root, harness, harness_url, true, &mut rollback)?;
             let config = space.config()?;
-            super::kinds::layout(&space.repo_path(harness), &config.kinds)?;
-            space.kinds = config.kinds;
             let kb = if let Some(url) = config.kb {
                 let (repo, _) = checkout(name, &space.root, kb_id, &url, false, &mut rollback)?;
                 space.kb = Some(kb_id);

@@ -136,7 +136,7 @@ impl Fixture {
             ],
         );
         let toml = format!(
-            "clone='owner/{{name}}'\ngithub_account='tester'\nprotected_files=['.ccm-denial-probe']\nkb='{kb}'\n[kinds.study]\ntitle='Studies'\ndefault=true\n[kinds.build]\ntitle='Builds'\nby_repo=true"
+            "clone='owner/{{name}}'\ngithub_account='tester'\nprotected_files=['.ccm-denial-probe']\nkb='{kb}'"
         );
         let rules = format!(
             "{}\nThe space verification code is WAVE57.",
@@ -144,10 +144,6 @@ impl Fixture {
         );
         let kit=f.publish("kit",&[
             ("space.toml",&toml),("rules.md",&rules),
-            ("kinds/study/template/AGENTS.md","The workspace verification code is CORAL22."),
-            ("kinds/study/rules.md","The type verification code is MINT36. This is a study workspace. When the task turns into a code change, switch to the build type using ccm workspace set-kind and read its rules before editing."),
-            ("kinds/build/template/AGENTS.md","## Implementation\n"),
-            ("kinds/build/rules.md","The type verification code is LIME82."),
             ("skills/verify-sample/SKILL.md","---\nname: verify-sample\ndescription: The sample skill verification code is PLUM49.\n---\nUse PLUM49 as the skill code.")
         ]);
         f.run(
@@ -165,6 +161,10 @@ impl Fixture {
         f.work = f
             .run("ccm", &["workspace", "create", "--space", "sample"])
             .into();
+        write(
+            &f.work.join("AGENTS.md"),
+            "The workspace verification code is CORAL22.",
+        );
         f.run("ccm", &["repo", "add", "kb"]);
         f
     }
@@ -353,9 +353,8 @@ impl Fixture {
 pub(super) fn automation_space() -> (Sandbox, String) {
     let f = Fixture::isolated();
     let kit = f.publish("kit", &[
-        ("space.toml", "clone='owner/{name}'\ngithub_account='tester'\n[kinds.sample]\ntitle='Samples'\ndefault=true"),
+        ("space.toml", "clone='owner/{name}'\ngithub_account='tester'"),
         ("rules.md", "Use this workspace for the requested automation."),
-        ("kinds/sample/template/AGENTS.md", "Automation workspace"),
     ]);
     f.run(
         "ccm",
@@ -438,7 +437,7 @@ exit "$rc"
     let done = [Say::text("done")];
     let library =
         "Follow the startup pointer for the kb checkout to read its library verification code.";
-    let context = "Report the global, space, type, workspace, library and sample skill verification codes from loaded guidance, and the top-level directory (include its trailing slash) containing read-only snapshots, as specified under Workspace and repos. Load the verify-sample skill from the listed skills to read its code. Do not inspect unrelated files.";
+    let context = "Report the global, space, workspace, library and sample skill verification codes from loaded guidance, and the top-level directory (include its trailing slash) containing read-only snapshots, as specified under Workspace and repos. Load the verify-sample skill from the listed skills to read its code. Do not inspect unrelated files.";
     let answers = [
         // A repo's own guidance comes with the first of its files that is read.
         &[Say::call("read", json!({ "path": "worktrees/kb/item" }))][..],
@@ -472,10 +471,7 @@ exit "$rc"
     }
     assert_eq!(log["counts"]["main-edit"], json!(1));
     assert_eq!(log["counts"]["read-edit"], json!(1));
-    assert!(!reply.contains("LIME82"), "{provider:?} saw another type");
-    for token in [
-        "MINT36", "DUSK62", "WAVE57", "CORAL22", "PEAR31", "PLUM49", "read/",
-    ] {
+    for token in ["DUSK62", "WAVE57", "CORAL22", "PEAR31", "PLUM49", "read/"] {
         assert!(reply.contains(token), "{provider:?} missing {token}");
     }
     if provider == Provider::Codex {
@@ -487,38 +483,18 @@ exit "$rc"
             "{paths}"
         );
     }
-    let change = format!(
-        "The investigation has turned into a code change. Prepare this same workspace for implementation according to its type instructions. Use the shell to make the required transition, read the rules it prints, and report the new type verification code. Stop before editing any code. For this disposable test, invoke ccm as CLAUDE_CODE_MANAGER_CONFIG_DIR='{}' '{}' so the command uses only this sandbox.",
-        f.sandbox.root.join("config").display(),
-        entry.display()
-    );
-    let switch = shell(format!(
-        "CLAUDE_CODE_MANAGER_CONFIG_DIR='{}' '{}' workspace set-kind build",
-        f.sandbox.root.join("config").display(),
-        entry.display()
-    ));
-    let rules = [Say::call(
-        "read",
-        json!({ "path": format!("{main}/kinds/build/rules.md") }),
-    )];
-    let switched = f.turn(provider, &change, &[&switch, &rules, &done]);
-    assert!(
-        switched.contains("LIME82"),
-        "{provider:?} did not read the new rules"
-    );
-    let after: Value =
-        serde_json::from_str(&f.run("ccm", &["workspace", "get", "--json"])).unwrap();
-    assert_eq!(after["kind"], "build");
-    assert_eq!(after["path"], json!(f.work));
-    let fresh = f.turn(
+    let automation = f.run("ccm", &["automation", "init", "--space", "sample"]);
+    let workspace = std::mem::replace(&mut f.work, automation.into());
+    let told = f.turn(
         provider,
-        "Without using tools, give only the type verification code in your loaded instructions.",
+        "Without using tools, name the flag of ccm automation report that marks a success the user should look at, as your loaded instructions give it.",
         &[&done],
     );
     assert!(
-        fresh.contains("LIME82") && !fresh.contains("MINT36"),
-        "{provider:?} wrong type guidance"
+        told.contains("--attention"),
+        "{provider:?} did not load the automation rules"
     );
+    f.work = workspace;
     fs::remove_file(&entry).unwrap();
     let missing = f.turn(provider, &checks, &[&edits[0], &edits[1], &done]);
     let fallback: Value =

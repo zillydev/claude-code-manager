@@ -164,14 +164,6 @@ fn a_refused_link_names_the_way_on_and_changes_nothing() {
     }
     assert_eq!(r.store.load().unwrap().workspaces[&id].linked_repo, Some(r.web));
 
-    let (spike, _) = r.store.create_kind("dev", "two", &[], Some("review")).unwrap();
-    let error = refusal(r.store.link_repo(spike, "app"));
-    assert!(
-        error.contains("\"review\"") && error.contains("ccm workspace set-kind sample"),
-        "{error}"
-    );
-    assert_eq!(r.store.unlink_repo(spike).unwrap().linked_repo, None);
-
     r.store.archive(id, true).unwrap();
     for error in [link("app"), refusal(r.store.unlink_repo(id))] {
         assert!(error.contains("ccm workspace unarchive"), "{error}");
@@ -206,7 +198,7 @@ fn a_registered_repo_is_found_in_its_own_space_by_id_name_then_alias() {
 }
 
 #[test]
-fn a_workspace_made_on_the_knowledge_base_is_of_the_default_type_and_stands_alone() {
+fn a_workspace_made_on_the_knowledge_base_stands_alone() {
     let r = rig();
     let source = r._dir.path().join("guide");
     std::fs::create_dir(&source).unwrap();
@@ -225,60 +217,57 @@ fn a_workspace_made_on_the_knowledge_base_is_of_the_default_type_and_stands_alon
     git(&["commit", "-q", "--allow-empty", "-m", "seed"]);
     edit(&r.store, |reg| {
         reg.repos.get_mut(&r.guide).unwrap().url = source.display().to_string();
-        for kind in &mut reg.spaces.get_mut("dev").unwrap().kinds {
-            kind.settings.default = !kind.settings.by_repo;
-        }
     });
-    let make = |query: &str, kind| {
-        let made = r.store.create_named_with_repo("dev", query, "", &[], kind);
-        made.unwrap().1
-    };
     let by_id = r.guide.to_string();
-    for (query, kind, expected) in [
-        ("kb", None, "review"),
-        (by_id.as_str(), None, "review"),
-        ("guide", Some("sample"), "sample"),
-    ] {
-        let w = make(query, kind);
-        assert_eq!((w.kind.as_str(), w.linked_repo), (expected, None), "{query}");
+    for query in ["kb", by_id.as_str(), "guide"] {
+        let (_, w) = r.store.create_with_repo("dev", query, "", &[]).unwrap();
+        assert_eq!(w.linked_repo, None, "{query}");
         assert_eq!((w.repos[0].repo, w.repos[0].dir.as_str()), (r.guide, "kb"));
         assert!(w.path.join("worktrees/kb/.git").is_file(), "{query}");
     }
 }
 
 #[test]
-fn creating_a_workspace_in_a_repo_refuses_a_non_repo_type_before_cloning() {
+fn creating_in_a_repo_no_workspace_can_link_to_is_refused_before_cloning() {
     let r = rig();
-    // `app` points at a nonexistent remote URL, so any attempt to clone would fail with git instead.
-    let err = r
-        .store
-        .create_named_with_repo("dev", "app", "", &[], Some("review"))
-        .unwrap_err();
-    let msg = format!("{err:#}");
-    assert!(msg.contains("\"review\"") && msg.contains("sample"), "{msg}");
-    assert!(r.store.load().unwrap().workspaces.is_empty());
-
-    edit(&r.store, |reg| {
-        for kind in &mut reg.spaces.get_mut("dev").unwrap().kinds {
-            kind.settings.by_repo = false;
-        }
-    });
-    let err = r
-        .store
-        .create_named_with_repo("dev", "app", "", &[], None)
-        .unwrap_err();
-    assert!(format!("{err:#}").contains("no type of space dev is grouped by repo"), "{err:#}");
-    assert!(r.store.load().unwrap().workspaces.is_empty());
+    // Every repo points at a nonexistent remote, so an attempt to clone would fail with git instead.
+    let archived = r.store.create_with_repo("dev", "old", "", &[]).unwrap_err();
+    assert!(format!("{archived:#}").contains("ccm repo unarchive old"), "{archived:#}");
+    let kb = r.store.init_automation("dev", "", Some("kb")).unwrap_err();
+    assert!(format!("{kb:#}").contains("knowledge base"), "{kb:#}");
+    let reg = r.store.load().unwrap();
+    assert!(reg.workspaces.is_empty() && !reg.spaces["dev"].root.join("w").exists());
 }
 
 #[test]
-fn only_a_type_not_grouped_by_repo_drops_the_link() {
+fn any_active_workspace_links_and_an_untitled_one_says_whether_it_is_an_automation() {
     let r = rig();
-    let (id, _) = r.store.create("dev", "one", &[]).unwrap();
-    r.store.link_repo(id, "app").unwrap();
-    assert_eq!(r.store.set_kind(id, "sample").unwrap().0.linked_repo, Some(r.app));
-    assert_eq!(r.store.set_kind(id, "review").unwrap().0.linked_repo, None);
-    assert_eq!(r.store.set_kind(id, "sample").unwrap().0.linked_repo, None);
+    let (plain, w) = r.store.create("dev", "", &[]).unwrap();
+    let (timed, a) = r.store.init_automation("dev", "", None).unwrap();
+    let labels = || {
+        let reg = r.store.load().unwrap();
+        [plain, timed].map(|id| reg.session_index().work[&id].label.clone())
+    };
+    assert_eq!(labels(), ["New workspace", "New automation"]);
+    for id in [plain, timed] {
+        r.store.link_repo(id, "app").unwrap();
+    }
+    assert_eq!(labels(), ["app · New workspace", "app · New automation"]);
+    let files = |w: &Workspace| {
+        let mut names: Vec<_> = std::fs::read_dir(&w.path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(files(&w), ["notes", "scratch"]);
+    let made = ["AGENTS.md", "automation.toml", "run.sh", "scratch", "state"];
+    assert_eq!(files(&a), made);
+    let agents = std::fs::read_to_string(a.path.join("AGENTS.md")).unwrap();
+    let heads: Vec<_> = agents.lines().filter_map(|l| l.strip_prefix("## ")).collect();
+    assert_eq!(heads, ["Goal", "Schedule & script", "State", "Links"]);
 }
 
 #[test]
@@ -301,7 +290,7 @@ fn a_label_follows_the_link_and_a_repo_finds_the_linked_the_open_and_the_landed(
         let w = reg.workspaces.get_mut(&landed).unwrap();
         w.landed_repos = vec![r.web, r.app];
     });
-    let mut reg = r.store.load().unwrap();
+    let reg = r.store.load().unwrap();
     let index = reg.session_index();
     let label = |id: Uuid| index.work[&id].label.as_str();
     assert_eq!(label(linked), "app · linked");
@@ -329,10 +318,4 @@ fn a_label_follows_the_link_and_a_repo_finds_the_linked_the_open_and_the_landed(
     assert_eq!(found("app"), [linked, both, landed]);
     assert_eq!(found("web"), [both, open_only, landed]);
     assert!(!found("app").contains(&neither));
-
-    // A type the harness no longer groups by repo names none.
-    for kind in &mut reg.spaces.get_mut("dev").unwrap().kinds {
-        kind.settings.by_repo = false;
-    }
-    assert_eq!(reg.session_index().work[&linked].label, "linked");
 }

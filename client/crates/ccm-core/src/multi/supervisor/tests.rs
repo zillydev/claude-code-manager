@@ -523,11 +523,11 @@ fn a_project_action_with_no_answer_to_come_is_refused_under_its_ask() -> Result<
     assert!(!events.iter().any(|e| matches!(e, Event::Failed { .. })), "each says so once: {events:?}");
 
     let mut incompatible = backend.welcome();
-    incompatible.capabilities = vec!["projects".into()];
+    incompatible.capabilities = vec!["projects".into(), "projects_v2".into()];
     let endpoint = Endpoint::Local(Arc::new(LocalSocketTransport(dir.path().join("unused"))));
     for previous in [None, Some(backend.welcome())] {
         let failure = endpoint.verify(&incompatible, previous.as_ref()).unwrap_err();
-        assert!(failure.message.contains("projects_v2"));
+        assert!(failure.message.contains(PROJECTS));
     }
     backend.detach();
     server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())
@@ -548,7 +548,7 @@ fn a_dropped_connection_fails_an_automation_action_and_an_older_daemon_is_sent_n
     use ccm_domain::backend::{AutomationsCommand, ProjectAction, automations::AutomationAction};
     let act = |ask| Command::Automations(AutomationsCommand::Act { ask, action: AutomationAction::Pause { automation: "a".into() } });
     let project = |ask, action| Command::Projects(ProjectsCommand::Act { ask, action });
-    let create = ProjectAction::CreateWorkspace { kind: None, space: "dev".into(), repo: None, automation: true, creation: None };
+    let create = ProjectAction::CreateWorkspace { space: "dev".into(), repo: None, automation: true, creation: None };
     let archive = ProjectAction::Archive { workspace: "a".into(), force: false, pause: true };
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let runtime = dir.path().join("run");

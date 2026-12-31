@@ -1,18 +1,21 @@
 //! Automations' picture cases: the two pinned pages, each group and card of the tab and the overview, runs folded and
 //! opened, a run retried, failed, never started and unreadable, a question that outlived its run, a workspace's sessions at work, folded, unfolded and none, the
-//! setup's popover, the ⋯ with Pause & archive, and a run's session under its way back.
+//! setup's popover, the work selector, the ⋯ with Pause & archive, and a run's session under its way back.
 
 use serde_json::json;
 
+use ccm_ui::list::registry::RowKind;
+
 use super::Case;
 use crate::automations::fixture::*;
-use crate::support::{Seed, TestApp, click, settle};
+use crate::projects::{labels, rows, unfold};
+use crate::support::{Seed, TestApp, click, cmd, settle};
 
 const fn case(name: &'static str, seed: fn() -> Seed, setup: fn(&mut TestApp, (f32, f32)), shows: &'static [&'static str]) -> Case {
     Case { name, seed, setup, shows, sidebar: false }
 }
 
-pub const CASES: [Case; 23] = [
+pub const CASES: [Case; 24] = [
     Case {
         name: "automations-tab",
         seed: pinned,
@@ -54,6 +57,7 @@ pub const CASES: [Case; 23] = [
     case("automations-run-unread", long, |app, _| _ = unread(app), &["run-failed", "run-why", "run-retry"]),
     case("automations-new", pinned, new, &["menu-query"]),
     case("automations-start", pinned, start, &["start-screen"]),
+    case("automations-picker", pinned, picker, &["menu", "space-pills", "projects-legend"]),
     case("automations-survivor", surviving, survivor, &["automations-badge", "need-answer", "automation-setup"]),
     case("automations-session", pinned, session, &["automation-crumb", "crumb-run"]),
 ];
@@ -63,6 +67,17 @@ fn unread_history(app: &mut TestApp, _: (f32, f32)) {
     std::fs::write(home(&app.config, 1).join("runs.jsonl"), "half a row\n").unwrap();
     app.poll_until("its card", |rt| crate::support::elements(rt).has("need-history"));
     app.settle();
+}
+
+/// The work selector over the tab, each repo with an automation unfolded.
+fn picker(app: &mut TestApp, _: (f32, f32)) {
+    on_tab(app);
+    cmd(&mut app.rt, 'p');
+    settle(&mut app.rt);
+    let folded: Vec<String> =
+        rows(app).into_iter().filter(|r| r.kind == RowKind::Repo && r.open == Some(false)).map(|r| r.label.name).collect();
+    assert!(!folded.is_empty(), "{:#?}", labels(app));
+    folded.iter().for_each(|repo| unfold(app, repo));
 }
 
 /// A draft, one ready to enable, a stale one with a finding, one ahead of the clock and one whose run was tried again.

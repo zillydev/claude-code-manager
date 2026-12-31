@@ -1,7 +1,7 @@
-//! This Mac's registry as the project selector lists it: each space's workspaces by type in its harness's order, one
-//! type grouped under its repos, then the folders in no workspace, for what its popover holds.
+//! This Mac's registry as the project selector lists it: each space's repos over their workspaces, among the workspaces
+//! linked to none by what moved last, then its idle repos and the folders in no workspace, for what its popover holds.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use ccm_domain::backend::projects::{Place, ProjectsDoc, RepoRecord, SpaceView, WorkspaceRecord};
@@ -12,7 +12,7 @@ use super::time::ago;
 use crate::tokens::glyphs::Status;
 
 mod names;
-pub use names::{BETWEEN, Label, Project, capitalized, kind_name, new_name, row_label, workspace_label};
+pub use names::{BETWEEN, Label, Project, capitalized, new_name, row_label, workspace_label};
 
 /// The sessions behind a selector row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -308,13 +308,21 @@ impl<'a> Build<'a> {
         Project::listed(doc).chain(doc.repos.iter().filter(move |r| kbs && doc.is_kb(r)).map(Project::Repo))
     }
 
-    /// By newest session, then those put away, the archived last by when they were; ties newest made first.
+    /// By newest session, then those put away, the archived last by when they were; ties newest made first, a repo as its
+    /// newest workspace was.
     fn order(&self, projects: &mut [Project<'_>]) {
         projects.sort_by_cached_key(|p| {
             let archived = p.archived_at_ms();
             let moved = archived.or_else(|| self.tally(*p).last_ms);
-            (p.tucked(self.doc), archived.is_some(), std::cmp::Reverse((moved, p.created_at_ms())))
+            let made = self.under(*p).map(|w| w.created_at_ms).max().unwrap_or_else(|| p.created_at_ms());
+            (p.tucked(self.doc), archived.is_some(), std::cmp::Reverse((moved, made)))
         });
+    }
+
+    /// The workspaces under the repo `p` that this scope lists.
+    fn under(&self, p: Project<'_>) -> impl Iterator<Item = &'a WorkspaceRecord> {
+        let archived = self.scope.archived;
+        self.linked.get(p.id()).into_iter().flatten().copied().filter(move |w| archived || w.archived_at_ms.is_none())
     }
 
     fn row(&self, p: Project<'_>) -> PickerRow {
@@ -369,88 +377,57 @@ impl<'a> Build<'a> {
         self.other();
     }
 
+    /// `space`'s repos over their workspaces and its workspaces under none, in one order; then the repos with none.
     fn space(&mut self, space: &'a SpaceView) {
         let doc = self.doc;
-        let shown = |w: &&WorkspaceRecord| w.space == space.name && (self.scope.archived || !doc.tucked(w));
-        let workspaces: Vec<&WorkspaceRecord> = doc.workspaces.iter().filter(shown).collect();
-        let undefined: BTreeSet<&str> = workspaces.iter().map(|w| w.kind.as_str()).filter(|k| space.kind(k).is_none()).collect();
-        let defined = space.kinds.iter().map(|k| (k.key.as_str(), k.title.as_str(), k.by_repo));
-        for (key, title, by_repo) in defined.chain(undefined.into_iter().map(|key| (key, key, false))) {
-            let section = match self.scope.space {
-                Some(_) => title.to_owned(),
-                None => format!("{}{BETWEEN}{title}", capitalized(&space.name)),
-            };
-            let mut plain: Vec<Project<'_>> =
-                workspaces.iter().filter(|w| w.kind == key && doc.repo_of(w).is_none()).map(|w| Project::Workspace(w)).collect();
-            self.order(&mut plain);
-            let from = self.rows.len();
-            let idle = if by_repo { self.repos(space, &section) } else { Vec::new() };
-            for p in plain {
-                let row = self.row(p);
-                self.rows.push(PickerRow { section: Some(section.clone()), ..row });
-            }
-            if idle.len() < FOLDED_REPOS {
-                for p in idle {
-                    let row = self.row(p);
-                    self.rows.push(PickerRow { section: Some(section.clone()), idle: true, ..row });
-                }
-            } else {
-                self.more_repos(space, &idle, self.rows.len() == from, &section);
-            }
-        }
-    }
-
-    /// `space`'s repos over their workspaces; the ones with none, in order, which go last.
-    fn repos(&mut self, space: &SpaceView, section: &str) -> Vec<Project<'a>> {
-        let doc = self.doc;
-        let shown = |p: &Project<'_>| matches!(p, Project::Repo(_)) && p.space() == space.name && (self.scope.archived || !p.tucked(doc));
-        let (mut listed, mut idle): (Vec<Project<'_>>, Vec<Project<'_>>) =
-            self.listed().filter(shown).partition(|p| self.has_workspace(*p) || self.tallies.repos.contains_key(p.id()));
+        let from = self.rows.len();
+        let shown = |p: &Project<'_>| p.space() == space.name && p.under(doc).is_none() && (self.scope.archived || !p.tucked(doc));
+        let (mut listed, mut idle): (Vec<Project<'_>>, Vec<Project<'_>>) = self.listed().filter(shown).partition(|p| match p {
+            Project::Workspace(_) => true,
+            Project::Repo(r) => self.under(*p).next().is_some() || self.tallies.repos.contains_key(&r.id),
+        });
         self.order(&mut listed);
         self.order(&mut idle);
-        for repo in listed {
-            self.group(repo, section);
+        let alone = listed.is_empty();
+        listed.into_iter().for_each(|p| self.group(p));
+        if idle.len() < FOLDED_REPOS {
+            let idle = idle.into_iter().map(|p| PickerRow { idle: true, ..self.row(p) }).collect::<Vec<_>>();
+            self.rows.extend(idle);
+        } else {
+            self.more_repos(space, idle, alone);
         }
-        idle
+        if self.scope.space.is_none() {
+            self.rows[from..].iter_mut().for_each(|row| row.section = Some(capitalized(&space.name)));
+        }
     }
 
-    /// Whether a workspace under the repo `p` is listed in this scope.
-    fn has_workspace(&self, p: Project<'_>) -> bool {
-        self.linked.get(p.id()).into_iter().flatten().any(|w| self.scope.archived || !self.doc.tucked(w))
-    }
-
-    /// The row folding a space's `idle` repos, `alone` when it lists no other, over them by name while it is open.
-    fn more_repos(&mut self, space: &SpaceView, idle: &[Project<'_>], alone: bool, section: &str) {
-        let section = Some(section.to_owned());
+    /// The row folding a space's `idle` repos, `alone` when it lists nothing else, over them by name while it is open.
+    fn more_repos(&mut self, space: &SpaceView, mut idle: Vec<Project<'_>>, alone: bool) {
         let holds = |pick: &ProjectPick| matches!(pick, ProjectPick::Project(id) if idle.iter().any(|p| p.id() == id));
         let open = self.scope.folds.more.get(&space.name).copied().unwrap_or_else(|| self.scope.picked.is_some_and(holds));
         let says = if alone { plural(idle.len(), "repo") } else { plural(idle.len(), "more repo") };
         let row = PickerRow::new(RowKind::MoreRepos, Label::plain(says));
-        self.rows.push(PickerRow { section: section.clone(), open: Some(open), folds: Some(space.name.clone()), ..row });
+        self.rows.push(PickerRow { open: Some(open), folds: Some(space.name.clone()), ..row });
         if open {
-            let mut idle = idle.to_vec();
             idle.sort_by_cached_key(|p| (p.archived_at_ms().is_some(), p.name().name.to_lowercase()));
             for p in idle {
-                self.rows.push(PickerRow { section: section.clone(), child: true, count: None, ..self.row(p) });
+                self.rows.push(PickerRow { child: true, count: None, ..self.row(p) });
             }
         }
     }
 
-    /// The repo `p`'s row and, while it is open, the workspaces listed under it.
-    fn group(&mut self, p: Project<'_>, section: &str) {
-        let under = self.linked.get(p.id()).into_iter().flatten();
-        let mut under: Vec<Project<'_>> =
-            under.filter(|w| self.scope.archived || w.archived_at_ms.is_none()).map(|w| Project::Workspace(w)).collect();
+    /// `p`'s row and, while it is open, the workspaces listed under it.
+    fn group(&mut self, p: Project<'_>) {
+        let mut under: Vec<Project<'_>> = self.under(p).map(Project::Workspace).collect();
         let open = (!under.is_empty()).then(|| {
             let holds = |pick: &ProjectPick| matches!(pick, ProjectPick::Project(id) if p.id() == id || under.iter().any(|w| w.id() == id));
             self.scope.folds.repos.get(p.id()).copied().unwrap_or_else(|| self.scope.picked.is_some_and(holds))
         });
-        let section = Some(section.to_owned());
-        self.rows.push(PickerRow { section: section.clone(), open, ..self.row(p) });
+        self.rows.push(PickerRow { open, ..self.row(p) });
         if open == Some(true) {
             self.order(&mut under);
             for w in under {
-                self.rows.push(PickerRow { section: section.clone(), child: true, ..self.row(w) });
+                self.rows.push(PickerRow { child: true, ..self.row(w) });
             }
         }
     }

@@ -1,4 +1,4 @@
-//! A Mac with a registry: two spaces of repos and typed workspaces, each linked to a repo or none and with one repo open,
+//! A Mac with a registry: two spaces of repos and workspaces, each linked to a repo or none and with one repo open,
 //! several or none, a knowledge base (open in one workspace beside its repo), archived ones, and folders no workspace
 //! holds, with Claude sessions titled in them. The registry is a `registry.json` written as `ccm` writes it, which the
 //! backend reads and edits for real; `publish` and `open_in` put real git behind a repo for the actions that run it.
@@ -32,46 +32,30 @@ const REPOS: [(&str, &str, &str, Option<i64>); 7] = [
 /// Each space, its folder under the home, its harness and its knowledge base.
 const SPACES: [(&str, &str, &str, Option<&str>); 2] = [("personal", "Personal", "wb", Some("pkb")), ("acme", "Acme", "acme-harness", None)];
 
-/// A type: its space, key, title, and whether it is grouped by repo. Work starts as the one not grouped.
-const KINDS: [(&str, &str, &str, bool); 4] = [
-    ("personal", "feature", "Features", true),
-    ("personal", "spike", "Spikes", false),
-    ("acme", "feature", "Features", true),
-    ("acme", "case", "Cases", false),
-];
-
 /// The repo no session or checkout has a folder of yet, so opening it clones it.
 pub const UNCLONED: &str = "sb";
 
-/// A workspace: its short name here, space, type, name, the repo it is linked to, the repos open in it, aliases, and how
+/// A workspace: its short name here, space, name, the repo it is linked to, the repos open in it, aliases, and how
 /// long ago it was archived. No worktree has its folder yet, so the app reads those repos as landed until
 /// `header_zed::link` or `open_in` makes them.
-type Entry = (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    &'static [&'static str],
-    &'static [&'static str],
-    Option<i64>,
-);
+type Entry =
+    (&'static str, &'static str, &'static str, Option<&'static str>, &'static [&'static str], &'static [&'static str], Option<i64>);
 
 const WORKSPACES: [Entry; 14] = [
-    ("uuid", "personal", "feature", "UUID Projects", Some("cm"), &["cm"], &[], None),
-    ("selector", "personal", "feature", "Selector Redesign", Some("cm"), &["cm"], &["picker", "2e41"], None),
-    ("todo", "personal", "feature", "CCM Todo", Some("cm"), &["cm", "pkb"], &[], None),
-    ("claims", "personal", "feature", "Todo Claims", Some("cm"), &["cm"], &[], Some(21 * DAY)),
-    ("audit", "personal", "feature", "Proj KB Audit", Some("wb"), &["wb"], &[], None),
-    ("backlog", "personal", "feature", "Proj Backlog", Some("wb"), &["wb"], &["proj-todo"], None),
-    ("hooks", "personal", "feature", "Shared Hooks", None, &["cm", "wb"], &[], None),
-    ("rune", "personal", "spike", "Rune Virtualizer", None, &[], &[], None),
-    ("blank", "personal", "spike", "", None, &[], &[], None),
-    ("todocli", "personal", "spike", "Todo CLI Trial", None, &[], &[], Some(62 * DAY)),
-    ("intg", "acme", "feature", "API-534", Some("core"), &["core"], &[], None),
-    ("auth", "acme", "feature", "AUTH-219", Some("core"), &["core"], &[], None),
-    ("checkout", "acme", "case", "Checkout timeout", None, &["core"], &[], None),
-    ("sso", "acme", "case", "", None, &[], &[], None),
+    ("uuid", "personal", "UUID Projects", Some("cm"), &["cm"], &[], None),
+    ("selector", "personal", "Selector Redesign", Some("cm"), &["cm"], &["picker", "2e41"], None),
+    ("todo", "personal", "CCM Todo", Some("cm"), &["cm", "pkb"], &[], None),
+    ("claims", "personal", "Todo Claims", Some("cm"), &["cm"], &[], Some(21 * DAY)),
+    ("audit", "personal", "Proj KB Audit", Some("wb"), &["wb"], &[], None),
+    ("backlog", "personal", "Proj Backlog", Some("wb"), &["wb"], &["proj-todo"], None),
+    ("hooks", "personal", "Shared Hooks", None, &["cm", "wb"], &[], None),
+    ("rune", "personal", "Rune Virtualizer", None, &[], &[], None),
+    ("blank", "personal", "", None, &[], &[], None),
+    ("todocli", "personal", "Todo CLI Trial", None, &[], &[], Some(62 * DAY)),
+    ("intg", "acme", "API-534", Some("core"), &["core"], &[], None),
+    ("auth", "acme", "AUTH-219", Some("core"), &["core"], &[], None),
+    ("checkout", "acme", "Checkout timeout", None, &["core"], &[], None),
+    ("sso", "acme", "", None, &[], &[], None),
 ];
 
 /// A session: what it ran in (a short name here, or a folder under the home or such a repo), its title and how long ago it moved.
@@ -146,22 +130,13 @@ fn when(ago: i64) -> String {
     iso(NOW_MS - ago)
 }
 
-fn kinds_of(space: &str) -> Vec<Value> {
-    let kinds = KINDS.iter().filter(|k| k.0 == space);
-    let kind = |(_, key, title, by_repo): &(_, _, _, bool)| json!({"key": key, "title": title, "by_repo": by_repo, "default": !by_repo});
-    kinds.map(kind).collect()
-}
-
 /// `registry.json` for the home `root`.
 fn registry(root: &Path) -> Value {
     let at = |ago: &Option<i64>| ago.map(when);
     let spaces: Map<String, Value> = SPACES
         .iter()
         .map(|(name, _, harness, kb)| {
-            (
-                (*name).to_owned(),
-                json!({"root": space_dir(root, name), "harness": pid(harness), "kb": kb.map(pid), "kinds": kinds_of(name)}),
-            )
+            ((*name).to_owned(), json!({"root": space_dir(root, name), "harness": pid(harness), "kb": kb.map(pid)}))
         })
         .collect();
     let repos: Map<String, Value> = REPOS
@@ -176,11 +151,11 @@ fn registry(root: &Path) -> Value {
         .collect();
     let workspaces: Map<String, Value> = WORKSPACES
         .iter()
-        .map(|(name, space, kind, title, linked, repos, aliases, archived)| {
+        .map(|(name, space, title, linked, repos, aliases, archived)| {
             let title_of = |repo: &str| REPOS.iter().find(|r| r.0 == repo).unwrap().2;
             let links: Vec<Value> = repos.iter().map(|r| json!({"repo": pid(r), "dir": title_of(r), "branch": null})).collect();
             let mut workspace = json!({
-                "space": space, "kind": kind, "path": folder(root, name), "name": title, "aliases": aliases,
+                "space": space, "path": folder(root, name), "name": title, "aliases": aliases,
                 "created_at": when(90 * DAY), "archived_at": at(archived), "repos": links,
             });
             if let Some(repo) = linked {
@@ -255,10 +230,6 @@ pub fn registry_seed() -> Seed {
         for name in REPOS.iter().map(|r| r.0).chain(WORKSPACES.iter().map(|w| w.0)).filter(|name| *name != UNCLONED) {
             std::fs::create_dir_all(folder(root, name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        for (space, key, ..) in KINDS {
-            let harness = SPACES.iter().find(|s| s.0 == space).unwrap().2;
-            write(&folder(root, harness).join(format!("kinds/{key}/template/AGENTS.md")), &format!("# {key} {{{{NAME}}}}\n"));
-        }
         for at in 0..SESSIONS.len() {
             session(root, at);
             ids.insert(format!("session-{at}"), session_id(at));
@@ -324,7 +295,7 @@ pub fn crowded_seed() -> Seed {
     })
 }
 
-/// `registry_seed` with 24 more features in Personal, none under a repo, each with `workbench` open: `Loose 1` and on.
+/// `registry_seed` with 24 more workspaces in Personal, none under a repo, each with `workbench` open: `Loose 1` and on.
 pub fn crowded_features_seed() -> Seed {
     registry_seed().files(|config: &ConfigDir, ids| {
         let path = config.path().join("registry.json");
@@ -339,18 +310,6 @@ pub fn crowded_features_seed() -> Seed {
             workspace["created_at"] = json!(when(90 * DAY + at * HOUR));
             doc["workspaces"][id] = workspace;
         }
-        write(&path, &doc.to_string());
-    })
-}
-
-/// `registry_seed` with a third type in Acme.
-pub fn three_kinds_seed() -> Seed {
-    registry_seed().files(|config: &ConfigDir, ids| {
-        write(&folder(Path::new(&ids[ROOT]), "acme-harness").join("kinds/bug-hunt/template/AGENTS.md"), "# bug-hunt\n");
-        let path = config.path().join("registry.json");
-        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let hunt = json!({"key": "bug-hunt", "title": "Bug hunts", "by_repo": false, "default": false});
-        doc["spaces"]["acme"]["kinds"].as_array_mut().unwrap().push(hunt);
         write(&path, &doc.to_string());
     })
 }

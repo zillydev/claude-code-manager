@@ -18,6 +18,9 @@ use std::{
 use uuid::Uuid;
 
 const INSTRUCTIONS: &str = include_str!("instructions.md");
+const AUTOMATION: &str = include_str!("automation.md");
+/// OpenCode reads instructions only from files.
+const OPENCODE_AUTOMATION: &str = ".opencode/ccm-automation.md";
 
 fn read_optional(path: &Path) -> Result<Option<String>> {
     if !path.try_exists()? && !path.is_symlink() {
@@ -36,16 +39,31 @@ fn rules(harness: &Path) -> Result<String> {
     Ok(format!("{}\n\n{}\n", INSTRUCTIONS.trim_end(), space.trim()))
 }
 
-fn kind_rules(space: &Space, w: &Workspace) -> Result<Option<String>> {
-    if space.kind(&w.kind).is_err() {
-        return Ok(None);
+/// Where a session in a checkout finds the instruction files its client does not load from there.
+fn parents(client: Client, space: &Space, w: &Workspace) -> String {
+    let own = w.path.join("AGENTS.md");
+    let told = |of_space: &str, of_workspace: &str| {
+        if own.is_file() {
+            format!("{of_space} and {of_workspace}.")
+        } else {
+            format!("{of_space}.")
+        }
+    };
+    let shown = |file: &Path| file.to_string_lossy().escape_debug().to_string();
+    let full = told(
+        &format!(
+            "Read the space instructions at `{}`",
+            shown(&space.root.join("AGENTS.md"))
+        ),
+        &format!("the workspace instructions at `{}`", shown(&own)),
+    );
+    if matches!(client, Client::Claude) && full.chars().count() > 2800 {
+        return told(
+            "From the workspace root, read `../../AGENTS.md` for the space",
+            "`AGENTS.md` for the workspace",
+        );
     }
-    let file = space.kind_dir(&w.kind).join("rules.md");
-    let text = read_optional(&file)?;
-    if let Some(text) = &text {
-        super::kinds::check_rules(&file, text)?;
-    }
-    Ok(text)
+    full
 }
 
 fn checkout_name(checkout: &Path) -> String {
@@ -156,26 +174,6 @@ impl RegistryStore {
         self.dir.join("delivery").join(format!("{id}.json"))
     }
 
-    fn sync_kinds(&self, name: &str, space: &Space) -> Result<()> {
-        let _guard = space.lock_repos([space.harness])?;
-        let harness = space.repo_path(space.harness);
-        let config = space.config()?;
-        super::kinds::layout(&harness, &config.kinds)?;
-        self.update_if(|reg, _| {
-            let current = reg
-                .spaces
-                .get_mut(name)
-                .context("space removed during sync")?;
-            ensure!(
-                current.harness == space.harness,
-                "space changed during sync"
-            );
-            let changed = current.kinds != config.kinds;
-            current.kinds = config.kinds;
-            Ok(((), changed))
-        })
-    }
-
     fn root_rules(&self, name: &str, space: &Space, check: bool) -> Result<()> {
         let _guard = if check {
             None
@@ -219,41 +217,41 @@ impl RegistryStore {
         Ok(true)
     }
 
-    pub(super) fn deliver(&self, id: Uuid, w: &Workspace, space: &Space) -> Result<()> {
-        self.workspace_rules(id, w, space, false)
-    }
-
-    fn opencode_config(space: &Space, w: &Workspace) -> Result<String> {
-        // OpenCode does not walk up to the space's own file outside the home folder.
-        let mut told = vec![space.root.join("AGENTS.md")];
-        if kind_rules(space, w)?.is_some() {
-            told.push(space.kind_dir(&w.kind).join("rules.md"));
-        }
-        let told: Vec<_> = told.iter().map(|file| file.to_string_lossy()).collect();
-        Ok(serde_json::json!({ "instructions": told }).to_string())
-    }
-
-    pub(super) fn refresh_opencode_config(
+    pub(super) fn deliver(
         &self,
         id: Uuid,
         w: &Workspace,
         space: &Space,
+        automation: bool,
     ) -> Result<()> {
-        let staging = space.root.join("w");
-        let config = Self::opencode_config(space, w)?;
-        Outputs::update(&w.path, &self.state(id), |out| {
-            out.copy_text_in(&staging, Path::new(".opencode/opencode.json"), config);
-        })
+        self.workspace_rules(id, w, space, automation, false)
     }
 
-    fn workspace_rules(&self, id: Uuid, w: &Workspace, space: &Space, check: bool) -> Result<()> {
+    fn opencode_config(space: &Space, w: &Workspace, automation: bool) -> String {
+        // OpenCode does not walk up to the space's own file outside the home folder.
+        let mut told = vec![space.root.join("AGENTS.md")];
+        if automation {
+            told.push(w.path.join(OPENCODE_AUTOMATION));
+        }
+        let told: Vec<_> = told.iter().map(|file| file.to_string_lossy()).collect();
+        serde_json::json!({ "instructions": told }).to_string()
+    }
+
+    fn workspace_rules(
+        &self,
+        id: Uuid,
+        w: &Workspace,
+        space: &Space,
+        automation: bool,
+        check: bool,
+    ) -> Result<()> {
         if !self.needs_delivery(id, w, space)? {
             return Ok(());
         }
         let harness = space.repo_path(space.harness);
         let skills = skill_source(&harness)?;
         let staging = space.root.join("w");
-        let config = Self::opencode_config(space, w)?;
+        let config = Self::opencode_config(space, w, automation);
         Outputs::apply(&w.path, &self.state(id), check, |out| {
             if let Some(skills) = skills {
                 out.generate_in(&staging, Path::new(".agents/skills"), |dst| {
@@ -261,6 +259,9 @@ impl RegistryStore {
                 });
             }
             out.copy_text_in(&staging, Path::new(".opencode/opencode.json"), config);
+            if automation {
+                out.copy_text_in(&staging, Path::new(OPENCODE_AUTOMATION), AUTOMATION.into());
+            }
             let script = Path::new(".opencode/ccm-guard.sh");
             out.copy_text_in(&staging, script, Client::OpenCode.script(""));
             let asks = guard::opencode_plugin(&w.path.join(script));
@@ -275,7 +276,8 @@ impl RegistryStore {
         let _guard = space.lock_repos([space.harness])?;
         let (w, space) = self.location(id)?;
         if w.archived_at.is_none() {
-            self.deliver(id, &w, &space)?;
+            let automation = self.automations().contains(id)?;
+            self.deliver(id, &w, &space, automation)?;
         }
         Ok(())
     }
@@ -330,7 +332,7 @@ impl RegistryStore {
                     }
                 }
             }
-            if let Err(e) = self.sync_kinds(name, space) {
+            if let Err(e) = space.config() {
                 issues.push(format!("{name}: {e:#}"));
                 continue;
             }
@@ -429,25 +431,15 @@ impl RegistryStore {
         if needs_space {
             layers.push(rules(&space.repo_path(space.harness))?);
         }
-        if let Some(text) = kind_rules(&space, &w)? {
-            layers.push(text);
+        // An unreadable store costs a session only the automation rules, never its space's or the checkout pointers.
+        if self.automations().contains(id).unwrap_or(false) {
+            layers.push(AUTOMATION.into());
         }
         if cwd
             .strip_prefix(w.path.join("worktrees"))
             .is_ok_and(|p| p.components().next().is_some())
         {
-            let space_file = space.root.join("AGENTS.md");
-            let workspace_file = w.path.join("AGENTS.md");
-            let parents = format!(
-                "Read the space instructions at `{}` and the workspace instructions at `{}`.",
-                space_file.to_string_lossy().escape_debug(),
-                workspace_file.to_string_lossy().escape_debug()
-            );
-            layers.push(if matches!(client, Client::Claude) && parents.chars().count() > 2800 {
-                "From the workspace root, read `../../AGENTS.md` for the space and `AGENTS.md` for the workspace.".into()
-            } else {
-                parents
-            });
+            layers.push(parents(client, &space, &w));
         }
         let pointers = repo_rules(&w)?;
         let mut text = layers.join("\n");
@@ -472,6 +464,32 @@ impl RegistryStore {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn automation_rules_leave_claude_room_for_the_checkout_pointers() {
+        assert!(AUTOMATION.chars().count() <= 6000);
+    }
+
+    #[test]
+    fn a_path_too_long_for_claude_is_said_relative_and_names_only_files_that_exist() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Each control character is one byte on disk and five in the message.
+        let part = "\u{1}".repeat(200);
+        let root = tmp.path().join(&part).join(&part).join(&part);
+        fs::create_dir_all(&root).unwrap();
+        let store = RegistryStore::new(tmp.path());
+        let space = crate::registry::testkit::space(&store, "dev", &root).unwrap();
+        let (_, w) = store.create("dev", "one", &[]).unwrap();
+        let of_space = "From the workspace root, read `../../AGENTS.md` for the space";
+        assert_eq!(parents(Client::Claude, &space, &w), format!("{of_space}."));
+        assert!(!parents(Client::Codex, &space, &w).contains("workspace instructions"));
+        fs::write(w.path.join("AGENTS.md"), "## Context").unwrap();
+        assert_eq!(
+            parents(Client::Claude, &space, &w),
+            format!("{of_space} and `AGENTS.md` for the workspace.")
+        );
+        assert!(parents(Client::Codex, &space, &w).contains("workspace instructions"));
+    }
 
     #[test]
     fn pointers_reject_redirected_roots_and_nested_escape_paths() {

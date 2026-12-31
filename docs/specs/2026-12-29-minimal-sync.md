@@ -1,10 +1,10 @@
 # Minimal sync
 
-A space `S` is a registered root. A workspace `W` is the non-Git directory `S/w/<id>` where sessions start. The harness is the configuration repo in `S/repos/<harness>`. It defines workspace types called kinds, such as `feature` and `case`. A guard checks a tool request before execution.
+A space `S` is a registered root. A workspace `W` is the non-Git directory `S/w/<id>` where sessions start. The harness is the configuration repo in `S/repos/<harness>`. A guard checks a tool request before execution.
 
 ## Files and skill discovery
 
-All three clients read the user's `W/AGENTS.md` directly. Sync leaves workspace notes and templates alone. The presence of `skills/` in the harness determines the generated tree.
+All three clients read the user's `W/AGENTS.md` directly. Sync leaves workspace notes alone. The presence of `skills/` in the harness determines the generated tree.
 
 | Harness | Space outputs | Workspace outputs |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Extend `sync/mod.rs::repo_rules` with the `.claude/CLAUDE.md` fallback for repos
 
 Startup hooks list workspace-relative paths with lines such as “Read `worktrees/api/AGENTS.md` before changing this repo.” Omit missing files. For a launch inside a checkout, also point to the space and workspace instructions because a nested `CLAUDE.md` can hide both from Claude. A shell command can precede Claude's first `Read`.
 
-`ccm repo add` prints one line on stderr for the opened checkout using the same resolver, identifying the checkout if it lacks instructions. Preserve path and JSON stdout. Keep the kind source path printed by `set-kind`.
+`ccm repo add` prints one line on stderr for the opened checkout using the same resolver, identifying the checkout if it lacks instructions. Preserve path and JSON stdout.
 
 Delete `sync/rules.rs`, the `apply_rules`, `rules_only` and `keep_other_outputs` paths in `sync/managed.rs`, and repo body inlining in `session_context`. Remove all six `refresh_repo_rules` calls.
 
@@ -36,7 +36,7 @@ Delete `sync/rules.rs`, the `apply_rules`, `rules_only` and `keep_other_outputs`
 | Allowed tool call | `core/src/registry/guard/mod.rs` |
 | Session spawn admission | `cli/src/live/input.rs` |
 
-Remove workspace guidance delivery from repo add, removal, ordinary land, KB land and `set-kind`. Sync handles interrupted delivery outside the hook path.
+Remove workspace guidance delivery from repo add, removal, ordinary land and KB land. Sync handles interrupted delivery outside the hook path.
 
 ## Global hooks and settings
 
@@ -66,21 +66,21 @@ Antigravity runs hooks from `~/.gemini/config` and fails open on errors, invalid
 
 ## Startup context
 
-`RegistryStore::session_context` resolves the active workspace by canonical session path and emits nothing elsewhere. Antigravity can supply `workspacePaths[0]` if startup `cwd` is absent. Read optional `kinds/<kind>/rules.md` under the harness lock. Serialize each client's missing layers in `crates/cli/src/registry/hook.rs`. Claude and Codex use `hookSpecificOutput.additionalContext` with the matching `hookEventName`.
+`RegistryStore::session_context` resolves the active workspace by canonical session path and emits nothing elsewhere. Antigravity can supply `workspacePaths[0]` if startup `cwd` is absent. Add the built-in automation rules (`sync/automation.md`) in an automation's workspace. Serialize each client's missing layers in `crates/cli/src/registry/hook.rs`. Claude and Codex use `hookSpecificOutput.additionalContext` with the matching `hookEventName`.
 
 ### Claude Code 2.1.358
 
-`ccm hook session-start claude` supplies kind rules and repo pointers on `SessionStart` for `startup`, `clear` and `compact`, and on `SubagentStart`. Skip `resume`. Claude spills to a preview above 10,000 characters. Limit the full message to 9,000 characters and lint each kind's `rules.md` at 6,000 characters maximum. On overflow replace the pointer list with one line, “Read the instruction file in each `worktrees/<dir>` before changing that repo.”
+`ccm hook session-start claude` supplies an automation's rules and repo pointers on `SessionStart` for `startup`, `clear` and `compact`, and on `SubagentStart`. Skip `resume`. Claude spills to a preview above 10,000 characters. Limit the full message to 9,000 characters and hold the automation rules under 6,000 by a test. On overflow replace the pointer list with one line, “Read the instruction file in each `worktrees/<dir>` before changing that repo.”
 
 ### Codex 0.180.0
 
-Dotfiles sets `project_root_markers = [".git", ".ccm-space"]` in `~/.codex/config.toml`. Fresh children also discover `S/AGENTS.md` without startup hook context. `ccm hook codex-session-start` skips `"source": "resume"` and supplies kind rules and repo pointers. Include space rules if the marker or configuration is absent or a nearer Git root blocks discovery.
+Dotfiles sets `project_root_markers = [".git", ".ccm-space"]` in `~/.codex/config.toml`. Fresh children also discover `S/AGENTS.md` without startup hook context. `ccm hook codex-session-start` skips `"source": "resume"` and supplies an automation's rules and repo pointers. Include space rules if the marker or configuration is absent or a nearer Git root blocks discovery.
 
 Accepting Codex's folder prompt trusts S and enables sibling project configuration without expanding writable roots. Explicit W-only trust leaves sibling configuration disabled.
 
 ### Antigravity 1.6.4
 
-`ccm hook session-start agy` emits `{"injectSteps":[{"systemMessage":{"systemMessage":"..."}}]}` with space rules, kind rules and repo pointers. A live probe delivered 11,738 bytes intact and retained one copy on resume. The largest real payload is about 12.7 KB with 8,112 bytes of Emergent space rules, 3,460 bytes of case rules and roughly 14 pointers. If the client caps delivery, drop pointers first and preserve both rule layers.
+`ccm hook session-start agy` emits `{"injectSteps":[{"systemMessage":{"systemMessage":"..."}}]}` with space rules, an automation's rules and repo pointers. A live probe delivered 11,738 bytes intact and retained one copy on resume. The largest real payload is about 12.7 KB with 8,112 bytes of Emergent space rules, 3,460 bytes of case rules and roughly 14 pointers. If the client caps delivery, drop pointers first and preserve both rule layers.
 
 ## Google Workspace skills
 

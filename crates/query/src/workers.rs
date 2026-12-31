@@ -42,7 +42,7 @@ pub(crate) const SUMS: &str = "select w.spawn_root_key, 1, c.calls, c.failed, c.
                           from x_sessions w join x_worker_totals c on c.session = w.session where w.spawn_root_key is not null and c.error is null";
 
 /// The workers of the sessions in scope, as rows of the `children` view.
-pub(crate) const CHILDREN: &str = "select w.owner_sid, w.sid, s.provider, w.workspace, w.repos, w.kind, w.space, w.sid, 'spawned_worker',
+pub(crate) const CHILDREN: &str = "select w.owner_sid, w.sid, s.provider, w.workspace, w.repos, w.space, w.sid, 'spawned_worker',
                 iif(w.spawned_by = w.owner_sid, '', w.spawned_by), '', '', s.title, null,
                 (select t.model from s_turns t where t.session = s.key and t.model is not null order by t.n desc limit 1),
                 null, c.turns, c.calls, c.failed, c.in_tok, c.out_tok, c.cache_write, c.cache_read, c.duration_ms
@@ -57,7 +57,7 @@ pub(crate) fn views(copies: bool, not_copy: &str) -> String {
     let counts = ["calls", "failed", "in_tok", "out_tok", "cache_write", "cache_read"].map(own).join(", ");
     format!(
         "create temp view x_workers as
-         select x.session as owner, x.sid as owner_sid, x.workspace, x.repos, x.kind, x.space, x.label,
+         select x.session as owner, x.sid as owner_sid, x.workspace, x.repos, x.space, x.label,
                 w.session as worker, w.sid, w.spawned_by, w.in_scope
          from x_sessions x cross join x_sessions w on w.spawn_root_key = x.session
          join s_sessions s on s.key = w.session where x.in_scope and s.error is null;

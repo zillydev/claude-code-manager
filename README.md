@@ -33,7 +33,7 @@ See [`crates/cli/README.md`](crates/cli/README.md) for its commands, and [Skills
 - **Fork from any message** into a new resumable session. The fork is a verbatim copy of the file up to that point — nothing is flattened or trimmed — so abandoned branches and pre-compaction history come along, and Claude resumes it exactly as it stood.
 
 **Organize**
-- **Spaces, workspaces, repos, kb, todos & guards** — register spaces backed by a harness repo (`ccm space`), create permanent UUID workspaces with typed templates and rules (`ccm workspace`), open read-only snapshots or linked worktrees and land personal branches (`ccm repo`), search and land validated knowledge-base notes (`ccm kb`), track repo/workspace/space todos (`ccm todo`), and enforce workspace boundaries via pre-tool hooks for Claude Code, Antigravity CLI and Codex CLI (`ccm hook`).
+- **Spaces, workspaces, repos, kb, todos & guards** — register spaces backed by a harness repo (`ccm space`), create permanent UUID workspaces and link them to repos (`ccm workspace`), open read-only snapshots or linked worktrees and land personal branches (`ccm repo`), search and land validated knowledge-base notes (`ccm kb`), track repo/workspace/space todos (`ccm todo`), and enforce workspace boundaries via pre-tool hooks for Claude Code, Antigravity CLI and Codex CLI (`ccm hook`).
 - Tags (colored, global, archivable), a local alias (a rename that doesn't touch Claude's own files), and per-session notes. Stored separately from the `.jsonl`.
 
 **Chat**

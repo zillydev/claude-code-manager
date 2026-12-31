@@ -67,18 +67,8 @@ fn live_registry_relabels_cached_sessions_and_finds_old_folders() {
     let both = [former.clone(), direct.clone()];
     for filter in [
         &["--workspace", "item"][..],
-        &["--kind", "sample"],
         &["--space", "dev"],
-        &[
-            "--repo",
-            "app",
-            "--workspace",
-            id,
-            "--space",
-            "dev",
-            "--kind",
-            "sample",
-        ],
+        &["--repo", "app", "--workspace", id, "--space", "dev"],
     ] {
         assert_eq!(s.selected(filter), both);
     }
@@ -90,13 +80,13 @@ fn live_registry_relabels_cached_sessions_and_finds_old_folders() {
         "other",
         &[
             "sql",
-            "select workspace, repos, kind, space, label from sessions",
+            "select workspace, repos, space, label from sessions",
             "--json",
         ],
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-        json!([{"workspace":"Work item","repos":"renamed","kind":"sample","space":"dev","label":"renamed · Work item"}])
+        json!([{"workspace":"Work item","repos":"renamed","space":"dev","label":"renamed · Work item"}])
     );
     s.ok(&["workspace", "archive"]);
     s.ok(&["repo", "archive", "renamed"]);
@@ -105,7 +95,6 @@ fn live_registry_relabels_cached_sessions_and_finds_old_folders() {
         ("--repo", "renamd", "renamed"),
         ("--workspace", "wrk", "Work item"),
         ("--space", "dv", "dev"),
-        ("--kind", "samp", "sample"),
     ] {
         let out = s.sessions("logs", &["list", "--ids", flag, bad]);
         assert!(
@@ -148,13 +137,13 @@ fn folders_work_without_a_registry_and_corruption_never_expands_a_filter() {
             && String::from_utf8_lossy(&out.stdout).contains("topic"),
         "{out:?}"
     );
-    for flag in ["--workspace", "--repo", "--kind", "--space", "--project"] {
+    for flag in ["--workspace", "--repo", "--space"] {
         assert!(!s.sessions("logs", &["list", flag, "tool"]).status.success());
     }
 }
 
 #[test]
-fn same_repo_across_spaces_and_type_changes_use_the_current_registry() {
+fn same_repo_across_spaces_and_link_changes_use_the_current_registry() {
     use claude_code_manager_core::registry::{testkit, RegistryStore};
     let s = Sandbox::new();
     let store = RegistryStore::new(s.root.join("config"));
@@ -192,13 +181,12 @@ fn same_repo_across_spaces_and_type_changes_use_the_current_registry() {
         .status
         .success());
     let before = s.sessions("logs", &["list"]);
-    assert!(String::from_utf8_lossy(&before.stdout).contains("shared · New sample"));
-    store.set_kind(workspaces[0], "review").unwrap();
-    assert_eq!(s.selected(&["--kind", "review"]), [ids[0].clone()]);
-    let after = s.sessions("logs", &["list", "--kind", "review"]);
+    assert!(String::from_utf8_lossy(&before.stdout).contains("shared · New workspace"));
+    store.unlink_repo(workspaces[0]).unwrap();
+    let after = s.sessions("logs", &["list", "--space", "north"]);
     let text = String::from_utf8_lossy(&after.stdout);
     assert!(
-        text.contains("New review") && !text.contains("shared ·"),
+        text.contains("New workspace") && !text.contains("shared ·"),
         "{text}"
     );
 }
@@ -242,10 +230,7 @@ fn workspace_activity_is_ordered_scoped_and_readable_during_a_writer() {
     assert_eq!(rows[0]["repo_names"], json!(["app"]));
     assert_eq!(rows[0]["running"], json!([]));
     assert!(rows[0]["last"].is_string());
-    for opts in [
-        &["AP"][..],
-        &["--repo", "app", "--kind", "sample", "--space", "dev"],
-    ] {
+    for opts in [&["AP"][..], &["--repo", "app", "--space", "dev"]] {
         assert_eq!(ls(opts), json!([rows[0]]));
     }
     let store = Store::open(&roots, &cache).unwrap();
@@ -268,4 +253,51 @@ fn workspace_activity_is_ordered_scoped_and_readable_during_a_writer() {
         bad.status.success() && String::from_utf8_lossy(&bad.stdout).contains("?"),
         "{bad:?}"
     );
+}
+
+#[test]
+fn work_has_no_type_to_filter_or_group_by() {
+    let s = Sandbox::repos();
+    s.transcript("logs", &s.cwd, 1);
+    for args in [
+        &["workspace", "create", "--kind", "sample"][..],
+        &["workspace", "ls", "--kind", "sample"],
+        &["workspace", "set-kind", "sample"],
+        &["sessions", "list", "--kind", "sample"],
+    ] {
+        let out = s.cli().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+    }
+    for view in [
+        "sessions",
+        "turns",
+        "prompts",
+        "replies",
+        "calls",
+        "questions",
+        "events",
+        "commands",
+        "failures",
+        "children",
+        "workflows",
+        "swarms",
+        "board",
+    ] {
+        let query = format!("select * from {view} limit 0");
+        let out = s.sessions("logs", &["sql", &query, "--csv"]);
+        assert!(out.status.success(), "{view} {out:?}");
+        let head = String::from_utf8(out.stdout).unwrap();
+        let names: Vec<_> = head.trim_end().split(',').collect();
+        assert!(
+            names.contains(&"space") && !names.contains(&"kind"),
+            "{view} {names:?}"
+        );
+        let own = match view {
+            "turns" | "prompts" => "turn_kind",
+            "children" => "child_kind",
+            "board" => "post_kind",
+            _ => continue,
+        };
+        assert!(names.contains(&own), "{view} {names:?}");
+    }
 }

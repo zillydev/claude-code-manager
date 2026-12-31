@@ -280,7 +280,7 @@ message = "Read space names from registry.json and accounts and clone owners fro
 
 [[rule]]
 id = "sessions-scope-flag"
-pattern = '''\bccm\s+sessions\b[^\n]*?(?<![\w-])--project(?![\w-])'''
+pattern = '''\bccm\s+sessions\b[^\n]*?(?<![\w-])--(?:project|kind)(?![\w-])'''
 raw = true
 include = ["**/README.md", "FEATURES.md", "skills/**"]
-message = "Use --repo, --workspace, --kind or --space to scope ccm sessions."
+message = "Use --repo, --workspace or --space to scope ccm sessions."

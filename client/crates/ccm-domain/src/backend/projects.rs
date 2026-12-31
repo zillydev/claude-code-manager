@@ -18,23 +18,11 @@ pub struct ProjectsDoc {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceKind {
-    pub key: String,
-    pub title: String,
-    pub by_repo: bool,
-    pub default: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceView {
-    pub kinds: Vec<WorkspaceKind>,
     pub name: String,
     pub root: String,
     pub harness: String,
     pub kb: Option<String>,
-    /// The type its harness keeps for automations, if it names one. An older daemon never says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub automation_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +49,6 @@ pub struct WorkspaceRepo {
 pub struct WorkspaceRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub former_paths: Vec<String>,
-    pub kind: String,
     pub id: String,
     pub space: String,
     pub path: String,
@@ -89,36 +76,15 @@ fn is_false(set: &bool) -> bool {
 /// What parts the repo or space that places a workspace from its name.
 pub const BETWEEN: &str = " · ";
 
-/// What a workspace's type is called, from its key.
-pub fn kind_name(key: &str) -> String {
-    key.replace('-', " ")
-}
-
-/// What an untitled workspace of type `key` goes by, and what making one is called.
-pub fn new_name(key: &str) -> String {
-    format!("New {}", kind_name(key))
+/// What an untitled workspace goes by, and what making one is called.
+pub fn new_name(automation: bool) -> &'static str {
+    if automation { "New automation" } else { "New workspace" }
 }
 
 impl WorkspaceRecord {
     /// Its name, or what it goes by while it has none.
     pub fn shown_name(&self) -> String {
-        if self.name.is_empty() { new_name(&self.kind) } else { self.name.clone() }
-    }
-}
-
-impl SpaceView {
-    pub fn kind(&self, key: &str) -> Option<&WorkspaceKind> {
-        self.kinds.iter().find(|k| k.key == key)
-    }
-
-    /// The types a workspace can start as from Sessions: a workspace of the automations' type is an automation.
-    pub fn work_kinds(&self) -> impl Iterator<Item = &WorkspaceKind> {
-        self.kinds.iter().filter(|k| self.automation_kind.as_ref() != Some(&k.key))
-    }
-
-    /// The type of work started here when nothing chooses one: under a repo, only the one grouped by repo.
-    pub fn starting_kind(&self, in_repo: bool) -> Option<&WorkspaceKind> {
-        if in_repo { self.kinds.iter().find(|k| k.by_repo) } else { self.kinds.iter().find(|k| k.default) }
+        if self.name.is_empty() { new_name(self.automation).to_owned() } else { self.name.clone() }
     }
 }
 
@@ -175,21 +141,8 @@ impl ProjectsDoc {
         self.repos.iter().filter(move |r| Some(&r.id) != kb && has(&r.id))
     }
 
-    /// `w`'s type; none once the harness no longer defines it.
-    pub fn kind_of(&self, w: &WorkspaceRecord) -> Option<&WorkspaceKind> {
-        self.space(&w.space)?.kind(&w.kind)
-    }
-
-    /// Whether `w` can be listed under a repo: its type is grouped by repo, or it is an automation.
-    pub fn takes_repo(&self, w: &WorkspaceRecord) -> bool {
-        w.automation || self.kind_of(w).is_some_and(|k| k.by_repo)
-    }
-
-    /// The repo `w` is listed under: the one it is linked to, when it `takes_repo`, never a knowledge base.
+    /// The repo `w` is listed under: the one it is linked to, never a knowledge base.
     pub fn repo_of(&self, w: &WorkspaceRecord) -> Option<&RepoRecord> {
-        if !self.takes_repo(w) {
-            return None;
-        }
         self.repo(w.linked_repo.as_ref()?).filter(|r| !self.is_kb(r))
     }
 
@@ -334,20 +287,15 @@ impl ProjectsCommand {
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum ProjectAction {
     CreateWorkspace {
-        kind: Option<String>,
         space: String,
         repo: Option<String>,
-        /// Makes it an automation, of the type the harness names for those. Needs `wire::AUTOMATIONS`.
+        /// Makes it an automation. Needs `wire::AUTOMATIONS`.
         #[serde(default, skip_serializing_if = "is_false")]
         automation: bool,
         /// The app's own UUID for this creation: asked again under it, the workspace already made is the answer. An older
         /// daemon ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         creation: Option<String>,
-    },
-    SetKind {
-        workspace: String,
-        kind: String,
     },
     /// Lists it under `repo`, or on its own with none. No checkout moves.
     SetLinkedRepo {

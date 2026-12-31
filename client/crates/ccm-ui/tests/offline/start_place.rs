@@ -196,7 +196,7 @@ fn a_workspace_that_exists_opens_with_the_prompt_and_its_own_unsent_one_waits() 
     escape(&mut app.rt);
 
     pick(&mut app, "workbench");
-    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New feature in", "workbench"));
+    assert_eq!((says(&app, "start-lead").as_str(), says(&app, "start-project").as_str()), ("New workspace in", "workbench"));
     assert_eq!((held(&app), stored(&app, &there).as_str()), (("Look again", 1), "Waits here"), "back out again");
 
     pick(&mut app, "UUID Projects");
@@ -235,18 +235,16 @@ fn a_prompt_waiting_at_the_picked_repo_is_neither_overwritten_nor_joined() {
 }
 
 #[test]
-fn a_space_starts_its_own_kind_of_work_and_picked_again_keeps_the_type_chosen() {
+fn a_space_picked_again_keeps_its_start_screen_and_the_prompt() {
     let mut app = start(registry_seed());
     new_under(&mut app, project("cm"));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "No repo yet");
     pick_space(&mut app, "personal");
-    assert_eq!((says(&app, "start-lead").as_str(), says_place(&app).as_str()), ("New spike in", "Personal"));
-    app.rt.update(|s, _| s.session_mut().set_lazy_kind("feature"));
-    settle(&mut app.rt);
+    assert_eq!((says(&app, "start-lead").as_str(), says_place(&app).as_str()), ("New workspace in", "Personal"));
     assert_eq!(checked(&open_places(&mut app)), ["All of Personal"]);
     key(&mut app, Key::Enter);
-    assert_eq!((says(&app, "start-lead").as_str(), draft(&app.rt)), ("New feature in", "No repo yet"));
+    assert_eq!((says(&app, "start-lead").as_str(), draft(&app.rt)), ("New workspace in", "No repo yet"));
 }
 
 #[test]

@@ -15,7 +15,7 @@ use super::{Menu, State, Surface, Tab};
 use crate::list::ProjectPick;
 use crate::list::automations::{Asks, Clock, Group, Line, RunFilter, lines, order};
 use crate::list::projects::Folder;
-use crate::list::registry::{Project, capitalized};
+use crate::list::registry::{Project, capitalized, new_name};
 use crate::list::time::MINUTE_MS;
 use crate::tokens::glyphs::Status;
 
@@ -97,9 +97,6 @@ pub struct AutomationName {
     pub untitled: bool,
 }
 
-/// What an automation nobody named yet goes by.
-pub const UNTITLED: &str = "New automation";
-
 impl State {
     pub fn automations(&self) -> &[AutomationView] {
         &self.data.automations.automations
@@ -111,10 +108,12 @@ impl State {
 
     pub fn automation_name(&self, id: &str) -> AutomationName {
         let doc = &self.data.projects;
-        let Some(w) = doc.workspace(id) else { return AutomationName { name: UNTITLED.to_owned(), untitled: true, ..Default::default() } };
+        let Some(w) = doc.workspace(id) else {
+            return AutomationName { name: new_name(true).to_owned(), untitled: true, ..Default::default() };
+        };
         let place = doc.repo_of(w).map_or_else(|| capitalized(&w.space), |r| r.name.clone());
         let untitled = w.name.is_empty();
-        AutomationName { place, name: if untitled { UNTITLED.to_owned() } else { w.name.clone() }, untitled }
+        AutomationName { place, name: if untitled { new_name(true).to_owned() } else { w.name.clone() }, untitled }
     }
 
     /// The wall clock, for whatever draws an automation's times.

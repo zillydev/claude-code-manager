@@ -4,7 +4,7 @@ Part 2 of 2. [Workspaces and repos](2026-12-23-workspaces-and-repos.md) covers t
 
 ## Problem
 
-Each space needs its own rules, starting files, skills and settings. `proj` and `feat` each carry them inside about 3,000 lines of near-duplicate Python, which drift apart: a fix to one rarely reaches the other. `claude-code-manager` is public, so nothing particular to a space can live in it. A **harness** is an ordinary repo holding what makes one space different; `ccm` reads it and does the work.
+Each space needs its own rules, skills and settings. `proj` and `feat` each carry them inside about 3,000 lines of near-duplicate Python, which drift apart: a fix to one rarely reaches the other. `claude-code-manager` is public, so nothing particular to a space can live in it. A **harness** is an ordinary repo holding what makes one space different; `ccm` reads it and does the work.
 
 ## Non-goals
 
@@ -16,8 +16,8 @@ Each space needs its own rules, starting files, skills and settings. `proj` and 
 
 | Place | Holds |
 |---|---|
-| `ccm` | The engine, shared guards, and instructions for its own commands |
-| Harness (one repo per space, such as `workbench`) | One space's rules, template, skills, settings and tools |
+| `ccm` | The engine, shared guards, what a new workspace holds, and instructions for its own commands and for automations |
+| Harness (one repo per space, such as `workbench`) | One space's rules, skills, settings and tools |
 | `dotfiles` | What applies to the whole Mac: `global.md`, global skills, `bin/gh` (`~/.local/shims/gh`), agent CLI settings and the code that merges them |
 
 No space, account or organisation is named in `ccm`'s source.
@@ -27,7 +27,6 @@ No space, account or organisation is named in `ccm`'s source.
 ```text
 space.toml         settings
 rules.md           read by every agent in the space
-kinds/<kind>/      a workspace type's template/ and rules.md (2026-12-25-workspace-types.md)
 skills/            available to every agent in the space
 setup, doctor      optional executables, run after ccm's own steps
 ```
@@ -41,7 +40,6 @@ protected_files = ["~/.acme-credentials"]
 
 - `clone` and `github_account` are required; unknown keys are errors. Anything else in the repo is ignored.
 - `ccm` reads the harness's main copy only, so an unmerged edit affects no session.
-- Templates replace `{{NAME}}` and `{{DATE}}`. Pending work is a workspace todo.
 
 ## Spaces
 
@@ -56,11 +54,11 @@ ccm space doctor [<space>]
 - **`add`** requires non-overlapping canonical space roots. It clones the harness and kb into `repos/`, registers the space, syncs, then runs `setup`. On a new Mac this is the whole install. A failure before registration leaves no entry.
 - **`rm`** forgets a space and updates the roots in the Codex guard script. Files in the space stay in place. It refuses while the space has active workspaces. Archived ones need `--force`, because their names, aliases, former folders and the branches recorded to restore them are forgotten too.
 - **`sync`** rewrites what agents load. It runs after `workspace create`, `repo add`, `repo rm` and `unarchive` for that workspace, and at the end of a `ccm repo land` into the harness for every active workspace in the space.
-- **`doctor`** checks `space.toml`, the registry against disk, delivered rules, hooks and the kb, then runs the harness's `doctor`. The harness's pre-commit hook runs its `space.toml` check.
+- **`doctor`** checks `space.toml`, the registry against disk, delivered rules, hooks and the kb, then runs the harness's `doctor`. The harness's pre-commit hook checks its `space.toml` and refuses newly added workspace types; `doctor` warns of ones still there ([Workspaces without types](2026-12-31-remove-workspace-kinds.md)).
 
 ## Rules delivery
 
-An agent reads, from general to specific: `global.md`, `ccm`'s own instructions, the space's `rules.md`, the type's `rules.md`, the workspace's `AGENTS.md`, then each open repo's `AGENTS.md`.
+An agent reads, from general to specific: `global.md`, `ccm`'s own instructions, the space's `rules.md`, `ccm`'s automation rules in an automation, the workspace's `AGENTS.md`, then each open repo's `AGENTS.md`.
 
 | Client | Space rules | Open repos' `AGENTS.md` (or `CLAUDE.md` fallback) |
 |---|---|---|
@@ -75,6 +73,9 @@ Codex hook entries stay constant across space changes and sync. Sync saves the r
 ```markdown
 ## Workspace and repos
 
+- **Prior work:** before starting, look for a workspace that already covers it with `ccm workspace ls <text>`, and again with `--archived`.
+- **Repo link:** when the work is a change to one repo, `ccm workspace link <repo>` lists this workspace under it (never `kb`); `ccm workspace unlink` lists it on its own. Opening or removing worktrees changes neither.
+- **Workspace `AGENTS.md`:** before your first report, create `AGENTS.md` in the workspace root, and rewrite it before each later report: `## Context` (the ask and what counts as done), `## Status` (the answer, or where each branch stands and the next step) and `## Links`. It loads on every session, so keep it short and current-state only, with history, evidence, drafts and logs in `notes/` behind a link. Name the workspace in the words someone would search: `ccm workspace rename . "<name>"`.
 - **Find a repo:** `ccm repo ls [text]`.
 - **Read one:** `ccm repo read <repo>` prints a read-only copy under `read/`. Run it again for newer code; don't edit there.
 - **Change, build or test one:** `ccm repo add <repo>` opens it in `worktrees/<repo>` on its own branch (`--as <dir>` for a second checkout; `ccm repo rm <dir>` drops it). Read its `AGENTS.md` (or `CLAUDE.md`) first.
@@ -126,7 +127,7 @@ ccm kb audit [--days <n>]
 
 ## Harness contents
 
-- **Each harness:** the space's rules file becomes `rules.md`, and its research or on-call method becomes the rules of a workspace type. Conventions such as branch names are lines in `rules.md`. Tool and token checks move to `doctor`. A tool that must not open a window for an agent refuses by itself.
+- **Each harness:** the space's rules file becomes `rules.md`, with its research or on-call method in it. Conventions such as branch names are lines in `rules.md`. Tool and token checks move to `doctor`. A tool that must not open a window for an agent refuses by itself.
 - **A harness for the user's own repos** also covers `ccm repo land` on the user's "merge", and publishing a new project when the user asks: create a private GitHub repo, push every branch, `ccm repo add` it, and delete the original folder once nothing in it is unpushed.
 - **`dotfiles`:** holds the `gh` wrapper alongside `global.md`, global skills and agent settings. `install.sh` applies them and runs from a `post-merge` git hook that does nothing outside the main copy, since worktrees share a repo's hooks.
 

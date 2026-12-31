@@ -26,9 +26,6 @@ impl State {
     /// The ⋯'s edits of the repo the active workspace `w` is listed under.
     pub(super) fn link_edits(&self, w: &WorkspaceRecord) -> Vec<ProjectEdit> {
         let doc = &self.data.projects;
-        if !doc.takes_repo(w) {
-            return Vec::new();
-        }
         let linked = doc.repo_of(w).is_some();
         let pick = if linked { ProjectEdit::Relink } else { ProjectEdit::Link };
         let pick = (!self.linkable(w).is_empty()).then_some(pick);

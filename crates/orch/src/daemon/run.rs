@@ -335,7 +335,7 @@ impl Daemon {
                     return peer.fail(op_id, "todo actions require todos".into());
                 }
                 if matches!(command, Command::Projects(_)) && !peer.accepts_projects() {
-                    return peer.fail(op_id, "project actions require projects_v2".into());
+                    return peer.fail(op_id, format!("project actions require {PROJECTS}"));
                 }
                 if !peer.resolve(&mut command) {
                     return peer.fail(op_id, "stale request".into());

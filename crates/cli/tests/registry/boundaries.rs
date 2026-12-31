@@ -31,7 +31,7 @@ fn first_checkout_holds_only_the_repo_locks() {
     use claude_code_manager_core::registry::RegistryStore;
     if let Some(dir) = std::env::var_os("CCM_CHECKOUT_TEST_CHILD") {
         RegistryStore::new(dir)
-            .create_with_repo("dev", "app")
+            .create_with_repo("dev", "app", "", &[])
             .unwrap();
         return;
     }
@@ -97,14 +97,13 @@ fn doctor_checks_registry_outputs_hooks_and_kb_then_runs_the_harness_without_rep
             ),
         ],
     );
-    let cfg = format!("clone='example/{{name}}'\ngithub_account='sample'\nkb='{kb}'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true");
+    let cfg = format!("clone='example/{{name}}'\ngithub_account='sample'\nkb='{kb}'");
     let kit = s.remote(
         "kit",
         "sample",
         &[
             ("space.toml", &cfg),
             ("rules.md", "rules"),
-            ("kinds/sample/template/AGENTS.md", "workspace"),
             (
                 "doctor",
                 "#!/bin/sh\ntest \"$CCM_SPACE\" = dev && echo harness-ok",
@@ -209,7 +208,7 @@ repo) echo '[{"name":"app","id":"A"},{"name":"kit","id":"K"}]' ;;
 esac"#,
     );
     let cfg = format!(
-        "clone='{}/owner/{{name}}.git'\ngithub_account='sample'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true",
+        "clone='{}/owner/{{name}}.git'\ngithub_account='sample'",
         s.root.display()
     );
     let kit = s.remote(
@@ -218,7 +217,6 @@ esac"#,
         &[
             ("space.toml", &cfg),
             ("rules.md", "rules"),
-            ("kinds/sample/template/AGENTS.md", "workspace"),
         ],
     );
     s.remote("app", "owner", &[("file", "base")]);
@@ -294,33 +292,4 @@ esac"#,
             );
         }
     }
-}
-
-#[test]
-fn harness_hook_validates_the_staged_layout_and_doctor_checks_each_template() {
-    let s = Sandbox::repos();
-    let work = PathBuf::from(s.run(&["repo", "add", "kit"], 0));
-    s.git(&work, &["rm", "--cached", "-r", "kinds"]);
-    let out = s.git_out(&work, &["commit", "-m", "missing staged template"]);
-    assert!(
-        !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("template"),
-        "{out:?}"
-    );
-    s.git(&work, &["add", "kinds"]);
-    fs::create_dir(work.join("template")).unwrap();
-    fs::write(work.join("template/file"), "bad").unwrap();
-    s.git(&work, &["add", "template"]);
-    let out = s.git_out(&work, &["commit", "-m", "root template"]);
-    assert!(
-        !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("root template"),
-        "{out:?}"
-    );
-    let main = s.main("kit");
-    fs::remove_dir_all(main.join("kinds/sample/template")).unwrap();
-    assert!(s
-        .error(&["space", "doctor"])
-        .contains("kinds/sample/template"));
-    assert!(s
-        .error(&["space", "sync"])
-        .contains("kinds/sample/template"));
 }

@@ -13,7 +13,6 @@ fn a_search_folds_the_workspaces_put_away_with_their_repo() {
         lines(&doc, &searching("u")),
         [
             "Home · Rune Virtualizer | 4h",
-            "wb · New feature | 1d",
             "Work · Checkout timeout | no sessions",
             "▸ 1 unregistered folder | 3d",
             "▸ 4 archived matches | "
@@ -21,7 +20,7 @@ fn a_search_folds_the_workspaces_put_away_with_their_repo() {
     );
     let shown = lines(&doc, &Show { archived: true, ..searching("u") });
     let put_away = ["claude-manager · UUID Projects | 2m", "claude-manager | archived 1d", "claude-manager · Selector | 1h"];
-    assert_eq!(shown[3..6], put_away, "after the active ones, the ones named so first");
+    assert_eq!(shown[2..5], put_away, "after the active ones, the ones named so first");
 }
 
 #[test]
@@ -59,11 +58,11 @@ fn a_search_lists_matches_by_name_alias_or_path_and_folds_the_archived_ones() {
 #[test]
 fn a_plain_word_matches_names_and_one_with_a_slash_the_folders_too() {
     let none = Vec::<String>::new();
-    for word in ["home", "repos", "work", "tmp", "worktrees"] {
+    for word in ["home", "repos", "tmp", "worktrees"] {
         assert_eq!(lines(&doc(), &searching(word)), none, "{word}: in folders only");
     }
     assert_eq!(lines(&doc(), &searching("/tmp")), ["/tmp/bench | 1d"]);
-    let work = ["Work · New case | no sessions", "core · API-534 | 12m", "Work · Checkout timeout | no sessions"];
+    let work = ["Work · New workspace | no sessions", "core · API-534 | 12m", "Work · Checkout timeout | no sessions"];
     let mut found = lines(&doc(), &searching("work/w/"));
     found.sort();
     let mut work = work.map(str::to_owned);
@@ -83,7 +82,7 @@ fn a_search_says_where_each_workspace_is_and_a_repo_s_name_finds_the_ones_under_
     let mut twins = doc();
     twins.repos.push(repo("wb2", "work", "wb"));
     let shown = lines(&twins, &searching("wb"));
-    assert_eq!(shown, ["Home · wb | 1 session, 1d", "Work · wb | no sessions", "wb · New feature | 1d"], "two repos of one name");
+    assert_eq!(shown, ["Home · wb | 1 session, 1d", "Work · wb | no sessions", "wb · New workspace | 1d"], "two repos of one name");
 }
 
 #[test]

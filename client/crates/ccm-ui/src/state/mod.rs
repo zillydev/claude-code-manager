@@ -425,9 +425,8 @@ impl State {
             self.stop_reading();
             self.owe_reveal(session.clone());
             let was = std::mem::replace(&mut self.active, session.clone());
-            let of_session = |s: &Surface| {
-                matches!(s, Surface::Details | Surface::Workers | Surface::Todos | Surface::Menu(Menu::Zed | Menu::Kind | Menu::Place))
-            };
+            let of_session =
+                |s: &Surface| matches!(s, Surface::Details | Surface::Workers | Surface::Todos | Surface::Menu(Menu::Zed | Menu::Place));
             self.overlays.close_where(of_session);
             self.scroll_target = None;
             self.link_refused = None;

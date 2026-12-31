@@ -180,7 +180,7 @@ fn display_slot(v: &Value) -> String {
 
 fn row(reg: &Registry, id: Uuid, record: &Record, now: i64) -> Value {
     let w = &reg.workspaces[&id];
-    json!({"id":id,"space":w.space,"name":w.name,"kind":w.kind,"path":w.path,
+    json!({"id":id,"space":w.space,"name":w.name,"path":w.path,
         "linked_repo":w.linked_repo,"repo":w.linked_repo.map(|r|&reg.repos[&r].name),
         "enabled":record.enabled,"status":status(w,record,now),"generation":record.generation,
         "clock_error":record.clock_error(now)})
@@ -205,7 +205,7 @@ impl Automations {
                     .context("outside every space, specify --space <space>")?;
                 let (id, w) = store.init_automation(space, name, repo.as_deref())?;
                 return Ok(if self.json {
-                    json!({"id":id,"name":w.name,"path":w.path,"space":w.space,"kind":w.kind,"linked_repo":w.linked_repo,"status":"draft","enabled":false}).to_string()
+                    json!({"id":id,"name":w.name,"path":w.path,"space":w.space,"linked_repo":w.linked_repo,"status":"draft","enabled":false}).to_string()
                 } else {
                     w.path.display().to_string()
                 });

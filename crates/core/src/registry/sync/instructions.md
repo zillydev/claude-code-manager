@@ -1,6 +1,8 @@
 ## Workspace and repos
 
-- **Type & repo link:** switch type with `ccm workspace set-kind <kind>` (read any rules file it prints). For a repo-grouped type, `ccm workspace link <repo>` lists this workspace under one repo (never `kb`); `ccm workspace unlink` lists it on its own. Opening or removing worktrees changes neither.
+- **Prior work:** before starting, look for a workspace that already covers it with `ccm workspace ls <text>`, and again with `--archived`.
+- **Repo link:** when the work is a change to one repo, `ccm workspace link <repo>` lists this workspace under it (never `kb`); `ccm workspace unlink` lists it on its own. Opening or removing worktrees changes neither.
+- **Workspace `AGENTS.md`:** before your first report, create `AGENTS.md` in the workspace root, and rewrite it before each later report: `## Context` (the ask and what counts as done), `## Status` (the answer, or where each branch stands and the next step) and `## Links`. It loads on every session, so keep it short and current-state only, with history, evidence, drafts and logs in `notes/` behind a link. Name the workspace in the words someone would search: `ccm workspace rename . "<name>"`.
 - **Find a repo:** `ccm repo ls [text]`.
 - **Read one:** `ccm repo read <repo>` prints a read-only copy under `read/`. Run it again for newer code; don't edit there.
 - **Change, build or test one:** `ccm repo add <repo>` opens it in `worktrees/<repo>` on its own branch (`--as <dir>` for a second checkout; `ccm repo rm <dir>` drops it). Read its `AGENTS.md` (or `CLAUDE.md`) first.

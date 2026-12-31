@@ -19,7 +19,7 @@ pub const USAGE: &str = "usage";
 pub const MEDIA_SNAPSHOTS: &str = "media_snapshots";
 
 /// A daemon that takes `Command::Projects`, or a desktop that decodes `Event::Projects` and `Event::ProjectAction`.
-pub const PROJECTS: &str = "projects_v2";
+pub const PROJECTS: &str = "projects_v3";
 
 /// Local todo subscriptions and numbered mutations.
 pub const TODOS: &str = "todos_nested";

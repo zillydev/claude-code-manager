@@ -67,9 +67,9 @@ fn in_offers_workspaces_and_repos_by_name_and_never_a_folder_s_id() {
     for (typed, want) in [
         ("in:uuid", &["UUID Projects"][..]),
         ("in:claude", &["claude-manager"]),
-        ("in:new", &["New case", "New spike"]),
+        ("in:new", &["New workspace"]),
         ("in:rune-b", &["rune-bench"]),
-        ("in:k", &["Checkout timeout", "New spike", "Proj Backlog", "Proj KB Audit", "Shared Hooks", "kb", "workbench"]),
+        ("in:k", &["Checkout timeout", "New workspace", "Proj Backlog", "Proj KB Audit", "Shared Hooks", "kb", "workbench"]),
         ("in:019b", &[]),
     ] {
         clear(rt);

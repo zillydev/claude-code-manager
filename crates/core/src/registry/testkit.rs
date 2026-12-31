@@ -1,4 +1,4 @@
-//! A local space with a template for consumers that do not exercise git.
+//! A local space with an empty harness for consumers that do not exercise git.
 #[cfg(feature = "testkit")]
 pub use super::sync::managed::record_outputs;
 use super::*;
@@ -10,34 +10,10 @@ pub fn space(store: &RegistryStore, name: &str, root: &Path) -> Result<Space> {
         let harness = Uuid::now_v7();
         let space = Space {
             root: root.canonicalize()?,
-            kinds: vec![
-                WorkspaceKind {
-                    key: "sample".into(),
-                    settings: KindSettings {
-                        title: "Samples".into(),
-                        default: true,
-                        by_repo: true,
-                    },
-                },
-                WorkspaceKind {
-                    key: "review".into(),
-                    settings: KindSettings {
-                        title: "Reviews".into(),
-                        default: false,
-                        by_repo: false,
-                    },
-                },
-            ],
             harness,
             kb: None,
         };
-        let template = space.repo_path(harness).join("kinds/sample/template");
-        fs::create_dir_all(&template)?;
-        fs::write(template.join("AGENTS.md"), "{{NAME}} {{DATE}}")?;
-        let review = space.kind_dir("review").join("template");
-        fs::create_dir_all(&review)?;
-        fs::write(review.join("AGENTS.md"), "## Result\n<!-- waiting -->")?;
-        fs::write(review.join("title"), "{{NAME}}")?;
+        fs::create_dir_all(space.repo_path(harness))?;
         reg.repos.insert(
             harness,
             Repo {

@@ -1,5 +1,4 @@
-//! What the project selector edits in place: a row's ⋯ menu, the types it can change to and the repos it can be listed
-//! under, its name as a field, its aliases as chips over a field, and what refused its archive: open todos, an enabled
+//! What the project selector edits in place: a row's ⋯ menu and the repos it can be listed under, its name as a field, its aliases as chips over a field, and what refused its archive: open todos, an enabled
 //! automation, or checkouts with work kept nowhere else.
 
 use crate::WindowShell;
@@ -12,7 +11,7 @@ use super::super::parts::{boxed, button, choice, glyph, hairline, hard_scrolling
 use super::archive_card;
 use super::menu::key_hints;
 use crate::list::paths::abbreviate;
-use crate::list::registry::{BETWEEN, Project, capitalized, kind_name};
+use crate::list::registry::{BETWEEN, Project};
 use crate::state::State;
 use crate::state::projects::{ProjectEdit, Refusal, RepoChoice, on_picker_key, repo_key};
 use crate::tokens::glyphs::CLOSE;
@@ -31,17 +30,6 @@ pub(super) fn menu(s: &State, project: &str, anchor: String, cursor: usize, t: &
         rule.into_iter().chain([item])
     });
     hanging("Actions", anchor, items, t)
-}
-
-/// The types it can change to, in the ⋯ menu's place.
-pub(super) fn kinds(s: &State, project: &str, anchor: String, cursor: usize, t: &Theme) -> El {
-    let head = menu_head("project-kinds", "Change type to", t);
-    let items = s.other_kinds(project).into_iter().enumerate().map(|(at, k)| {
-        let (project, kind) = (project.to_owned(), k.key.clone());
-        let item = menu_item(&format!("kind:{kind}"), &capitalized(&kind_name(&kind)), at == cursor, t);
-        item.on_press(move |s: &mut WindowShell| s.session_mut().change_kind(&project, &kind))
-    });
-    hanging("Change type", anchor, [head].into_iter().chain(items), t)
 }
 
 const REPOS_LEGEND: [(&str, &str); 3] = [("↑↓", "move"), ("↵", "link"), ("esc", "cancel")];

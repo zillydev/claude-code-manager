@@ -1,8 +1,7 @@
 use super::{aliases, label, Registry, RegistryStore, Workspace};
 use crate::session::summary::truncate_title;
 use anyhow::{ensure, Context, Result};
-use chrono::Local;
-use std::{fmt, fs, path::Path};
+use std::{fmt, path::Path};
 use uuid::Uuid;
 
 pub enum Edit<'a> {
@@ -147,47 +146,4 @@ impl RegistryStore {
             Ok((Some((id, reg.rename(id, &name)?)), true))
         })
     }
-}
-
-pub(super) fn copy_template(src: &Path, dst: &Path, name: &str) -> Result<()> {
-    ensure!(
-        src.canonicalize()
-            .with_context(|| format!("reading {}", src.display()))?
-            == src,
-        "expected a real template directory"
-    );
-    copy(src, dst, name, &Local::now().date_naive().to_string())
-}
-
-fn copy(src: &Path, dst: &Path, name: &str, date: &str) -> Result<()> {
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let path = entry.path();
-        let out = dst.join(entry.file_name());
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            fs::create_dir(&out)?;
-            copy(&path, &out, name, date)?;
-        } else {
-            ensure!(
-                ty.is_file(),
-                "unsupported template entry {}",
-                path.display()
-            );
-            let bytes = fs::read(&path)?;
-            if let Some(text) = std::str::from_utf8(&bytes)
-                .ok()
-                .filter(|s| !s.contains('\0'))
-            {
-                fs::write(
-                    &out,
-                    text.replace("{{DATE}}", date).replace("{{NAME}}", name),
-                )?;
-            } else {
-                fs::write(&out, bytes)?
-            }
-            fs::set_permissions(out, entry.metadata()?.permissions())?;
-        }
-    }
-    Ok(())
 }

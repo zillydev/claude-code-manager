@@ -22,7 +22,6 @@ const PLACEHOLDER: &str = "Find by name, alias or path…";
 const LEGEND: [(&str, &str); 6] = [("↑↓", "move"), ("↵", "pick"), ("⇥", "space"), ("⌘K", "actions"), ("⌘⇧A", "archived"), ("esc", "close")];
 const RENAME_LEGEND: [(&str, &str); 2] = [("↵", "save"), ("esc", "cancel")];
 const ALIASES_LEGEND: [(&str, &str); 3] = [("↵", "add"), ("⌫", "remove the last"), ("esc", "done")];
-const KINDS_LEGEND: [(&str, &str); 3] = [("↑↓", "move"), ("↵", "change"), ("esc", "cancel")];
 const TODOS_LEGEND: [(&str, &str); 6] = [("↑↓", "todo"), ("x", "done"), ("m", "move"), ("c", "release"), ("⇥", "buttons"), ("esc", "back")];
 const CLEARED_LEGEND: [(&str, &str); 4] = [("⌘Z", "undo"), ("⇥", "buttons"), ("↵", "archive now"), ("esc", "back")];
 const BLOCKED_LEGEND: [(&str, &str); 3] = [("↵", "choose"), ("⇥", "switch"), ("esc", "back")];
@@ -74,7 +73,6 @@ pub(in crate::views) fn project_actions(s: &State, t: &Theme) -> Option<El> {
     let at = s.inline_row(&s.picker_rows())?;
     match inline {
         Inline::Menu { cursor } => Some(picker_edit::menu(s, id, more_key(at), *cursor, t)),
-        Inline::Kinds { cursor } => Some(picker_edit::kinds(s, id, more_key(at), *cursor, t)),
         Inline::Repos { cursor } => Some(picker_edit::repos(s, id, more_key(at), *cursor, t)),
         _ => None,
     }
@@ -134,7 +132,7 @@ fn entry(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
         Some((id, Inline::Refused { why, force })) => entry.child(line()).child(picker_edit::refused(s, id, why, *force, t)),
         Some((id, Inline::Unsafe { copies })) => entry.child(line()).child(picker_edit::unsafe_copies(s, id, copies, t)),
         Some((_, Inline::Working { sessions })) => entry.child(line()).child(picker_edit::working(sessions, t)),
-        Some((_, Inline::Menu { .. } | Inline::Kinds { .. } | Inline::Repos { .. })) | None => entry.child(line()),
+        Some((_, Inline::Menu { .. } | Inline::Repos { .. })) | None => entry.child(line()),
     }
 }
 
@@ -307,7 +305,6 @@ fn footer(s: &State, t: &Theme) -> El {
     let legend: &[(&str, &str)] = match picker.inline {
         Some((_, Inline::Rename { .. })) => &RENAME_LEGEND,
         Some((_, Inline::Aliases { .. })) => &ALIASES_LEGEND,
-        Some((_, Inline::Kinds { .. })) => &KINDS_LEGEND,
         Some((_, Inline::Refused { why: Refusal::Todos(_), .. })) if s.card_cleared() => &CLEARED_LEGEND,
         Some((_, Inline::Refused { why: Refusal::Todos(_), .. })) => &TODOS_LEGEND,
         Some((_, Inline::Refused { .. })) => &BLOCKED_LEGEND,

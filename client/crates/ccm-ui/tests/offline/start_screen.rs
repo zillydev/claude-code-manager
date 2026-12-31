@@ -61,7 +61,7 @@ fn two_windows_starting_work_in_one_place_each_keep_their_own_unsent_prompt() {
 }
 
 #[test]
-fn new_steps_through_the_unsent_prompts_no_window_shows_each_with_its_type_and_tab() {
+fn new_steps_through_the_unsent_prompts_no_window_shows_each_with_its_tab() {
     let mut app = start(playing(registry_seed()));
     let (_, mut other) = app.second_window(None);
     new_under(&mut app, in_personal());
@@ -71,15 +71,14 @@ fn new_steps_through_the_unsent_prompts_no_window_shows_each_with_its_type_and_t
     type_stored(&mut app, &mut other, "Second task");
     other.update(|s, _| {
         let s = s.session_mut();
-        s.set_lazy_kind("feature");
         s.show_start_tab(Provider::Codex);
         s.shared().compose_for_test(ComposerCommand::SetPick { key: "lazy:personal::1#codex".into(), pick: Some(Pick::default()) });
     });
     other.update(ccm_ui::state::on_close);
     leave(&mut app);
-    let shown = |app: &TestApp| (draft(&app.rt).to_owned(), says(app, "start-lead"), app.rt.state.session().start_tab());
-    let first = ("First task".to_owned(), "New spike in".to_owned(), Some(Provider::Claude));
-    let second = ("Second task".to_owned(), "New feature in".to_owned(), Some(Provider::Codex));
+    let shown = |app: &TestApp| (draft(&app.rt).to_owned(), app.rt.state.session().start_tab());
+    let first = ("First task".to_owned(), Some(Provider::Claude));
+    let second = ("Second task".to_owned(), Some(Provider::Codex));
     for want in [&first, &second, &first] {
         new_under(&mut app, in_personal());
         assert_eq!(shown(&app), *want);
@@ -113,22 +112,6 @@ fn a_prompt_cleared_or_replaced_before_its_send_failed_is_a_press_away_with_its_
         assert_eq!((draft(&app.rt), app.rt.state.session().chat.attachments.len()), (want, 1));
         assert!(!has(&app, "lazy-restore") && has(&app, "lazy-again"));
     }
-}
-
-#[test]
-fn a_draft_after_a_sent_one_starts_as_the_default_type() {
-    let mut app = start(playing(registry_seed()));
-    new_under(&mut app, in_personal());
-    app.rt.update(|s, _| s.session_mut().set_lazy_kind("feature"));
-    send_first(&mut app, "First task");
-    app.pump_until("the prompt", |rt| went(rt, "First task"));
-    app.rt.update(|s, _| s.session_mut().set_project(None));
-    new_under(&mut app, in_personal());
-    click(&mut app.rt, "composer");
-    type_text(&mut app.rt, "Second task");
-    leave(&mut app);
-    new_under(&mut app, in_personal());
-    assert_eq!((draft(&app.rt), says(&app, "start-lead").as_str()), ("Second task", "New spike in"));
 }
 
 #[test]

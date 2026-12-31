@@ -37,9 +37,8 @@ impl Sandbox {
     fn minimal(skills: bool) -> Self {
         let mut s = Self::new();
         let mut files = vec![
-            ("space.toml","clone='owner/{name}'\ngithub_account='test'\n[kinds.sample]\ntitle='Samples'\ndefault=true"),
-            ("rules.md","space"), ("kinds/sample/rules.md","type"),
-            ("kinds/sample/template/AGENTS.md","personal notes"),
+            ("space.toml","clone='owner/{name}'\ngithub_account='test'"),
+            ("rules.md","space"),
         ];
         if skills {
             files.push(("skills/example/SKILL.md", "content"));
@@ -202,7 +201,8 @@ fn exact_trees_scripts_and_idempotent_sync() {
                 ".opencode/opencode.json",
                 ".opencode/plugins",
                 ".opencode/plugins/ccm-guard.js",
-                "AGENTS.md",
+                "notes",
+                "scratch",
             ];
             let mut space = vec!["dev/AGENTS.md", "dev/.ccm-space"];
             if enabled {

@@ -118,10 +118,16 @@ impl Hook {
         match self {
             Self::CheckSpace => {
                 let text = std::io::read_to_string(std::io::stdin().lock())?;
-                SpaceConfig::parse(&text)?.check_index(
+                let left = SpaceConfig::parse(&text)?.check_index(
                     &std::env::current_dir()?,
                     std::env::var_os("GIT_INDEX_FILE").as_deref(),
                 )?;
+                if !left.is_empty() {
+                    eprintln!(
+                        "Warning: ccm ignores {}. Remove from this harness.",
+                        left.join(", ")
+                    );
+                }
                 Ok(ExitCode::SUCCESS)
             }
             Self::CodexSessionStart => {

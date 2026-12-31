@@ -98,6 +98,13 @@ impl RegistryStore {
                 }
             }
         }
+        let automations = match self.automations().load() {
+            Ok(data) => data.automations,
+            Err(e) => {
+                issues.push(format!("{e:#}. Inspect with ccm automation doctor"));
+                Default::default()
+            }
+        };
         for (name, space) in reg
             .spaces
             .iter()
@@ -111,16 +118,14 @@ impl RegistryStore {
                     reg.repos[&space.harness].name
                 )),
                 Ok(cfg) => {
-                    if let Err(e) = super::super::kinds::layout(&harness, &cfg.kinds) {
-                        issues.push(format!(
-                            "{name}: {e:#}. Fix with ccm repo add {} and land the harness",
+                    match super::super::legacy::committed(&harness, Some(&cfg)) {
+                        Ok(left) if !left.is_empty() => warnings.push(format!(
+                            "Warning: {name} harness still has {}, which ccm ignores. Remove with ccm repo add {}",
+                            left.join(", "),
                             reg.repos[&space.harness].name
-                        ));
-                    }
-                    if cfg.kinds != space.kinds {
-                        issues.push(format!(
-                            "{name}: stale workspace kinds. Run ccm space sync {name}"
-                        ));
+                        )),
+                        Ok(_) => (),
+                        Err(e) => issues.push(format!("{name}: {e:#}")),
                     }
                     if cfg.kb.as_deref() != space.kb.map(|id| reg.repos[&id].url.as_str()) {
                         issues.push(format!("{name}: kb registration differs from space.toml. Review ccm space ls and ccm space add"));
@@ -288,7 +293,7 @@ impl RegistryStore {
                     }
                 }
                 if w.archived_at.is_none() {
-                    if let Err(e) = self.workspace_rules(*id, w, space, true) {
+                    if let Err(e) = self.workspace_rules(*id, w, space, automations.contains_key(id), true) {
                         issues.push(format!("{}: {e:#}. {repair}", w.path.display()));
                     }
                 }

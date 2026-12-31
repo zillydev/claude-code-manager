@@ -8,11 +8,11 @@ use ccm_domain::SessionId;
 use rune::{El, Icon, col, row, text};
 
 use super::dock;
-use crate::list::registry::{Label, capitalized};
+use crate::list::registry::Label;
 use crate::state::chat::Start;
 use crate::state::chat::lazy::LazyStart;
 use crate::state::{Menu, State};
-use crate::tokens::glyphs::chat::{CHEVRON_DOWN, GIT_BRANCH};
+use crate::tokens::glyphs::chat::GIT_BRANCH;
 use crate::tokens::glyphs::{FOLDER, SERVER};
 use crate::tokens::{Theme, Tone, radii, size};
 use crate::views::parts::{button, glyph, hard_scrolling, project_label};
@@ -102,7 +102,7 @@ fn fact(key: &str, icon: &'static Icon, says: &str, tone: Tone, t: &Theme) -> El
         .child(text(says.to_owned()).key("value").shrink().truncate().font(t.font.mono_control).color(ink))
 }
 
-/// The new workspace and where it goes, then what the first send makes: the folder, its type, and the repo opened in it.
+/// The new workspace and where it goes, then what the first send makes: the folder, and the repo opened in it.
 fn lazy_heading(s: &State, f: &LazyStart, t: &Theme) -> El {
     let p = t.p;
     let title = title(s, &format!("{} in", f.name), &Label::plain(f.place.clone()), t);
@@ -110,29 +110,13 @@ fn lazy_heading(s: &State, f: &LazyStart, t: &Theme) -> El {
     let later = text("created on first send").key("start-later").px(t.space.sm).py(t.space.xxs).font(t.font.caption).color(p.muted);
     let later = later.radius(radii::PILL).border(size::BORDER, p.muted).border_dash(size::DASH.0, size::DASH.1);
     let mut facts = col().key("start-facts").w_full().gap(t.space.xs).pt(t.space.xs);
-    let folder = line().child(fact("start-folder", &FOLDER, &f.folder, Tone::Muted, t)).children(kind_chip(f, t));
+    let folder = line().child(fact("start-folder", &FOLDER, &f.folder, Tone::Muted, t));
     facts = facts.child(folder.children(f.unsent.then_some(later)));
     facts = facts.children(f.repo.as_ref().map(|repo| {
         let says = text("opened on its own branch").key("start-repo-says").shrink().truncate().font(t.font.t.meta).color(p.muted);
         line().child(fact("start-repo", &GIT_BRANCH, repo, Tone::Accent, t)).child(says)
     }));
     col().key("start-facts-col").pb(t.space.md).child(title).child(facts)
-}
-
-/// The type the workspace is made as: a button with a menu of the others while there are any to switch to.
-fn kind_chip(f: &LazyStart, t: &Theme) -> Option<El> {
-    let p = t.p;
-    let kind = f.kind.as_ref()?;
-    let says = |ink| text(capitalized(kind)).key("value").font(t.font.caption).color(ink);
-    let shape = row().key(Menu::Kind.anchor()).px(t.space.sm).py(t.space.xxs).gap(t.space.xs).center_y().radius(radii::PILL);
-    let shape = shape.border(size::BORDER, p.border);
-    if !f.switches {
-        return Some(shape.label(format!("Type: {kind}")).child(says(p.muted)));
-    }
-    let does = "Change type";
-    let chip = button(shape.label(format!("Type: {kind}. {does}"))).preserve_focus_on_press(true).help(does);
-    let chip = chip.fill(p.surface).hover_fill(p.hover).focus_border(p.accent).on_press(|w: &mut WindowShell| w.session_mut().press_kind());
-    Some(chip.child(says(p.text)).child(glyph(&CHEVRON_DOWN, size::META_ICON).color(p.muted)))
 }
 
 /// `says` over a row per session: its name, the workspace it ran in when the screen spans several, and how long ago it

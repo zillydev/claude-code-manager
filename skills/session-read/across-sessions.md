@@ -6,9 +6,9 @@
 
 Discovery, reports, SQL and packing share these scope flags.
 
-- Combine `--repo <repo>`, `--workspace <ref>`, `--kind <kind>` and `--space <space>`. Active and archived workspaces match using current links and labels, including sessions started under a former path. A repo name covers every space unless narrowed. Only `--repo` also finds sessions outside workspaces, by whole folder component matching a repo name or alias without regard to case.
+- Combine `--repo <repo>`, `--workspace <ref>` and `--space <space>`. Active and archived workspaces match using current links and labels, including sessions started under a former path. A repo name covers every space unless narrowed. Only `--repo` also finds sessions outside workspaces, by whole folder component matching a repo name or alias without regard to case.
 - Check `ccm workspace ls <text>` or `ccm workspace ls --repo <repo>` for existing work. Use `ccm workspace get <ref>` for the folder and running session IDs. A linked repo describes workspace scope. To see actual edits use `ccm session files <id>`.
-- SQL views expose `workspace`, `repos` (comma-separated), `kind` (workspace type) and `space`. Outside workspaces, `workspace` is the folder name. Use `turn_kind` for turns and prompts, `child_kind` for children and `post_kind` for board posts.
+- SQL views expose `workspace`, `repos` (comma-separated) and `space`. Outside workspaces, `workspace` is the folder name. Use `turn_kind` for turns and prompts, `child_kind` for children and `post_kind` for board posts.
 - `--since <when>` / `--until <when>`: age (`7d`, `36h`) or local date/datetime (`2026-11-23`, `2026-11-23T14:30`; bare `--until` is end-of-day).
 - `--provider claude|agy|codex|opencode`, `--session <id>` (repeatable), `--copies` (include fork/resume duplicates).
 - Sessions an agent started with `ccm session spawn` (spawned workers) are folded into the session at the top of their chain of spawns: they are rows of its `children` (`child_kind = 'spawned_worker'`), counted in its `workers` and included in its `child_*` rollups, and left out of every other view. `--workers` puts them in the top-level views too, for questions about the workers themselves. A worker named by `--session` or `--session-file` is always included. With `--workers`, never add `child_calls` to `calls`: each worker is already in both.

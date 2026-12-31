@@ -175,7 +175,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
     conn.execute_batch(
         "drop table if exists temp.x_copy; drop table if exists temp.x_sessions;
          create temp table x_copy(session int, n int, primary key(session, n)) without rowid;
-         create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, workspace text, repos text, kind text, space text, label text, in_scope int not null,
+         create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, workspace text, repos text, space text, label text, in_scope int not null,
            spawned_by text, spawn_root text, spawn_root_key int, skipped int not null default 0);
          create index temp.x_sessions_sid on x_sessions(sid);
          create index temp.x_sessions_root on x_sessions(spawn_root_key);
@@ -229,7 +229,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
         // A session not stored is named as far as no stored id shares, so the name never opens another session.
         let name_of = |id: &str| by_id.get(id).map_or_else(|| short_id(id, stored.iter().map(|s| s.id.as_str())), |p| sids[&p.id].clone());
         let mut insert = conn.prepare(
-            "insert into x_sessions values (?1, ?2, ?3, (select count(*) from x_copy where session = ?1), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0)",
+            "insert into x_sessions values (?1, ?2, ?3, (select count(*) from x_copy where session = ?1), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0)",
         )?;
         for s in &stored {
             // The stamp names the session it was forked from; without one, the owner of its first copied turn.
@@ -245,7 +245,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
             let label = work.map(|w|w.label.as_str()).or(name.as_deref());
             let worker = workers::resolve(&s.id, parents);
             insert.execute(params![s.key, sids[&s.id], from,
-                name, work.map(|w|w.repos.join(",")),work.map(|w|&w.workspace.kind),work.map(|w|&w.workspace.space),label,keep,
+                name, work.map(|w|w.repos.join(",")),work.map(|w|&w.workspace.space),label,keep,
                 worker.as_ref().map(|w| name_of(w.parent)), worker.as_ref().map(|w| name_of(w.root)),
                 worker.and_then(|w| by_id.get(w.root)).map(|r| r.key)])?;
         }
@@ -282,7 +282,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          where x.in_scope {turn_window};
 
          create temp view sessions as
-         select x.sid, s.id, s.provider, x.workspace, x.repos, x.kind, x.space, x.label, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
+         select x.sid, s.id, s.provider, x.workspace, x.repos, x.space, x.label, s.cwd, s.branch, s.title, s.started, s.ended, s.turns, x.copied, s.prompts, s.calls,
                 s.failed, s.compactions, s.abandoned, s.subagents, s.workflows, {rollup} s.in_tok, s.out_tok, s.cache_write,
                 s.cache_read, s.read_chars, x.forked_from, x.spawned_by, x.spawn_root, s.versions, s.error
          from x_sessions x cross join s_sessions s on s.key = x.session
@@ -295,7 +295,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          {worker_views}
 
          create temp view turns as
-         select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.kind, x.space, t.kind as turn_kind, t.text, t.chars, (cp.n is not null) as copy,
+         select x.sid, t.n, t.id, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.space, t.kind as turn_kind, t.text, t.chars, (cp.n is not null) as copy,
                 t.reply_n, t.model, t.effort, t.skill, t.version, t.interrupted, t.calls, t.failed, t.in_tok, t.out_tok, t.cache_write,
                 t.cache_read
          from x_sessions x cross join s_turns t on t.session = x.session
@@ -304,7 +304,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          where x.in_scope {turn_window} {not_copy};
 
          create temp view prompts as
-         select x.sid, t.n, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.kind, x.space, t.kind as turn_kind, t.source, t.after_interrupt, t.text, t.chars,
+         select x.sid, t.n, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.space, t.kind as turn_kind, t.source, t.after_interrupt, t.text, t.chars,
                 (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = t.session and a.n = t.prev_a) as reply_to,
                 (select c.tool || ' ' || c.summary from s_calls c where c.session = t.session and c.n = t.lc_n and c.k = t.lc_k) as last_call
          from x_sessions x cross join s_turns t on t.session = x.session
@@ -313,7 +313,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          where x.in_scope and t.kind in ('user', 'command', 'bash') {turn_window} {not_copy};
 
          create temp view replies as
-         select x.sid, r.n, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.kind, x.space, r.trigger, r.turns, r.calls, r.failed, r.out_tok, r.duration_ms,
+         select x.sid, r.n, {turn_at} as at, t.ts, s.provider, x.workspace, x.repos, x.space, r.trigger, r.turns, r.calls, r.failed, r.out_tok, r.duration_ms,
                 (select substr(a.text, a.closing_at + 1) from s_turns a where a.session = r.session and a.n = r.closing_n) as closing
          from x_sessions x cross join s_replies r on r.session = x.session
          join s_turns t on t.session = r.session and t.n = r.n
@@ -322,7 +322,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          where x.in_scope {turn_window} {not_copy};
 
          create temp view calls as
-         select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.provider, x.workspace, x.repos, x.kind, x.space, c.tool, c.op, c.summary, c.input, c.input_chars,
+         select x.sid, c.n, c.k, {turn_at} || '.' || c.k as at, c.ts, s.provider, x.workspace, x.repos, x.space, c.tool, c.op, c.summary, c.input, c.input_chars,
                 c.program, c.programs, c.path, c.is_error, c.tool_failed, c.exit_code, c.rejected, c.signature, c.result_head, c.result_tail,
                 c.result_chars, c.result_lines, c.duration_ms, c.meta, t.skill, t.model
          from x_sessions x cross join s_calls c on c.session = x.session
@@ -332,7 +332,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          where x.in_scope {call_window} {not_copy};
 
          create temp view questions as
-         select x.sid, q.n, q.k, q.q, {turn_at} || '.' || q.k as at, q.ts, s.provider, x.workspace, x.repos, x.kind, x.space, q.header, q.question, q.options,
+         select x.sid, q.n, q.k, q.q, {turn_at} || '.' || q.k as at, q.ts, s.provider, x.workspace, x.repos, x.space, q.header, q.question, q.options,
                 q.answer, q.rejected, q.wait_ms
          from x_sessions x cross join s_questions q on q.session = x.session
          join s_turns t on t.session = q.session and t.n = q.n
@@ -341,7 +341,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          where x.in_scope {question_window} {not_copy};
 
          create temp view events as
-         select x.sid, e.n, case when t.n is null then null else {turn_at} end as at, e.ts, s.provider, x.workspace, x.repos, x.kind, x.space, e.type, e.data
+         select x.sid, e.n, case when t.n is null then null else {turn_at} end as at, e.ts, s.provider, x.workspace, x.repos, x.space, e.type, e.data
          from x_sessions x cross join s_events e on e.session = x.session
          join s_sessions s on s.key = e.session
          left join s_turns t on t.session = e.session and t.n = e.n
@@ -349,22 +349,22 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
          where x.in_scope {event_window} {not_copy};
 
          create temp view children as
-         select x.sid, x.sid || '/' || c.child as addr, s.provider, x.workspace, x.repos, x.kind, x.space, c.child, c.kind as child_kind, c.parent, c.workflow, c.call_at, c.name,
+         select x.sid, x.sid || '/' || c.child as addr, s.provider, x.workspace, x.repos, x.space, c.child, c.kind as child_kind, c.parent, c.workflow, c.call_at, c.name,
                 c.role, c.model, c.state, c.turns, c.calls, c.failed, c.in_tok, c.out_tok, c.cache_write, c.cache_read, c.duration_ms
          from x_sessions x cross join s_children c on c.session = x.session join s_sessions s on s.key = c.session where x.in_scope
          union all {worker_children};
 
          create temp view workflows as
-         select x.sid, x.sid || '/' || w.wf as addr, x.workspace, x.repos, x.kind, x.space, w.wf, w.call_at, w.name, w.status, w.summary, w.model, w.phases, w.agents,
+         select x.sid, x.sid || '/' || w.wf as addr, x.workspace, x.repos, x.space, w.wf, w.call_at, w.name, w.status, w.summary, w.model, w.phases, w.agents,
                 w.calls, w.tokens, w.duration_ms, w.error, w.result_head
          from x_sessions x cross join s_workflows w on w.session = x.session join s_sessions s on s.key = w.session where x.in_scope;
 
          create temp view swarms as
-         select x.sid, x.sid || '/board' as addr, s.provider, x.workspace, x.repos, x.kind, x.space, w.swarm_id, w.title, w.goal, w.members, w.posts, w.inherited
+         select x.sid, x.sid || '/board' as addr, s.provider, x.workspace, x.repos, x.space, w.swarm_id, w.title, w.goal, w.members, w.posts, w.inherited
          from x_sessions x cross join s_swarms w on w.session = x.session join s_sessions s on s.key = w.session where x.in_scope;
 
          create temp view board as
-         select x.sid, x.sid || '/board' as addr, x.sid || '/board ' || b.seq as at, b.seq, b.ts, x.workspace, x.repos, x.kind, x.space, b.kind as post_kind, b.agent, b.mentions,
+         select x.sid, x.sid || '/board' as addr, x.sid || '/board ' || b.seq as at, b.seq, b.ts, x.workspace, x.repos, x.space, b.kind as post_kind, b.agent, b.mentions,
                 b.text
          from x_sessions x cross join s_board b on b.session = x.session join s_sessions s on s.key = b.session
          where x.in_scope {board_window};

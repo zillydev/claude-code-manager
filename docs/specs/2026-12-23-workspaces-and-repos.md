@@ -6,7 +6,7 @@ Part 1 of 2. [Harness, kb and guards](2026-12-23-harness-kb-guards.md) covers wh
 
 Sessions are tied to the folder they start in, so work named after a mutable label loses its sessions on rename or archive. The logic that creates, archives and restores work lives in two Python tools (`proj`, `feat`) that the desktop app cannot call, so its **New** makes empty folders and its **Archive** leaves worktrees behind. Moving work from a case or spike to a feature also costs a new folder and a new session.
 
-One implementation in `crates/core` serves both `ccm` and the app: a workspace is a permanent folder, and repos are opened inside it. [Workspace types](2026-12-25-workspace-types.md) covers features, cases and spikes.
+One implementation in `crates/core` serves both `ccm` and the app: a workspace is a permanent folder, and repos are opened inside it. Every workspace is of one kind ([Workspaces without types](2026-12-31-remove-workspace-kinds.md)).
 
 ## Non-goals
 
@@ -25,7 +25,7 @@ The branch stacks on `project-selector-ui`. From the `uuid-projects`, `ccm-todo`
 <space root>/
   repos/<uuidv7>/              main copy of a repo; only merged into and installed from
   w/<uuidv7>/                  workspace; never moved or renamed
-    AGENTS.md  notes/  scratch/  …      from the harness template
+    notes/  scratch/  AGENTS.md  folders from create, AGENTS.md from the agent
     worktrees/<dir>/           a repo this work changes, on its own branch
     read/<name>@<short sha>/   a repo this work only reads, detached at one commit
 ```
@@ -40,13 +40,13 @@ The branch stacks on `project-selector-ui`. From the `uuid-projects`, `ccm-todo`
     "<id>": { "space": "acme", "name": "switchboard", "aliases": ["old-inbox"], "github_id": "R_kgDO…", "url": "git@github.com:…", "created_at": "…", "archived_at": null }
   },
   "workspaces": {
-    "<id>": { "space": "acme", "kind": "feature", "path": "/abs/Acme/w/<id>", "name": "Retry webhook delivery", "aliases": ["API-534"], "created_at": "…", "archived_at": null,
+    "<id>": { "space": "acme", "path": "/abs/Acme/w/<id>", "name": "Retry webhook delivery", "aliases": ["API-534"], "created_at": "…", "archived_at": null,
       "linked_repo": "<repo id>", "repos": [{ "repo": "<repo id>", "dir": "deploy-config", "branch": null }], "landed_repos": ["<repo id>"] }
   }
 }
 ```
 
-- `workspaces.*.linked_repo` is the one repo a workspace is listed under. Absent, it stands alone. It names a repo of the workspace's space, never the kb. Only `create`, `link`, `unlink` and `set-kind` write it, so `ccm repo add`, `rm` and `land` never move a workspace.
+- `workspaces.*.linked_repo` is the one repo a workspace is listed under. Absent, it stands alone. It names a repo of the workspace's space, never the kb. Only `create`, `link` and `unlink` write it, so `ccm repo add`, `rm` and `land` never move a workspace.
 - `workspaces.*.repos` lists the open worktrees of an active workspace, each a repo and its folder under `worktrees/`. On an archived one it lists the worktrees to restore, each with the `branch` that `archive` recorded. `landed_repos` lists, once each and never the kb, the repos the work is done with. `land` writes it, as do `archive`, `unarchive` and `ccm space sync` for an entry of `repos` with nothing to open or restore. It is left out when empty. `--repo` filters, `ls` text, `repo_names` and the app's `in:` cover both lists; the app's Open in Zed offers only `repos`.
 - Names are labels. A workspace alias is unique case-insensitively across a space's workspace `name`s and `aliases`, and a clash names the holder. A repo's name and aliases are unique across its space's repos.
 - `<ref>` resolves by full ID, then containing path, then full name or alias (case-insensitive). One active exact match beats archived ones. Only a workspace name allows a case-insensitive substring, and only when exactly one name matches. Repo references and aliases require full matches. Ambiguity lists candidates and misses suggest nearby names and aliases. No `<ref>` means the workspace containing `$PWD`. These rules include todo targets. `ls` text filters still search substrings.
@@ -78,8 +78,8 @@ Every command takes `--json` and keeps the existing exit codes and error envelop
 
 ### Workspaces
 
-- **`create`** makes `w/<id>/`, copies the harness template into it, delivers rules and registers it. Any failure removes the new folder and leaves no entry. A killed one can leave the folder, which blocks nothing and which `ccm space doctor` reports. It prints the path. `--repo` also opens that repo in it and links it, when its type is `by_repo`. The kb is opened in `worktrees/kb`, never linked, and does not choose the type.
-- **`link` and `unlink`** set and clear `linked_repo` on an active workspace, and touch no checkout. `link` replaces the current one. It asks GitHub only for a repo not registered yet. It refuses the kb, an archived repo and a type that is not `by_repo`. **`get`** prints workspace details, the linked repo among them; `--path` prints only its canonical path.
+- **`create`** makes `w/<id>/` with empty `notes/` and `scratch/`, delivers rules and registers it. Any failure removes the new folder and leaves no entry. A killed one can leave the folder, which blocks nothing and which `ccm space doctor` reports. It prints the path. `--repo` also opens that repo in it and links it. The kb is opened in `worktrees/kb`, never linked.
+- **`link` and `unlink`** set and clear `linked_repo` on an active workspace, and touch no checkout. `link` replaces the current one. It asks GitHub only for a repo not registered yet. It refuses the kb and an archived repo. **`get`** prints workspace details, the linked repo among them; `--path` prints only its canonical path.
 - **`rename`** keeps the old name as an alias unless another workspace in the space already holds it (as a `name` or `alias`, case-insensitively).
 - **`archive`** first refuses, also with `--force`, while a session known to the session daemon works in the workspace, other than the one that runs the command, or while a running daemon cannot say. The app does the same for the sessions it lists. It then runs in this order, and a refusal at 1 or 2 changes nothing:
   1. Refuse if any copy in `worktrees/` or `read/` has uncommitted changes, or commits that no branch or remote ref contains. Edits hidden from `git status` with `skip-worktree` or `assume-unchanged` count as changes. Finder's `.DS_Store` directly in `worktrees/` or `read/` is ignored. Also refuse ignored `.env` and `.env.*` files at any depth outside ignored directories. List their paths and tell the user to move them to the workspace’s `scratch/` or delete them. An ignored template such as `.env.example` is disposable only when it is byte-for-byte identical to a tracked file. Other ignored files are disposable.
@@ -120,13 +120,13 @@ The catalog is everything on GitHub under the space's `clone` owner, plus every 
 
 ## App
 
-- **New** and **Archive** call the same `crates/core` functions as the commands. Nothing is created before the first send, and an untitled workspace shows its type in italics, such as *New case*, until the first AI title lands. A failure keeps the draft with **Try again** and **Copy error**.
+- **New** and **Archive** call the same `crates/core` functions as the commands. Nothing is created before the first send, and an untitled workspace shows *New workspace* or *New automation* in italics until the first AI title lands. A failure keeps the draft with **Try again** and **Copy error**.
 - A pressed **Send** completes without its window: once the start screen is left or its window closes, the prompt, images and tab go to the session exactly once and no window moves. A failure nobody sees raises a notice, and the start screen comes back with its banner, text and images. Quitting before the session starts stops the send. The next launch has the draft without its images. A failure over an empty box offers no **Try again**, and leaving it so ends it. While the box lacks some of what was sent, **Restore prompt** puts it back, images included, ahead of what was typed since.
-- Each window has its own start screen for a space or repo, with its own draft, type, model and send. **New** opens what waits there and no window shows: this window's send under way, then a failed one, then a draft. Pressed again it steps to the next. Stashed prompts are shared.
-- **+ New** under a repo creates a workspace linked to that repo and opens it there; if `workspace create` succeeds and `repo add` fails, `ccm` deletes the freshly minted empty workspace and its registry entry so retrying **Try again** leaves no orphan folders. **+ New** when filtered on a space lazily creates an empty workspace of the space's default type; when unfiltered, it opens the `All` popover with quick-create per space and recent workspaces.
+- Each window has its own start screen for a space or repo, with its own draft, model and send. **New** opens what waits there and no window shows: this window's send under way, then a failed one, then a draft. Pressed again it steps to the next. Stashed prompts are shared.
+- **+ New** under a repo creates a workspace linked to that repo and opens it there; if `workspace create` succeeds and `repo add` fails, `ccm` deletes the freshly minted empty workspace and its registry entry so retrying **Try again** leaves no orphan folders. **+ New** when filtered on a space lazily creates an empty workspace; when unfiltered, it opens the `All` popover with quick-create per space and recent workspaces.
 - An archive refusal lists what blocks it. **Archive anyway** is offered only for open todos.
-- **Selector:** a workspace appears once. `spaces.<space>.kb` never appears as a repo group in the selector or **+ New**. Sections follow the workspace's type. A repo's row, its session count, its filter and the `<repo> · <workspace>` labels all cover the same workspaces: those of its `by_repo` type linked to it. A repo's row opens over its workspaces when the filter is that repo or a workspace under it. One opened or closed by hand stays so in that window until it is picked again.
-- **Repos without workspaces:** when three or more repos of a space have no workspace shown under the current Archived setting, the last row of its `by_repo` section folds them as muted "37 more repos" ("40 repos" when it is the only row). ↵, a click, → and ← toggle it, and it lists them A–Z under it, archived ones dimmed and last. It is closed each time the popover opens, except around the picked repo. A search has no fold.
+- **Selector:** a workspace appears once. `spaces.<space>.kb` never appears as a repo group in the selector or **+ New**. Under All, each space is one section, its repos and unlinked workspaces in one order by recency. A repo's row, its session count, its filter and the `<repo> · <workspace>` labels all cover the same workspaces: those linked to it. A repo's row opens over its workspaces when the filter is that repo or a workspace under it. One opened or closed by hand stays so in that window until it is picked again.
+- **Repos without workspaces:** when three or more repos of a space have no workspace shown under the current Archived setting, the last row of the space folds them as muted "37 more repos" ("40 repos" when it is the only row). ↵, a click, → and ← toggle it, and it lists them A–Z under it, archived ones dimmed and last. It is closed each time the popover opens, except around the picked repo. A search has no fold.
 - **Sessions of an archived workspace** open and read as any other. The box keeps its draft and starts no turn there: a line over it offers **Unarchive**. A turn already running can still be steered and stopped. A workspace whose repo alone is archived keeps its checkouts, so its sessions go on.
 - **Archived repos:** archiving a repo tucks the workspaces linked to it away while `Archived` is OFF without altering their own `archived_at`, so unarchiving brings active ones back; other workspaces still show, and searching with `Archived` OFF folds tucked children under archived matches.
 - **Selector behaviors:** labels, archived visibility, inline rename, alias editing, `⌘P` / `⌘⇧A`, right-side checkmark, hover-only `⋯`, and browse-only space pills. The highlight stays on its row when rows move, and goes to the first row once its own is gone. A refused name or alias stays in its field with the reason, or is said in a notice once the field is gone. The changed sections get a pinned target under `screenshots/workspaces/` before they are built.

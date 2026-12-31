@@ -11,11 +11,12 @@ use rune::{Key, Mods};
 use super::Case;
 use crate::header_zed::{LINKS, link, show};
 use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_to, send_first, unfold};
-use crate::registry::{UNCLONED, crowded_seed, hold_repo, mixed_todos, open_in, pid, ready, registry_seed, start_on, three_kinds_seed};
+use crate::registry::{UNCLONED, crowded_seed, hold_repo, mixed_todos, open_in, pid, ready, registry_seed, start_on};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 43] = [
+pub const CASES: [Case; 42] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
+    Case { name: "projects-unfolded", seed: crowded_seed, setup: unfolded, shows: &["menu", "space-pills"], sidebar: false },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-fold", seed: registry_seed, setup: |app, _| over(app, "fold"), shows: &["menu"], sidebar: false },
@@ -43,7 +44,6 @@ pub const CASES: [Case; 43] = [
     Case { name: "projects-aliases", seed: registry_seed, setup: aliases, shows: &["alias-box", "alias-refused"], sidebar: true },
     Case { name: "projects-blocked", seed: registry_seed, setup: blocked, shows: &["project-blocked"], sidebar: true },
     Case { name: "projects-cleared", seed: registry_seed, setup: cleared, shows: &["project-archive-now"], sidebar: false },
-    Case { name: "projects-change-type", seed: registry_seed, setup: change_type, shows: &["project-kinds"], sidebar: false },
     Case { name: "projects-unsafe", seed: registry_seed, setup: unsafe_copy, shows: &["project-blocked", "unsafe-ways"], sidebar: true },
     Case { name: "projects-working", seed: registry_seed, setup: working, shows: &["project-blocked", "working-ways"], sidebar: true },
     Case { name: "projects-archived", seed: registry_seed, setup: archived, shows: &["archive-undo"], sidebar: true },
@@ -66,8 +66,7 @@ pub const CASES: [Case; 43] = [
     },
     Case { name: "projects-search-strays-open", seed: crate::stray_matches::seed, setup: strays_open, shows: &["menu"], sidebar: false },
     Case { name: "projects-new", seed: registry_seed, setup: new_menu, shows: &["menu", "new-hints"], sidebar: true },
-    Case { name: "projects-lazy-space", seed: registry_seed, setup: lazy_space, shows: &["start-later", "start-kind"], sidebar: false },
-    Case { name: "projects-lazy-types", seed: three_kinds_seed, setup: lazy_types, shows: &["start-kind", "menu"], sidebar: false },
+    Case { name: "projects-lazy-space", seed: registry_seed, setup: lazy_space, shows: &["start-later", "start-place"], sidebar: false },
     Case { name: "projects-lazy-repo", seed: registry_seed, setup: lazy_repo, shows: &["start-repo"], sidebar: false },
     Case { name: "projects-place", seed: registry_seed, setup: place_repo, shows: &["start-place", "menu", "space-pills"], sidebar: false },
     Case { name: "projects-place-found", seed: registry_seed, setup: place_found, shows: &["start-place", "menu"], sidebar: false },
@@ -197,6 +196,16 @@ fn link_search(app: &mut TestApp, at: (f32, f32)) {
     settle(&mut app.rt);
 }
 
+/// Repos open over their workspaces among those linked to none, in every space.
+fn unfolded(app: &mut TestApp, _: (f32, f32)) {
+    open_picker(app);
+    for repo in ["workbench", "claude-manager", "acme-core"] {
+        let row = row_key(app, repo);
+        scroll_to(&mut app.rt, &row);
+        unfold(app, repo);
+    }
+}
+
 fn renaming(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
     unfold(app, "claude-manager");
@@ -208,7 +217,7 @@ fn renaming(app: &mut TestApp, _: (f32, f32)) {
 
 fn naming(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
-    act(app, "New spike");
+    act(app, "New workspace");
     click(&mut app.rt, "project-rename");
     settle(&mut app.rt);
 }
@@ -247,13 +256,6 @@ fn acme(app: &mut TestApp, _: (f32, f32)) {
     at_home(app);
     open_picker(app);
     pill(app, "acme");
-}
-
-fn change_type(app: &mut TestApp, at: (f32, f32)) {
-    acme(app, at);
-    act(app, "Checkout timeout");
-    click(&mut app.rt, "project-kind");
-    settle(&mut app.rt);
 }
 
 fn unsafe_copy(app: &mut TestApp, _: (f32, f32)) {
@@ -331,13 +333,6 @@ fn lazy(app: &mut TestApp, pick: ProjectPick) {
 
 fn lazy_space(app: &mut TestApp, _: (f32, f32)) {
     lazy(app, ProjectPick::Space("personal".into()));
-}
-
-/// The chip's menu, over a space with a third type.
-fn lazy_types(app: &mut TestApp, _: (f32, f32)) {
-    lazy(app, ProjectPick::Space("acme".into()));
-    click(&mut app.rt, "start-kind");
-    settle(&mut app.rt);
 }
 
 fn lazy_repo(app: &mut TestApp, _: (f32, f32)) {

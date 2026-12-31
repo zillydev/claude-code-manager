@@ -158,26 +158,21 @@ pub struct Workspaces {
 
 #[derive(Debug, Subcommand)]
 enum Op {
-    /// Create from the space's template and print the path.
+    /// Create a workspace with empty notes/ and scratch/ folders and print the path.
     Create {
-        /// Its type. Without one, the space's default, or with --repo (other than kb) the type grouped by repo.
-        #[arg(long)]
-        kind: Option<String>,
         #[arg(long)]
         space: Option<String>,
         #[arg(long, default_value = "")]
         name: String,
         #[arg(long)]
         alias: Vec<String>,
-        /// Open and link this repo in a workspace of the type grouped by repo. The kb opens in worktrees/kb, never linked.
+        /// Open this repo and link the workspace to it. The kb opens in worktrees/kb, never linked.
         #[arg(long)]
         repo: Option<String>,
     },
     Ls {
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long)]
-        kind: Option<String>,
         text: Option<String>,
         #[arg(long)]
         space: Option<String>,
@@ -188,11 +183,6 @@ enum Op {
         reference: Option<String>,
         #[arg(long)]
         path: bool,
-    },
-    /// Switch templates in place and print the new rules path, if present.
-    SetKind {
-        kind: String,
-        reference: Option<String>,
     },
     /// List it under a repo, whatever worktrees it has open.
     Link {
@@ -332,9 +322,8 @@ fn row(id: Uuid, w: &Workspace, json: bool) -> Result<String> {
         "active"
     };
     Ok(format!(
-        "{id}\t{}\t{status}\t{}\t{}\t{}\t{}",
+        "{id}\t{}\t{status}\t{}\t{}\t{}",
         w.space,
-        w.kind,
         w.name,
         w.aliases.join(", "),
         w.path.display()
@@ -355,7 +344,6 @@ impl Workspaces {
                 space,
                 name,
                 alias,
-                kind,
                 repo,
             } => {
                 let space = match space {
@@ -364,10 +352,9 @@ impl Workspaces {
                         .space_at(&std::env::current_dir()?.canonicalize()?)
                         .context("outside every space, specify --space <space>")?,
                 };
-                let kind = kind.as_deref();
                 let (id, w) = match repo {
-                    Some(repo) => store.create_named_with_repo(space, repo, name, alias, kind)?,
-                    None => store.create_kind(space, name, alias, kind)?,
+                    Some(repo) => store.create_with_repo(space, repo, name, alias)?,
+                    None => store.create(space, name, alias)?,
                 };
                 if json {
                     row(id, &w, true)
@@ -386,17 +373,6 @@ impl Workspaces {
                     Ok(serde_json::to_string(&w.path)?)
                 } else {
                     Ok(w.path.display().to_string())
-                }
-            }
-            Op::SetKind { kind, reference } => {
-                let id = resolve(reference.as_deref())?;
-                let (w, rules) = store.set_kind(id, kind)?;
-                if json {
-                    let mut view = view(id, &w)?;
-                    view["rules"] = serde_json::json!(rules);
-                    Ok(view.to_string())
-                } else {
-                    Ok(rules.map(|p| p.display().to_string()).unwrap_or_default())
                 }
             }
             Op::Link { repo, reference } => {

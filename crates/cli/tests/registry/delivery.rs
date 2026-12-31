@@ -9,9 +9,8 @@ impl Sandbox {
         self.bare(
             name,
             &[
-                ("space.toml", "clone='r/{name}'\ngithub_account='user'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true"),
+                ("space.toml", "clone='r/{name}'\ngithub_account='user'"),
                 ("rules.md", rules),
-                ("kinds/sample/template/AGENTS.md", "workspace {{NAME}}"),
                 ("skills/helper/SKILL.md", rules),
                 ("hooks.json", r#"{"client":{}}"#),
                 (
@@ -114,8 +113,7 @@ fn setup_runs_after_registration_and_sync_and_failure_leaves_space_registered() 
     let bad = s.bare(
         "bad",
         &[
-            ("space.toml", "clone='x'\ngithub_account='a'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true"),
-            ("kinds/sample/template/file", "text"),
+            ("space.toml", "clone='x'\ngithub_account='a'"),
             ("setup", "#!/bin/sh\necho setup-problem >&2\nexit 9"),
         ],
     );
@@ -192,10 +190,7 @@ fn concurrent_spaces_keep_client_layers_local_and_swap_complete_skills() {
     let south = s.make_workspace("south");
     let rule = north.join(".agents/skills/helper/SKILL.md");
     let mut session = fs::File::open(&rule).unwrap();
-    assert_eq!(
-        fs::read_to_string(north.join("AGENTS.md")).unwrap(),
-        "workspace notes"
-    );
+    assert!(!north.join("AGENTS.md").exists());
     let space = s.root.join("north");
     assert!(space.join(".claude/skills").is_symlink());
     assert!(!space.join(".agents/skills").is_symlink());
@@ -328,25 +323,14 @@ fn the_binary_instructions_match_the_contract_and_failed_creation_leaves_no_deli
         .split_once("```")
         .unwrap()
         .0;
-    let types = include_str!("../../../../docs/specs/2026-12-25-workspace-types.md");
-    let type_link = types
-        .lines()
-        .find(|line| line.starts_with("- **Type & repo link:**"))
-        .unwrap();
-    let instructions = instructions.replace(
-        "- **Find a repo:**",
-        &format!("{type_link}\n- **Find a repo:**"),
-    );
     assert!(fs::read_to_string(s.root.join("dev/AGENTS.md"))
         .unwrap()
-        .starts_with(&instructions));
-    let collision = s
+        .starts_with(instructions));
+    let main = s
         .root
         .join("dev/repos")
-        .join(info["harness"].as_str().unwrap())
-        .join("kinds/sample/template/.agents/skills/helper/SKILL.md");
-    fs::create_dir_all(collision.parent().unwrap()).unwrap();
-    fs::write(&collision, "mine").unwrap();
+        .join(info["harness"].as_str().unwrap());
+    std::os::unix::fs::symlink(&s.root, main.join("skills/outside")).unwrap();
     let records = || {
         fs::read_dir(s.root.join("config/delivery"))
             .unwrap()
@@ -355,9 +339,8 @@ fn the_binary_instructions_match_the_contract_and_failed_creation_leaves_no_deli
     let before = records();
     assert!(s
         .error(&["workspace", "create", "--space", "dev"])
-        .contains("preserving"));
+        .contains("unsafe skill path"));
     assert_eq!(records(), before);
-    assert_eq!(fs::read_to_string(collision).unwrap(), "mine");
     assert_eq!(s.ok(&["workspace", "ls"]), json!([]));
 }
 

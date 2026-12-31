@@ -1,7 +1,7 @@
 //! What a repo or a workspace of the registry is called, and what a session's project is.
 
 use ccm_domain::SessionRow;
-pub use ccm_domain::backend::projects::{BETWEEN, kind_name, new_name};
+pub use ccm_domain::backend::projects::{BETWEEN, new_name};
 use ccm_domain::backend::projects::{Place, ProjectsDoc, RepoRecord, WorkspaceRecord};
 use ccm_domain::pick::ProjectPick;
 
@@ -26,7 +26,7 @@ impl Label {
     }
 }
 
-/// A space's or a type's name where it starts a line: `work` is `Work`.
+/// A space's name where it starts a line: `work` is `Work`.
 pub fn capitalized(space: &str) -> String {
     let mut chars = space.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()

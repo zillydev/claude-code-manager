@@ -97,7 +97,7 @@ impl Shared {
     /// Makes `target`'s workspace for what `window` pressed; false while a send of any window is under way there.
     pub(in crate::state) fn press_first(&self, window: &WindowKey, target: LazyTarget, pressed: Arc<Pressed>) -> bool {
         let (ask, key) = (self.next_number(), target.key());
-        let LazyTarget { space, repo, kind, automation, .. } = target.clone();
+        let LazyTarget { space, repo, automation, .. } = target.clone();
         let creation = {
             let mut catalog = lock(&self.catalog);
             let before = catalog.first_sends.get(&key);
@@ -114,25 +114,10 @@ impl Shared {
         };
         // Stored ahead of the ask, so whatever ends this launch leaves it to the next one.
         self.compose(ComposerCommand::SetCreation { key, id: Some(creation.clone()) });
-        let action = ProjectAction::CreateWorkspace { space, repo, kind, automation, creation: Some(creation) };
+        let action = ProjectAction::CreateWorkspace { space, repo, automation, creation: Some(creation) };
         self.send_on(&MachineId::Local, Command::Projects(ProjectsCommand::Act { ask, action }));
         self.wake_all(None);
         true
-    }
-
-    /// `kind` is the type last chosen for the start screen under `key`: by its chip, by the row that opened it, or by a
-    /// press of Send.
-    pub(in crate::state) fn choose_kind(&self, key: &str, kind: &str) {
-        lock(&self.registry).chosen_kinds.insert(key.to_owned(), kind.to_owned());
-    }
-
-    pub(in crate::state) fn chosen_kind(&self, key: &str) -> Option<String> {
-        lock(&self.registry).chosen_kinds.get(key).cloned()
-    }
-
-    /// Nothing waits under `key`, so the next draft there starts as the default type.
-    pub(in crate::state) fn forget_kind(&self, key: &str) {
-        lock(&self.registry).chosen_kinds.remove(key);
     }
 
     /// The send under `key` as it is now.

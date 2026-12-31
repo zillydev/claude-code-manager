@@ -56,8 +56,6 @@ pub enum Menu {
     Mode,
     /// The open session's workspace and its worktrees, under the header's Open in Zed.
     Zed,
-    /// The type a new workspace's start screen makes, under its chip.
-    Kind,
     /// Settings' pickers.
     DefaultProject,
     DefaultProvider,
@@ -81,7 +79,6 @@ impl Menu {
             Menu::Runs => "run-filter",
             Menu::Mode => "header-mode",
             Menu::Zed => "header-zed-menu",
-            Menu::Kind => "start-kind",
             Menu::DefaultProject => "settings-default-project",
             Menu::DefaultProvider => "settings-default-provider",
             Menu::DefaultMode => "settings-default-mode",
@@ -105,7 +102,6 @@ impl Menu {
             Menu::Runs => "Runs",
             Menu::Mode => "Appearance mode",
             Menu::Zed => "Open in Zed",
-            Menu::Kind => "Workspace type",
             Menu::DefaultProject => "Default work",
             Menu::DefaultProvider => "Default provider",
             Menu::DefaultMode => "Default appearance mode",
@@ -130,7 +126,6 @@ impl Menu {
             | Menu::Runs
             | Menu::Mode
             | Menu::Zed
-            | Menu::Kind
             | Menu::DefaultProvider
             | Menu::DefaultMode
             | Menu::Font(_) => None,
@@ -182,8 +177,6 @@ pub enum Pick {
     Folder(Folder),
     /// A start screen whose first send makes its workspace.
     Lazy(LazyTarget),
-    /// The type the shown start screen makes, by its key.
-    Kind(String),
     /// An action on the shown automation's workspace.
     Automation(ProjectEdit),
     /// The repo to list the shown automation under.
@@ -335,9 +328,6 @@ impl State {
         if self.picker_open() {
             self.picker_opened();
         }
-        if menu == Menu::Kind {
-            self.menu.cursor = self.kind_items().iter().position(|i| i.checked).unwrap_or_default();
-        }
     }
 
     /// ⌘P: closes the project selector, or opens it on the Sessions tab, or the Automations tab in front, its query focused. Under a dialog or the keys
@@ -430,7 +420,6 @@ impl State {
                 let on = self.automations.filter;
                 RunFilter::ALL.iter().map(|f| MenuItem::new(Pick::Runs(*f), f.label(), *f == on)).collect()
             }
-            Menu::Kind => self.kind_items(),
             settings => self.settings_menu_items(settings, &query).unwrap_or_default(),
         }
     }
@@ -527,10 +516,6 @@ impl State {
                 }
             }
             Pick::Runs(filter) => self.automations.filter = filter,
-            Pick::Kind(kind) => {
-                self.set_lazy_kind(&kind);
-                self.chat.draft.focused = true;
-            }
             Pick::Folder(folder) => {
                 if matches!(menu, Menu::NewSession | Menu::Browse) {
                     self.new_session_on(&folder.machine, &folder.path);

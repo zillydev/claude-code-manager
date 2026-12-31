@@ -55,7 +55,7 @@ esac"#,
         );
         let guide = s.remote("guide", "docs", &[("note", "hello")]);
         let config = format!(
-            "clone='{}/alice/{{name}}.git'\ngithub_account='alice'\nkb='{guide}'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true",
+            "clone='{}/alice/{{name}}.git'\ngithub_account='alice'\nkb='{guide}'",
             s.root.display()
         );
         let kit = s.remote(
@@ -63,7 +63,6 @@ esac"#,
             "alice",
             &[
                 ("space.toml", &config),
-                ("kinds/sample/template/notes/x", "file"),
             ],
         );
         s.remote("app", "alice", &[("file", "base\n")]);
@@ -653,13 +652,13 @@ fn space_picks_its_account_even_inside_another_checkout() {
     let mut s = Sandbox::repos();
     s.cwd = s.root.clone();
     let config = format!(
-        "clone='{}/team/{{name}}.git'\ngithub_account='bob'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true",
+        "clone='{}/team/{{name}}.git'\ngithub_account='bob'",
         s.root.display()
     );
     let harness = s.remote(
         "teamkit",
         "team",
-        &[("space.toml", &config), ("kinds/sample/template/a", "file")],
+        &[("space.toml", &config)],
     );
     let team = s.add("team-space", &harness);
     s.cwd = s

@@ -24,13 +24,12 @@ impl Sandbox {
             ],
         );
         s.git(Path::new(&remote), &["branch", "-m", "trunk"]);
-        let config = format!("clone='owner/{{name}}'\ngithub_account='account'\nkb='{remote}'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true");
+        let config = format!("clone='owner/{{name}}'\ngithub_account='account'\nkb='{remote}'");
         let harness = s.remote(
             "kit",
             "owner",
             &[
                 ("space.toml", &config),
-                ("kinds/sample/template/AGENTS.md", "context"),
             ],
         );
         s.add("dev", &harness);
@@ -417,14 +416,13 @@ impl Sandbox {
             ("other/target.md","# Harbor\nAmber hiddenfolder"),
             ("misc.txt","hiddenroot"),
         ]);
-        let config = format!("clone='owner/{{name}}'\ngithub_account='account'\nkb='{remote}'\n[kinds.sample]\ntitle='Samples'\ndefault=true\nby_repo=true");
+        let config = format!("clone='owner/{{name}}'\ngithub_account='account'\nkb='{remote}'");
         let harness = s.remote(
             "kit",
             "owner",
             &[
                 ("space.toml", &config),
                 ("rules.md", "guidance"),
-                ("kinds/sample/template/AGENTS.md", "context"),
             ],
         );
         s.add("dev", &harness);

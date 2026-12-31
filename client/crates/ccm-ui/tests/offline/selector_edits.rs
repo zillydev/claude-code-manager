@@ -134,7 +134,7 @@ fn a_plain_word_offers_no_new_workspace_in_a_repo_only_its_folder_holds() {
         items
     };
     assert_eq!(offered(&mut app, "repos"), ["Other folder…"], "every repo is in a folder of that name");
-    assert_eq!(offered(&mut app, "acme-c")[0], "Feature in acme-core");
+    assert_eq!(offered(&mut app, "acme-c")[0], "Workspace in acme-core");
 }
 
 #[test]
@@ -260,14 +260,14 @@ fn each_refusal_that_lands_once_the_popover_closed_is_said_until_it_is_dismissed
 fn an_archive_names_a_workspace_nothing_else_goes_by() {
     let mut app = start(registry_seed());
     open_picker(&mut app);
-    type_text(&mut app.rt, "new spike");
+    type_text(&mut app.rt, "new workspace");
     settle(&mut app.rt);
-    assert_eq!(labels(&app), ["Personal · New spike"]);
-    let row = row_key(&app, "Personal · New spike");
+    assert_eq!(labels(&app), ["Personal · New workspace", "Acme · New workspace"]);
+    let row = row_key(&app, "Personal · New workspace");
     let shown = elements(&app.rt).texts_under(&row).join(" ");
-    assert!(shown.contains("Personal · New spike"), "{shown}");
-    act(&mut app, "Personal · New spike");
+    assert!(shown.contains("Personal · New workspace"), "{shown}");
+    act(&mut app, "Personal · New workspace");
     click(&mut app.rt, "project-archive");
     app.pump_until("the undo", |rt| elements(rt).has("archive-undo"));
-    assert_eq!(says(&app, "archived-says"), "Archived Personal · New spike");
+    assert_eq!(says(&app, "archived-says"), "Archived Personal · New workspace");
 }

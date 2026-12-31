@@ -234,7 +234,7 @@ pub fn seed(jobs: Vec<Job>, chats: &'static [Chat]) -> Seed {
         let mut records = Map::new();
         for job in &jobs {
             let linked = job.repo.map(repo);
-            doc["workspaces"][automation(job.key)] = json!({"space": "personal", "kind": "spike", "path": folder(root, job.key),
+            doc["workspaces"][automation(job.key)] = json!({"space": "personal", "path": folder(root, job.key),
                 "name": job.name, "aliases": [], "created_at": iso(NOW - 40 * DAY), "archived_at": null, "linked_repo": linked, "repos": []});
             let toml = if job.edited { format!("{}# edited\n", job.toml) } else { job.toml.to_owned() };
             write(&folder(root, job.key).join("automation.toml"), &toml);

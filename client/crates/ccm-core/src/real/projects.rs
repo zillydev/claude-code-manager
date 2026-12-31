@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::projects::{ProjectAction, ProjectActionOutcome, ProjectsCommand, ProjectsDoc, WorkspacePrep, WorkspaceRecord};
 use ccm_domain::{Event, SessionId, SessionRow};
-use claude_code_manager_core::registry::{
-    AliasConflict, ArchiveOptions, ArchiveResult, Edit, NewWorkspace, Registry, RegistryStore, Space,
-};
+use claude_code_manager_core::registry::{AliasConflict, ArchiveOptions, ArchiveResult, Edit, NewWorkspace, Registry, RegistryStore};
 use uuid::Uuid;
 
 use crate::hosts::MovedTo;
@@ -41,9 +39,6 @@ struct Seen {
     signature: Option<Signature>,
     /// The automations then, by workspace.
     automations: Arc<BTreeSet<String>>,
-    /// The spaces then, and the type each keeps for automations, which its harness can change without the registry.
-    spaces: BTreeMap<String, Space>,
-    kinds: BTreeMap<String, String>,
     /// The folders that decide which worktrees are open, and whether each was there.
     folders: Vec<(PathBuf, bool)>,
     doc: Option<Arc<ProjectsDoc>>,
@@ -108,16 +103,11 @@ impl Projects {
         }
         match action {
             ProjectAction::CheckArchive { .. } => Ok(ProjectActionOutcome::Done),
-            ProjectAction::CreateWorkspace { space, repo, kind, automation, creation } => {
+            ProjectAction::CreateWorkspace { space, repo, automation, creation } => {
                 let creation = creation.map(|c| Uuid::parse_str(&c).map_err(|_| format!("invalid creation id {c}"))).transpose()?;
-                let (repo, kind) = (repo.as_deref(), kind.as_deref().filter(|_| !automation));
-                let new = NewWorkspace { space: &space, repo, kind, automation, creation, ..NewWorkspace::default() };
+                let new = NewWorkspace { space: &space, repo: repo.as_deref(), automation, creation, ..NewWorkspace::default() };
                 let (id, w) = self.store.create_new(&new).map_err(|e| format!("{e:#}"))?;
                 Ok(ProjectActionOutcome::Prepared { workspace: WorkspacePrep { id: id.to_string(), path: w.path.display().to_string() } })
-            }
-            ProjectAction::SetKind { workspace, kind } => {
-                self.store.set_kind(id(&workspace)?, &kind).map_err(|e| format!("{e:#}"))?;
-                Ok(ProjectActionOutcome::Done)
             }
             ProjectAction::SetLinkedRepo { workspace, repo } => {
                 let workspace = id(&workspace)?;
@@ -176,8 +166,7 @@ impl Projects {
 fn lane(action: &ProjectAction) -> Option<&str> {
     match action {
         ProjectAction::CreateWorkspace { .. } => None,
-        ProjectAction::SetKind { workspace, .. }
-        | ProjectAction::SetLinkedRepo { workspace, .. }
+        ProjectAction::SetLinkedRepo { workspace, .. }
         | ProjectAction::Rename { workspace, .. }
         | ProjectAction::AddAlias { workspace, .. }
         | ProjectAction::RemoveAlias { workspace, .. }
@@ -204,17 +193,14 @@ impl Shared {
         let signature = Signature::of(&self.projects.path);
         if seen.signature == Some(signature)
             && seen.automations == automations
-            && seen.kinds == convert::automation_kinds(&seen.spaces)
             && seen.folders.iter().all(|(folder, there)| folder.is_dir() == *there)
             && let Some(doc) = seen.doc.as_ref().filter(|doc| doc.error.is_none())
         {
             return Arc::clone(doc);
         }
         let registry = self.projects.load();
-        seen.spaces = registry.as_ref().map(|r| r.spaces.clone()).unwrap_or_default();
-        seen.kinds = convert::automation_kinds(&seen.spaces);
         seen.folders = registry.as_ref().map(convert::folders).unwrap_or_default();
-        let doc = Arc::new(convert::doc(registry, &automations, &seen.kinds));
+        let doc = Arc::new(convert::doc(registry, &automations));
         (seen.signature, seen.automations) = (Some(signature), automations);
         if seen.doc.as_ref() != Some(&doc) {
             seen.doc = Some(Arc::clone(&doc));

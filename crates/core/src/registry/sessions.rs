@@ -45,7 +45,6 @@ impl<'a> SessionIndex<'a> {
 pub struct WorkFilter {
     pub repo: Option<String>,
     pub workspace: Option<String>,
-    pub kind: Option<String>,
     pub space: Option<String>,
 }
 
@@ -116,7 +115,6 @@ impl Registry {
             for p in std::iter::once(&w.path).chain(&w.former_paths) {
                 paths.insert(folder_key(p), id);
             }
-            let space = &self.spaces[&w.space];
             let open = w.repos.iter().map(|l| l.repo);
             let mut ids = open
                 .chain(w.landed_repos.iter().copied())
@@ -129,13 +127,17 @@ impl Registry {
                 .collect::<Vec<_>>();
             repos.sort_unstable();
             let name = if w.name.is_empty() {
-                format!("New {}", w.kind)
+                let what = if self.automations.contains(&id) {
+                    "automation"
+                } else {
+                    "workspace"
+                };
+                format!("New {what}")
             } else {
                 w.name.clone()
             };
             let linked_repo = w.linked_repo.map(|id| self.repos[&id].name.as_str());
-            let by_repo = space.kind(&w.kind).is_ok_and(|k| k.settings.by_repo);
-            let label = match linked_repo.filter(|_| by_repo) {
+            let label = match linked_repo {
                 Some(repo) => format!("{repo} · {name}"),
                 None => name.clone(),
             };
@@ -175,25 +177,7 @@ impl Registry {
             .as_deref()
             .map(|q| self.resolve_in(cwd, q, space))
             .transpose()?;
-        if let Some(key) = filter.kind.as_deref() {
-            let mut keys = Vec::new();
-            for (s, cfg) in &self.spaces {
-                if in_space(s) {
-                    keys.extend(cfg.kinds.iter().map(|k| k.key.as_str()));
-                }
-            }
-            keys.extend(
-                self.workspaces
-                    .values()
-                    .filter(|w| in_space(&w.space))
-                    .map(|w| w.kind.as_str()),
-            );
-            if !keys.contains(&key) {
-                return Err(unknown("kind", key, keys));
-            }
-        }
-        let mut outside =
-            (space.is_none() && target.is_none() && filter.kind.is_none()).then(HashSet::new);
+        let mut outside = (space.is_none() && target.is_none()).then(HashSet::new);
         let mut repos = HashSet::new();
         if let Some(key) = filter.repo.as_deref() {
             if key.trim().is_empty() {
@@ -247,7 +231,6 @@ impl Registry {
             .filter(|(id, w)| {
                 in_space(&w.space)
                     && target.is_none_or(|t| **id == t)
-                    && filter.kind.as_ref().is_none_or(|k| k == &w.kind)
                     && (filter.repo.is_none() || w.in_any(&repos))
             })
             .map(|(&id, _)| id)

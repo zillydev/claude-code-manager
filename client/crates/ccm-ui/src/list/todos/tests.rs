@@ -22,14 +22,7 @@ fn repo(id: &str, space: &str, name: &str) -> RepoRecord {
 }
 
 fn projects() -> ProjectsDoc {
-    let space = |name: &str| SpaceView {
-        kinds: Vec::new(),
-        name: name.into(),
-        root: String::new(),
-        harness: String::new(),
-        kb: None,
-        automation_kind: None,
-    };
+    let space = |name: &str| SpaceView { name: name.into(), root: String::new(), harness: String::new(), kb: None };
     let mut repos: Vec<_> = (0..8).map(|n| repo(&format!("r{n}"), "personal", &format!("repo-{n}"))).collect();
     repos.push(repo("w0", "work", "repo-0"));
     ProjectsDoc { spaces: vec![space("personal"), space("work")], repos, ..Default::default() }

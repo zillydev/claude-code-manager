@@ -3,8 +3,7 @@ use std::fs;
 
 #[test]
 fn strict_harness() {
-    let valid =
-        "clone='x/{name}'\ngithub_account='someone'\n[kinds.sample]\ntitle='Samples'\ndefault=true";
+    let valid = "clone='x/{name}'\ngithub_account='someone'";
     let config = SpaceConfig::parse(valid).unwrap();
     assert!(config.kb.is_none() && config.protected_files.is_empty());
     for bad in [
@@ -25,24 +24,30 @@ fn strict_harness() {
     ] {
         assert!(SpaceConfig::parse(&format!("{valid}\n{bad}")).is_err());
     }
+    for legacy in ["", "[kinds]", "[kinds.a]\ntitle=1\nother=true"] {
+        let config = SpaceConfig::parse(&format!("{valid}\n{legacy}")).unwrap();
+        assert_eq!(
+            config.legacy_kinds.is_some(),
+            !legacy.is_empty(),
+            "{legacy}"
+        );
+    }
 }
 
 #[test]
-fn rollback_after_template_failure() {
+fn a_workspace_whose_folder_cannot_be_filled_leaves_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let store = RegistryStore::new(tmp.path());
     let space = testkit::space(&store, "dev", tmp.path()).unwrap();
     let path = crate::store::paths::registry_json(tmp.path());
     let before = fs::read(&path).unwrap();
-    let template = space.repo_path(space.harness).join("kinds/sample/template");
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(tmp.path(), template.join("cycle")).unwrap();
-        assert!(store.create("dev", "broken", &[]).is_err());
-        assert_eq!(fs::read_dir(space.root.join("w")).unwrap().count(), 0);
-        fs::remove_file(template.join("cycle")).unwrap();
-    }
+    // Skills that are no folder fail the delivery, the last step before the registry is written.
+    fs::write(space.repo_path(space.harness).join("skills"), "").unwrap();
+    assert!(store.create("dev", "broken", &[]).is_err());
+    assert!(store.init_automation("dev", "broken", None).is_err());
+    assert_eq!(fs::read_dir(space.root.join("w")).unwrap().count(), 0);
     assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(store.automations().load().unwrap().automations.is_empty());
 }
 
 #[test]
@@ -160,15 +165,8 @@ fn a_creation_asked_for_again_is_the_workspace_it_made() {
         asks.into_iter().map(|ask| ask.join().unwrap()).collect()
     });
     assert_eq!((ids.len(), store.load().unwrap().workspaces.len()), (1, 1));
-    let (id, w) = store
-        .create_new(&NewWorkspace {
-            kind: Some("review"),
-            ..new
-        })
-        .unwrap();
+    let (id, _) = store.create_new(&new).unwrap();
     assert!(ids.contains(&id));
-    assert_eq!(w.kind, "review", "the type chosen since");
-    assert!(w.path.join("title").is_file());
 
     let other = NewWorkspace {
         creation: Some(Uuid::now_v7()),
@@ -231,34 +229,6 @@ fn an_archive_lease_keeps_sessions_out_until_its_process_ends() {
     assert!(admitted().is_err());
     let archived = store.archive_with(&lease, ArchiveOptions::default());
     assert!(matches!(archived.unwrap(), ArchiveResult::Archived(..)));
-}
-
-#[test]
-fn kinds_require_one_default_valid_keys_titles_and_unique_repo_grouping() {
-    let parse =
-        |table: &str| SpaceConfig::parse(&format!("clone='x'\ngithub_account='a'\n{table}"));
-    for bad in [
-        "",
-        "[kinds]",
-        "kinds=[]",
-        "[kinds.a]\ndefault=true",
-        "[kinds.a]\ntitle='  '\ndefault=true",
-        "[kinds.a]\ntitle='A'",
-        "[kinds.a]\ntitle='A'\ndefault=true\nunknown=1",
-        "[kinds.a]\ntitle='A'\ndefault=true\narchive_needs='Verdict'",
-        "[kinds.a]\ntitle='A'\ndefault=true\nby_repo=1",
-        "[kinds.a]\ntitle='A'\ndefault=true\n[kinds.b]\ntitle='B'\ndefault=true",
-        "[kinds.a]\ntitle='A'\ndefault=true\nby_repo=true\n[kinds.b]\ntitle='B'\nby_repo=true",
-    ] {
-        assert!(parse(bad).is_err(), "{bad}");
-    }
-    for key in ["", "A", "1x", "-a", "a_b", "a.b", "../x", "ä"] {
-        assert!(
-            parse(&format!("[kinds.'{key}']\ntitle='A'\ndefault=true")).is_err(),
-            "{key}"
-        );
-    }
-    assert!(parse("[kinds.a-b2]\ntitle='A'\ndefault=true").is_ok());
 }
 
 #[test]
@@ -340,20 +310,38 @@ fn session_folders_ignore_ascii_case_but_have_one_owner() {
 }
 
 #[test]
-fn registry_load_ignores_retired_archive_needs_field_and_drops_it_on_save() {
+fn a_registry_of_typed_workspaces_loads_and_is_saved_without_their_keys() {
     let tmp = tempfile::tempdir().unwrap();
     let store = RegistryStore::new(tmp.path());
     testkit::space(&store, "dev", tmp.path()).unwrap();
+    let (id, _) = store.create("dev", "one", &[]).unwrap();
     let file = crate::store::paths::registry_json(tmp.path());
-    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    data["spaces"]["dev"]["kinds"][1]["archive_needs"] = serde_json::json!("Verdict");
-    fs::write(&file, data.to_string()).unwrap();
+    let plain: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let workspace = format!("/workspaces/{id}");
+    let with = |at: &str, key: &str, value: serde_json::Value| {
+        let mut doc = plain.clone();
+        doc.pointer_mut(at).unwrap()[key] = value;
+        doc
+    };
 
-    let reg = store.load().unwrap();
-    assert_eq!(reg.spaces["dev"].kinds.len(), 2);
-    store.create("dev", "demo", &[]).unwrap();
+    let mut typed = with(&workspace, "kind", serde_json::json!("sample"));
+    typed["spaces"]["dev"]["kinds"] =
+        serde_json::json!([{"key":"sample","title":"Samples","archive_needs":"Verdict"}]);
+    fs::write(&file, typed.to_string()).unwrap();
+    assert_eq!(store.load().unwrap().workspaces[&id].name, "one");
+    store.edit(id, Edit::Rename("one")).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert!(saved["spaces"]["dev"]["kinds"][1]
-        .get("archive_needs")
-        .is_none());
+    assert_eq!(saved, plain);
+
+    // The keys are known only where they stood, and no other key is.
+    for (at, key) in [
+        ("/spaces/dev", "kind"),
+        ("/spaces/dev", "other"),
+        (workspace.as_str(), "kinds"),
+        (workspace.as_str(), "other"),
+        ("", "kinds"),
+    ] {
+        fs::write(&file, with(at, key, serde_json::json!("x")).to_string()).unwrap();
+        assert!(store.load().is_err(), "{at} {key}");
+    }
 }

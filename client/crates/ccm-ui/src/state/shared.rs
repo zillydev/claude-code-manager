@@ -90,8 +90,6 @@ struct Registry {
     view_machines: BTreeMap<u64, MachineId>,
     /// The last number handed out: transcript views and fork asks each take the next, so none is ever reused.
     numbers: u64,
-    /// The type last chosen for each start screen, by its draft's key.
-    chosen_kinds: BTreeMap<String, String>,
     /// Global finds in flight, oldest first: the window that asked, the query and the page.
     finds: Vec<(WindowKey, String, u32)>,
     focus_seq: u64,

@@ -56,19 +56,18 @@ fn startup(f: &Fixture) -> String {
 #[ignore = "real Antigravity turns through scripts/orch-live.sh"]
 fn agy_full_startup_and_guard() {
     tally(Provider::Agy, "agy_full_startup_and_guard", || {
-        let f = Fixture::new(Provider::Agy);
+        let mut f = Fixture::new(Provider::Agy);
+        let automation = f.run("ccm", &["automation", "init", "--space", "sample"]);
+        f.work = automation.into();
+        f.run("ccm", &["repo", "add", "kb"]);
         let main = PathBuf::from(f.run("ccm", &["repo", "ls", "kit", "--path"]));
         let code = || Uuid::now_v7().simple().to_string()[22..].to_owned();
-        let (space, kind, last) = (code(), code(), code());
+        let (space, last) = (code(), code());
         let built_in =
             include_str!("../../../../core/src/registry/sync/instructions.md").trim_end();
         write(
             &main.join("rules.md"),
             &layer(8112 - built_in.len() - 3, "space", &space),
-        );
-        write(
-            &main.join("kinds/study/rules.md"),
-            &layer(3460, "type", &kind),
         );
         f.run("ccm", &["space", "sync"]);
         assert_eq!(
@@ -93,8 +92,9 @@ fn agy_full_startup_and_guard() {
         let text = startup(&f);
         assert_eq!(text.matches("Read `worktrees/").count(), 14);
         assert!(text.lines().last().unwrap().contains(&last));
-        assert!(text.contains(&space) && text.contains(&kind));
-        let reply = f.turn(Provider::Agy,"Without using tools, report the space verification code, the type verification code, and the directory name of the final checkout in the startup instruction list. Preserve exact spelling.", &[]);
+        let rules = include_str!("../../../../core/src/registry/sync/automation.md");
+        assert!(text.contains(&space) && text.contains(rules));
+        let reply = f.turn(Provider::Agy,"Without using tools, report the space verification code, the flag of ccm automation report that fails the run, and the directory name of the final checkout in the startup instruction list. Preserve exact spelling.", &[]);
         let sessions = fs::read_dir(f.sandbox.agy_store().join("conversations"))
             .unwrap()
             .map(|item| item.unwrap().path())
@@ -115,7 +115,7 @@ fn agy_full_startup_and_guard() {
             injections[0].content.len()
         );
         eprintln!("agy startup: stored SessionStart contains the complete message");
-        for token in [&space, &kind, &last] {
+        for token in [space.as_str(), "--failed", &last] {
             assert!(reply.contains(token), "missing startup sentinel {token}");
         }
         let probe = f.work.join(".ccm-denial-probe");

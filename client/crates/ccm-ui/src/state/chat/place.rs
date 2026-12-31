@@ -73,11 +73,7 @@ impl State {
             if let Some(blocker) = self.start_blocker(Project::Repo(repo)).map(|p| p.id().to_owned()) {
                 return self.refuse_start(&blocker);
             }
-            let target = LazyTarget::repo(repo);
-            if target.makes(doc).is_some() {
-                self.move_start(target);
-            }
-            return;
+            return self.move_start(LazyTarget::repo(repo));
         }
         let newest = || self.data.rows.iter().filter(|r| place.admits(r, self.place_of(r), doc)).find_map(Folder::of);
         if let Some(folder) = place.folder(&self.data.rows, doc).or_else(newest) {
@@ -99,9 +95,6 @@ impl State {
         self.pending_new = None;
         self.chat.draft.focused = true;
         if self.chat.lazy.as_ref().is_some_and(|l| target.seat_of(&l.target.key()).is_some()) {
-            if let Some(kind) = &target.kind {
-                self.set_lazy_kind(kind);
-            }
             return;
         }
         let Some(carried) = self.take_start() else { return };
