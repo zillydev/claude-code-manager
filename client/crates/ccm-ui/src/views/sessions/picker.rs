@@ -202,7 +202,7 @@ fn line(s: &State, at: usize, r: &PickerRow, edited: bool, t: &Theme) -> El {
 pub(in crate::views) fn label(r: &PickerRow, lit: bool, t: &Theme) -> El {
     let says = r.label.name.clone();
     let muted = t.p.muted_on(lit);
-    let quiet = r.archived || r.idle || matches!(r.kind, RowKind::Other | RowKind::MoreRepos | RowKind::Folder | RowKind::Matches);
+    let quiet = r.archived || r.idle || r.kind.only_folds() || matches!(r.kind, RowKind::Other | RowKind::Folder);
     let mut spans = Vec::new();
     if r.label.untitled {
         spans.push(Span::new(0, says.len()).italic());

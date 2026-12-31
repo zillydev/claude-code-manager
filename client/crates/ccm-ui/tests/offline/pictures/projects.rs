@@ -14,7 +14,7 @@ use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_t
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, mixed_todos, open_in, pid, ready, registry_seed, start_on, three_kinds_seed};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 41] = [
+pub const CASES: [Case; 43] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
     Case { name: "projects-hover-more", seed: registry_seed, setup: |app, _| over(app, "more"), shows: &["menu"], sidebar: false },
@@ -57,6 +57,14 @@ pub const CASES: [Case; 41] = [
     },
     Case { name: "projects-search", seed: registry_seed, setup: |app, _| search(app), shows: &["menu", "alias"], sidebar: true },
     Case { name: "projects-search-open", seed: registry_seed, setup: search_open, shows: &["menu", "alias"], sidebar: false },
+    Case {
+        name: "projects-search-strays",
+        seed: crate::stray_matches::seed,
+        setup: |app, _| crate::stray_matches::search(app, "clau"),
+        shows: &["menu"],
+        sidebar: true,
+    },
+    Case { name: "projects-search-strays-open", seed: crate::stray_matches::seed, setup: strays_open, shows: &["menu"], sidebar: false },
     Case { name: "projects-new", seed: registry_seed, setup: new_menu, shows: &["menu", "new-hints"], sidebar: true },
     Case { name: "projects-lazy-space", seed: registry_seed, setup: lazy_space, shows: &["start-later", "start-kind"], sidebar: false },
     Case { name: "projects-lazy-types", seed: three_kinds_seed, setup: lazy_types, shows: &["start-kind", "menu"], sidebar: false },
@@ -296,6 +304,13 @@ fn search(app: &mut TestApp) {
 fn search_open(app: &mut TestApp, _: (f32, f32)) {
     search(app);
     let fold = row_key(app, "2 archived matches");
+    click(&mut app.rt, &fold);
+    settle(&mut app.rt);
+}
+
+fn strays_open(app: &mut TestApp, _: (f32, f32)) {
+    crate::stray_matches::search(app, "clau");
+    let fold = row_key(app, crate::stray_matches::FOLDED);
     click(&mut app.rt, &fold);
     settle(&mut app.rt);
 }

@@ -4,6 +4,7 @@ mod acts;
 mod archive;
 mod editing;
 pub mod fixture;
+pub mod foot;
 mod nesting;
 mod popover;
 mod window;

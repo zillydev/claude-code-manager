@@ -33,8 +33,10 @@ pub use start::{lazy as lazy_start, start};
 pub const COMPOSER: &str = "composer";
 /// The box around it, which the `/` menu hangs over.
 pub const COMPOSER_BOX: &str = "composer-box";
-/// The model chip, which its menu hangs over.
+/// The model chip, which opens its menu.
 pub const MODEL_CHIP: &str = "model-chip";
+/// What the model menu hangs over: the chip's height, from the box's left edge.
+pub const MODEL_ANCHOR: &str = "model-anchor";
 /// The toolbar's Prompt Stash chip.
 pub const STASH_CHIP: &str = "stash-chip";
 

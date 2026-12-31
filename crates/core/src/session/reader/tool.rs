@@ -1,6 +1,8 @@
 //! What a tool call does, whichever CLI made it: its kind, the file it names, and the answers a
 //! question call got back.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use super::one_line;
@@ -51,7 +53,7 @@ pub fn op(name: &str) -> Option<Op> {
         "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "replace_file_content" | "multi_replace_file_content" | "apply_patch" | "edit"
         | "patch" => Op::Edit,
         "Write" | "write_file" | "write_to_file" | "write" => Op::Write,
-        "AskUserQuestion" | "ask_question" | "question" | "request_user_input_async" => Op::Ask,
+        "AskUserQuestion" | "ask_question" | "question" | "request_user_input" | "request_user_input_async" => Op::Ask,
         "Agent" | "Task" | "invoke_subagent" | "spawn_agent" | "subagent" | WORKFLOW_AGENT => Op::Agent,
         "Workflow" | "run_workflow" => Op::Workflow,
         "swarm" | "swarm_wait" | "manage_subagents" => Op::Swarm,
@@ -223,7 +225,7 @@ fn workflow_agent_summary(input: &Value) -> String {
 pub struct Answers {
     /// One per question, in order; `None` where the result holds no answer to it.
     pub values: Vec<Option<String>>,
-    /// Every question was dismissed: Antigravity answers each `User Skipped`.
+    /// Every question was dismissed: Antigravity answers each `User Skipped`, Codex none.
     pub skipped: bool,
 }
 
@@ -267,9 +269,43 @@ pub fn question_text(q: &Value) -> &str {
 /// A question call's answers, read against its input's questions; `None` for any other call or one with no result.
 pub fn call_answers(c: &super::Call) -> Option<Answers> {
     let result = c.result.as_ref().filter(|_| c.op() == Some(Op::Ask))?;
-    let questions: Vec<&str> =
-        c.input.get("questions").and_then(Value::as_array).into_iter().flatten().map(question_text).collect();
-    Some(answers(&result.text, &questions))
+    let questions: Vec<&Value> = c.input.get("questions").and_then(Value::as_array).into_iter().flatten().collect();
+    let by_id = codex_answers(&result.text, &questions);
+    Some(by_id.unwrap_or_else(|| answers(&result.text, &questions.into_iter().map(question_text).collect::<Vec<_>>())))
+}
+
+/// What Codex puts before the words typed beside an option.
+const USER_NOTE: &str = "user_note: ";
+
+/// Codex's answers, `{"answers":{"<question id>":{"answers":[…]}}}`; `None` for any other result.
+fn codex_answers(result: &str, questions: &[&Value]) -> Option<Answers> {
+    let result: Value = serde_json::from_str(result).ok()?;
+    let by_id = result.get("answers")?.as_object()?;
+    let said = |q: &&Value| {
+        let list = by_id.get(q.get("id")?.as_str()?)?.get("answers")?.as_array()?;
+        let list: Vec<&str> = list.iter().filter_map(Value::as_str).map(|a| a.strip_prefix(USER_NOTE).unwrap_or(a)).collect();
+        Some(list.join(", ")).filter(|a| !a.is_empty())
+    };
+    let empty = |v: &Value| v.get("answers").and_then(Value::as_array).is_some_and(Vec::is_empty);
+    Some(Answers { values: questions.iter().map(said).collect(), skipped: by_id.values().all(empty) })
+}
+
+/// What the user said to a question call: Codex's answers as Claude Code words them, any other tool's result as it is.
+/// `None` for a Codex result that holds no answers, which says why the call failed.
+pub fn answer_text(c: &super::Call) -> Option<Cow<'_, str>> {
+    let result = c.result.as_ref()?;
+    let questions: Vec<&Value> = c.input.get("questions").and_then(Value::as_array).into_iter().flatten().collect();
+    let Some(said) = codex_answers(&result.text, &questions) else {
+        return (c.name != "request_user_input").then_some(Cow::Borrowed(&result.text));
+    };
+    if said.skipped {
+        return Some(Cow::Borrowed("Dismissed without an answer"));
+    }
+    if said.values.iter().all(Option::is_none) {
+        return Some(Cow::Borrowed(&result.text));
+    }
+    let pairs = questions.iter().zip(&said.values).filter_map(|(q, a)| Some(format!("\"{}\"=\"{}\"", question_text(q), a.as_ref()?)));
+    Some(Cow::Owned(pairs.collect::<Vec<_>>().join(", ")))
 }
 
 /// Antigravity's answers: each `A<n>:` line opens the nth question's answer, which runs to the next one.
@@ -352,7 +388,7 @@ mod tests {
         assert_eq!(op("Read").map(Op::as_str), Some("read"));
         assert_eq!(op("view_file"), Some(Op::Read));
         assert_eq!(op("multi_replace_file_content"), Some(Op::Edit));
-        assert_eq!(op("ask_question"), Some(Op::Ask));
+        assert_eq!([op("ask_question"), op("request_user_input")], [Some(Op::Ask); 2]);
         assert_eq!([op("invoke_subagent"), op(WORKFLOW_AGENT)], [Some(Op::Agent); 2]);
         assert_eq!(op("run_workflow"), op("Workflow"));
         assert_eq!(op("Workflow").map(Op::as_str), Some("workflow"));
@@ -369,6 +405,32 @@ mod tests {
         assert_eq!(opencode, [Some(Op::Shell), Some(Op::Read), Some(Op::Edit), Some(Op::Edit), Some(Op::Write), Some(Op::Ask), Some(Op::Agent), None]);
         assert_eq!(op("Grep"), None);
         assert!(Op::ALL.iter().all(|o| Op::parse(o.as_str()) == Some(*o)));
+    }
+
+    #[test]
+    fn codex_answers_read_by_question_id_with_a_typed_note_beside_the_option() {
+        let input = serde_json::json!({ "questions": [{ "id": "b", "question": "Where?" }, { "id": "a", "question": "Which?" }] });
+        let call = |result: &str| super::super::Call {
+            k: 1,
+            id: "c".into(),
+            name: "request_user_input".into(),
+            input: input.clone(),
+            result: Some(super::super::CallResult { text: result.into(), is_error: false, images: 0 }),
+        };
+        let one = call(r#"{"answers":{"a":{"answers":["Rust","user_note: 2024 edition"]}}}"#);
+        let said = call_answers(&one).unwrap();
+        assert_eq!((said.values, said.skipped), (vec![None, Some("Rust, 2024 edition".to_string())], false));
+        assert_eq!(answer_text(&one).as_deref(), Some(r#""Which?"="Rust, 2024 edition""#));
+        for none in [r#"{"answers":{}}"#, r#"{"answers":{"a":{"answers":[]}}}"#] {
+            assert!(call_answers(&call(none)).unwrap().skipped, "{none}");
+            assert_eq!(answer_text(&call(none)).as_deref(), Some("Dismissed without an answer"));
+        }
+        let other = r#"{"answers":{"z":{"answers":["Rust"]}}}"#;
+        assert!(!call_answers(&call(other)).unwrap().skipped, "an answer to no question it asked is no dismissal");
+        assert_eq!(answer_text(&call(other)).as_deref(), Some(other));
+        let failed = call("request_user_input is unavailable in Default mode");
+        assert_eq!(call_answers(&failed).unwrap(), Answers { values: vec![None, None], skipped: false });
+        assert_eq!(answer_text(&failed), None, "the CLI's words, not the user's");
     }
 
     #[test]

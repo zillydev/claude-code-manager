@@ -29,11 +29,15 @@ pub(super) fn room(s: &State, cx: &Cx<WindowShell>, anchor: &str) -> Option<f32>
 }
 
 /// A dock menu's width when hung from `anchor`'s left edge (`Align::Start`): `menu_w`, never past the box's right
-/// edge; from its right edge (`Align::End`), never past the box's left.
+/// edge, which it runs to rather than leave a strip of the text under it showing; from its right edge (`Align::End`),
+/// never past the box's left.
 pub(super) fn surface_w(anchor: &str, align: Align, s: &State, cx: &Cx<WindowShell>, t: &Theme) -> f32 {
     match (cx.layout(COMPOSER_BOX), cx.layout(anchor), align) {
         (Some([bx, _, _, _]), Some([ax, _, aw, _]), Align::End) => menu_w(s, t).min(ax + aw - bx),
-        (Some([bx, _, bw, _]), Some([ax, ..]), _) => menu_w(s, t).min(bx + bw - ax),
+        (Some([bx, _, bw, _]), Some([ax, ..]), _) => {
+            let (w, whole) = (menu_w(s, t), bx + bw - ax);
+            if whole - w < t.dock_menu_strip() { whole } else { w }
+        }
         _ => menu_w(s, t),
     }
 }

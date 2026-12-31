@@ -2,7 +2,7 @@
 //! with its tool cards under its composer, a new session's first Codex turn streaming its calls, a fork's parent turns
 //! above its marker, a fork whose parent is gone, the delete confirm saying where a Codex session goes beside a
 //! Claude one, Codex's permission cards (a patch to approve, and a command with words typed in the box, which Codex's
-//! answer cannot carry), its question card and a secret one typed into, a question it does not wait on (asked mid-turn, answered, and in a session opened again), a prompt on Codex's queue in the tray while a
+//! answer cannot carry), its question card, the answer it leaves and a secret one typed into, a question it does not wait on (asked mid-turn, answered, and in a session opened again), a prompt on Codex's queue in the tray while a
 //! turn runs, and the model panel of a session another client ran, at the effort its rollout records.
 
 use base64::Engine;
@@ -13,7 +13,7 @@ use crate::support::{CMD, Replay, Seed, TestApp, click, click_with, reveal, sett
 use crate::test_app::lay_out_codex;
 use crate::transcript::open;
 
-pub const CASES: [Case; 24] = [
+pub const CASES: [Case; 25] = [
     Case { name: "codex-web-collapsed", seed: web, setup: web_calls, shows: &["tool-summary"], sidebar: false },
     Case {
         name: "codex-web-expanded",
@@ -105,6 +105,13 @@ pub const CASES: [Case; 24] = [
         seed: || crate::chat::codex_ask::left_open_two().0,
         setup: |app, _| crate::chat::codex_ask::open_left(app, &crate::chat::codex_ask::left_open_two().1),
         shows: &["chat-card", "card-asks", "card-pager", "card-close"],
+        sidebar: false,
+    },
+    Case {
+        name: "chat-question-codex-answered",
+        seed: || crate::chat::codex_answers::answered(&["Rust (Recommended)", "user_note: 2024 edition"]),
+        setup: |app, _| crate::chat::codex_answers::open(app),
+        shows: &["ask-answer", "composer"],
         sidebar: false,
     },
     Case {

@@ -135,6 +135,8 @@ pub fn outcome_text(o: &AskLine) -> &str {
 }
 
 struct Question<'a> {
+    /// What Codex answers it by.
+    id: &'a str,
     text: &'a str,
     header: &'a str,
     multi: bool,
@@ -150,6 +152,7 @@ fn questions(input: &Value) -> Option<Vec<Question<'_>>> {
     Some(
         list.iter()
             .map(|q| Question {
+                id: s(q, "id"),
                 text: ["question", "title"].into_iter().map(|k| s(q, k)).find(|t| !t.is_empty()).unwrap_or_default(),
                 header: s(q, "header"),
                 multi: ["multiSelect", "is_multi_select", "multiple"].iter().any(|k| is_true(q, k)),
@@ -171,7 +174,7 @@ fn questions(input: &Value) -> Option<Vec<Question<'_>>> {
 /// The question card's lines, the picked options marked; `None` for a malformed input (it reads as JSON then).
 pub fn lines(input: &Value, result: Option<&str>) -> Option<Vec<AskLine>> {
     let qs = questions(input)?;
-    let answers = parse_answers(result, &qs.iter().map(|q| q.text).collect::<Vec<_>>());
+    let answers = result.and_then(|r| said(r, &qs));
     let mut out = Vec::new();
     let line = |kind, text: String, chosen| AskLine { kind, text, chosen };
     for (i, q) in qs.iter().enumerate() {
@@ -184,7 +187,7 @@ pub fn lines(input: &Value, result: Option<&str>) -> Option<Vec<AskLine>> {
         let multi = if q.multi { " (pick any)" } else { "" };
         let head = if q.header.is_empty() { format!("{}{multi}", q.text) } else { format!("{} · {}{multi}", q.header, q.text) };
         out.push(line(AskKind::Question, head, false));
-        let (picked, typed) = picks(&q.options.iter().map(|o| o.0).collect::<Vec<_>>(), answers.get(q.text));
+        let Said { picked, typed } = answers.as_ref().and_then(|a| a.get(i)).cloned().unwrap_or_default();
         for &(label, desc, preview) in &q.options {
             let chosen = picked.contains(&label);
             let text = if desc.is_empty() { format!("  • {label}") } else { format!("  • {label} — {desc}") };
@@ -197,7 +200,7 @@ pub fn lines(input: &Value, result: Option<&str>) -> Option<Vec<AskLine>> {
             out.push(line(AskKind::Typed, format!("  ↳ {typed}"), true));
         }
     }
-    if answers.is_empty() {
+    if answers.is_none() {
         out.extend(result.and_then(unanswered));
     }
     Some(out)
@@ -213,15 +216,13 @@ pub fn text(lines: &[AskLine]) -> String {
 pub fn reply(input: &Value, result: Option<&str>) -> Option<AskReply> {
     let result = result?;
     let qs = questions(input)?;
-    let answers = parse_answers(Some(result), &qs.iter().map(|q| q.text).collect::<Vec<_>>());
-    let outcome = if answers.is_empty() { unanswered(result) } else { None };
-    if answers.is_empty() && outcome.is_none() {
-        return None;
-    }
+    let answers = said(result, &qs);
+    let outcome = if answers.is_none() { Some(unanswered(result)?) } else { None };
+    let answers = answers.unwrap_or_else(|| vec![Said::default(); qs.len()]);
     let items = qs
         .iter()
-        .map(|q| {
-            let (picked, typed) = picks(&q.options.iter().map(|o| o.0).collect::<Vec<_>>(), answers.get(q.text));
+        .zip(answers)
+        .map(|(q, Said { picked, typed })| {
             let options = q
                 .options
                 .iter()
@@ -259,6 +260,51 @@ pub fn posted(input: &Value) -> Option<AskReply> {
     items.iter().all(|i| !i.question.is_empty()).then_some(AskReply { items, outcome: None, posted: true })
 }
 
+/// What the user said to one question: the labels picked, and what was typed.
+#[derive(Clone, Default)]
+struct Said<'a> {
+    picked: Vec<&'a str>,
+    typed: String,
+}
+
+/// What a result says to each of `qs`, in order; `None` when it answers none of them.
+fn said<'a>(result: &str, qs: &[Question<'a>]) -> Option<Vec<Said<'a>>> {
+    if let Some(by_id) = codex_answers(result) {
+        let all: Vec<Said<'_>> = qs.iter().map(|q| by_id.get(q.id).map(|list| listed(q, list)).unwrap_or_default()).collect();
+        return all.iter().any(|s| !s.picked.is_empty() || !s.typed.is_empty()).then_some(all);
+    }
+    let answers = parse_answers(result, &qs.iter().map(|q| q.text).collect::<Vec<_>>());
+    let one = |q: &Question<'a>| {
+        let (picked, typed) = picks(&q.options.iter().map(|o| o.0).collect::<Vec<_>>(), answers.get(q.text));
+        Said { picked, typed }
+    };
+    (!answers.is_empty()).then(|| qs.iter().map(one).collect())
+}
+
+/// What Codex puts before the words typed beside an option.
+const USER_NOTE: &str = "user_note: ";
+
+/// Codex's `{"answers":{"<question id>":{"answers":[…]}}}`, each list by its question's id.
+fn codex_answers(result: &str) -> Option<HashMap<String, Vec<String>>> {
+    let result: Value = serde_json::from_str(result).ok()?;
+    let texts = |v: &Value| v.get("answers")?.as_array().map(|l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    Some(result.get("answers")?.as_object()?.iter().filter_map(|(id, v)| Some((id.clone(), texts(v)?))).collect())
+}
+
+/// Codex's `list` for `q`: each entry is a whole label or typed text.
+fn listed<'a>(q: &Question<'a>, list: &[String]) -> Said<'a> {
+    let mut out = Said::default();
+    let mut typed = Vec::new();
+    for entry in list {
+        match q.options.iter().find(|o| o.0 == entry) {
+            Some(o) => out.picked.push(o.0),
+            None => typed.push(entry.strip_prefix(USER_NOTE).unwrap_or(entry).trim()),
+        }
+    }
+    out.typed = typed.join(", ");
+    out
+}
+
 /// The labels an answer picked, and what was typed instead. A single pick is written raw, commas and all; several are
 /// comma-joined and read label by label, longest first, so a label holding ", " stays whole; leftovers are a typed
 /// answer's pieces.
@@ -292,7 +338,8 @@ fn picks<'a>(labels: &[&'a str], answer: Option<&String>) -> (Vec<&'a str>, Stri
 
 const SKIPPED: &str = "User Skipped";
 
-/// A card left unanswered on purpose: "Chat about this", or dismissed (Agy's `User Skipped`, else `is_dismissed_ask`).
+/// A card left unanswered on purpose: "Chat about this", or dismissed (Agy's `User Skipped`, Codex's empty answers,
+/// else `is_dismissed_ask`).
 fn unanswered(result: &str) -> Option<AskLine> {
     let line = |text: &str, chosen| Some(AskLine { kind: AskKind::Outcome, text: format!("  ↳ {text}"), chosen });
     let numbered = numbered(result);
@@ -302,7 +349,7 @@ fn unanswered(result: &str) -> Option<AskLine> {
     if result.contains("The user wants to clarify these questions") {
         return line("Chat about this", true);
     }
-    if is_dismissed_ask(result) {
+    if is_dismissed_ask(result) || codex_answers(result).is_some_and(|by_id| by_id.values().all(Vec::is_empty)) {
         return line("Dismissed without an answer", false);
     }
     None
@@ -340,9 +387,8 @@ fn closer(s: &str) -> usize {
 
 /// Each question's answer: Claude's `"<question>"="<value>"` pairs (each value runs to the next question), else Agy's
 /// numbered answers. Best effort: an unread result marks nothing, never a wrong option.
-fn parse_answers(result: Option<&str>, qs: &[&str]) -> BTreeMap<String, String> {
+fn parse_answers(result: &str, qs: &[&str]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Some(result) = result else { return out };
     let mut found: Vec<(&str, usize)> = qs.iter().filter_map(|q| result.find(&format!("\"{q}\"=")).map(|at| (*q, at))).collect();
     found.sort_by_key(|f| f.1);
     for (i, &(q, at)) in found.iter().enumerate() {

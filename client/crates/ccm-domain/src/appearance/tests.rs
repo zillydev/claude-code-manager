@@ -118,6 +118,9 @@ fn an_answered_question_stays_when_tool_calls_are_hidden() {
     assert!(agy_result("A1:\nsmall\nA2:"), "an answer may start on the next line");
     assert!(!agy_result("A1:\nA2:   "), "empty answers record nothing");
     assert!(!agy_result("A1: \nA2: User Skipped"), "skipped beside an empty answer records nothing");
+    let codex_result = |r: &str| is_answered_ask("request_user_input", Some(&crate::backend::transcript::ToolResult::text("x", r, false)));
+    assert!(codex_result(r#"{"answers":{"language":{"answers":["Rust"]}}}"#) && codex_result(r#"{"answers":{}}"#), "answered, or closed");
+    assert!(!codex_result("request_user_input is unavailable in Default mode") && !codex_result("[redacted]"));
     assert!(
         !is_answered_ask("Bash", None)
             && !is_answered_ask("Bash", Some(&crate::backend::transcript::ToolResult::text("x", "\"a\"=\"b\"", false)))

@@ -14,7 +14,14 @@ use crate::todos::fixture::{
 };
 
 /// At all three window sizes: two panes, two at their narrowest, and one.
-pub const WINDOWS: [Case; 5] = [
+pub const WINDOWS: [Case; 6] = [
+    Case {
+        name: "todos-spaces-foot",
+        seed: crate::todos::foot::seed,
+        setup: |app, _| crate::todos::foot::at_the_foot(app),
+        shows: &["todos-list", "ring"],
+        sidebar: false,
+    },
     Case {
         name: "todos-spaces-folded",
         seed: spaces,

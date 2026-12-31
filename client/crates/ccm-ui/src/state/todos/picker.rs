@@ -76,7 +76,7 @@ impl TodosState {
     pub(super) fn seat_picker(&mut self) {
         let rows = self.picker_rows();
         let Some(picker) = &mut self.picker else { return };
-        let on = rows.iter().position(|r| r.pick == picker.origin && !matches!(r.kind, RowKind::MoreRepos | RowKind::Matches));
+        let on = rows.iter().position(|r| r.pick == picker.origin && !r.kind.only_folds());
         picker.cursor = on.unwrap_or_default();
         picker.follow = true;
     }
@@ -118,7 +118,7 @@ impl TodosState {
             _ => picker.origin.clone(),
         };
         for row in &mut rows {
-            row.checked = row.pick == current && !matches!(row.kind, RowKind::MoreRepos | RowKind::Matches);
+            row.checked = row.pick == current && !row.kind.only_folds();
         }
         rows
     }
@@ -134,7 +134,7 @@ impl TodosState {
     }
 
     pub fn pick_row(&mut self, row: &PickerRow) {
-        if matches!(row.kind, RowKind::MoreRepos | RowKind::Matches) {
+        if row.kind.only_folds() {
             return self.fold_picker(row);
         }
         let Some(scope) = self.scope_of(row.pick.as_ref()) else { return };

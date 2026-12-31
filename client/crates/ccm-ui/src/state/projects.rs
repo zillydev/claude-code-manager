@@ -113,6 +113,8 @@ pub struct Picker {
     pub archived: bool,
     /// The archived matches' fold, until the query changes.
     matches: Option<bool>,
+    /// The matching unregistered folders' fold, until the query changes.
+    strays: bool,
     /// The project edited in place and how.
     pub inline: Option<(String, Inline)>,
     /// The popover opened on a pick, an edit moved or opened, or Archived toggled, so the list scrolls to it.
@@ -215,7 +217,7 @@ impl State {
         let picked = self.picker_picked();
         let picker = &self.menu.picker;
         let query = self.menu.query.text.trim().to_lowercase();
-        let folds = Folds { matches: picker.matches, ..self.projects.folds.clone() };
+        let folds = Folds { matches: picker.matches, strays: picker.strays, ..self.projects.folds.clone() };
         let scope = Scope {
             space: picker.space.as_deref(),
             query: &query,
@@ -289,6 +291,7 @@ impl State {
 
     pub(super) fn picker_query_changed(&mut self) {
         self.menu.picker.matches = None;
+        self.menu.picker.strays = false;
         self.menu.picker.inline = None;
     }
 
@@ -296,7 +299,7 @@ impl State {
     /// as Other does where one folder is wanted.
     pub fn pick_row(&mut self, row: &PickerRow, tx: &mut Tx) {
         let Some(menu) = self.open_menu_kind() else { return };
-        if matches!(row.kind, RowKind::Matches | RowKind::MoreRepos) || menu == Menu::Place && row.kind == RowKind::Other {
+        if row.kind.only_folds() || menu == Menu::Place && row.kind == RowKind::Other {
             return self.fold_row(row);
         }
         self.pick(menu, Pick::Project(row.pick.clone()), tx);
@@ -314,6 +317,7 @@ impl State {
                 }
             }
             (RowKind::Other, _) => self.projects.folds.other = !open,
+            (RowKind::Strays, _) => self.menu.picker.strays = !open,
             (RowKind::Matches, _) => self.menu.picker.matches = Some(!open),
             _ => {}
         }

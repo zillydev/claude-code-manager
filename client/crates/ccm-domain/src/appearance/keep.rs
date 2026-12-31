@@ -5,7 +5,7 @@ use crate::backend::transcript::{Block, ToolResult, Turn, TurnKind};
 
 /// The tool that asks the user a question, as each CLI names it.
 pub fn is_ask_tool(name: &str) -> bool {
-    matches!(name, "AskUserQuestion" | "ask_question" | "question") || is_posted_ask(name)
+    matches!(name, "AskUserQuestion" | "ask_question" | "question" | "request_user_input") || is_posted_ask(name)
 }
 
 /// Codex's question that its turn does not wait on: its result says only that it was shown, and a later prompt answers it.
@@ -39,7 +39,7 @@ pub fn is_dismissed_ask(result: &str) -> bool {
 }
 
 /// A question call whose result records the user's side: answers (`"<question>"="<value>"` from Claude and OpenCode,
-/// `A1: …` from Agy), "Chat about this", or a dismissal. It draws as the user's answer, so it stays when tool calls are
+/// `A1: …` from Agy, `{"answers":{…}}` from Codex), "Chat about this", or a dismissal. It draws as the user's answer, so it stays when tool calls are
 /// hidden.
 pub fn is_answered_ask(name: &str, result: Option<&ToolResult>) -> bool {
     let Some(text) = result.map(|r| r.text.as_str()).filter(|_| is_ask_tool(name)) else { return false };
@@ -47,7 +47,8 @@ pub fn is_answered_ask(name: &str, result: Option<&ToolResult>) -> bool {
     // Agy answers a dismissed card `User Skipped` throughout; an empty answer alone records nothing.
     let agy =
         numbered.iter().any(|a| !a.is_empty() && *a != AGY_SKIPPED) || (!numbered.is_empty() && numbered.iter().all(|a| *a == AGY_SKIPPED));
-    text.contains("\"=") || agy || text.contains("The user wants to clarify these questions") || is_dismissed_ask(text)
+    let codex = name == "request_user_input" && text.starts_with("{\"answers\":{");
+    text.contains("\"=") || agy || codex || text.contains("The user wants to clarify these questions") || is_dismissed_ask(text)
 }
 
 const AGY_SKIPPED: &str = "User Skipped";

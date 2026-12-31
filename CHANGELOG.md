@@ -119,6 +119,14 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **The last todo stops clear of the window's edge.** The Todos list keeps the same gap under its last row however its spaces and repos fold and unfold.
+
+- **The model panel covers the new session page's text cleanly.** It opens from the box's left edge, so in a small window no slivers of the title or the folder and branch icons show beside it, on any provider's tab.
+
+- **Old worktree folders no longer flood a project search.** Matching folders that belong to no workspace fold behind one row, such as “16 unregistered folders”, under the repos and workspaces that match. Press it, or → or Return on it, to list them. When nothing else active matches, they are listed straight away.
+
+- **Your answer to Codex's question reads as an answer.** Once you answer a question Codex waited on, the chat shows it in the same bubble as Claude's: the question, its options with your pick marked, and anything you typed. It no longer shows as raw JSON, and it stays when tool calls are hidden. `ccm session prompts` lists the answer too.
+
 - **Antigravity transcripts leave out what hooks inject.** The workspace rules a `SessionStart` hook hands the model no longer fill the top of the chat, as in Claude Code sessions. The model still reads them, and `ccm sessions` still lists each hook run.
 
 - **The commands `ccm sessions` prints work as they are.** A command to continue a page, open a match or expand a section repeats the `--root`, `--agy-root`, `--codex-root`, `--opencode-root` and `--cache-dir` you gave, quoted for the shell, so it reads the same sessions.

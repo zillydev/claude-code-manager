@@ -1,5 +1,5 @@
-//! The model panel over its chip (⌥P or the chip), so it opens over the toolbar however tall the box: on a start screen
-//! the providers' tabs, then a numbered row per model with "More models" past the first five, or a search line and the
+//! The model panel (⌥P or the chip) over its chip, so it opens over the toolbar however tall the box, and from the box's
+//! left edge, so it covers a start screen's text whole: on a start screen the providers' tabs, then a numbered row per model with "More models" past the first five, or a search line and the
 //! list by vendor (`vendors`); then the session's model's efforts, Claude's ultracode, and what new sessions start on. A
 //! narrow panel drops the part names' column and the key hints. Every press applies at once. Like the `/` menu it never
 //! takes focus: the box routes its keys (`chat::model::menu`). A press outside it closes it and goes on to what it lands
@@ -12,8 +12,8 @@ use ccm_domain::Provider;
 use rune::{Cx, El, PointerButton, PointerEvent, Tx, col, el, row, text};
 
 use self::vendors::{List, search_line};
-use super::MODEL_CHIP;
 use super::slash::{foot, room, surface, surface_w};
+use super::{MODEL_ANCHOR, MODEL_CHIP};
 use crate::chat::model::vendors::Heights;
 use crate::chat::model::{
     DEFAULT_LEVEL, DEFAULT_LEVEL_ABOUT, EFFORT, FAST, FAST_ABOUT, MenuAction, ModelRow, NEW_SESSIONS, SAVE_DEFAULT, SAVE_SHORT, Shown,
@@ -33,11 +33,11 @@ pub(super) fn menu(s: &State, cx: &Cx<WindowShell>, t: &Theme) -> Option<El> {
     let provider = s.chat_provider()?;
     let (rows, ticked, shown) = s.model_panel();
     // Inset by the border, so a lit row's fill stays inside the outline.
-    let surface = surface(MODEL_MENU, MODEL_CHIP, s, cx, t).role("menu").label("Model").padding(size::BORDER);
+    let surface = surface(MODEL_MENU, MODEL_ANCHOR, s, cx, t).role("menu").label("Model").padding(size::BORDER);
     let surface = surface.on_any_press(close_outside(cx.layout(MODEL_CHIP), |w: &mut WindowShell| w.session_mut().close_model_menu()));
-    let w = surface_w(MODEL_CHIP, rune::Align::Start, s, cx, t);
+    let w = surface_w(MODEL_ANCHOR, rune::Align::Start, s, cx, t);
     let by_vendor = searched(&rows);
-    let max_h = room(s, cx, MODEL_CHIP).map(|room| if by_vendor { t.model_search_h(room) } else { t.model_menu_h(room) });
+    let max_h = room(s, cx, MODEL_ANCHOR).map(|room| if by_vendor { t.model_search_h(room) } else { t.model_menu_h(room) });
     let surface = max_h.into_iter().fold(surface, El::max_h);
     let surface = surface.children(s.start_tab().map(|tab| tabs(&s.start_tabs(), tab, w, t)));
     if rows.is_empty() {

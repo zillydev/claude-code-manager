@@ -100,6 +100,8 @@ pub struct Folds {
     /// The repos without workspaces, by space; one never touched opens when it holds the pick.
     pub more: BTreeMap<String, bool>,
     pub other: bool,
+    /// The folders in no workspace under a search that also matches registered work.
+    pub strays: bool,
     /// The archived matches under a search; untouched, they open when nothing active matches.
     pub matches: Option<bool>,
 }
@@ -148,8 +150,17 @@ pub enum RowKind {
     Other,
     /// A folder in no workspace.
     Folder,
+    /// The folders in no workspace a search matches beside registered work.
+    Strays,
     /// What is put away and a search matches while it is hidden.
     Matches,
+}
+
+impl RowKind {
+    /// Whether the row picks nothing, only showing and hiding the rows under it.
+    pub fn only_folds(self) -> bool {
+        matches!(self, RowKind::MoreRepos | RowKind::Strays | RowKind::Matches)
+    }
 }
 
 /// One row of the selector.
@@ -236,6 +247,9 @@ fn plural(n: usize, one: &str) -> String {
 /// The row, and the filter, that list everything.
 pub const ALL_SPACES: &str = "All spaces";
 pub const ALL_TODOS: &str = "All todos";
+
+/// What a folder in no workspace is counted as.
+const UNREGISTERED: &str = "unregistered folder";
 
 /// The fewest repos without workspaces worth folding.
 const FOLDED_REPOS: usize = 3;
@@ -481,7 +495,7 @@ impl<'a> Build<'a> {
             checked: self.scope.picked == Some(&pick),
             pick: Some(pick),
             open: Some(open),
-            count: Some(plural(strays.len(), "unregistered folder")),
+            count: Some(plural(strays.len(), UNREGISTERED)),
             when: newest.last_ms.map(|at| ago(self.scope.now_ms, at)),
             ..PickerRow::new(RowKind::Other, Label::plain("Other"))
         });
@@ -527,8 +541,18 @@ impl<'a> Build<'a> {
         matched.sort_by_key(|row| (row.archived, row.hit.is_none() && row.alias.is_none()));
         let (archived, mut rows): (Vec<PickerRow>, Vec<PickerRow>) =
             matched.into_iter().partition(|row| row.archived && !self.scope.archived);
-        let strays = self.strays();
-        rows.extend(strays.iter().filter_map(|(f, t)| self.matched_folder(self.folder(f, *t))));
+        let strays: Vec<PickerRow> = self.strays().into_iter().filter_map(|(f, t)| self.matched_folder(self.folder(f, t))).collect();
+        // Alone they stand unfolded with no row over them, so Return picks the first.
+        if rows.is_empty() {
+            rows = strays;
+        } else if let Some(newest) = strays.first() {
+            let open = self.scope.folds.strays;
+            let says = Label::plain(plural(strays.len(), UNREGISTERED));
+            rows.push(PickerRow { open: Some(open), when: newest.when.clone(), ..PickerRow::new(RowKind::Strays, says) });
+            if open {
+                rows.extend(strays.into_iter().map(|row| PickerRow { child: true, ..row }));
+            }
+        }
         let open = self.scope.folds.matches.unwrap_or(rows.is_empty());
         if !archived.is_empty() {
             let says = if archived.len() == 1 { "1 archived match".to_owned() } else { format!("{} archived matches", archived.len()) };

@@ -29,6 +29,7 @@ pub(super) fn list(s: &TodosState, t: &Theme) -> El {
     let rows = col()
         .key("todo-rows")
         .w_full()
+        .pb(t.space.md)
         .growth(STILL_GROWTH)
         .virtual_rows(
             s.list.rows().len(),
@@ -38,8 +39,7 @@ pub(super) fn list(s: &TodosState, t: &Theme) -> El {
         )
         .virtual_rows_version(s.list.version());
     let viewport = col().key("todos-list").role("listbox").label("Todos").w_full().grow(size::FILL).min_h(size::ZERO);
-    let viewport = viewport.child(rows).child(el().key("list-foot").w_full().h(t.space.md).shrink_by(size::ZERO));
-    pane.child(slim_scrolling(viewport, t))
+    pane.child(slim_scrolling(viewport.child(rows), t))
 }
 
 fn line(s: &TodosState, at: usize, r: &Row, t: &Theme) -> El {

@@ -219,3 +219,18 @@ fn a_fork_whose_parent_is_gone_names_it_without_a_prefix_the_fork_shares() {
     let fork = rows(&s, "select id, forked_from from sessions");
     assert_eq!(fork, [vec![text("01a24d62-e411-7652-b8d5-f70025787fed"), text("01a24d62-8")]], "not 01a24d62, which names the fork itself");
 }
+
+/// A real turn whose question was answered, in a root of its own so the six fixtures' counts stay theirs.
+#[test]
+fn an_answered_question_is_an_ask_call_with_its_question_row() {
+    const RECORDED: &str = "../../client/crates/ccm-core/tests/fixtures/codex-wire/ask-question-0.175.0.rollout.jsonl";
+    let root = Root::of(&[]);
+    let day = root.dir.join("sessions/2026/12/10");
+    std::fs::create_dir_all(&day).unwrap();
+    let rollout = day.join("rollout-2026-12-10T10-14-17-01a25f72-5376-7562-b17f-584aebacf73f.jsonl");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED), rollout).unwrap();
+    let s = open(&root, Scope::default());
+    let question = "Which language should I use for the hello-world CLI?";
+    assert_eq!(rows(&s, "select tool, op, summary from calls"), [vec![text("request_user_input"), text("ask"), text(question)]]);
+    assert_eq!(rows(&s, "select header, question, answer from questions"), [vec![text("Language"), text(question), text("Rust")]]);
+}

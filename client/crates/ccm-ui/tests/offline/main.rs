@@ -49,6 +49,7 @@ mod shell;
 mod sidebar_windows;
 mod start_place;
 mod start_screen;
+mod stray_matches;
 mod support;
 #[path = "../support/mod.rs"]
 mod test_app;

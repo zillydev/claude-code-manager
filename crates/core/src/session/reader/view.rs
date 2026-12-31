@@ -12,7 +12,7 @@ use super::paging::{emit, page, Piece};
 pub use super::paging::Frame;
 pub use super::paging::LineFilter;
 pub use super::touch::{commands, files};
-use super::{call_summary, chunk, collapse, fmt_tok, input_text, one_line, Addr, Call, Doc, Kind, Op, Part, Slice, Turn, Unit};
+use super::{answer_text, call_summary, chunk, collapse, fmt_tok, input_text, one_line, Addr, Call, Doc, Kind, Op, Part, Slice, Turn, Unit};
 
 /// How much of each tool call `read` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,10 +440,10 @@ pub fn prompts(doc: &Doc, slices: &[Slice], to: Option<Addr>, full: bool, o: &Op
             }
             Kind::Assistant => {
                 for c in turn.calls().filter(|c| c.op() == Some(Op::Ask)) {
-                    if let Some(r) = c.result.as_ref().filter(|r| !r.text.trim().is_empty()) {
+                    if let Some(said) = answer_text(c).filter(|said| !said.trim().is_empty()) {
                         let addr = format!("{}.{}", turn.addr(), c.k);
                         let fetch = format!("{} show {} {addr}", o.cmd, o.session);
-                        text.push_str(&format!("#{} {addr} answer\n{}\n", turn.n, cut(&r.text, fetch)));
+                        text.push_str(&format!("#{} {addr} answer\n{}\n", turn.n, cut(&said, fetch)));
                     }
                 }
             }
@@ -867,6 +867,37 @@ mod tests {
         #2 b1b1b1b1.1 answer
         User has answered: blue
         ");
+    }
+
+    #[test]
+    fn prompts_leave_out_a_codex_question_that_failed_and_word_one_answered() {
+        const FAILED: &str = "request_user_input is unavailable in Default mode";
+        let printed = |outputs: &[&str]| {
+            let root = crate::store::codex::testkit::Root::of(&[]);
+            let path = root.dir.join("rollout-2026-12-30T00-00-00-01a2c802-b472-7223-a324-f2a611973418.jsonl");
+            let args = json!({ "questions": [{ "id": "lang", "question": "Which?", "options": [{ "label": "Rust" }] }] }).to_string();
+            let mut lines = vec![
+                ("session_meta", json!({ "id": "01a2c802-b472-7223-a324-f2a611973418", "cwd": "/w", "cli_version": "0.180.0" })),
+                ("event_msg", json!({ "type": "task_started", "turn_id": "t1" })),
+            ];
+            for (i, output) in outputs.iter().enumerate() {
+                let id = format!("call_{i}");
+                lines.push(("response_item", json!({ "type": "function_call", "name": "request_user_input", "arguments": args, "call_id": id })));
+                lines.push(("response_item", json!({ "type": "function_call_output", "call_id": id, "output": output })));
+            }
+            lines.push(("event_msg", json!({ "type": "task_complete", "turn_id": "t1" })));
+            let line = |(n, (kind, p))| crate::store::codex::testkit::codex_line(&json!("2026-12-30T00:00:00Z"), n as u64, kind, p);
+            std::fs::write(&path, lines.into_iter().enumerate().map(line).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+            let doc = crate::store::codex::read(&path).unwrap().doc;
+            assert_eq!(doc.model_calls().filter(|c| c.op() == Some(Op::Ask) && c.result.is_some()).count(), outputs.len());
+            let whole = read(&doc, &all(&doc), None, &opts(Detail::Full));
+            assert_eq!(whole.contains(FAILED), outputs.contains(&FAILED), "the tool view keeps why it failed: {whole}");
+            prompts(&doc, &all(&doc), None, false, &opts(Detail::Calls))
+        };
+        assert_eq!(printed(&[FAILED]), "no prompts in this range\n");
+        let text = printed(&[FAILED, r#"{"answers":{"lang":{"answers":["Rust","user_note: 2024 edition"]}}}"#]);
+        assert!(text.contains(".2 answer\n\"Which?\"=\"Rust, 2024 edition\"\n"), "{text}");
+        assert!(text.matches(" answer\n").count() == 1 && !text.contains(FAILED), "{text}");
     }
 
     #[test]

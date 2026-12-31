@@ -8,7 +8,7 @@ use ccm_domain::machines::focus::escape::KeyFocus;
 use rune::{El, Icon, SurfaceFit, Tx, auto_grow, col, el, row, text, text_input};
 
 use super::activity::marker;
-use super::{COMPOSER, COMPOSER_BOX, MODEL_CHIP, STASH_CHIP};
+use super::{COMPOSER, COMPOSER_BOX, MODEL_ANCHOR, MODEL_CHIP, STASH_CHIP};
 use crate::chat::attach::{REMOVE_TOOLTIP, chip_label, is_image_path};
 use crate::chat::button::{Button, CONTEXT_TOOLTIP, Glyph, Look, Role, context_label};
 use crate::chat::model::{CHIP_NAME, CHIP_TOOLTIP};
@@ -135,6 +135,8 @@ fn toolbar(s: &State, narrow: bool, compact: bool, t: &Theme) -> El {
         .hover_group()
         .preserve_focus_on_press(true)
         .on_press(|w: &mut WindowShell| w.session_mut().toggle_model_menu())
+        // Back over the toolbar's padding, to the box's edge.
+        .child(el().key(MODEL_ANCHOR).pin(Some(-t.space.sm), Some(size::ZERO), None, Some(size::ZERO)))
         .children(mark)
         .child(text(s.chat_chip(narrow)).key("chip-text").shrink().truncate().font(t.font.t.meta).color(p.muted).group_color(p.text));
     let clip = button(row().key("attach").label("Attach images").help(ATTACH_TOOLTIP).h(size::TOOL).px(t.space.sm).center_y())

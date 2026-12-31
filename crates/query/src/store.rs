@@ -24,7 +24,7 @@ use files::{canonical, stat_all, File, Fnv};
 
 /// The layout of the stored rows. A store written by another version is deleted and rebuilt.
 /// `ROWS_HASH` in the tests pins what one fixture stores: when it moves, move this.
-pub const VERSION: i32 = 11;
+pub const VERSION: i32 = 12;
 pub const ROWS_HASH: &str = "9f479338e993f3f6";
 
 const BUSY: Duration = Duration::from_secs(10);

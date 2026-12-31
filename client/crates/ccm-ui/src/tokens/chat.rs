@@ -215,6 +215,11 @@ impl Theme {
         self.em(DOCK_MENU_EMS)
     }
 
+    /// The least of the box a menu leaves uncovered beside it: under it, a start screen's text would show as slivers.
+    pub fn dock_menu_strip(&self) -> f32 {
+        3.0 * self.space.lg
+    }
+
     pub fn command_name_max_w(&self) -> f32 {
         self.em(COMMAND_NAME_MAX_EMS)
     }
