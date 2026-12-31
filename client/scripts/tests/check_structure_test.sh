@@ -290,14 +290,29 @@ cases=(
   "dotted-profile-in-config 1 dotted_profile_in_config|client/.cargo/config.toml sets a profile or rustflags"
   "crate-config 1 crate_config|client/crates/ccm-app/.cargo/config.toml sets a profile or rustflags"
 )
+# Cap concurrent cases so parallel checkouts do not launch 20 cargo trees at once onto the utility cores.
+max_jobs="${CHECK_STRUCTURE_JOBS:-4}"
 pids=()
 names=()
+active=()
 for spec in "${cases[@]}"; do
+  while [[ "${#active[@]}" -ge "$max_jobs" ]]; do
+    next=()
+    for n in "${active[@]}"; do
+      if [[ ! -e "$TMP/$n.done" ]]; then next+=("$n"); fi
+    done
+    active=("${next[@]+"${next[@]}"}")
+    if [[ "${#active[@]}" -ge "$max_jobs" ]]; then sleep 0.05; fi
+  done
   IFS='|' read -r -a wants <<<"$spec"
   read -r name count mutation <<<"${wants[0]}"
-  run_case "$name" "$count" "$mutation" "${wants[@]:1}" >"$TMP/$name.log" 2>&1 </dev/null &
+  (
+    trap 'touch "$TMP/$name.done"' EXIT
+    run_case "$name" "$count" "$mutation" "${wants[@]:1}"
+  ) >"$TMP/$name.log" 2>&1 </dev/null &
   pids+=("$!")
   names+=("$name")
+  active+=("$name")
 done
 failed=0
 for i in "${!pids[@]}"; do

@@ -63,7 +63,7 @@ run_concurrency() {
 	wait "${pids[@]}" || fail "a holder failed"
 	no_slots || fail "a slot outlived its holder"
 }
-case_three_by_default() { run_concurrency 3; }
+case_two_by_default() { run_concurrency 2; }
 case_count_from_env() {
 	export CCM_WORK_SLOTS=1
 	run_concurrency 1
@@ -108,6 +108,7 @@ case_nested() {
 # Slots left by a dead holder, a recycled pid and a holder killed before it wrote its name are all taken again.
 case_reclaim() {
 	local dead slot
+	export CCM_WORK_SLOTS=3
 	sh -c 'exit 0' &
 	dead=$!
 	wait "$dead"

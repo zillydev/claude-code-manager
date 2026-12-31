@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A bare `cargo test` in crates/ or client/crates/ runs each test binary through cargo-runner.sh at utility QoS, in a work
-# slot and on 4 threads; `cargo run`, --ignored tests, heavy-test lock, and CCM_NO_WORK_SLOT go straight through.
+# slot and on 6 threads; `cargo run`, --ignored tests, heavy-test lock, and CCM_NO_WORK_SLOT go straight through.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -54,13 +54,13 @@ logs() {
 	[ "$(cat "$LOG")" = "$want" ] || fail "cargo $* in $dir logged: $(cat "$LOG"); want: $want; set runner in .cargo/config.toml to scripts/cargo-runner.sh"
 }
 cooled=$'taskpolicy -c utility\nslot cargo test (probe)\n'
-logs "${cooled}test threads=4" crates/probe test -q
+logs "${cooled}test threads=6" crates/probe test -q
 RUST_TEST_THREADS=2 logs "${cooled}test threads=2" crates/probe test -q
 logs live crates/probe test -q -- --ignored
 logs 'run ["a b"]' crates/probe run -q -- "a b"
 CCM_HEAVY_LOCK_HELD=1 logs "test threads=" crates/probe test -q
 CCM_NO_WORK_SLOT=1 logs "test threads=" crates/probe test -q
-logs "${cooled}test threads=4" client/crates/probe test -q
+logs "${cooled}test threads=6" client/crates/probe test -q
 logs live client/crates/probe test -q -- --ignored
 CCM_HEAVY_LOCK_HELD=1 logs "test threads=" client/crates/probe test -q
 CCM_NO_WORK_SLOT=1 logs "test threads=" client/crates/probe test -q

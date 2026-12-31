@@ -1,6 +1,6 @@
 # A checkout's share of the cores: sibling worktrees build at the same time, with or without make.
 [build]
-jobs = 4
+jobs = 6
 
 # Queues bare `cargo test` in both workspaces with other checkouts' suites, as `make test` does.
 [target.'cfg(target_os = "macos")']

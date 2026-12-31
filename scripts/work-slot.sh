@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/work-slot.sh [--label NAME] CMD...: runs CMD holding one of this Mac's $CCM_WORK_SLOTS (default 3) work slots,
+# scripts/work-slot.sh [--label NAME] CMD...: runs CMD holding one of this Mac's $CCM_WORK_SLOTS (default 2) work slots,
 # so that many checkouts build and test at once and the next one waits; nothing under a slot is timed (test-lock.sh is
 # for that).
 #
@@ -12,7 +12,7 @@ lock_sigdfl "$@"
 
 NAME=work-slot
 DIR="${CCM_WORK_SLOTS_DIR:-/tmp/ccm-work-slots}"
-SLOTS="${CCM_WORK_SLOTS:-3}"
+SLOTS="${CCM_WORK_SLOTS:-2}"
 POLL_S="${CCM_WORK_SLOTS_POLL_S:-2}"
 GRACE_S="${CCM_WORK_SLOTS_GRACE_S:-10}"
 case "$SLOTS" in

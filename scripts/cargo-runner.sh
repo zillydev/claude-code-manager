@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/cargo-runner.sh BIN ARGS...: cargo's runner (.cargo/config.toml), holding bare `cargo test` in both workspaces
-# to utility QoS, one of this Mac's work slots, and 4 test threads unless told otherwise.
+# to utility QoS, one of this Mac's work slots, and 6 test threads unless told otherwise.
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
@@ -14,6 +14,6 @@ case " $* " in *" --ignored "* | *" --include-ignored "*) bounded="" ;; esac
 
 # shellcheck source=cool.sh
 source "$DIR/cool.sh"
-export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-6}"
 name="${1##*/}"
 exec "$DIR/work-slot.sh" --label "cargo test (${name%-*})" "$@"

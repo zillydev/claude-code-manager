@@ -91,7 +91,7 @@ test:
 	@$(WORK)
 _test: lint
 	cargo build -p claude-code-manager-cli --bin ccm --locked
-	CCM_SHIM_TEST_EXE="$(CURDIR)/target/debug/ccm" cargo test -- --test-threads=4
+	CCM_SHIM_TEST_EXE="$(CURDIR)/target/debug/ccm" cargo test -- --test-threads=6
 	@$(PAR_INIT); \
 	run cli-rune-free '$(CLI_RUNE_FREE)'; \
 	run fidelity 'bash scripts/tests/fidelity_test.sh'; \

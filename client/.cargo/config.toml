@@ -1,6 +1,6 @@
 # A checkout's share of the cores: sibling worktrees build at the same time, with or without make.
 [build]
-jobs = 4
+jobs = 6
 
 # sccache (wired as the user's rustc-wrapper) keys a crate by its absolute paths, and a build script's OUT_DIR lies
 # under each checkout's own target/; stripping the checkout root lets every worktree share one cache entry per crate.
