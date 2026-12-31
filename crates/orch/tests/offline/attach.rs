@@ -3,7 +3,7 @@ use crate::{NEVER, Rig, script, send, verbs, wait};
 use ccm_core::{
     Backend,
     driver::DriverInput,
-    transport::{DaemonBackend, LocalSocketTransport, framing},
+    transport::{Connection, DaemonBackend, LocalSocketTransport, Transport, framing},
 };
 use ccm_domain::{
     Command, Event, Provider, SessionId, SessionState,
@@ -15,7 +15,8 @@ use claude_code_manager_orch::{
     protocol::{Request, Response, State, Wake},
 };
 use std::collections::VecDeque;
-use std::sync::{Arc, mpsc};
+use std::io::{self, Read};
+use std::sync::{Arc, Mutex, mpsc};
 
 pub mod workspace;
 
@@ -35,12 +36,11 @@ impl Ui {
     }
 
     fn with_attach(rig: &Rig, attach: Attach) -> Self {
-        let backend = DaemonBackend::connect(
-            &LocalSocketTransport(rig.socket()),
-            "bundled".into(),
-            attach,
-        )
-        .unwrap();
+        Self::over(LocalSocketTransport(rig.socket()), attach)
+    }
+
+    fn over(transport: impl Transport + Clone + 'static, attach: Attach) -> Self {
+        let backend = DaemonBackend::connect(&transport, "bundled".into(), attach).unwrap();
         let (tx, wake) = mpsc::channel();
         backend.add_waker(Arc::new(move || {
             tx.send(()).ok();
@@ -107,6 +107,102 @@ impl Ui {
         );
         session
     }
+}
+
+/// A link the test cuts: at once, or on its next connections as soon as the daemon first lists its hosts.
+#[derive(Clone)]
+struct Cuttable {
+    socket: LocalSocketTransport,
+    live: Arc<Mutex<Option<ccm_core::Waker>>>,
+    short: Arc<Mutex<usize>>,
+}
+
+impl Cuttable {
+    fn cut(&self, then_short: usize) {
+        *self.short.lock().unwrap() = then_short;
+        let close = self.live.lock().unwrap().take().unwrap();
+        close();
+    }
+}
+
+impl Transport for Cuttable {
+    fn open(&self) -> io::Result<Connection> {
+        let mut connection = self.socket.open()?;
+        *self.live.lock().unwrap() = Some(connection.close.clone());
+        let mut short = self.short.lock().unwrap();
+        if *short > 0 {
+            *short -= 1;
+            connection.reader = Box::new(UntilHosts {
+                daemon: connection.reader,
+                frame: io::Cursor::default(),
+                over: false,
+            });
+        }
+        Ok(connection)
+    }
+}
+
+/// Reads the daemon's frames up to and including its first `Event::Activity`.
+struct UntilHosts {
+    daemon: Box<dyn Read + Send>,
+    frame: io::Cursor<Vec<u8>>,
+    over: bool,
+}
+
+impl Read for UntilHosts {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.frame.position() == self.frame.get_ref().len() as u64 {
+            if self.over {
+                return Ok(0);
+            }
+            let frame: ServerFrame = framing::read(&mut self.daemon)?;
+            self.over = matches!(&frame, ServerFrame::Event { event, .. } if matches!(event.0, Event::Activity(_)));
+            let mut bytes = Vec::new();
+            framing::write(&mut bytes, &frame)?;
+            self.frame = io::Cursor::new(bytes);
+        }
+        self.frame.read(buf)
+    }
+}
+
+#[test]
+fn a_host_keeps_its_window_however_often_the_link_drops_while_reconnecting() {
+    let rig = Rig::start();
+    let link = Cuttable {
+        socket: LocalSocketTransport(rig.socket()),
+        live: Arc::default(),
+        short: Arc::default(),
+    };
+    let mut ui = Ui::over(link.clone(), Attach::default());
+    let id = ui.create(&rig);
+    ui.chat(
+        &id,
+        ChatCommand::Send {
+            prompt: PromptId("first".into()),
+            text: "go".into(),
+            images: vec![],
+            mode: SendMode::Queue,
+        },
+    );
+    let host = script::next(&rig.started);
+    host.handshake(None);
+    let homed = |e: &Event| {
+        matches!(e, Event::Activity(rows)
+            if rows.iter().any(|r| r.session == id && r.window.as_deref() == Some("main#1")))
+    };
+    ui.until(homed);
+    for drops_while_reconnecting in 0..=2 {
+        ui.backend.ping().unwrap();
+        ui.queue.extend(ui.backend.drain());
+        ui.queue.clear();
+        link.cut(drops_while_reconnecting);
+        for _ in 0..=drops_while_reconnecting {
+            ui.until(|e| matches!(e, Event::Reattached { .. }));
+        }
+        ui.until(homed);
+    }
+    ui.backend.stop_sessions(&[id]).unwrap();
+    host.await_closed();
 }
 
 #[test]

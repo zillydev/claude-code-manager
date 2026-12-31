@@ -119,6 +119,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Status badges keep their macOS space after the app loses its connection.** When the app's link to the ccm daemon dropped twice in quick succession, `session-status.json` listed every running session with no window, so tools that place badges by window, such as a status bar, showed none until you sent each session another message. Sessions now keep their window however often the link drops.
+
 - **The last todo stops clear of the window's edge.** The Todos list keeps the same gap under its last row however its spaces and repos fold and unfold.
 
 - **The model panel covers the new session page's text cleanly.** It opens from the box's left edge, so in a small window no slivers of the title or the folder and branch icons show beside it, on any provider's tab.

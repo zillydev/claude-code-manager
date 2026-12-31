@@ -169,6 +169,38 @@ fn only_advertised_claims_follow_the_latest_local_home_and_canonical_id() -> Res
 }
 
 #[test]
+fn a_link_lost_before_the_daemon_confirms_a_claim_keeps_the_claim() -> Result<(), Box<dyn std::error::Error>> {
+    use ccm_domain::backend::{SessionActivity, wire::CLAIM_HOSTS};
+    let caps = [CLAIM_HOSTS.to_owned()];
+    let id = SessionId::new("hosted")?;
+    let homed = |window: Option<&str>| {
+        [SessionActivity {
+            waiting_since_ms: None,
+            session: id.clone(),
+            state: Default::default(),
+            phase: Default::default(),
+            window: window.map(str::to_owned),
+        }]
+    };
+    let claim = Command::ClaimHosts { key: "main#1".into(), sessions: vec![id.clone()] };
+    let mut replay = Replay::default();
+    replay.observe(&opened("main#1"));
+    replay.activity(&homed(Some("main#1")));
+
+    for attempt in 1..=3 {
+        replay.interrupted();
+        assert_eq!(replay.commands(&caps, 0), [opened("main#1"), claim.clone()], "reconnect {attempt}");
+        // A new connection owns no window yet, so its first word on every host is that it has none.
+        replay.activity(&homed(None));
+    }
+
+    replay.activity(&homed(Some("main#1")));
+    replay.activity(&homed(None));
+    assert_eq!(replay.commands(&caps, 0), [opened("main#1")], "a confirmed host that then moved elsewhere is let go");
+    Ok(())
+}
+
+#[test]
 fn a_reconnect_asks_again_only_for_the_automation_reads_still_unanswered() {
     let at = |from| LogAt { automation: "a".into(), run: "r".into(), attempt: 1, from };
     let runs = |before| AutomationsCommand::Runs { automation: "a".into(), wanted: RunsWanted::Page { before } };

@@ -29,6 +29,9 @@ struct Window {
 pub(super) struct Replay {
     windows: BTreeMap<String, Window>,
     focused: Option<String>,
+    /// Sessions whose home the daemon has yet to confirm: until it does, a host listed with no window (as every one is
+    /// when a connection opens) has not moved elsewhere.
+    claiming: BTreeSet<SessionId>,
     views: BTreeMap<u64, (SessionId, Option<String>)>,
     waiting: BTreeMap<ImageKey, u64>,
     active: BTreeMap<u64, ImageKey>,
@@ -80,6 +83,7 @@ impl Replay {
 
     pub(super) fn interrupted(&mut self) {
         self.waiting.extend(std::mem::take(&mut self.active).into_iter().map(|(id, key)| (key, id)));
+        self.claiming.extend(self.windows.values().flat_map(|w| w.hosted.iter().chain(&w.remembered)).cloned());
     }
 
     pub(super) fn answered(&mut self, event: &Event) {
@@ -168,6 +172,7 @@ impl Replay {
                 if !self.windows.contains_key(key) {
                     return;
                 }
+                self.claiming.extend(sessions.iter().cloned());
                 for (other_key, window) in &mut self.windows {
                     if other_key != key {
                         for session in sessions {
@@ -217,15 +222,20 @@ impl Replay {
     pub(super) fn activity(&mut self, rows: &[SessionActivity]) {
         let now_hosted: BTreeSet<&SessionId> = rows.iter().map(|r| &r.session).collect();
         for window in self.windows.values_mut() {
-            for session in std::mem::take(&mut window.hosted) {
-                if !now_hosted.contains(&session) {
-                    window.remembered.insert(session);
-                }
-            }
-            window.remembered.retain(|s| !now_hosted.contains(s));
+            let ended: Vec<SessionId> = window.hosted.extract_if(.., |s| !now_hosted.contains(s)).collect();
+            window.remembered.extend(ended);
         }
         for row in rows {
-            if let Some(window) = row.window.as_ref().and_then(|key| self.windows.get_mut(key)) {
+            let home = row.window.as_ref().filter(|key| self.windows.contains_key(*key));
+            if home.is_none() && self.claiming.contains(&row.session) {
+                continue;
+            }
+            self.claiming.remove(&row.session);
+            for window in self.windows.values_mut() {
+                window.hosted.remove(&row.session);
+                window.remembered.remove(&row.session);
+            }
+            if let Some(window) = home.and_then(|key| self.windows.get_mut(key)) {
                 window.hosted.insert(row.session.clone());
             }
         }
@@ -238,6 +248,7 @@ impl Replay {
 
     pub(super) fn deleted(&mut self, sessions: &[SessionId]) {
         self.marks.retain(|session, _| !sessions.contains(session));
+        self.claiming.retain(|session| !sessions.contains(session));
         for window in self.windows.values_mut() {
             for session in sessions {
                 window.remembered.remove(session);
@@ -253,6 +264,9 @@ impl Replay {
             if window.remembered.remove(from) {
                 window.remembered.insert(to.clone());
             }
+        }
+        if self.claiming.remove(from) {
+            self.claiming.insert(to.clone());
         }
         if let Some(at) = self.marks.remove(from) {
             let mark = self.marks.entry(to.clone()).or_insert(at);
