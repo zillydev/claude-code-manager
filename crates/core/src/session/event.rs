@@ -10,7 +10,9 @@ use uuid::Uuid;
 
 use super::status::Line;
 
+mod attachment;
 mod provenance;
+pub use attachment::AttachmentEvent;
 pub use provenance::{DerivedFromEvent, DerivedSession, ForkedFrom};
 
 /// One line of a Claude Code session jsonl.
@@ -210,18 +212,6 @@ where
 {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).ok())
-}
-
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
-pub struct AttachmentEvent {
-    #[serde(default)]
-    pub uuid: Option<Uuid>,
-    #[serde(default, rename = "parentUuid")]
-    pub parent_uuid: Option<Uuid>,
-    #[serde(default)]
-    pub timestamp: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub attachment: serde_json::Value,
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]

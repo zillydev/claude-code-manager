@@ -68,6 +68,14 @@ pub const WORDED: &str = "And this one, with words.";
 
 const IMAGE_ONLY_ID: &str = "9e4a2c61-3b7d-4f18-a5c2-7d1e8b3f6a90";
 
+/// The steered-images session's name among the fixtures' ids, and the lines of its two prompts sent while Claude worked:
+/// an image under `STEERED_WORDS`, and an image alone.
+pub const STEERED: &str = "steered-images";
+pub const STEERED_PROMPTS: [u32; 2] = [3, 5];
+pub const STEERED_WORDS: &str = "forgot to attach image";
+
+const STEERED_ID: &str = "c4f7a1d2-6e58-4b93-8d0a-1f2b3c4d5e6f";
+
 /// Lays the session out under `dir` as `fixtures::lay_out` lays out a fixture; its id.
 pub fn image_session(dir: &Path) -> String {
     static RAW: OnceLock<String> = OnceLock::new();
@@ -94,6 +102,30 @@ pub fn with_relative_images(seed: Seed) -> Seed {
 /// `seed` on a copy of the fixtures that holds the image-only session.
 pub fn with_image_only(seed: Seed) -> Seed {
     seed.copy(|root, ids| _ = ids.insert(IMAGE_ONLY.into(), image_only_session(root)))
+}
+
+/// `seed` on a copy of the fixtures that holds the steered-images session.
+pub fn with_steered_images(seed: Seed) -> Seed {
+    seed.copy(|root, ids| _ = ids.insert(STEERED.into(), steered_session(root)))
+}
+
+fn steered_session(dir: &Path) -> String {
+    let queued = |prompt: serde_json::Value| json!({ "type": "attachment", "attachment": { "type": "queued_command", "prompt": prompt, "commandMode": "prompt", "origin": { "kind": "human" } } });
+    let reply = |id: &str, text: &str| json!({ "type": "assistant", "message": { "id": id, "role": "assistant", "model": "claude-opus-5-5", "content": [{ "type": "text", "text": text }] } });
+    let [worded, alone] = STEERED_PROMPTS;
+    let asked = json!({ "type": "user", "message": { "role": "user", "content": "The counts here should leave out sub-todos." } });
+    let raw = [
+        line(STEERED_ID, 1, None, asked),
+        line(STEERED_ID, 2, Some(1), reply("msg_asked", "Looking at how the headings count.")),
+        line(STEERED_ID, worded, Some(2), queued(json!([{ "type": "text", "text": STEERED_WORDS }, image(474, 140, 1)]))),
+        line(STEERED_ID, worded + 1, Some(worded), reply("msg_worded", "That is the repo heading.")),
+        line(STEERED_ID, alone, Some(worded + 1), queued(json!([image(512, 512, 3)]))),
+        line(STEERED_ID, alone + 1, Some(alone), reply("msg_alone", "And that is the picker.")),
+    ]
+    .join("\n")
+        + "\n";
+    write_session(STEERED_ID, "/work", None, &raw, dir);
+    STEERED_ID.to_owned()
 }
 
 fn image_only_session(dir: &Path) -> String {

@@ -23,8 +23,9 @@ use super::{open, texts_under, viewport};
 use crate::support::{NARROW, SCALE, Seed, TestApp, click, press, press_labelled, rect, reveal_turn, settle};
 use crate::test_app::screenshots::{
     ASKED, BARE_SHOT, IMAGE_ONLY, IMAGE_ONLY_PROMPTS, LINK_SHOT, LINKS, LINKS_CLOSING, LINKS_ITEM, LINKS_MIXED, LINKS_MIXED_CLOSING,
-    LINKS_SPEC, MOCKS, NAME, PROMPT_SHOTS, RELATIVE, RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOTS, WORDED, uuid,
-    with_image_links, with_image_only, with_question_images, with_relative_images, with_screenshots,
+    LINKS_SPEC, MOCKS, NAME, PROMPT_SHOTS, RELATIVE, RELATIVE_AGAIN, RELATIVE_MISSING, RELATIVE_REPLY, RESULT_SHOTS, STEERED,
+    STEERED_PROMPTS, STEERED_WORDS, WORDED, uuid, with_image_links, with_image_only, with_question_images, with_relative_images,
+    with_screenshots, with_steered_images,
 };
 
 /// The frame's border, on each side of the picture.
@@ -118,6 +119,27 @@ fn an_image_only_prompt_draws_its_images_under_its_head_with_no_empty_bubble() {
         let gap = image[1] - (head[1] + head[3]);
         assert!((gap - under_head).abs() < 0.5, "the {what} prompt's first image sits {gap} under its head, as a bubble does {under_head}");
     }
+}
+
+/// A prompt sent while Claude worked is on file only as a `queued_command` attachment, which carries its images.
+#[test]
+fn a_steers_images_draw_under_its_words_or_alone() {
+    let mut app = with_steered_images(Seed::new()).start();
+    open(&mut app, STEERED);
+    app.rt.state.session().transcript_view().images.wait();
+    settle(&mut app.rt);
+    let rt = &mut app.rt;
+    let [worded, alone] = STEERED_PROMPTS.map(|n| format!("turn:{}", uuid(n)));
+
+    reveal_turn(rt, &worded);
+    assert_eq!(texts_under(rt, &worded).last().map(String::as_str), Some(STEERED_WORDS));
+    let Some(bubble) = rect_under(rt, &worded, "bubble") else { panic!("the steer's words draw in a bubble") };
+    let Some(image) = rect_under(rt, &worded, "image-0") else { panic!("the worded steer draws its image") };
+    assert!(image[1] > bubble[1] + bubble[3], "its image sits under its bubble: {image:?} under {bubble:?}");
+
+    reveal_turn(rt, &alone);
+    assert!(rect_under(rt, &alone, "image-0").is_some(), "a steer of an image alone draws it");
+    assert_eq!(rect_under(rt, &alone, "bubble"), None, "with no empty bubble");
 }
 
 /// Pumps until every image file the open transcript asked for came back, then lets their pictures decode and draw.

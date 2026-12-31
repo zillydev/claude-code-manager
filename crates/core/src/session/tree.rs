@@ -87,7 +87,7 @@ pub fn starts_turn(e: &Event) -> bool {
 
 /// A prompt typed while Claude worked, which Claude Code writes only as a `queued_command` attachment.
 pub fn is_queued_prompt(e: &Event) -> bool {
-    matches!(e, Event::Attachment(a) if a.attachment.get("type").and_then(|t| t.as_str()) == Some("queued_command"))
+    matches!(e, Event::Attachment(a) if a.is_queued_prompt())
 }
 
 /// `path` and the lines of its parallel calls that sit beside it, in file order.

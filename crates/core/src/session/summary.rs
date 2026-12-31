@@ -284,19 +284,7 @@ pub(crate) fn prompt_of(ev: &Event) -> Option<String> {
             prompt_text(&u.message.content.text())
         }
         // A prompt typed while Claude works is recorded only as this attachment.
-        Event::Attachment(a) if a.attachment.get("type").and_then(|t| t.as_str()) == Some("queued_command") => {
-            let text = match a.attachment.get("prompt")? {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Array(blocks) => blocks
-                    .iter()
-                    .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-                    .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                _ => return None,
-            };
-            prompt_text(&text)
-        }
+        Event::Attachment(a) => prompt_text(&a.queued_prompt()?.text()),
         _ => None,
     }
 }

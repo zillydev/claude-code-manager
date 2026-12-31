@@ -442,16 +442,7 @@ fn render_turns_with_results(
                     continue;
                 }
                 let text = u.message.content.text();
-                let images: Vec<RenderedImage> = match &u.message.content {
-                    MessageContent::Blocks(blocks) => blocks
-                        .iter()
-                        .filter_map(|b| match b {
-                            UserBlock::Image { source } => RenderedImage::from_source(source),
-                            _ => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                let images = attached_images(&u.message.content);
                 let consumed = match crate::session::display::classify_user_text(&text) {
                     UserText::Hidden => 1,
                     UserText::Command(command) => {
@@ -580,69 +571,37 @@ fn render_turns_with_results(
                 i += 1;
             }
             Event::Attachment(at) => {
-                // A message typed while the agent was running: Claude Code
-                // delivers it as an attachment line `{attachment: {type:
-                // "queued_command", prompt, origin}}` (paired queue-operation
-                // enqueue/remove lines are bookkeeping) — there is NO ordinary
-                // user line for it, so skipping attachments silently dropped
-                // the user's own words from the transcript. Render it as a
-                // user turn; not editable, since edit/delete rewrite message
-                // lines and this isn't one (forking by uuid still works).
-                let att = &at.attachment;
-                if att.get("type").and_then(|v| v.as_str()) == Some("queued_command") {
-                    // A notice that lands mid-turn is written only here, never as a user line
-                    // (2 of 2,002 queued notices in the corpus repeat one), so it renders from the queue.
-                    let note = att
-                        .get("prompt")
-                        .and_then(|p| p.as_str())
-                        .and_then(crate::session::display::parse_task_notification);
-                    if let Some(tn) = note {
+                // No user line repeats a queued prompt. Not editable: edit and delete rewrite message lines, and this isn't one.
+                if let Some(content) = at.queued_prompt() {
+                    let uuid = at.uuid.map(|u| u.to_string()).unwrap_or_default();
+                    let text = content.text();
+                    let images = attached_images(&content);
+                    if let Some(tn) = crate::session::display::parse_task_notification(&text) {
                         push_turn(
                             &mut turns,
                             RenderedTurn::TaskNotification {
                                 timestamp: at.timestamp,
-                                uuid: at.uuid.map(|u| u.to_string()).unwrap_or_default(),
+                                uuid,
                                 status: tn.status,
                                 summary: tn.summary,
                                 result: tn.result,
                             },
                         );
-                        i += 1;
-                        continue;
-                    }
-                    // A block-list prompt (text + pasted image) contributes its text blocks.
-                    let text = match att.get("prompt") {
-                        Some(serde_json::Value::String(t)) => Some(t.clone()),
-                        Some(serde_json::Value::Array(blocks)) => {
-                            let joined: Vec<&str> = blocks
-                                .iter()
-                                .filter(|b| {
-                                    b.get("type").and_then(|v| v.as_str()) == Some("text")
-                                })
-                                .filter_map(|b| b.get("text").and_then(|v| v.as_str()))
-                                .collect();
-                            if joined.is_empty() { None } else { Some(joined.join("\n")) }
-                        }
-                        _ => None,
-                    };
-                    if let Some(p) = text.as_deref().and_then(crate::session::display::parse_peer_message) {
-                        let uuid = at.uuid.map(|u| u.to_string()).unwrap_or_default();
+                    } else if let Some(p) = crate::session::display::parse_peer_message(&text) {
                         turns.push(peer_turn(at.timestamp, uuid, p));
-                    } else if let Some(prompt) = text {
-                        let prompt = prompt.as_str();
-                        let uuid = at.uuid.map(|u| u.to_string()).unwrap_or_default();
+                    } else if !text.is_empty() || !images.is_empty() {
                         push_turn(
                             &mut turns,
                             RenderedTurn::User {
                                 timestamp: at.timestamp,
-                                text: prompt.to_string(),
-                                images: Vec::new(),
+                                text,
+                                images,
                                 uuid: uuid.clone(),
                                 edit_index: 0,
                                 fork_index: 0,
                                 edit_uuid: uuid.clone(),
                                 fork_uuid: uuid.clone(),
-                                sent_as: att.get("source_uuid").and_then(|v| v.as_str()).map(str::to_string),
+                                sent_as: at.attachment.get("source_uuid").and_then(|v| v.as_str()).map(str::to_string),
                                 merged_uuids: Vec::new(),
                                 uuids: vec![uuid],
                                 editable: false,
@@ -673,6 +632,17 @@ fn render_turns_with_results(
     }
 
     turns
+}
+
+fn attached_images(content: &MessageContent) -> Vec<RenderedImage> {
+    let MessageContent::Blocks(blocks) = content else { return Vec::new() };
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            UserBlock::Image { source } => RenderedImage::from_source(source),
+            _ => None,
+        })
+        .collect()
 }
 
 fn peer_turn(timestamp: Option<DateTime<Utc>>, uuid: String, p: crate::session::display::PeerNote) -> RenderedTurn {
@@ -1285,6 +1255,46 @@ mod render_tests {
         let users: Vec<&str> =
             r.turns.iter().filter_map(|t| if let RenderedTurn::User { text, .. } = t { Some(text.as_str()) } else { None }).collect();
         assert_eq!(users, vec!["start", quoted], "a queued prompt quoting a notice is the user's");
+    }
+
+    #[test]
+    fn a_queued_prompt_keeps_its_images_with_or_without_text() {
+        let a = "00000000-0000-0000-0000-0000000000a1";
+        let b = "00000000-0000-0000-0000-0000000000b2";
+        let c = "00000000-0000-0000-0000-0000000000c3";
+        let image = |media: &str, data: &str| serde_json::json!({ "type": "image", "source": { "type": "base64", "media_type": media, "data": data } });
+        let queued = |uuid: &str, parent: &str, prompt: serde_json::Value| {
+            Event::Attachment(crate::session::event::AttachmentEvent {
+                uuid: Some(uuid.parse().unwrap()),
+                parent_uuid: Some(parent.parse().unwrap()),
+                timestamp: Some(Utc::now()),
+                attachment: serde_json::json!({ "type": "queued_command", "prompt": prompt, "commandMode": "prompt" }),
+            })
+        };
+        let captioned = serde_json::json!([{ "type": "text", "text": "forgot to attach image" }, image("image/png", "AAAA"), image("image/jpeg", "BBBB")]);
+        let r = render_session(&sess(vec![
+            uev(a, None, "start"),
+            queued(b, a, captioned),
+            queued(c, b, serde_json::json!([image("image/png", "CCCC")])),
+        ]));
+        let users: Vec<(&str, Vec<(&str, &str)>)> = r
+            .turns
+            .iter()
+            .filter_map(|t| match t {
+                RenderedTurn::User { text, images, .. } => {
+                    Some((text.as_str(), images.iter().map(|i| (i.media_type.as_str(), i.data.as_str())).collect()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            users,
+            vec![
+                ("start", vec![]),
+                ("forgot to attach image", vec![("image/png", "AAAA"), ("image/jpeg", "BBBB")]),
+                ("", vec![("image/png", "CCCC")]),
+            ]
+        );
     }
 
     #[test]
