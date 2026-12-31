@@ -8,7 +8,7 @@ use ccm_ui::tokens::size::DETAILS_W;
 use ccm_ui::tokens::{MIN_WINDOW, WINDOW};
 use rune::{Key, Runtime};
 
-use super::family::{MIN, ROOT, Worker, eighty_six, family, small, worker};
+use super::family::{GONE, MIN, ROOT, Worker, eighty_six, family, small, worker};
 use super::{asking, key, prompt, running};
 use crate::support::{NARROW, TALL, TestApp, click, cmd, elements, escape, focused, rect, settle};
 use crate::transcript::open;
@@ -213,4 +213,83 @@ fn return_presses_the_button_tab_reached_and_the_line_only_from_the_popover() {
     assert_eq!(focused(&app.rt).as_deref(), Some("fold"));
     cmd(&mut app.rt, 'j');
     assert!(!app.rt.state.session().workers_open(), "⌘J closes it from a button too");
+}
+
+#[test]
+fn main_session_button_returns_from_a_worker_and_hides_otherwise() {
+    let mut workers = small();
+    workers.push(worker("Orphan", GONE, 4 * MIN));
+    let mut app = family(workers).size(TALL).start();
+
+    opened(&mut app, ROOT);
+    assert!(!elements(&app.rt).has("workers-main"), "hidden when already viewing the main session");
+
+    let child = app.sid("Rows");
+    app.rt.update(|s, _| s.session_mut().select(&child));
+    settle(&mut app.rt);
+    cmd(&mut app.rt, 'j');
+    settle(&mut app.rt);
+    assert_eq!(elements(&app.rt).text_in("workers-main", "value"), Some("Main session"));
+    click(&mut app.rt, "workers-main");
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid(ROOT)), "clicking returns to the main session");
+    assert!(!app.rt.state.session().workers_open(), "the popover closes on return");
+
+    // Keyboard: Tab reaches the button first and Return activates it.
+    app.rt.update(|s, _| s.session_mut().select(&child));
+    settle(&mut app.rt);
+    cmd(&mut app.rt, 'j');
+    settle(&mut app.rt);
+    tab_to(&mut app.rt, "workers-main");
+    key(&mut app.rt, Key::Enter);
+    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid(ROOT)));
+    assert!(!app.rt.state.session().workers_open());
+
+    // A worker whose parent was deleted has no listed main session to return to.
+    let orphan = app.sid("Orphan");
+    app.rt.update(|s, _| s.session_mut().select(&orphan));
+    settle(&mut app.rt);
+    cmd(&mut app.rt, 'j');
+    settle(&mut app.rt);
+    assert!(elements(&app.rt).has("workers-popover"));
+    assert!(!elements(&app.rt).has("workers-main"), "hidden when the owner is a deleted parent");
+}
+
+#[test]
+fn main_session_button_fits_inside_popover_at_every_window_and_font_size() {
+    for font_size in [14, FONT_SIZE_RANGE.1] {
+        for size in [WINDOW, NARROW, MIN_WINDOW] {
+            let seed = running(running(family(eighty_six()).size(size), "Build phase", "phase"), "Sidebar rows", "rows");
+            let mut app = asking(seed.settings(move |c| c.typography.font_size = font_size), "Phase 2 step 3").start();
+            prompt(&mut app, "Build phase", SessionState::Running);
+            prompt(&mut app, "Sidebar rows", SessionState::Running);
+            prompt(&mut app, "Phase 2 step 3", SessionState::AwaitingInput);
+            let child = app.sid("Sidebar rows");
+            app.rt.update(|s, _| s.session_mut().select(&child));
+            app.until_shown(&child);
+            cmd(&mut app.rt, 'j');
+            settle(&mut app.rt);
+            let pop = rect(&app.rt, "workers-popover");
+            let main_btn = rect(&app.rt, "workers-main");
+            let drawn = app.rt.elements();
+            let value =
+                drawn.iter().find(|e| e.key.as_deref() == Some("value") && e.path.contains("workers-main")).expect("workers-main label");
+            assert!(
+                !value.text_cut && value.text_size.is_some_and(|text| text[0] <= value.rect[2] + 0.5),
+                "{font_size}pt at {size:?}: label stays whole: {:?} in {:?}",
+                value.text_size,
+                value.rect
+            );
+            assert!(
+                main_btn[0] >= pop[0] && main_btn[0] + main_btn[2] <= pop[0] + pop[2],
+                "{font_size}pt at {size:?}: button {main_btn:?} stays inside popover {pop:?}"
+            );
+            let title = rect(&app.rt, "workers-title");
+            let same_row = (main_btn[1] - title[1]).abs() < title[3];
+            assert!(
+                !same_row || title[0] + title[2] <= main_btn[0],
+                "{font_size}pt at {size:?}: button {main_btn:?} overlaps title {title:?}"
+            );
+        }
+    }
 }

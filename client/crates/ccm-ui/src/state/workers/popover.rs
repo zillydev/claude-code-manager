@@ -114,6 +114,21 @@ impl State {
         self.workers.popover.folds.insert(key.clone(), open);
     }
 
+    /// The listed main session this popover can return to while viewing an attached worker.
+    pub fn workers_main(&self) -> Option<SessionId> {
+        self.viewing_worker()?;
+        let owner = self.workers_owner()?;
+        self.data.row(&owner).map(|_| owner)
+    }
+
+    /// Returns from an attached worker to its main session and closes the popover.
+    pub fn open_workers_main(&mut self) {
+        if let Some(owner) = self.workers_main() {
+            self.overlays.close_surface(&Surface::Workers);
+            self.select(&owner);
+        }
+    }
+
     /// A press on a line: a worker opens, a fold turns.
     pub fn take_worker(&mut self, entry: &Entry) {
         match &entry.key {

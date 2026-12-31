@@ -17,7 +17,7 @@ use crate::list::workers::{Entry, Key};
 use crate::state::workers::{WORKERS_POPOVER, entry_key, on_workers_key, workers};
 use crate::state::{State, row_model_name};
 use crate::tokens::glyphs::chat::CHEVRON_DOWN;
-use crate::tokens::glyphs::{CHEVRON_RIGHT, WORKERS};
+use crate::tokens::glyphs::{ARROW_LEFT, CHEVRON_RIGHT, WORKERS};
 use crate::tokens::{Theme, Tone, ems, radii, size};
 
 /// The default legend under the rows.
@@ -66,7 +66,7 @@ fn section_of(s: &State, entry: &Entry) -> Option<&'static str> {
     }
 }
 
-/// `Workers · 86` and the live counts.
+/// `Workers · 86`, live counts, and a button back to the main session while viewing a worker.
 fn head(s: &State, owner: &SessionId, t: &Theme) -> El {
     let tally = s.workers.tally(owner).cloned().unwrap_or_default();
     let title = text(format!("Workers · {}", tally.total)).key("workers-title").font(t.font.control_strong).color(t.p.text);
@@ -80,6 +80,13 @@ fn head(s: &State, owner: &SessionId, t: &Theme) -> El {
         let prefix = if running > 0 { "· " } else { "" };
         summary = summary.child(says("workers-waiting", format!("{prefix}{} waiting", tally.waiting), t.p.warning));
     }
+    let left = row()
+        .grow(size::FILL)
+        .gap(t.space.xs + t.space.xxs)
+        .center_y()
+        .child(glyph(&WORKERS, size::META_ICON).color(t.p.accent))
+        .child(title)
+        .child(summary);
     // The surface already pads its top by `xs`, matching the project picker's top bar.
     row()
         .key("workers-head")
@@ -87,11 +94,37 @@ fn head(s: &State, owner: &SessionId, t: &Theme) -> El {
         .px(t.space.sm)
         .pt(t.space.sm - t.space.xs)
         .pb(t.space.sm)
-        .gap(t.space.xs + t.space.xxs)
+        .gap(t.space.sm)
+        .flex_wrap()
+        .justify_end()
         .center_y()
-        .child(glyph(&WORKERS, size::META_ICON).color(t.p.accent))
-        .child(title)
-        .child(summary)
+        .child(left)
+        .children(back_to_main(s, t))
+}
+
+fn back_to_main(s: &State, t: &Theme) -> Option<El> {
+    let owner = s.workers_main()?;
+    let owner_name = s.data().name_of(&owner);
+    let help = format!("Back to {owner_name}");
+    let shape = row()
+        .key("workers-main")
+        .label(format!("Back to main session: {owner_name}"))
+        .help(help)
+        .px(t.space.sm)
+        .py(t.space.xxs)
+        .gap(t.space.xs)
+        .center_y()
+        .radius(radii::CONTROL)
+        .fill(t.p.bg)
+        .border(size::BORDER, t.p.accent);
+    Some(
+        button(shape)
+            .preserve_focus_on_press(true)
+            .hover_fill(t.p.selection)
+            .on_press(|s: &mut WindowShell| s.session_mut().open_workers_main())
+            .child(glyph(&ARROW_LEFT, size::META_ICON).color(t.p.accent))
+            .child(text("Main session").key("value").font(t.font.caption).color(t.p.accent)),
+    )
 }
 
 /// One full-bleed row matching the project picker: a `lead` column with vertical guide line for nested rows, overlaid
