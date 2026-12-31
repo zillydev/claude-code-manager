@@ -74,9 +74,9 @@ proptest! {
         let items = |of: &BTreeMap<usize, (Option<usize>, bool)>| of.iter().map(|(id, (repo, claimed))| item(*id, *repo, *claimed)).collect::<Vec<_>>();
         let (before, after) = (items(&before), items(&after));
         grouped(&TodoScope::All, |by| {
-            let mut order = Order::of(&before.iter().collect::<Vec<_>>(), by, |_| 1);
+            let mut order = Order::of(&before.iter().collect::<Vec<_>>(), by);
             let was = ids(&order);
-            let fresh = Order::of(&after.iter().collect::<Vec<_>>(), by, |_| 1);
+            let fresh = Order::of(&after.iter().collect::<Vec<_>>(), by);
             order.follow(&fresh);
             let (now, wanted) = (ids(&order), ids(&fresh));
             prop_assert_eq!(now.iter().collect::<BTreeSet<_>>(), wanted.iter().collect::<BTreeSet<_>>());
@@ -90,10 +90,10 @@ proptest! {
 }
 
 proptest! {
-    /// Whatever hangs under what, folded or not: the headings count every open todo once, each has one row it unfolds
+    /// Whatever hangs under what, folded or not: the headings count the top-level rows, each has one row it unfolds
     /// from, a claimed one is never hidden by a fold, and only it has a second row.
     #[test]
-    fn a_forest_counts_each_open_todo_once(
+    fn a_forest_counts_its_top_level_rows(
         nodes in prop::collection::vec((any::<prop::sample::Index>(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()), 1..24),
     ) {
         let mut items: Vec<TodoItem> = Vec::new();
@@ -107,13 +107,12 @@ proptest! {
         let folds = Folds { todos: items.iter().zip(&nodes).filter(|(_, n)| n.4).map(|(i, _)| i.id.clone()).collect(), ..Folds::default() };
         let whole = Folds { todos: items.iter().map(|i| i.id.clone()).collect(), ..Folds::default() };
         let tops: Vec<&TodoItem> = items.iter().filter(|i| listed.members.contains(&i.id) && (i.claimed_by.is_some() || tree.parent(&i.id).is_none())).collect();
-        let open = items.iter().filter(|i| i.done_at_ms.is_none()).count();
         grouped(&TodoScope::Repo("r0".into()), |by| {
-            let order = Order::of(&tops, by, |_| 1);
+            let order = Order::of(&tops, by);
             for folds in [&folds, &whole] {
                 let laid = rows(&order, folds, &tree, &listed, by);
                 let counted: usize = laid.iter().map(|r| if let Row::Head { count, .. } = r { *count } else { 0 }).sum();
-                prop_assert_eq!(counted, open);
+                prop_assert_eq!(counted, tops.len());
                 let keys: Vec<String> = laid.iter().map(Row::key).collect();
                 prop_assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len());
                 for item in items.iter().filter(|i| i.claimed_by.is_some()) {
@@ -144,7 +143,7 @@ fn space_totals_include_loose_todos_and_folded_repos_but_leave_claims_separate()
     let tree = Tree::of(&items);
     let folds = Folds { groups: BTreeMap::from([(Fold::Repo("r0".to_owned()), false)]), ..Folds::default() };
     grouped(&TodoScope::All, |by| {
-        let order = Order::of(&[&items[0], &items[1], &items[2], &items[4]], by, |_| 1);
+        let order = Order::of(&[&items[0], &items[1], &items[2], &items[4]], by);
         let laid = rows(&order, &folds, &tree, &listed(&items, &tree, false), by);
         let headings: Vec<_> = laid
             .iter()
@@ -157,9 +156,9 @@ fn space_totals_include_loose_todos_and_folded_repos_but_leave_claims_separate()
             headings,
             [
                 ("todos-head:Claimed".into(), 1),
-                ("todos-space:personal".into(), 3),
+                ("todos-space:personal".into(), 2),
                 ("todos-loose:personal".into(), 1),
-                ("todos-repo:r0".into(), 2),
+                ("todos-repo:r0".into(), 1),
                 ("todos-space:work".into(), 1),
                 ("todos-loose:work".into(), 1),
             ]
@@ -172,7 +171,7 @@ fn every_repo_has_its_heading_and_a_search_opens_everything() {
     let items: Vec<TodoItem> = (0..8).flat_map(|n| (0..8 - n).map(move |k| item(n * 16 + k, Some(n), false))).collect();
     let scope = TodoScope::Space("personal".into());
     grouped(&scope, |by| {
-        let order = Order::of(&items.iter().collect::<Vec<_>>(), by, |_| 1);
+        let order = Order::of(&items.iter().collect::<Vec<_>>(), by);
         let tree = Tree::of(&items);
         let laid = rows(&order, &Folds::default(), &tree, &listed(&items, &tree, false), by);
         let folds: Vec<(String, usize, bool)> = laid

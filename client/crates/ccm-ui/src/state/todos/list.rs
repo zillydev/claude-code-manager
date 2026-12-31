@@ -8,7 +8,7 @@ use ccm_domain::backend::todos::{TodoItem, TodoScope};
 use rune::Tx;
 
 use super::TodosState;
-use crate::list::todos::{Fold, Folds, Group, Leaf, Listed, Nest, Order, Row, repo_of, rows, todo_key};
+use crate::list::todos::{Fold, Folds, Group, Leaf, Listed, Order, Row, repo_of, rows, todo_key};
 
 /// Where the arrows stop: a todo, or a row that folds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,8 +157,7 @@ impl TodosState {
     fn fresh_order(&self) -> Order {
         let listing = self.listing(false);
         let tops = listing.tops(&self.tree);
-        let nest = Nest::new(tops.iter().map(|i| i.id.as_str()), &self.tree, &listing.listed, &self.list.folds);
-        self.grouped(|by| Order::of(&tops, by, |id| nest.count(id)))
+        self.grouped(|by| Order::of(&tops, by))
     }
 
     /// Sorts afresh: every mark goes, and the cursor keeps its todo or starts on the first.

@@ -1,6 +1,7 @@
 //! Sub-todos in a Todos window: folded and unfolded in the list, a finished parent kept by what is open under it, what a
 //! search opens, claimed steps, the page's links and its add line, and moving a todo under another and back.
 
+use ccm_ui::list::todos::Row;
 use ccm_ui::state::todos::{Action, Field, MenuKind};
 use ccm_ui::{TodosSeed, WindowSpawn, relaunch_windows, relaunch_windows_args};
 use rune::{Key, Mods};
@@ -123,7 +124,7 @@ fn rows_step_in_three_levels_and_no_further() {
 #[test]
 fn a_finished_parent_stays_until_the_last_step_under_it_is_done() {
     let mut app = unfolded(&[]);
-    assert_eq!(app.rt.state.todos().open_count(), 13, "only the open ones count");
+    assert_eq!(app.rt.state.todos().open_count(), 5, "sub-todos count under their parent, a finished one too");
     assert_eq!(row(&app, IMPORTER), ["Retire the old importer", "1"], "ticked, and quiet but for what is open under it");
     // Finished with steps still open, a parent keeps its place and theirs.
     select(&mut app, CARD);
@@ -418,6 +419,30 @@ fn unfolded_parents_come_back_after_a_restart() {
     let old = json!({"scope": "all", "done": false});
     let Some(WindowSpawn::Todos(seed)) = WindowSpawn::decode(saved[0].kind, &old) else { panic!("{old}") };
     assert!(seed.unfolded.is_empty());
+}
+
+/// A sub-todo counts under its parent wherever the window says how many there are; only a claimed one has a row of its own.
+#[test]
+fn headings_the_tab_and_the_picker_count_parents() {
+    let mut app = start(nested(), on(personal()));
+    let headings = |app: &TestApp| {
+        let rows = app.rt.state.todos().list.rows().iter();
+        rows.filter_map(|r| match r {
+            Row::Head { says, count } | Row::Fold { says, count, .. } => Some((says.clone(), *count)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let want = [("Claimed", 1), ("claude-manager", 5), ("workbench", 1)].map(|(says, n)| (says.to_owned(), n));
+    assert_eq!((headings(&app), app.rt.state.todos().open_count()), (want.to_vec(), 6));
+    app.rt.update(|w, _| w.todos_mut().toggle_todo(PLAN));
+    app.settle();
+    assert_eq!(headings(&app), want, "unfolding a parent changes no count");
+    cmd(&mut app.rt, 'p');
+    app.settle();
+    let picker = app.rt.state.todos().picker_rows();
+    let of = |name: &str| picker.iter().find(|r| r.label.text() == name).and_then(|r| r.count.clone());
+    assert_eq!([of("claude-manager"), of("workbench")].map(Option::unwrap), ["5 todos", "1 todo"]);
 }
 
 /// Over every repo the fold of one and of a todo in it are two steps of ←.

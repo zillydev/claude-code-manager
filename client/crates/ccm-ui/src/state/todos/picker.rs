@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use ccm_domain::backend::todos::TodoScope;
+use ccm_domain::backend::todos::{TodoItem, TodoScope};
 use ccm_domain::pick::ProjectPick;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
@@ -84,7 +84,11 @@ impl TodosState {
     fn tallies(&self) -> Tallies {
         let mut tallies = Tallies::default();
         let one = |tally: &mut Tally| tally.sessions += 1;
-        for item in self.catalog.doc.items.iter().filter(|i| i.done_at_ms.is_some() == self.done) {
+        let items = &self.catalog.doc.items;
+        let roots = self.tree.roots(items.iter().filter(|i| i.done_at_ms.is_none()).map(|i| i.id.as_str()));
+        // Done lists each finished todo by its day, sub-todos too.
+        let counted = |i: &&TodoItem| if self.done { i.done_at_ms.is_some() } else { roots.contains(i.id.as_str()) };
+        for item in items.iter().filter(counted) {
             tallies.all += 1;
             match (&item.workspace, &item.repo) {
                 (Some(id), _) => one(tallies.workspaces.entry(id.clone()).or_default()),
@@ -247,7 +251,7 @@ impl TodosState {
 }
 
 /// How many todos carry each tag, the most used first.
-pub(super) fn tag_counts<'a>(items: impl Iterator<Item = &'a ccm_domain::backend::todos::TodoItem>) -> Vec<(String, usize)> {
+pub(super) fn tag_counts<'a>(items: impl Iterator<Item = &'a TodoItem>) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
     items.flat_map(|i| &i.tags).for_each(|t| *counts.entry(t).or_default() += 1);
     let mut counts: Vec<(String, usize)> = counts.into_iter().map(|(t, n)| (t.clone(), n)).collect();

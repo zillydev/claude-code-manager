@@ -90,8 +90,8 @@ impl Grouping<'_> {
 
 impl Order {
     /// `items`, each group's already in order, under their groups: claims, then by space its own todos and its repos, the
-    /// fullest by `count` first, or the days finished, newest first.
-    pub fn of(items: &[&TodoItem], by: &Grouping<'_>, count: impl Fn(&str) -> usize) -> Order {
+    /// fullest first, or the days finished, newest first.
+    pub fn of(items: &[&TodoItem], by: &Grouping<'_>) -> Order {
         let mut groups: BTreeMap<Group, Vec<String>> = BTreeMap::new();
         for item in items {
             groups.entry(by.group(item)).or_default().push(item.id.clone());
@@ -102,9 +102,7 @@ impl Order {
         groups.sort_by_cached_key(|(group, ids)| match group {
             Group::Claimed => (0, 0, String::new(), 0, 0, String::new()),
             Group::Loose(space) => (1, space_at(space), space.clone(), 0, 0, String::new()),
-            Group::Repo(space, repo) => {
-                (1, space_at(space), space.clone(), 1, -(ids.iter().map(|id| count(id)).sum::<usize>() as i64), name(repo))
-            }
+            Group::Repo(space, repo) => (1, space_at(space), space.clone(), 1, -(ids.len() as i64), name(repo)),
             Group::Open => (2, 0, String::new(), 0, 0, String::new()),
             Group::Day(d) => (3, 0, String::new(), 0, -d.index(), String::new()),
             Group::Month(year, month) => (4, 0, String::new(), 0, -(i64::from(*year) * 12 + i64::from(*month)), String::new()),
@@ -200,6 +198,7 @@ pub fn todo_key(id: &str) -> String {
 }
 
 /// `order`'s rows as `folds` leaves them, with what `listed` has of `tree` nested under each. Search results start expanded.
+/// A heading counts its top-level rows, so a sub-todo counts under its parent.
 pub fn rows(order: &Order, folds: &Folds, tree: &Tree, listed: &Listed, by: &Grouping<'_>) -> Vec<Row> {
     let nest = Nest::new(order.0.iter().flat_map(|(_, ids)| ids).map(String::as_str), tree, listed, folds);
     let mut out = Vec::new();
@@ -208,12 +207,11 @@ pub fn rows(order: &Order, folds: &Folds, tree: &Tree, listed: &Listed, by: &Gro
         .iter()
         .filter_map(|(group, ids)| {
             let ids: Vec<_> = ids.iter().filter(|id| nest.is_top(id)).collect();
-            let count = ids.iter().map(|id| nest.count(id)).sum::<usize>();
-            (!ids.is_empty()).then_some((group, ids, count))
+            (!ids.is_empty()).then_some((group, ids))
         })
         .collect();
     // Hiding the first space must not expand a repo in another space.
-    let first = shown.iter().find_map(|(group, _, _)| match group {
+    let first = shown.iter().find_map(|(group, _)| match group {
         Group::Repo(_, id) => Some(id),
         _ => None,
     });
@@ -223,13 +221,14 @@ pub fn rows(order: &Order, folds: &Folds, tree: &Tree, listed: &Listed, by: &Gro
         {
             let of = Fold::Space(space.to_owned());
             let open = folds.group_open(&of, listed.narrowed, true);
-            let count = run.iter().map(|(_, _, count)| count).sum();
+            let count = run.iter().map(|(_, ids)| ids.len()).sum();
             out.push(Row::Fold { of, says: capitalized(space), count, open });
             if !open {
                 continue;
             }
         }
-        for &(group, ref ids, count) in run {
+        for (group, ids) in run {
+            let count = ids.len();
             match group {
                 Group::Repo(_, id) => {
                     let of = Fold::Repo(id.clone());

@@ -256,10 +256,10 @@ impl TodosState {
         read(&Grouping { projects: self.projects(), scope: &self.scope, dated: self.done, today: self.today(), offset: &offset })
     }
 
-    /// How many todos of the scope are open, whatever the filters hide.
+    /// How many top-level todos of the scope are open or have an open sub-todo, whatever the filters hide.
     pub fn open_count(&self) -> usize {
         let open = |i: &&TodoItem| i.done_at_ms.is_none() && i.in_scope(&self.scope, self.projects()) && !self.list.is_gone(&i.id);
-        self.catalog.doc.items.iter().filter(open).count()
+        self.tree.roots(self.catalog.doc.items.iter().filter(open).map(|i| i.id.as_str())).len()
     }
 
     /// Takes what the shared catalog holds now; true when the window draws anything differently.

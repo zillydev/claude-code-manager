@@ -51,6 +51,11 @@ impl Tree {
         std::iter::successors(self.parent(id), |up| self.parent(up)).take(self.parents.len())
     }
 
+    /// The top-level todos that `ids` are or are nested under, each once.
+    pub fn roots<'a>(&'a self, ids: impl Iterator<Item = &'a str>) -> HashSet<&'a str> {
+        ids.map(|id| self.ancestors(id).last().unwrap_or(id)).collect()
+    }
+
     /// Everything nested under `id`, at any depth.
     pub fn below(&self, id: &str) -> HashSet<&str> {
         let mut found = HashSet::new();
@@ -161,15 +166,5 @@ impl<'a> Nest<'a> {
         if open == Some(true) {
             self.under(id).into_iter().for_each(|child| self.put(out, child, depth + 1));
         }
-    }
-
-    /// How many todos `id`'s row stands for, folded or not: itself and what is nested under it, each counted in one group.
-    pub fn count(&self, id: &str) -> usize {
-        if self.listed.flat {
-            return 1;
-        }
-        let counts = self.listed.found.contains(id) && (self.listed.narrowed || !self.tree.is_done(id));
-        let nested = self.tree.children(id).iter().filter(|c| self.listed.shown.contains(*c) && !self.is_top(c));
-        usize::from(counts) + nested.map(|c| self.count(c)).sum::<usize>()
     }
 }
