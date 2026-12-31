@@ -1,8 +1,16 @@
 use super::shell::{actions, Action};
 use std::path::{Path, PathBuf};
 
-fn launches(command: &str) -> Vec<Option<PathBuf>> {
+mod find;
+mod links;
+mod wrappers;
+
+fn found(command: &str) -> Vec<Action> {
     actions(command, Path::new("/w"), Path::new("/home/test"))
+}
+
+fn launches(command: &str) -> Vec<Option<PathBuf>> {
+    found(command)
         .into_iter()
         .filter_map(|a| match a {
             Action::Launch(dir) => Some(dir),
@@ -279,7 +287,6 @@ fn find_removes_its_folders_however_it_runs_the_removal() {
 
 #[test]
 fn a_command_find_runs_is_checked_like_any_other() {
-    let found = |cmd: &str| actions(cmd, Path::new("/w"), Path::new("/home/test"));
     assert!(found("find . -exec rm -rf /x/repos \\;")
         .iter()
         .any(|a| matches!(a, Action::Remove(r) if r.path == Path::new("/x/repos"))));
@@ -318,7 +325,7 @@ fn removals_name_what_a_glob_a_brace_or_find_reaches() {
     assert_eq!(removed("mv -t /tmp /x"), whole("/x"));
     assert_eq!(removed("mv --target-directory=/x y"), whole("/w/y"));
     assert_eq!(removed("find /x -name y"), []);
-    assert_eq!(removed("find -L /x -delete"), whole("/x"));
+    assert_eq!(removed("find -L /x -delete"), whole("/x/"));
     assert_eq!(removed("mv -vt /tmp /x"), whole("/x"));
     assert_eq!(removed("mv /x{,.bak}"), whole("/x"));
     assert_eq!(
@@ -349,7 +356,7 @@ fn removals_name_what_a_glob_a_brace_or_find_reaches() {
             false,
         ),
     ] {
-        assert_eq!(super::shell::matches(glob, name), yes, "{glob} {name}");
+        assert_eq!(super::words::matches(glob, name), yes, "{glob} {name}");
     }
 }
 

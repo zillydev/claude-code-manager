@@ -1,5 +1,8 @@
 //! Which commands start an agent, and in which folder.
-use super::shell::{option, resolve, Action};
+use super::{
+    shell::Action,
+    words::{option, resolve},
+};
 use crate::store::opencode::is_cli;
 use std::path::Path;
 

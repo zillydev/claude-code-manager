@@ -1,14 +1,21 @@
 //! Launch policy follows the session even when a tool works in another directory.
 mod agents;
+mod edits;
+mod find;
 mod lexer;
 mod links;
 mod log;
+mod options;
+mod reach;
 mod shell;
+mod stores;
+mod vars;
+mod words;
 mod wrappers;
 use super::{catalog::main_of, Registry, RegistryStore};
-use crate::store::{opencode::BUNDLED_AT, paths};
+use crate::store::opencode::BUNDLED_AT;
 use anyhow::{ensure, Context, Result};
-use links::{canonical, follow, placed};
+use links::{canonical, follow};
 pub use log::{Entry, Log};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -72,7 +79,7 @@ fn field<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
 
 /// Where a path given to a tool points. No shell reads it, so only a leading home is special.
 fn located(dir: &Path, path: &str, home: &Path) -> PathBuf {
-    shell::from_home(path, home).unwrap_or_else(|| dir.join(path))
+    words::from_home(path, home).unwrap_or_else(|| dir.join(path))
 }
 
 /// How a call puts an agent in a folder.
@@ -155,7 +162,7 @@ impl<'a> Call<'a> {
             let dir = field(args, &["directory"]).map_or("", str::trim);
             // A relative folder starts at the moved session's, which is unknown when it is another one.
             let known = args["sessionID"].is_null() || Path::new(dir).is_absolute();
-            let dir = shell::from_home(dir, home).or_else(|| known.then(|| cwd.join(dir)));
+            let dir = words::from_home(dir, home).or_else(|| known.then(|| cwd.join(dir)));
             (placing, dir)
         });
         if matches!(
@@ -285,17 +292,25 @@ impl RegistryStore {
         if let Some(text) = call.command {
             let mut protected = None;
             for action in shell::actions(text, &call.cwd, home) {
+                let act = match action {
+                    shell::Action::Remove(_) => "remove",
+                    _ => "change",
+                };
                 let block = match action {
                     shell::Action::Launch(_) if reg.space_at(&call.session).is_none() => None,
                     shell::Action::Launch(dir) => {
                         launch(&reg, Placing::Start, dir.as_deref(), &call.session)
                     }
                     shell::Action::Write(file) => self.edit_block(&reg, &call, &file),
-                    shell::Action::Remove(removal) => {
+                    shell::Action::Sweep(reach) | shell::Action::Remove(reach) => {
                         let all = protected.get_or_insert_with(|| self.protected(&reg));
-                        self.edit_block(&reg, &call, &removal.path)
-                            .or_else(|| parent_block(all, &removal))
+                        let edit = |path: &Path| self.edit_block(&reg, &call, path);
+                        stores::block(all, &reach, act, edit)
                     }
+                    shell::Action::Unread => Some(deny(
+                        "too-deep",
+                        "This nests more commands than the guard can read. Run the inner command on its own.",
+                    )),
                 };
                 if block.is_some() {
                     return Ok(block);
@@ -317,6 +332,7 @@ impl RegistryStore {
         // A link in the store is part of it, wherever it leads.
         if links
             .iter()
+            .map(|hop| &hop.link)
             .chain([&path])
             .any(|p| p.starts_with(&automations))
         {
@@ -373,96 +389,6 @@ impl RegistryStore {
         None
     }
 
-    fn protected_files(&self) -> [(PathBuf, &'static str); 4] {
-        [
-            (
-                paths::registry_json(&self.dir),
-                "ccm space, ccm workspace or ccm repo",
-            ),
-            (paths::todos_json(&self.dir), "ccm todo"),
-            (self.dir.join("todos.v1.json"), "ccm todo migrate-v2"),
-            (self.dir.join("todos.archive.json"), "ccm workspace archive"),
-        ]
-    }
-
-    /// Where the main copies and `ccm` stores are, which no command may remove along with a folder above them.
-    fn protected(&self, reg: &Registry) -> Vec<Protected> {
-        let mut all = Vec::new();
-        for (file, _) in self.protected_files() {
-            let Some(name) = file.file_name().filter(|_| file.exists()) else {
-                continue;
-            };
-            // A linked config folder is lost with the link as well as with its target.
-            for path in [canonical(&file), placed(&self.dir).join(name)] {
-                all.push(Protected {
-                    path,
-                    rule: "store-edit",
-                    what: format!("{}, which only ccm changes", file.display()),
-                });
-            }
-        }
-        let dir = self.dir.join("automations");
-        if dir.exists() {
-            for path in [
-                canonical(&dir),
-                placed(&dir),
-                placed(&self.dir).join("automations"),
-            ] {
-                all.push(Protected {
-                    path,
-                    rule: "store-edit",
-                    what: format!("{}, which only ccm automation changes", dir.display()),
-                });
-            }
-        }
-        for (id, repo) in &reg.repos {
-            let main = reg.spaces[&repo.space].repo_path(*id);
-            if main.exists() {
-                all.push(Protected {
-                    path: canonical(&main),
-                    rule: "main-edit",
-                    what: format!(
-                        "the main copy of {}, which changes only by merge",
-                        repo.name
-                    ),
-                });
-            }
-        }
-        all
-    }
-}
-
-struct Protected {
-    path: PathBuf,
-    rule: &'static str,
-    what: String,
-}
-
-fn parent_block(all: &[Protected], removal: &shell::Removal) -> Option<Refusal> {
-    let (path, glob) = (removal.path.as_path(), removal.glob.as_deref());
-    // Removing a link leaves its target, except when a trailing slash names the target.
-    let link =
-        glob.is_none() && path.is_symlink() && !path.as_os_str().as_encoded_bytes().ends_with(b"/");
-    let path = if link { placed(path) } else { canonical(path) };
-    let held = all.iter().find(|p| {
-        p.path.strip_prefix(&path).is_ok_and(|rel| {
-            let named = rel.iter().count() == usize::from(glob.is_some());
-            let reached = removal.folders || link || named && !p.path.is_dir();
-            reached
-                && glob.is_none_or(|glob| {
-                    rel.iter()
-                        .next()
-                        .is_some_and(|name| shell::matches(glob, &name.to_string_lossy()))
-                })
-        })
-    })?;
-    Some(deny(
-        held.rule,
-        format!(
-            "This would remove {}. Remove just the files you mean.",
-            held.what
-        ),
-    ))
 }
 
 fn launch(reg: &Registry, placing: Placing, dir: Option<&Path>, session: &Path) -> Option<Refusal> {

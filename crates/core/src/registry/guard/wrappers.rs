@@ -1,7 +1,8 @@
 //! Which command a line runs past `sudo`, `env` and other programs that run another.
 use super::{
-    lexer::scan,
-    shell::{basename, option, resolve},
+    options::Valued,
+    shell::MAX_DEPTH,
+    words::{basename, resolve},
 };
 use std::{
     borrow::Cow,
@@ -14,114 +15,203 @@ fn assigned(word: &str) -> bool {
     })
 }
 
-/// Whether a flag, alone or as the last of a cluster such as `-nu`, takes the next word as its value.
-fn takes_next(flag: &str, values: &[&str]) -> bool {
-    let valued = |c: char| {
-        values
-            .iter()
-            .any(|v| v.strip_prefix('-').is_some_and(|v| v.chars().eq([c])))
+/// The words `env -S` makes of its value, whose escapes and comments are not the shell's.
+fn split_string(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let literal = match c {
+            '\'' | '"' if quote.is_none() || quote == Some(c) => {
+                quote = if quote.is_none() { Some(c) } else { None };
+                word.get_or_insert_default();
+                continue;
+            }
+            '#' if quote.is_none() && word.is_none() => break,
+            '\\' => match (chars.next(), quote) {
+                (Some('_'), None) => {
+                    words.extend(word.take());
+                    continue;
+                }
+                (Some('c'), None) | (None, _) => break,
+                (Some(next), Some('\'')) if !matches!(next, '\'' | '\\') => {
+                    word.get_or_insert_default().push(c);
+                    next
+                }
+                (Some('_'), Some('"')) => ' ',
+                (Some('f'), _) => '\u{c}',
+                (Some('n'), _) => '\n',
+                (Some('r'), _) => '\r',
+                (Some('t'), _) => '\t',
+                (Some('v'), _) => '\u{b}',
+                (Some(next), _) => next,
+            },
+            _ if quote.is_none() && c.is_ascii_whitespace() => {
+                words.extend(word.take());
+                continue;
+            }
+            _ => c,
+        };
+        word.get_or_insert_default().push(literal);
+    }
+    words.extend(word);
+    words
+}
+
+/// The flags of a program that runs the command after them, or `None` for any other program.
+fn wrapper(name: &str) -> Option<Valued> {
+    let (short, long): (_, &[_]) = match name {
+        "env" => ("CPSau", &["argv0", "chdir", "split-string", "unset"]),
+        "exec" => ("a", &[]),
+        "nohup" | "command" | "builtin" => ("", &[]),
+        "time" => ("fo", &["format", "output"]),
+        "sudo" => (
+            "CDRTUghprtu",
+            &[
+                "chdir",
+                "chroot",
+                "close-from",
+                "command-timeout",
+                "group",
+                "host",
+                "other-user",
+                "prompt",
+                "role",
+                "type",
+                "user",
+            ],
+        ),
+        "xargs" => (
+            "EIJLPRSadns",
+            &[
+                "arg-file",
+                "delimiter",
+                "max-args",
+                "max-chars",
+                "max-procs",
+                "process-slot-var",
+            ],
+        ),
+        "nice" => ("n", &["adjustment"]),
+        "timeout" | "gtimeout" => ("ks", &["kill-after", "signal"]),
+        "caffeinate" => ("tw", &[]),
+        _ => return None,
     };
-    values.contains(&flag)
-        || !flag.starts_with("--") && flag.find(valued).is_some_and(|at| at + 1 == flag.len())
+    let attached = if name == "xargs" { "eil" } else { "" };
+    Some(Valued {
+        short,
+        attached,
+        long,
+    })
 }
 
-/// The words `env -S` makes of its value, and those after it, when `args` starts with that flag.
-fn split_string(args: &[String]) -> Option<Vec<String>> {
-    let (text, n) = option(args, &["--split-string"]).or_else(|| {
-        let valueless = args
-            .first()?
-            .strip_prefix('-')?
-            .trim_start_matches(['i', '0', 'v']);
-        match valueless.strip_prefix('S')? {
-            "" => Some((args.get(1)?.as_str(), 2)),
-            text => Some((text, 1)),
+/// Where `xargs` puts what it reads, instead of at the end.
+enum Place {
+    /// Wherever a word holds this text.
+    Within(String),
+    /// At the word that is this text.
+    At(String),
+}
+
+/// The command `xargs` runs on the names it reads.
+fn fed(words: &[String], place: Option<&Place>, names: &[&str]) -> Vec<String> {
+    let given = |word: &String| -> Vec<String> {
+        match place {
+            Some(Place::Within(text)) if !text.is_empty() && word.contains(text) => {
+                names.iter().map(|name| word.replace(text, name)).collect()
+            }
+            Some(Place::At(text)) if word == text => {
+                names.iter().map(|name| name.to_string()).collect()
+            }
+            _ => vec![word.clone()],
         }
-    })?;
-    let (parts, _) = scan(text)?;
-    let words = parts.into_iter().flat_map(|part| part.words);
-    Some(words.chain(args.iter().skip(n).cloned()).collect())
+    };
+    let mut all: Vec<_> = words.iter().flat_map(given).collect();
+    if place.is_none() {
+        all.extend(names.iter().map(|name| name.to_string()));
+    }
+    all
 }
 
-/// The command `words` run past keywords, assignments and programs such as `sudo` that run another.
+/// The command `words` run past keywords, assignments and programs such as `sudo` that run another. `xargs` hands on
+/// what it reads from `stdin`. Each `env -S` adds one to `depth`, and `None` means that reached the limit.
 pub(super) fn unwrap<'a>(
-    mut words: &'a [String],
+    words: &'a [String],
+    stdin: &[String],
     cwd: &mut Option<PathBuf>,
     home: &Path,
-) -> Cow<'a, [String]> {
-    while let Some(word) = words.first() {
+    depth: &mut usize,
+) -> Option<Cow<'a, [String]>> {
+    let mut words = Cow::Borrowed(words);
+    let mut names: Vec<_> = stdin.iter().flat_map(|s| s.split_whitespace()).collect();
+    let mut at = 0;
+    'command: while let Some(word) = words.get(at) {
         if matches!(
             word.as_str(),
             "!" | "{" | "}" | "if" | "elif" | "then" | "else" | "do" | "while" | "until"
         ) || assigned(word)
         {
-            words = &words[1..];
+            at += 1;
             continue;
         }
         let name = basename(word);
-        let values: &[&str] = match name {
-            "env" => &["-u", "--unset", "-P"],
-            "exec" => &["-a"],
-            "nohup" | "command" | "builtin" => &[],
-            "time" => &["-f", "-o", "--format", "--output"],
-            "sudo" => &[
-                "-u",
-                "--user",
-                "-g",
-                "--group",
-                "-C",
-                "--close-from",
-                "-h",
-                "--host",
-                "-p",
-                "--prompt",
-                "-R",
-                "--chroot",
-                "-r",
-                "--role",
-                "-t",
-                "--type",
-                "-U",
-                "--other-user",
-                "-T",
-                "--command-timeout",
-            ],
-            "xargs" => &[
-                "-I", "-J", "-n", "-P", "-L", "-R", "-S", "-d", "-E", "-s", "-a",
-            ],
-            "nice" => &["-n", "--adjustment"],
-            "timeout" | "gtimeout" => &["-k", "-s", "--signal", "--kill-after"],
-            "caffeinate" => &["-t", "-w"],
-            _ => break,
+        let Some(valued) = wrapper(name) else {
+            break;
         };
-        words = &words[1..];
-        while let Some(flag) = words.first().filter(|s| s.starts_with('-') && s.len() > 1) {
-            if name == "command" && flag.contains(['v', 'V']) {
-                return Cow::Borrowed(&[]);
+        at += 1;
+        let mut place = None;
+        while let Some(word) = words
+            .get(at)
+            .filter(|w| w.starts_with('-') && (w.len() > 1 || name == "env"))
+        {
+            if name == "command" && word.contains(['v', 'V']) {
+                return Some(Cow::Borrowed(&[]));
             }
-            if let Some(split) = (name == "env").then(|| split_string(words)).flatten() {
-                // What the text holds is read as `env`'s own arguments, flags and assignments included.
-                let again = [vec![name.to_owned()], split].concat();
-                return Cow::Owned(unwrap(&again, cwd, home).into_owned());
+            let flag = valued.read(&words[at..]);
+            let next = at + flag.words;
+            match (name, flag.name) {
+                ("env", "S" | "split-string") => {
+                    *depth += 1;
+                    if *depth >= MAX_DEPTH {
+                        return None;
+                    }
+                    // What the text holds is read as `env`'s own arguments, flags and assignments included.
+                    let mut again = vec![name.to_owned()];
+                    again.extend(split_string(flag.value));
+                    again.extend(words.iter().skip(next).cloned());
+                    words = Cow::Owned(again);
+                    at = 0;
+                    continue 'command;
+                }
+                ("env", "C" | "chdir") | ("sudo", "D" | "chdir") => {
+                    *cwd = resolve(cwd.as_deref(), flag.value, home);
+                }
+                ("xargs", "I") => place = Some(Place::Within(flag.value.to_owned())),
+                ("xargs", "i" | "replace") => {
+                    let text = Some(flag.value).filter(|v| !v.is_empty());
+                    place = Some(Place::Within(text.unwrap_or("{}").to_owned()));
+                }
+                ("xargs", "J") => place = Some(Place::At(flag.value.to_owned())),
+                _ => (),
             }
-            let dirs: &[&str] = match name {
-                "env" => &["-C", "--chdir"],
-                "sudo" => &["-D", "--chdir"],
-                _ => &[],
-            };
-            let consumed = if let Some((value, n)) = option(words, dirs) {
-                *cwd = resolve(cwd.as_deref(), value, home);
-                n
-            } else {
-                1 + usize::from(takes_next(flag, values))
-            };
-            words = words.get(consumed..).unwrap_or_default();
-            if flag == "--" {
+            at = next;
+            if word == "--" {
                 break;
             }
         }
         if matches!(name, "timeout" | "gtimeout") {
-            words = words.get(1..).unwrap_or_default();
+            at += 1;
+        }
+        if name == "xargs" && at < words.len() && !names.is_empty() {
+            words = Cow::Owned(fed(&words[at..], place.as_ref(), &names));
+            names.clear();
+            at = 0;
         }
     }
-    Cow::Borrowed(words)
+    let at = at.min(words.len());
+    Some(match words {
+        Cow::Borrowed(words) => Cow::Borrowed(&words[at..]),
+        Cow::Owned(mut words) => Cow::Owned(words.split_off(at)),
+    })
 }

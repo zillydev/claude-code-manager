@@ -129,6 +129,13 @@ impl Sandbox {
         let refusal = self.refusal(client, event);
         assert!(refusal.contains(why), "{client} {refusal:?} lacks {why}");
     }
+    fn allow(&self, cmd: &str) {
+        let out = self.hook("claude", input("claude", &self.cwd, cmd));
+        assert!(
+            out.status.success() && out.stdout.is_empty(),
+            "{cmd} {out:?}"
+        );
+    }
 }
 
 #[test]
@@ -184,6 +191,22 @@ fn removing_a_folder_above_a_main_copy_or_store_is_refused() {
             ),
             (
                 format!("mv {}/repos{{,.bak}}", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("env - rm -rf {}/repos", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("env -iC {} rm -rf repos", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("env -S 'rm\\_-rf' {}/repos", space.display()),
+                "main copy of kit",
+            ),
+            (
+                format!("xargs --max-args 1 rm -rf {}/repos", space.display()),
                 "main copy of kit",
             ),
             (format!("rm {}/config/*", s.root.display()), "registry.json"),
@@ -962,5 +985,22 @@ fn doctor_asks_a_running_opencode_whether_it_loaded_the_guard() {
     );
 }
 
+#[test]
+fn a_command_nested_past_what_the_guard_reads_is_refused() {
+    let s = guarded();
+    let command = |levels: usize| format!("env {} rm -rf scratch/a", "-S ".repeat(levels));
+    for client in CLIENTS {
+        let event = input(client, &s.cwd, &command(30));
+        s.refuse(client, event, "nests more commands than the guard can read");
+    }
+    s.allow(&command(22));
+}
+
 #[path = "guard_matrix.rs"]
 mod matrix;
+
+#[path = "guard_find.rs"]
+mod find;
+
+#[path = "guard_links.rs"]
+mod links;

@@ -133,6 +133,14 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **The guard sees a removal however `find` runs it.** `find <folder> -exec sudo rm -rf {} +` is refused above a main copy or store like the plain `rm` form, as are `env`, `command`, `nohup`, `timeout`, `/bin/rm`, `sh -c` and the `-execdir`, `-ok` and `-okdir` flags. Agent launches, and edits to a path the command spells out, are checked when `find` or `env -S` runs them.
 
+- **The guard reads `env`, `sudo` and `xargs` flags as those programs do.** A removal, edit or agent launch behind `env -`, `env -iC <folder>`, `sudo -nD <folder>`, `xargs --max-args 1` or `env -S 'rm\_-rf'` is checked like the plain command, in the folder it really runs in. A command wrapped in more layers than the guard can read is refused, with advice to run the inner command on its own.
+
+- **The guard follows what `find` hands to other commands.** `find <main copy> -exec sed -i … {} +`, `-exec touch {}`, `-exec sh -c '… "$1"' _ {}` and what an `-execdir` command writes by a relative name are refused in or above a main copy or store, as are `find … | xargs rm` and `find … | while read f`. Commands that only read what `find` lists, or copy it elsewhere, still run. A `find -L` that changes files is refused when a link below its folder leads to a main copy or store, or when there are too many files to check. Folders after `--` or a second `-f` count too.
+
+- **The guard reads `cd ..` as your shell does.** After `cd <link>`, `cd ..` goes back to the folder that holds the link, so an edit there is no longer refused as one beside the link's target, and one that lands in a main copy no longer slips by. `cd -P` still goes by the disk.
+
+- **Removing any link on the way to the config folder is refused.** When `ccm`'s config folder is reached through several links, removing any of them, or a folder that holds one, is refused like removing the folder. A relative `CLAUDE_CODE_MANAGER_CONFIG_DIR` is protected too, even before the first automation is made.
+
 - **Links inside the automation store are guarded like the rest of it.** An agent can no longer edit through, replace or remove a link placed in the store, wherever the link leads. It is pointed to `ccm automation` instead.
 
 - **Sending again after a lost connection no longer makes a second workspace.** If the connection to the session daemon drops while **+ New** makes a workspace or an automation, sending the prompt again uses the one it already made.
