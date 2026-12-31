@@ -31,11 +31,22 @@ pub struct ComposerDoc {
     /// By key: a session id, or a start screen's (one target's screens share their first's). Newest first (LIFO).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stashes: BTreeMap<String, Vec<StashEntry>>,
+    /// By start screen's key: the workspace its first send asked for and has not started a session in.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub creations: BTreeMap<String, Creation>,
+}
+
+/// What the registry knows the making of a workspace by (`ProjectAction::CreateWorkspace::creation`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Creation {
+    pub id: String,
+    /// When it was last asked for, epoch ms.
+    pub at_ms: i64,
 }
 
 impl Default for ComposerDoc {
     fn default() -> ComposerDoc {
-        ComposerDoc { version: 1, drafts: BTreeMap::new(), picks: BTreeMap::new(), stashes: BTreeMap::new() }
+        ComposerDoc { version: 1, drafts: BTreeMap::new(), picks: BTreeMap::new(), stashes: BTreeMap::new(), creations: BTreeMap::new() }
     }
 }
 
@@ -118,6 +129,9 @@ pub enum ComposerCommand {
     RemoveStash { key: String, id: String },
     /// Removes every stashed prompt under `key`.
     ClearStashes { key: String },
+    /// The first send under `key` asks for a workspace as `id`; `None` once it got there or was given up. Only a daemon
+    /// that offers `wire::CREATIONS` takes it.
+    SetCreation { key: String, id: Option<String> },
 }
 
 /// The key of a session's draft and pick.
@@ -190,6 +204,11 @@ impl ComposerDoc {
     /// The stashed prompts under `key`, newest first.
     pub fn stashes(&self, key: &str) -> &[StashEntry] {
         self.stashes.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    /// What the first send under `key` last asked for its workspace as, until it got there.
+    pub fn creation(&self, key: &str) -> Option<&str> {
+        self.creations.get(key).map(|c| c.id.as_str())
     }
 
     /// Every attachment blob filename referenced by any stashed prompt in this document.
@@ -267,17 +286,20 @@ impl ComposerDoc {
                 }
             }
             ComposerCommand::ClearStashes { key } => drop(doc.stashes.remove(&key)),
+            ComposerCommand::SetCreation { key, id: Some(id) } => drop(doc.creations.insert(key, Creation { id, at_ms: now_ms })),
+            ComposerCommand::SetCreation { key, id: None } => drop(doc.creations.remove(&key)),
         }
         doc
     }
 
-    /// This document without the drafts, stashes and picks untouched for more than `MAX_AGE_MS` at `now_ms`. A
+    /// This document without the drafts, stashes, creations and picks untouched for more than `MAX_AGE_MS` at `now_ms`. A
     /// provider's default pick is the user's setting, not a leftover, so it never ages out.
     pub fn swept(&self, now_ms: i64) -> ComposerDoc {
         let fresh = |at_ms: i64| now_ms.saturating_sub(at_ms) <= MAX_AGE_MS;
         let mut doc = self.clone();
         doc.drafts.retain(|_, d| fresh(d.at_ms) && !d.text.is_empty());
         doc.picks.retain(|key, p| key.starts_with(DEFAULT_PREFIX) || fresh(p.at_ms));
+        doc.creations.retain(|_, c| fresh(c.at_ms));
         doc.stashes.retain(|_, list| {
             list.retain(|e| fresh(e.at_ms) && !e.is_empty());
             !list.is_empty()

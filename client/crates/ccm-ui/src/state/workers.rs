@@ -100,6 +100,7 @@ impl State {
         if self.workers_owner().is_none() {
             self.overlays.close_surface(&Surface::Workers);
         }
+        self.follow_delete_ask();
     }
 
     /// What every owner's workers do now, and when the next one waiting on a busy supervisor turns to the user.

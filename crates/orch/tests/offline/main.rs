@@ -10,6 +10,7 @@ mod handshake;
 mod locks;
 mod multi;
 mod opencode;
+mod orphan;
 mod rekey;
 mod reload;
 mod script;

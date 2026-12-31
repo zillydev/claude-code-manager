@@ -158,7 +158,13 @@ fn the_document_and_its_commands_round_trip_and_a_partial_file_reads() {
     assert_eq!(back, doc);
     let partial: ComposerDoc = serde_json::from_str(r#"{"picks":{"s":{"at_ms":3}}}"#).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((partial.version, partial.picks["s"].clone()), (1, Pick { at_ms: 3, ..Pick::default() }));
-    for command in [ComposerCommand::Load, set("k", "t"), moved("a", "b"), ComposerCommand::SetPick { key: "k".into(), pick: None }] {
+    for command in [
+        ComposerCommand::Load,
+        set("k", "t"),
+        moved("a", "b"),
+        ComposerCommand::SetPick { key: "k".into(), pick: None },
+        ComposerCommand::SetCreation { key: "k".into(), id: Some("c".into()) },
+    ] {
         let json = serde_json::to_value(&command).unwrap_or_else(|e| panic!("{e}"));
         let back: ComposerCommand = serde_json::from_value(json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back, command);
@@ -186,6 +192,26 @@ fn a_stored_pick_that_holds_a_mode_still_loads_without_it() {
     assert_eq!(doc.picks.get("default:agy"), Some(&loaded));
     let json = serde_json::to_value(&loaded).unwrap_or_else(|e| panic!("{e}"));
     assert!(json.get("mode").is_none(), "{json}");
+}
+
+#[test]
+fn a_pending_creation_outlives_its_draft_s_edits_until_it_is_cleared_or_ages_out() {
+    let created = |id: Option<&str>| ComposerCommand::SetCreation { key: "lazy:dev".into(), id: id.map(str::to_owned) };
+    let doc = ComposerDoc::default().edited(set("lazy:dev", "first"), 1).edited(created(Some("c1")), 2);
+    assert_eq!(doc.creation("lazy:dev"), Some("c1"));
+    assert_eq!(doc.edited(set("lazy:dev", "edited"), 3).creation("lazy:dev"), Some("c1"));
+    assert_eq!(doc.edited(moved("lazy:dev", "s1"), 3).creation("s1"), None, "it is the start screen's, not the prompt's");
+    assert_eq!(doc.edited(created(None), 3).creations, BTreeMap::new());
+    assert_eq!(doc.swept(2 + MAX_AGE_MS).creation("lazy:dev"), Some("c1"));
+    assert_eq!(doc.swept(3 + MAX_AGE_MS).creation("lazy:dev"), None);
+
+    let json = serde_json::to_value(&doc).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(json["creations"], serde_json::json!({"lazy:dev": {"id": "c1", "at_ms": 2}}));
+    assert_eq!(serde_json::from_value::<ComposerDoc>(json).unwrap_or_else(|e| panic!("{e}")), doc);
+    let older: ComposerDoc = serde_json::from_str(r#"{"version":1,"drafts":{},"picks":{}}"#).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(older, ComposerDoc::default());
+    let plain = serde_json::to_value(older).unwrap_or_else(|e| panic!("{e}"));
+    assert!(plain.get("creations").is_none(), "{plain}");
 }
 
 fn stash(id: &str, text: &str, blobs: &[&str]) -> StashEntry {

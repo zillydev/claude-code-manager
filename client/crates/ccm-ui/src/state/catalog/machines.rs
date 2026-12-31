@@ -387,7 +387,10 @@ impl Data {
             };
         }
         self.meta = Arc::new(meta);
-        self.composer = Arc::new(merge_composer(docs.iter().map(|d| &*d.composer)));
+        let mut composer = merge_composer(docs.iter().map(|d| &*d.composer));
+        // Workspaces are made on This Mac alone, and a remote's own desktop keeps its start screens under the same keys.
+        composer.creations = self.docs.get(&MachineId::Local).map(|d| d.composer.creations.clone()).unwrap_or_default();
+        self.composer = Arc::new(composer);
     }
 }
 

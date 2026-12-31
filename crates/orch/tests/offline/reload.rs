@@ -8,7 +8,7 @@ use claude_code_manager_orch::{
     OrchConfig, client,
     clock::VirtualClock,
     daemon,
-    protocol::{Envelope, Request, Response},
+    protocol::{Envelope, Request, Response, State},
 };
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -23,10 +23,8 @@ fn shim_process() {
     }
 }
 
-#[test]
-fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+/// A daemon's config in `root` whose Claude is the scripted stand-in, run in a real shim.
+fn shimmed(root: &std::path::Path) -> OrchConfig {
     let mut cfg = OrchConfig::in_dir(root);
     for sub in ["home", "claude", "bin", "work"] {
         fs::create_dir(root.join(sub)).unwrap();
@@ -53,18 +51,20 @@ fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
     }
     cfg.shim_exe = Some(shim);
     cfg.path = Some(root.join("bin").display().to_string());
-    let clock = VirtualClock::new();
-    let start = || daemon::start(cfg.clone(), Arc::new(clock.clone()), None).unwrap();
-    let call = |request| {
-        client::request(&cfg, &request, None)
-            .unwrap()
-            .deadline(NEVER)
-            .next()
-            .unwrap()
-            .unwrap()
-    };
-    let first = start();
-    let response = call(Request::Spawn {
+    cfg
+}
+
+fn call(cfg: &OrchConfig, request: Request) -> Response {
+    client::request(cfg, &request, None)
+        .unwrap()
+        .deadline(NEVER)
+        .next()
+        .unwrap()
+        .unwrap()
+}
+
+fn spawn(cfg: &OrchConfig, root: &std::path::Path) -> String {
+    let request = Request::Spawn {
         automation: None,
         provider: Provider::Claude,
         cwd: root.join("work").display().to_string(),
@@ -72,10 +72,78 @@ fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
         parent: None,
         model: None,
         effort: None,
-    });
-    let Response::Spawned { session, .. } = response else {
-        panic!("{response:?}")
     };
+    match call(cfg, request) {
+        Response::Spawned { session, .. } => session,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Only the socket file went (a cleaner of old temp files), so what runs is still there for the next daemon.
+#[test]
+fn a_daemon_whose_socket_is_deleted_leaves_its_live_session_to_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = shimmed(dir.path());
+    let clock = VirtualClock::new();
+    let start = || daemon::start(cfg.clone(), Arc::new(clock.clone()), None).unwrap();
+    let live = |cfg| match call(cfg, Request::Ls(Default::default())) {
+        Response::Listing(list) => list
+            .sessions
+            .into_iter()
+            .map(|s| (s.session, s.state))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let first = start();
+    let session = spawn(&cfg, dir.path());
+    assert_eq!(live(&cfg), [(session.clone(), State::Running)]);
+    fs::remove_file(cfg.socket()).unwrap();
+    clock.advance(10_000);
+    assert!(ccm_core::timing::poll_until(NEVER, || first.finished()));
+    first.join().unwrap();
+    let second = start();
+    assert_eq!(live(&cfg), [(session, State::Running)]);
+    assert!(matches!(
+        call(
+            &cfg,
+            Request::Close {
+                sessions: vec![],
+                all: true
+            }
+        ),
+        Response::Closed { .. }
+    ));
+    second.shutdown().unwrap();
+}
+
+/// A state dir that is no longer its own can be the next daemon's, so nothing is handed over through it.
+#[test]
+fn a_daemon_whose_state_dir_went_with_its_socket_hands_nothing_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = shimmed(dir.path());
+    let clock = VirtualClock::new();
+    let daemon = daemon::start(cfg.clone(), Arc::new(clock.clone()), None).unwrap();
+    spawn(&cfg, dir.path());
+    fs::remove_file(cfg.socket()).unwrap();
+    fs::remove_dir_all(&cfg.state_dir).unwrap();
+    clock.advance(10_000);
+    assert!(ccm_core::timing::poll_until(NEVER, || daemon.finished()));
+    daemon.join().unwrap();
+    assert!(
+        !cfg.runtime_dir.join("handoff.json").exists() && !cfg.state_dir.join("live.json").exists()
+    );
+}
+
+#[test]
+fn desktop_reconnects_to_the_same_host_in_a_new_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cfg = shimmed(root);
+    let clock = VirtualClock::new();
+    let start = || daemon::start(cfg.clone(), Arc::new(clock.clone()), None).unwrap();
+    let call = |request| call(&cfg, request);
+    let first = start();
+    let session = spawn(&cfg, root);
     let ui = DaemonBackend::connect(
         &LocalSocketTransport(cfg.socket()),
         "desktop".into(),

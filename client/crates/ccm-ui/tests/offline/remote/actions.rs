@@ -129,7 +129,10 @@ fn a_delete_across_machines_reports_what_an_offline_machine_kept() {
     past_grace(&mut app);
     let fleet = app.fleet.clone().unwrap();
     let (here, gone) = (fleet.session("omarchy", 0), fleet.session("build-box", 0));
-    app.rt.update(|s, _| s.session_mut().confirm_delete(vec![here.clone(), gone.clone()]));
+    app.rt.update(|s, _| {
+        s.session_mut().ask_delete_of(vec![here.clone(), gone.clone()]);
+        s.session_mut().confirm_delete(vec![here.clone(), gone.clone()]);
+    });
     app.pump_until("omarchy's answer", |rt| rt.state.session().rows().iter().all(|r| r.id != here));
     let report = app.rt.state.session().delete_report().cloned().unwrap();
     assert!(report.sessions.contains(&here));

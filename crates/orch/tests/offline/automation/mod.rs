@@ -175,7 +175,16 @@ impl Site {
         );
         files
     }
+    /// Holds the lock a replacing client holds, or a `ccm` the script starts between the daemons starts one of its own.
     fn reload(&mut self) {
+        let mut runtime = claude_code_manager_orch::lock::sessions(&self.cfg);
+        runtime.dir.clone_from(&self.cfg.runtime_dir);
+        let mut swap = None;
+        // A client looking whether a swap is on holds the lock for that moment.
+        assert!(poll_until(NEVER, || {
+            swap = runtime.acquire("reload").ok();
+            swap.is_some()
+        }));
         assert_eq!(self.one(Request::Reload), Response::Reloading);
         self.handle.take().unwrap().join().unwrap();
         self.start(None);

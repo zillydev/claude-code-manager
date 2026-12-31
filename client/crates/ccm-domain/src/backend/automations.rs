@@ -40,6 +40,9 @@ pub struct AutomationView {
     pub latest: Option<RunView>,
     /// Failures and findings nobody opened yet, oldest first.
     pub unresolved: Vec<RunView>,
+    /// Why its history cannot be read; what this says of its runs is then what was last read of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

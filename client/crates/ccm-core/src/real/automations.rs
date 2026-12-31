@@ -134,23 +134,34 @@ impl Automations {
         Ok(read)
     }
 
+    /// `id`'s history for the list, and why it cannot be read: what was last read of it then stands.
+    fn known(&self, seen: &mut Seen, id: Uuid) -> (Arc<History>, Option<String>) {
+        match self.history(seen, id) {
+            Ok(history) => (history, None),
+            Err(error) => (seen.histories.get(&id).map(|(_, last)| Arc::clone(last)).unwrap_or_default(), Some(error)),
+        }
+    }
+
     fn read(&self, seen: &mut Seen, now: i64) -> Result<(AutomationsDoc, Links), String> {
         let stored = self.stored(seen)?;
         let (registry, data) = &*stored;
         seen.histories.retain(|id, _| data.automations.contains_key(id));
         let mut links = Links::default();
         let mut members = BTreeSet::new();
+        let mut histories = BTreeMap::new();
         for (id, record) in &data.automations {
             let Some(w) = registry.workspaces.get(id) else { continue };
             members.insert(id.to_string());
             links.workspaces.workspaces.push(convert::workspace(*id, w, registry.spaces.get(&w.space).and_then(|s| s.kb)));
-            self.history(seen, *id)?.link(*id, record.active.as_ref(), &mut links.sessions);
+            let known = self.known(seen, *id);
+            known.0.link(*id, record.active.as_ref(), &mut links.sessions);
+            histories.insert(*id, known);
         }
         links.members = Arc::new(members);
         let mut automations = Vec::new();
         for a in snapshot(registry, data, now).map_err(|e| format!("{e:#}"))? {
-            let history = self.history(seen, a.id)?;
-            automations.push(view(&a, &history)?);
+            let (history, error) = histories.remove(&a.id).unwrap_or_default();
+            automations.push(view(&a, &history, error)?);
         }
         Ok((AutomationsDoc { automations, error: None }, links))
     }
@@ -209,7 +220,7 @@ fn applied(snapshot: &Snapshot) -> Result<AppliedView, String> {
     })
 }
 
-fn view(a: &Automation, history: &History) -> Result<AutomationView, String> {
+fn view(a: &Automation, history: &History, history_error: Option<String>) -> Result<AutomationView, String> {
     let record = &a.record;
     Ok(AutomationView {
         id: a.id.to_string(),
@@ -224,6 +235,7 @@ fn view(a: &Automation, history: &History) -> Result<AutomationView, String> {
         active: record.active.as_ref().map(|run| history.active(run)),
         latest: history.latest(record.active.as_ref()),
         unresolved: record.unresolved.iter().map(|finding| history.finding(finding)).collect(),
+        history_error,
     })
 }
 

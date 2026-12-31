@@ -156,6 +156,45 @@ fn a_delete_asked_of_one_machines_session_never_takes_another_machines_of_that_i
     assert!(!asked("This Mac") && !asked("omarchy"));
 }
 
+/// What the delete confirm asks, while one is open.
+fn asked(app: &crate::support::TestApp) -> Option<String> {
+    elements(&app.rt).text("delete-title").map(str::to_owned)
+}
+
+#[test]
+fn a_delete_confirm_closes_once_every_session_it_asks_about_is_gone_or_moved() {
+    let mut app = fleet().start();
+    past_grace(&mut app);
+    let fleet = app.fleet.clone().unwrap();
+    let theirs = [0, 1].map(|at| fleet.session("omarchy", at));
+    let of = |app: &crate::support::TestApp, machine: MachineId| -> Vec<_> {
+        app.rt.state.session().rows().iter().filter(|r| r.machine == machine).cloned().collect()
+    };
+    let remote = of(&app, fleet.id_of("omarchy"));
+    app.rt.update(|s, _| s.session_mut().ask_delete_of(theirs.to_vec()));
+    app.settle();
+    assert_eq!(asked(&app).as_deref(), Some("Delete 2 sessions?"));
+
+    let left = |gone: &[SessionId]| Event::Sessions(remote.iter().filter(|r| !gone.contains(&r.id)).cloned().collect());
+    fleet.push("omarchy", left(&theirs[..1]));
+    app.pump_until("one gone", |rt| rt.state.session().data().row(&theirs[0]).is_none());
+    app.settle();
+    assert_eq!(asked(&app).as_deref(), Some("Delete 1 session?"), "what is left is still asked about");
+    fleet.push("omarchy", left(&theirs));
+    app.pump_until("both gone", |rt| rt.state.session().data().row(&theirs[1]).is_none());
+    app.settle();
+    assert_eq!(asked(&app), None, "nothing is left to delete");
+
+    fleet.push("omarchy", left(&[]));
+    app.pump_until("both back", |rt| rt.state.session().data().row(&theirs[1]).is_some());
+    app.rt.update(|s, _| s.session_mut().ask_delete_of(vec![theirs[0].clone()]));
+    let moved = remote.iter().find(|r| r.id == theirs[0]).cloned();
+    fleet.push_local(Event::Sessions(of(&app, MachineId::Local).into_iter().chain(moved).collect()));
+    app.pump_until("This Mac's copy", |rt| rt.state.session().data().machine_of(&theirs[0]) == MachineId::Local);
+    app.settle();
+    assert_eq!(asked(&app), None, "another machine's copy was never asked about");
+}
+
 #[test]
 fn a_link_to_a_remote_session_opens_it_though_this_macs_router_does_not_know_it() {
     let mut app = fleet().start();

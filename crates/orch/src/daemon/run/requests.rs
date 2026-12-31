@@ -96,11 +96,7 @@ impl Daemon {
             }) {
                 return self.reply(conn, Response::error("daemon build changed"), true);
             }
-            if self
-                .machine
-                .sessions()
-                .any(|s| s.warm() && s.shim_pid.is_none())
-            {
+            if !self.detachable() {
                 return self.reply(
                     conn,
                     Response::error("this daemon has in-process sessions"),
@@ -327,7 +323,7 @@ impl Daemon {
             pid: std::process::id(),
             sessions,
         };
-        if self.index.as_ref() != Some(&index) {
+        if self.index.as_ref() != Some(&index) && self.held.owns_state() {
             if let Err(err) = self.journal.write_index(&index) {
                 eprintln!("ccm-orch: writing the live index: {err}");
             }

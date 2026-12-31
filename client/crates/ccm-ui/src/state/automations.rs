@@ -56,7 +56,7 @@ struct Asked {
 }
 
 /// What of an automation a page's loaded runs were read under: any change can have added one.
-type Mark = (String, Option<(String, usize)>, Option<(String, i64)>);
+type Mark = (String, Option<(String, usize)>, Option<(String, i64)>, bool);
 
 #[derive(Default)]
 pub struct Automations {
@@ -409,8 +409,12 @@ impl State {
         let Some(page) = self.automations.page.clone() else { return self.end_log() };
         let id = page.automation().to_owned();
         let Some(a) = self.data.automations.get(&id) else { return self.end_log() };
-        let mark =
-            (id.clone(), a.active.as_ref().map(|r| (r.id.clone(), r.attempts.len())), a.latest.as_ref().map(|r| (r.id.clone(), r.at_ms)));
+        let mark = (
+            id.clone(),
+            a.active.as_ref().map(|r| (r.id.clone(), r.attempts.len())),
+            a.latest.as_ref().map(|r| (r.id.clone(), r.at_ms)),
+            a.history_error.is_some(),
+        );
         if self.automations.read.as_ref() != Some(&mark) {
             self.automations.read = Some(mark);
             self.ask_automations(AutomationsCommand::Runs { automation: id.clone(), wanted: RunsWanted::Page { before: None } });

@@ -29,8 +29,8 @@ fn daemon(dir: &std::path::Path) -> HostEngine {
 fn what_follows_a_barrier_reaches_the_outbox_after_every_host_event_queued_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let engine = daemon(dir.path());
-    let exited = Event::Warnings(vec!["the host exited".into()]);
-    let answered = Event::Warnings(vec!["the delete answered".into()]);
+    let failed = |what: &str| Event::Failed { what: what.into(), error: String::new() };
+    let (exited, answered) = (failed("the host exited"), failed("the delete answered"));
     engine.shared.host_events.send(HostBatch::Events(vec![exited.clone()])).unwrap();
     let (shared, answer) = (Arc::clone(&engine.shared), answered.clone());
     let waiter = std::thread::spawn(move || {
@@ -46,6 +46,31 @@ fn what_follows_a_barrier_reaches_the_outbox_after_every_host_event_queued_befor
     assert!(waiter.join().unwrap(), "the barrier was observed, not timed out");
     let at = |e: &Event| seen.iter().position(|s| s == e);
     assert!(at(&exited) < at(&answered), "{seen:?}");
+    engine.shutdown();
+}
+
+/// A daemon stuck short of its next drain still polls: the lists it queues must replace each other, not pile up.
+#[test]
+fn an_undrained_engine_holds_one_session_list_however_often_the_store_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = daemon(dir.path());
+    let project = dir.path().join("claude/projects/-w");
+    std::fs::create_dir_all(&project).unwrap();
+    let ticking = lock(&engine.shared.tick_lock);
+    engine.drain();
+    for n in 0..20 {
+        let id = format!("01a26000-0000-7000-8000-{n:012}");
+        let line = serde_json::json!({
+            "type": "user", "uuid": format!("u{n}"), "sessionId": id, "cwd": "/w", "timestamp": "2026-12-31T00:00:00Z",
+            "message": {"role": "user", "content": "hello"},
+        });
+        std::fs::write(project.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        engine.shared.refresh(false);
+    }
+    let lists: Vec<_> =
+        engine.drain().into_iter().filter_map(|e| if let Event::Sessions(rows) = e { Some(rows.len()) } else { None }).collect();
+    assert_eq!(lists, [20], "only the newest list is worth keeping");
+    drop(ticking);
     engine.shutdown();
 }
 

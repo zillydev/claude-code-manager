@@ -276,28 +276,39 @@ impl State {
         self.overlays.open(Surface::ConfirmDelete(DeleteAsk { targets }));
     }
 
-    /// Everything `ask` would delete now: each target still on the machine it was asked of, with the workers attached
-    /// under it.
+    /// Everything `ask` would delete now: each target still listed on the machine it was asked of, with the workers
+    /// attached under it. An unlisted id can stand for another machine's deleted parent, whose orphans were not asked about.
     pub fn deleting(&self, ask: &DeleteAsk) -> Vec<SessionId> {
-        let still = |t: &&SessionKey| self.data.machine_of(&t.id) == t.machine;
+        let still = |t: &&SessionKey| self.data.row(&t.id).is_some_and(|r| r.machine == t.machine);
         let targets: Vec<SessionId> = ask.targets.iter().filter(still).map(|t| t.id.clone()).collect();
         self.delete_targets(&targets)
+    }
+
+    /// What the open delete confirm asks about.
+    fn delete_ask(&self) -> Option<&DeleteAsk> {
+        self.overlays.layers().iter().find_map(|l| match &l.surface {
+            Surface::ConfirmDelete(ask) => Some(ask),
+            _ => None,
+        })
+    }
+
+    /// The confirm closes once nothing it asks about is left.
+    pub(super) fn follow_delete_ask(&mut self) {
+        if self.delete_ask().is_some_and(|ask| self.deleting(ask).is_empty()) {
+            self.cancel_delete();
+        }
     }
 
     /// The confirm's Delete, of the `sessions` it showed: each machine's part goes to it, and an unreachable machine's
     /// sessions are reported, not sent. A refusal or warning in the answer is reported here.
     pub fn confirm_delete(&mut self, mut sessions: Vec<SessionId>) {
+        // Taken ahead of the refresh, which closes a confirm with nothing left to ask about.
+        let Some(ask) = self.delete_ask().cloned() else { return };
         // Another window may have kept a worker or moved a session since this one last drew.
         self.refresh();
-        let ask = self.overlays.layers().iter().find_map(|l| match &l.surface {
-            Surface::ConfirmDelete(ask) => Some(ask),
-            _ => None,
-        });
-        if let Some(ask) = ask {
-            let still = self.deleting(ask);
-            sessions.retain(|id| still.contains(id));
-        }
-        self.overlays.close_where(|s| matches!(s, Surface::ConfirmDelete(_)));
+        let still = self.deleting(&ask);
+        sessions.retain(|id| still.contains(id));
+        self.cancel_delete();
         self.selection.retain(|id| !sessions.contains(id));
         let mut batches: std::collections::BTreeMap<MachineId, Vec<SessionId>> = std::collections::BTreeMap::new();
         let mut skipped = Vec::new();

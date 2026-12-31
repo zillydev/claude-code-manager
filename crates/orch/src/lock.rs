@@ -23,8 +23,20 @@ const STATE_OWNER: &str = "the ccm session daemon's state directory";
 
 pub(crate) struct DaemonLocks {
     // Drop in this order so await_exit only wakes once a replacement can take the journal.
-    _state: Option<SessionLock>,
-    _runtime: SessionLock,
+    state: Option<SessionLock>,
+    runtime: SessionLock,
+}
+
+impl DaemonLocks {
+    /// Whether the state dir is still this daemon's to write: one made again since can be its successor's.
+    pub fn owns_state(&self) -> bool {
+        self.state.as_ref().unwrap_or(&self.runtime).current()
+    }
+
+    /// `owns_state`, and the runtime dir too.
+    pub fn current(&self) -> bool {
+        self.owns_state() && self.runtime.current()
+    }
 }
 
 fn runtime(cfg: &OrchConfig) -> LockDir {
@@ -88,10 +100,7 @@ pub(crate) fn daemon(cfg: &OrchConfig) -> Result<DaemonLocks, String> {
             LockError::Io(e) => format!("could not lock CCM_ORCH_STATE_DIR {}: {e}", dir.display()),
         })?)
     };
-    Ok(DaemonLocks {
-        _state: state,
-        _runtime: runtime,
-    })
+    Ok(DaemonLocks { state, runtime })
 }
 
 /// Blocks until this runtime dir's daemon has exited (its lock freed), up to `timeout`; whether it did. The wait is

@@ -1,6 +1,7 @@
 //! First prompts pressed for workspaces that do not exist yet. Each is the app's, not its window's: it goes on as the
 //! backend answers, whatever the window shows by then, and leaves here exactly once, as it was pressed. The window that
-//! shows its start screen opens the session with it. A quit stops them all, so each stored draft comes back.
+//! shows its start screen opens the session with it. A quit stops them all, so each stored draft comes back, with the
+//! creation its workspace was asked for under.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -57,8 +58,8 @@ pub struct FirstSend {
     pub step: LazyStep,
     /// The images its box held when its screen was left; they were pressed with it until then.
     pub left: Vec<Attached>,
-    /// What the registry knows its workspace's making by. A send tried again keeps it, as an answer can be lost once the
-    /// workspace is made.
+    /// What the registry knows its workspace's making by. A send tried again keeps it, in this launch or a later one
+    /// (`ComposerDoc::creations`), as an answer can be lost once the workspace is made.
     creation: String,
     window: WindowKey,
 }
@@ -103,13 +104,16 @@ impl Shared {
             if before.is_some_and(FirstSend::under_way) {
                 return false;
             }
-            let creation = before.map_or_else(new_creation_id, |failed| failed.creation.clone());
+            let stored = || catalog.composer.creation(&key).map(str::to_owned);
+            let creation = before.map(|failed| failed.creation.clone()).or_else(stored).unwrap_or_else(new_creation_id);
             let left = pressed.images.clone();
             let send =
                 FirstSend { target, pressed, step: LazyStep::Making { ask }, left, creation: creation.clone(), window: window.clone() };
-            catalog.first_sends_mut().insert(key, send);
+            catalog.first_sends_mut().insert(key.clone(), send);
             creation
         };
+        // Stored ahead of the ask, so whatever ends this launch leaves it to the next one.
+        self.compose(ComposerCommand::SetCreation { key, id: Some(creation.clone()) });
         let action = ProjectAction::CreateWorkspace { space, repo, kind, automation, creation: Some(creation) };
         self.send_on(&MachineId::Local, Command::Projects(ProjectsCommand::Act { ask, action }));
         self.wake_all(None);
@@ -146,11 +150,24 @@ impl Shared {
         }
     }
 
-    /// The prompt of the failed send under `key` was dropped, so there is nothing left to try again.
+    /// The prompt of the failed send under `key`, this launch's or an earlier one's, was dropped, so there is nothing left
+    /// to try again.
     pub(in crate::state) fn forget_failed(&self, key: &str) {
-        let mut catalog = lock(&self.catalog);
-        if catalog.first_sends.get(key).is_some_and(|s| !s.under_way()) {
-            catalog.first_sends_mut().remove(key);
+        {
+            let mut catalog = lock(&self.catalog);
+            match catalog.first_sends.get(key) {
+                Some(send) if send.under_way() => return,
+                Some(_) => drop(catalog.first_sends_mut().remove(key)),
+                None => {}
+            }
+        }
+        self.forget_creation(key);
+    }
+
+    /// The next send under `key` asks for a workspace of its own.
+    fn forget_creation(&self, key: &str) {
+        if self.composer_doc().creation(key).is_some() {
+            self.compose(ComposerCommand::SetCreation { key: key.to_owned(), id: None });
         }
     }
 
@@ -301,6 +318,7 @@ impl Shared {
         let Started { session, workspace, send } = started;
         let Pressed { text, images, tab, tags, .. } = Arc::unwrap_or_clone(send.pressed);
         self.move_picks(key, &workspace.path);
+        self.forget_creation(key);
         if self.composer_doc().draft(key).trim() == text {
             self.compose(ComposerCommand::SetDraft { key: key.to_owned(), text: String::new() });
         }

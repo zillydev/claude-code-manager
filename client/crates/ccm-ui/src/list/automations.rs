@@ -60,6 +60,8 @@ pub enum Need<'a> {
     /// A cancel that cannot end the run's processes.
     StuckCancel(&'a RunView),
     Clock,
+    /// Its history cannot be read, for this reason.
+    History(&'a str),
     /// A failure or a finding nobody opened.
     Unopened(&'a RunView),
     Stale,
@@ -72,8 +74,9 @@ impl Need<'_> {
             Need::Answer(_) => 0,
             Need::StuckCancel(_) => 1,
             Need::Clock => 2,
-            Need::Unopened(_) => 3,
-            Need::Stale => 4,
+            Need::History(_) => 3,
+            Need::Unopened(_) => 4,
+            Need::Stale => 5,
         }
     }
 }
@@ -96,7 +99,8 @@ pub fn needs<'a>(a: &'a AutomationView, asks: &Asks<'a>) -> Vec<Need<'a>> {
     let stuck = a.active.iter().filter(|r| r.stuck_cancel).map(Need::StuckCancel);
     let unopened = a.unresolved.iter().rev().map(Need::Unopened);
     let clock = a.clock_error.then_some(Need::Clock);
-    asks.chain(stuck).chain(clock).chain(unopened).chain(a.stale.then_some(Need::Stale)).collect()
+    let history = a.history_error.as_deref().map(Need::History);
+    asks.chain(stuck).chain(clock).chain(history).chain(unopened).chain(a.stale.then_some(Need::Stale)).collect()
 }
 
 /// When it last did something.
@@ -168,6 +172,7 @@ pub fn says(a: &AutomationView, asks: &Asks<'_>) -> Option<String> {
         Need::Answer(Asker::Session(_)) => "waiting on your answer".to_owned(),
         Need::StuckCancel(_) => "its cancel cannot finish".to_owned(),
         Need::Clock => "clock error".to_owned(),
+        Need::History(_) => "can’t read its runs".to_owned(),
         Need::Unopened(run) => run_says(run),
         Need::Stale => "no recent success".to_owned(),
     });

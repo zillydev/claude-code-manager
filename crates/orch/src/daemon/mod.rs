@@ -1,9 +1,11 @@
 //! The daemon (`ccm _daemon`): one per runtime dir, on a Unix socket only its user can reach. It hosts sessions through
 //! ccm-core's `Hosts` with the CLIs and settings the app uses, runs every verb through the pure `machine`, keeps a
-//! journal so a stopped daemon's sessions still list, and exits on its own a minute after its last host.
+//! journal so a stopped daemon's sessions still list, and exits on its own a minute after its last host or once its socket
+//! file is gone.
 
 mod conn;
 pub mod disk;
+mod endpoint;
 pub mod host;
 mod queues;
 mod run;
@@ -11,10 +13,8 @@ mod run;
 mod tests;
 mod ui;
 
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
@@ -29,6 +29,7 @@ use crate::journal::Journal;
 use crate::machine::Machine;
 
 pub use conn::Msg;
+use endpoint::{Acceptor, Endpoint};
 
 /// A running daemon: its loop's thread, joined once it exits.
 pub struct Handle {
@@ -87,7 +88,7 @@ fn start_inner(
     cfg.check_socket()?;
     cfg.prepare_runtime()?;
     let held = crate::lock::daemon(&cfg)?;
-    let socket = cfg.socket();
+    let (runtime_dir, socket) = (cfg.runtime_dir.clone(), cfg.socket());
     // The lock is ours, so a socket file left here is a dead daemon's.
     std::fs::remove_file(&socket).ok();
 
@@ -151,22 +152,13 @@ fn start_inner(
     let journal = Journal::new(&cfg.state_dir);
     let now = clock.now();
     let machine = Machine::new(cfg.timers, cfg.build_id.clone(), now);
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut daemon = run::Daemon::new(
-        cfg,
-        clock.clone(),
-        machine,
-        scheduler,
-        host,
-        journal,
-        held,
-        stop.clone(),
-    );
+    let mut daemon = run::Daemon::new(cfg, clock.clone(), machine, scheduler, host, journal, held);
     daemon.startup()?;
-    let listener = UnixListener::bind(&socket)
+    let (endpoint, acceptor) = Endpoint::bind(&runtime_dir, socket.clone())
         .map_err(|e| format!("could not listen on {}: {e}", socket.display()))?;
 
-    daemon.accepting = Some(accept_thread(listener, tx.clone(), stop, hello, clock)?);
+    let accepting = accept_thread(acceptor, tx.clone(), hello, clock)?;
+    daemon.listening = Some((endpoint, accepting));
     let thread = std::thread::Builder::new()
         .name("ccm-orch-daemon".into())
         .spawn(move || critical(|| daemon.run(&rx)))
@@ -222,15 +214,14 @@ fn critical<T>(run: impl FnOnce() -> T) -> T {
 }
 
 fn accept_thread(
-    listener: UnixListener,
+    acceptor: Acceptor,
     tx: Sender<Msg>,
-    stop: Arc<AtomicBool>,
     hello: ccm_domain::backend::wire::Welcome,
     clock: Arc<dyn Clock>,
 ) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("ccm-orch-accept".into())
-        .spawn(move || critical(|| conn::accept(listener, tx, stop, hello, clock)))
+        .spawn(move || critical(|| conn::accept(&acceptor, &tx, &hello, &clock)))
         .map_err(|e| format!("could not start the daemon's accept thread: {e}"))
 }
 

@@ -124,11 +124,42 @@ fn a_run_that_cannot_be_read_says_why_until_a_retry_reads_it() {
     assert_eq!((e.text("run-number"), e.has("run-failed")), (Some("Run #5"), false));
 
     // The automations themselves can fail to read under an open page.
-    std::fs::write(&path, "half a row\n").unwrap();
+    let path = app.config.path().join("automations/automations.json");
+    let held = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "half a record").unwrap();
     app.poll_until("the unreadable automations", |rt| elements(rt).has("run-failed"));
     std::fs::write(&path, &held).unwrap();
     click(&mut app.rt, "run-retry");
     app.pump_until("the run again", |rt| rt.state.session().shown_run().is_some());
+}
+
+#[test]
+fn an_automation_whose_history_cannot_be_read_says_so_and_leaves_the_others_as_they_were() {
+    let mut app = pinned().start();
+    overview(&mut app, 1);
+    let path = home(&app.config, 1).join("runs.jsonl");
+    let held = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "half a row\n").unwrap();
+    app.poll_until("its card", |rt| elements(rt).has("need-history"));
+    let e = elements(&app.rt);
+    assert!(e.text_in("need-history", "need-under").is_some_and(|why| why.contains("runs.jsonl line 1")));
+    assert!(!e.has("automations-error"), "the tab itself is fine");
+
+    let other = automation(2);
+    let latest =
+        |app: &crate::support::TestApp| app.rt.state.session().data().automations.get(&other)?.latest.as_ref().map(|r| r.id.clone());
+    let last = latest(&app).expect("another's history is still read");
+    app.rt.update(|s, _| s.session_mut().open_run(&other, &last));
+    app.pump_until("another's run", |rt| rt.state.session().shown_run().is_some_and(|(run, _)| run.id == last));
+    settle(&mut app.rt);
+    assert!(!elements(&app.rt).has("run-failed"));
+
+    overview(&mut app, 1);
+    std::fs::write(&path, &held).unwrap();
+    app.poll_until("its runs read again", |rt| {
+        let runs = rt.state.session().data().runs_of(&automation(1));
+        !elements(rt).has("need-history") && runs.is_some_and(|r| r.error.is_none())
+    });
 }
 
 #[test]

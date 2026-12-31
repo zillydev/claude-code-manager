@@ -127,6 +127,14 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Your answer to Codex's question reads as an answer.** Once you answer a question Codex waited on, the chat shows it in the same bubble as Claude's: the question, its options with your pick marked, and anything you typed. It no longer shows as raw JSON, and it stays when tool calls are hidden. `ccm session prompts` lists the answer too.
 
+- **The delete confirm closes when nothing it asks about is left.** It no longer stays open on “Delete 0 sessions?” after its sessions went away or moved to another machine. A session that vanished here never puts another machine's workers up for deletion.
+
+- **A first send tried again after a restart uses the workspace it already made.** If you quit while a new workspace is being created, sending the kept prompt after you reopen the app goes there instead of making a second one.
+
+- **One automation with an unreadable run history no longer hides the others.** Its page says why its runs can't be read and keeps what was last read of them. Every other automation stays listed, with its runs and its buttons working.
+
+- **A session daemon whose folders are deleted exits.** It keeps no memory growing and no processor time busy in the background, and sessions still running are picked up by the next daemon when only its socket file went.
+
 - **Antigravity transcripts leave out what hooks inject.** The workspace rules a `SessionStart` hook hands the model no longer fill the top of the chat, as in Claude Code sessions. The model still reads them, and `ccm sessions` still lists each hook run.
 
 - **The commands `ccm sessions` prints work as they are.** A command to continue a page, open a match or expand a section repeats the `--root`, `--agy-root`, `--codex-root`, `--opencode-root` and `--cache-dir` you gave, quoted for the shell, so it reads the same sessions.

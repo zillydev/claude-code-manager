@@ -141,3 +141,58 @@ fn a_settled_rekey_marks_the_canonical_session_in_another_workspace() -> Result<
     assert_eq!(latest.sessions().collect::<Vec<_>>(), [&rows[0].id]);
     Ok(())
 }
+
+/// One automation's broken history leaves every other one listed, with its runs and its sessions, and itself with what was
+/// last read of it.
+#[test]
+fn an_unreadable_history_is_its_own_automations_error_alone() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::persist::ConfigDir;
+    use claude_code_manager_core::registry::{RegistryStore, testkit};
+
+    let temp = tempfile::tempdir()?;
+    let dir = ConfigDir::new(temp.path().join("config"));
+    let registry = RegistryStore::new(dir.path());
+    testkit::space(&registry, "dev", &temp.path().join("space"))?;
+    let (healthy, _) = registry.init_automation("dev", "healthy", None)?;
+    let (broken, _) = registry.init_automation("dev", "broken", None)?;
+    for (id, session) in [(healthy, "of-healthy"), (broken, "of-broken")] {
+        let mut done = entry(14, 1, "settled", 40, Some(Outcome::Quiet));
+        done.sessions = vec![link(session, None, 1)];
+        registry.automations().history(id).append(&done)?;
+    }
+    let file = registry.automations().history(broken).path().to_owned();
+    let held = std::fs::read(&file)?;
+    let look = |automations: &super::Automations, seen: &mut super::Seen| {
+        let (doc, links) = automations.read(seen, 50)?;
+        let said = |id: Uuid| {
+            let a = doc.get(&id.to_string()).unwrap_or_else(|| panic!("{id} is not listed"));
+            (a.latest.as_ref().map(|r| r.number), a.history_error.clone())
+        };
+        let linked: Vec<String> = links.sessions.keys().cloned().collect();
+        assert_eq!((doc.error.clone(), links.members.len()), (None, 2));
+        Ok::<_, String>((said(healthy), said(broken), linked))
+    };
+    let page = |automations: &super::Automations, id: Uuid| automations.page(&id.to_string(), &RunsWanted::One { run: RUN.to_string() });
+    let both = ["of-broken", "of-healthy"].map(str::to_owned).to_vec();
+
+    let automations = super::Automations::new(&dir);
+    let mut seen = super::Seen::default();
+    assert_eq!(look(&automations, &mut seen)?, ((Some(1), None), (Some(1), None), both.clone()));
+
+    std::fs::write(&file, "half a row\n")?;
+    let (well, (latest, why), linked) = look(&automations, &mut seen)?;
+    assert_eq!((well, latest, linked), ((Some(1), None), Some(1), both.clone()), "what was read of it stands");
+    assert!(why.is_some_and(|why| why.contains("runs.jsonl line 1")));
+    assert_eq!(page(&automations, healthy)?.0.len(), 1, "a healthy run is still read");
+    assert!(page(&automations, broken).is_err(), "a page is never answered from what may be out of date");
+
+    // Broken since before the daemon started: nothing of it is known.
+    let mut fresh = super::Seen::default();
+    let (well, (latest, why), linked) = look(&super::Automations::new(&dir), &mut fresh)?;
+    assert_eq!((well, latest, linked), ((Some(1), None), None, vec!["of-healthy".to_owned()]));
+    assert!(why.is_some());
+
+    std::fs::write(&file, held)?;
+    assert_eq!(look(&automations, &mut seen)?, ((Some(1), None), (Some(1), None), both));
+    Ok(())
+}

@@ -145,6 +145,7 @@ fn need(s: &State, a: &AutomationView, need: Need<'_>, t: &Theme) -> El {
             let accept = accept.on_press(move |s: &mut WindowShell| s.session_mut().enable_automation(&id, true));
             card("need-clock", Tone::Danger, "Clock error", None, under, Some(accept), t)
         }
+        Need::History(why) => card("need-history", Tone::Danger, "Can’t read its runs", None, why, None, t),
         Need::Unopened(run) => {
             let failed = run.status == RunStatus::Failed;
             let (key, tone) = if failed { ("need-failed", Tone::Danger) } else { ("need-attention", Tone::Accent) };
@@ -312,7 +313,10 @@ fn runs_list(s: &State, a: &AutomationView, t: &Theme) -> El {
         };
         list = list.child(el).child(hairline(t));
     }
-    let empty = if let Some(why) = known.and_then(|r| r.error.as_ref()) {
+    // Its card says so already.
+    let empty = if a.history_error.is_some() {
+        None
+    } else if let Some(why) = known.and_then(|r| r.error.as_ref()) {
         Some((format!("Can’t read its runs: {why}"), Tone::Warning))
     } else if !shown.is_empty() {
         None

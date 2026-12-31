@@ -13,7 +13,7 @@ use crate::{
 use ccm_domain::{
     CloseDecision, Provider, SessionId,
     backend::{
-        ProjectsCommand, SessionActivity,
+        ComposerCommand, ProjectsCommand, SessionActivity,
         chat::{ChatCommand, PromptId},
         wire::*,
     },
@@ -433,6 +433,8 @@ impl DaemonBackend {
             Command::Chat { session, window, command: ChatCommand::CloseIdle } if !self.offers(CLOSE_IDLE) => {
                 Command::Chat { session, window, command: ChatCommand::Close { force: false } }
             }
+            // Answered with the stored document, as the write would be; the app keeps the creation while it runs.
+            Command::Composer(ComposerCommand::SetCreation { .. }) if !self.offers(CREATIONS) => Command::Composer(ComposerCommand::Load),
             command => command,
         };
         let key = match command {

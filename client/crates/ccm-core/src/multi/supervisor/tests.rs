@@ -430,11 +430,13 @@ fn a_daemon_without_media_snapshots_gets_downgraded_read_image() -> Result<(), S
 }
 
 #[test]
-fn a_daemon_without_close_idle_gets_a_plain_close() -> Result<(), String> {
+fn a_command_an_older_daemon_cannot_decode_goes_as_one_it_can() -> Result<(), String> {
     let session = SessionId::new("test").map_err(|e| e.to_string())?;
     let chat = |command| Command::Chat { session: session.clone(), window: "main#1".into(), command };
-    for (offered, sent) in [(Vec::<String>::new(), ChatCommand::Close { force: false }), (vec![CLOSE_IDLE.into()], ChatCommand::CloseIdle)]
-    {
+    let creates = Command::Composer(ComposerCommand::SetCreation { key: "lazy:dev".into(), id: Some("c1".into()) });
+    let asked = [chat(ChatCommand::CloseIdle), creates];
+    let older = [chat(ChatCommand::Close { force: false }), Command::Composer(ComposerCommand::Load)];
+    for (offered, sent) in [(Vec::<String>::new(), older), (vec![CLOSE_IDLE.into(), CREATIONS.into()], asked.clone())] {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let runtime = dir.path().join("run");
         crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
@@ -456,11 +458,11 @@ fn a_daemon_without_close_idle_gets_a_plain_close() -> Result<(), String> {
             }
         });
         let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
-        backend.send(chat(ChatCommand::CloseIdle));
+        asked.iter().for_each(|command| backend.send(command.clone()));
         backend.ping()?;
         backend.detach();
         let heard = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
-        assert_eq!(heard, [chat(sent)]);
+        assert_eq!(heard, sent);
     }
     Ok(())
 }

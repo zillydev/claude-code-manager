@@ -1,13 +1,13 @@
 //! One socket carries one-line CLI requests and persistent, independently written UI streams.
 
-use super::queues;
+use super::{endpoint::Acceptor, queues};
 use ccm_core::transport::framing;
 use ccm_domain::backend::wire::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::machine::ConnId;
@@ -47,21 +47,17 @@ pub enum Msg {
     Wake,
 }
 
-/// Accepts until `stop` is set (the loop then connects once to unblock it).
+/// Accepts until the endpoint stops.
 pub fn accept(
-    listener: UnixListener,
-    loop_tx: Sender<Msg>,
-    stop: Arc<AtomicBool>,
-    hello: Welcome,
-    clock: Arc<dyn crate::clock::Clock>,
+    acceptor: &Acceptor,
+    loop_tx: &Sender<Msg>,
+    hello: &Welcome,
+    clock: &Arc<dyn crate::clock::Clock>,
 ) {
     #[cfg(test)]
     super::tests::inject_panic();
     let next = AtomicU64::new(1);
-    for stream in listener.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
+    while let Some(stream) = acceptor.accept() {
         let Ok(stream) = stream else { continue };
         if ccm_core::transport::local::verify_peer(&stream).is_err() {
             continue;

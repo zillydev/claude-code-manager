@@ -12,7 +12,7 @@ const fn case(name: &'static str, seed: fn() -> Seed, setup: fn(&mut TestApp, (f
     Case { name, seed, setup, shows, sidebar: false }
 }
 
-pub const CASES: [Case; 22] = [
+pub const CASES: [Case; 23] = [
     Case {
         name: "automations-tab",
         seed: pinned,
@@ -47,6 +47,7 @@ pub const CASES: [Case; 22] = [
     case("automations-ready", others, |app, _| overview(app, 7), &["setup-ready", "setup-enable", "automation-drift"]),
     case("automations-stale", others, |app, _| overview(app, 8), &["need-stale", "need-attention"]),
     case("automations-clock", others, |app, _| overview(app, 9), &["need-clock"]),
+    case("automations-history-unread", pinned, unread_history, &["need-history", "need-waiting", "quiet:16"]),
     case("automations-run", asking, asked, &["run-strip", "run-log", "run-log-foot", "run-session-open"]),
     case("automations-run-retried", others, retried, &["attempt-before", "run-log-foot"]),
     case("automations-run-missed", pinned, |app, _| run_page(app, 1, 1), &["run-never"]),
@@ -56,6 +57,13 @@ pub const CASES: [Case; 22] = [
     case("automations-survivor", surviving, survivor, &["automations-badge", "need-answer", "automation-setup"]),
     case("automations-session", pinned, session, &["automation-crumb", "crumb-run"]),
 ];
+
+fn unread_history(app: &mut TestApp, _: (f32, f32)) {
+    overview(app, 1);
+    std::fs::write(home(&app.config, 1).join("runs.jsonl"), "half a row\n").unwrap();
+    app.poll_until("its card", |rt| crate::support::elements(rt).has("need-history"));
+    app.settle();
+}
 
 /// A draft, one ready to enable, a stale one with a finding, one ahead of the clock and one whose run was tried again.
 fn others() -> Seed {

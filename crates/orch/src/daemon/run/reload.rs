@@ -124,9 +124,9 @@ impl Daemon {
         Ok(())
     }
 
-    pub(super) fn handoff(&mut self, caller: ConnId) {
+    pub(super) fn handoff(&mut self, caller: Option<ConnId>) {
         let mut notify = self.machine.take_subscribers();
-        notify.insert(caller);
+        notify.extend(caller);
         self.gap.expires = None;
         for (conn, token) in &self.watches {
             if notify.contains(conn) {

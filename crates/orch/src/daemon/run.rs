@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 
@@ -11,13 +10,14 @@ use claude_code_manager_core::store::paths::Roots;
 
 use super::conn::{Msg, Reply};
 use super::disk;
+use super::endpoint::{Endpoint, Lost};
 use super::host::{Host, Reduce};
 use super::ui::Peer;
 use crate::clock::Clock;
 use crate::config::OrchConfig;
 use crate::journal::{Index, Journal};
 use crate::lock::DaemonLocks;
-use crate::machine::{ConnId, Effect, Entry, Input, Machine, UiChat};
+use crate::machine::{ConnId, Effect, Entry, Input, Machine, Millis, UiChat};
 use crate::protocol::{Response, WatchLine, line};
 
 mod reload;
@@ -26,6 +26,9 @@ use ccm_domain::{
     Command, Event,
     backend::{ChatCommand, ChatEvent, wire::*},
 };
+
+/// How often a daemon checks that clients still find its socket, which nothing tells it.
+const LOOK_MS: Millis = 5_000;
 
 pub struct Daemon {
     cfg: OrchConfig,
@@ -45,9 +48,11 @@ pub struct Daemon {
     watches: BTreeMap<ConnId, String>,
     gap: reload::Gap,
     restoring: BTreeMap<String, ccm_domain::backend::shim::ShimHello>,
-    _held: DaemonLocks,
-    stop: Arc<AtomicBool>,
-    pub(super) accepting: Option<JoinHandle<()>>,
+    held: DaemonLocks,
+    pub(super) listening: Option<(Endpoint, JoinHandle<()>)>,
+    /// When the socket file is next looked at.
+    look_at: Millis,
+    lost: Option<Lost>,
 }
 
 impl Drop for Daemon {
@@ -58,7 +63,6 @@ impl Drop for Daemon {
 }
 
 impl Daemon {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: OrchConfig,
         clock: Arc<dyn Clock>,
@@ -67,9 +71,9 @@ impl Daemon {
         host: Host,
         journal: Journal,
         held: DaemonLocks,
-        stop: Arc<AtomicBool>,
     ) -> Daemon {
         let roots = disk::roots(&cfg);
+        let look_at = clock.now().saturating_add(LOOK_MS);
         Daemon {
             cfg,
             clock,
@@ -88,9 +92,10 @@ impl Daemon {
             watches: BTreeMap::new(),
             gap: reload::Gap::default(),
             restoring: BTreeMap::new(),
-            _held: held,
-            stop,
-            accepting: None,
+            held,
+            listening: None,
+            look_at,
+            lost: None,
         }
     }
 
@@ -99,10 +104,16 @@ impl Daemon {
         super::tests::inject_panic();
         loop {
             self.pump(None);
-            if self.machine.exited() {
+            if self.machine.exited() || self.unreachable() {
                 break;
             }
-            let wait = self.clock.wait_budget(self.machine.next_deadline());
+            let deadline = self
+                .machine
+                .next_deadline()
+                .into_iter()
+                .chain([self.look_at])
+                .min();
+            let wait = self.clock.wait_budget(deadline);
             let msg = match self.scheduler.budget(&*self.clock, wait) {
                 None => rx.recv().ok(),
                 Some(budget) => match rx.recv_timeout(budget) {
@@ -167,6 +178,23 @@ impl Daemon {
             }
         }
         self.finish()
+    }
+
+    /// Whether no client can reach this daemon again, whatever it still hosts.
+    fn unreachable(&mut self) -> bool {
+        let now = self.clock.now();
+        if now >= self.look_at {
+            self.look_at = now.saturating_add(LOOK_MS);
+            self.lost = self.listening.as_ref().and_then(|(at, _)| at.lost());
+        }
+        self.lost.is_some()
+    }
+
+    /// Whether every live session runs in a shim, which the next daemon can take over.
+    fn detachable(&self) -> bool {
+        self.machine
+            .sessions()
+            .all(|s| !s.warm() || s.shim_pid.is_some())
     }
 
     /// Feeds the machine every queued hosts event, and what those effects make the hosts say in turn.
@@ -528,27 +556,44 @@ impl Daemon {
 
     fn finish(&mut self) -> Result<(), String> {
         self.scheduler.stop();
-        self.stop.store(true, Ordering::SeqCst);
-        ccm_core::transport::local::connect_socket(&self.cfg.socket()).ok();
-        if let Some(accepting) = self.accepting.take() {
+        if let Some((endpoint, accepting)) = self.listening.take() {
+            endpoint.stop();
             accepting
                 .join()
                 .map_err(|_| "the accept thread panicked".to_owned())?;
+            endpoint.remove();
         }
-        std::fs::remove_file(self.cfg.socket()).ok();
-        if let Some(conn) = self.reload {
-            self.handoff(conn);
-            return Ok(());
+        let hosting = self.machine.sessions().any(|s| s.warm());
+        let adoptable = self.lost == Some(Lost::Socket)
+            && hosting
+            && self.detachable()
+            && self.held.current();
+        if self.reload.is_some() || adoptable {
+            self.handoff(self.reload);
+            return self.outcome();
         }
         self.host.shutdown();
-        self.journal
-            .write_index(&Index {
-                pid: std::process::id(),
-                sessions: Vec::new(),
-            })
-            .ok();
+        if self.held.owns_state() {
+            self.journal
+                .write_index(&Index {
+                    pid: std::process::id(),
+                    sessions: Vec::new(),
+                })
+                .ok();
+        }
         // Replies still owed (a watch) end with the daemon.
         self.replies.clear();
+        self.outcome()
+    }
+
+    /// A service manager restarts only a daemon that failed, so a persistent one that lost its socket says it did.
+    fn outcome(&self) -> Result<(), String> {
+        if self.lost.is_some() && self.cfg.timers.persist {
+            return Err(format!(
+                "the daemon's socket {} is gone",
+                self.cfg.socket().display()
+            ));
+        }
         Ok(())
     }
 }

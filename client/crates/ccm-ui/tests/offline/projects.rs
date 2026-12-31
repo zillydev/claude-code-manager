@@ -2044,6 +2044,87 @@ fn quitting_mid_send_sends_nothing_and_the_next_launch_has_the_draft() {
     next.pump_until("the prompt", |rt| went(rt, "After the restart"));
 }
 
+/// The registry's record of the one workspace made for `app`'s sends, by its id.
+fn registered(app: &TestApp) -> Option<(String, serde_json::Value)> {
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(app.config.registry_json()).ok()?).ok()?;
+    let id = made(app).first()?.file_name()?.to_str()?.to_owned();
+    let record = doc["workspaces"].get(&id)?.clone();
+    Some((id, record))
+}
+
+/// The creations `app` stored for sends still to be tried again.
+fn pending_creations(app: &TestApp) -> Vec<String> {
+    let doc = app.rt.state.shared().composer_doc();
+    doc.creations.iter().map(|(key, creation)| format!("{key} {}", creation.id)).collect()
+}
+
+/// `app` quit while its workspace was made: the next launch on the same files.
+fn next_launch(app: TestApp) -> TestApp {
+    let composer = std::fs::read_to_string(app.config.path().join("composer.json")).unwrap();
+    let (id, mut record) = registered(&app).expect("the workspace the first launch asked for");
+    let from = made(&app).remove(0);
+    start(playing(registry_seed()).files(move |config, ids| {
+        // Kept until its folder has moved.
+        let _app = app;
+        let to = std::path::Path::new(&ids[crate::registry::ROOT]).join("Personal/w").join(&id);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(from, &to).unwrap();
+        record["path"] = to.display().to_string().into();
+        let path = config.registry_json();
+        let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        doc["workspaces"][&id] = record;
+        std::fs::write(path, doc.to_string()).unwrap();
+        std::fs::write(config.path().join("composer.json"), composer).unwrap();
+    }))
+}
+
+/// Quits once the workspace of `text`'s send is made and before the app hears of it.
+fn quit_mid_create(text: &str) -> TestApp {
+    let mut app = start(playing(registry_seed()));
+    let held = press_held(&mut app, text);
+    drop(held);
+    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, || registered(&app).is_some()));
+    app.rt.update(ccm_ui::state::on_quit);
+    app.backend.shutdown();
+    app
+}
+
+#[test]
+fn a_send_tried_again_after_a_relaunch_goes_to_the_workspace_the_last_launch_asked_for() {
+    let mut app = next_launch(quit_mid_create("After the restart"));
+    let first = made(&app);
+    assert_eq!((first.len(), pending_creations(&app).len()), (1, 1));
+    new_under(&mut app, in_personal());
+    click(&mut app.rt, "composer");
+    // Edited before it is sent again, it is still the same start.
+    type_text(&mut app.rt, " today");
+    key(&mut app, Key::Enter);
+    app.pump_until("the prompt", |rt| went(rt, "After the restart today"));
+    assert_eq!(made(&app), first, "the retry reuses what the last launch made");
+    assert_eq!(pending_creations(&app), Vec::<String>::new(), "its creation is spent");
+
+    new_under(&mut app, in_personal());
+    send_first(&mut app, "Another");
+    app.pump_until("the next prompt", |rt| went(rt, "Another"));
+    assert_eq!(made(&app).len(), 2, "what comes next is another start");
+}
+
+#[test]
+fn a_prompt_dropped_after_a_relaunch_takes_its_creation_with_it() {
+    let mut app = next_launch(quit_mid_create("Never mind"));
+    assert_eq!(pending_creations(&app).len(), 1);
+    new_under(&mut app, in_personal());
+    click(&mut app.rt, "composer");
+    cmd(&mut app.rt, 'a');
+    key(&mut app, Key::Backspace);
+    leave(&mut app);
+    assert_eq!(pending_creations(&app), Vec::<String>::new());
+    new_under(&mut app, in_personal());
+    send_first(&mut app, "Something else");
+    app.pump_until("the prompt", |rt| went(rt, "Something else"));
+    assert_eq!(made(&app).len(), 2);
+}
+
 #[test]
 fn a_new_message_or_fold_keeps_the_project_selector_scroll_in_place() {
     use ccm_domain::backend::transcript::{Block, TranscriptDelta, TurnKind};

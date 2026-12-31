@@ -262,6 +262,35 @@ fn the_work_picker_lights_a_stray_folder_for_a_running_worker_newer_than_its_ses
     assert_eq!(bench.status, Some(Status::Running));
 }
 
+/// An id nothing lists reads as This Mac's, and one a remote's orphans name as their parent stands for a deleted one there.
+#[test]
+fn a_session_that_vanished_under_its_delete_confirm_never_takes_another_machines_orphans() {
+    let remote = Remote::new("omarchy").session("beeper-clone", "Their orphan", 9 * MIN);
+    let mut app = family(vec![worker("Rows", ROOT, MIN)]).remotes(vec![remote]).size(TALL).start();
+    let fleet = app.fleet.clone().unwrap();
+    let (theirs, root, rows) = (fleet.session("omarchy", 0), app.sid(ROOT), app.sid("Rows"));
+    app.pump_until("the remote's session", |rt| rt.state.session().data().row(&theirs).is_some());
+    let mut orphan = app.rt.state.session().data().row(&theirs).cloned().unwrap();
+    orphan.spawned_by = Some(root.clone());
+    fleet.push("omarchy", ccm_domain::Event::Sessions(vec![orphan]));
+    app.settle();
+    app.rt.update(|s, _| s.session_mut().ask_delete_of(vec![root.clone()]));
+    app.settle();
+    assert_eq!(elements(&app.rt).text("delete-title"), Some("Delete 1 session and 1 worker?"));
+
+    let here = app.rt.state.session().rows().iter().filter(|r| r.machine == ccm_domain::MachineId::Local);
+    let left = here.filter(|r| r.id != root && r.id != rows).cloned().collect();
+    fleet.push_local(ccm_domain::Event::Sessions(left));
+    app.pump_until("the family gone", |rt| rt.state.session().data().row(&root).is_none());
+    app.settle();
+    assert_eq!(elements(&app.rt).text("delete-title"), None);
+    app.rt.update(|s, _| s.session_mut().ask_delete_of(vec![root.clone()]));
+    app.rt.update(|s, _| s.session_mut().confirm_delete(vec![theirs.clone()]));
+    app.settle();
+    let deletes = |label: &str| fleet.sent_to(label).iter().any(|c| matches!(c, ccm_core::Command::Delete { .. }));
+    assert!(!deletes("omarchy") && !deletes("This Mac"), "it was asked of a session here");
+}
+
 #[test]
 fn deleting_a_session_another_machine_also_lists_takes_only_its_own_machines_workers() {
     let remote = Remote::new("omarchy").session("beeper-clone", "Their worker", 9 * MIN).session("beeper-clone", "Their copy", 8 * MIN);

@@ -104,7 +104,7 @@ fn gutter(a: &AutomationView, asks: &Asks<'_>, group: Group, t: &Theme) -> El {
     let need = needs(a, asks).first().copied();
     let broken = need.is_some_and(|need| match need {
         Need::Unopened(run) => run.status == RunStatus::Failed,
-        Need::Clock | Need::StuckCancel(_) => true,
+        Need::Clock | Need::History(_) | Need::StuckCancel(_) => true,
         Need::Answer(_) | Need::Stale => false,
     });
     let plain = |ink| el().key("status").size(size::ROW_DOT, size::ROW_DOT).radius(radii::PILL).fill(ink);

@@ -76,6 +76,21 @@ fn a_file_left_by_a_dead_holder_is_retaken() {
     assert_eq!(locks.holder("s1").map(|h| h.pid), Some(pid()));
 }
 
+/// The folder was deleted under the first holder and made again for the next, which locks another file at the same path.
+#[test]
+fn a_holder_whose_folder_was_replaced_leaves_the_next_holders_file() {
+    let (_tmp, locks) = dir("the ccm session daemon");
+    let take = || locks.acquire("s1").unwrap_or_else(|e| panic!("{e}"));
+    let first = take();
+    std::fs::remove_dir_all(&locks.dir).unwrap_or_else(|e| panic!("{e}"));
+    let second = take();
+    drop(first);
+    assert!(second.path().exists(), "the second holder's file was removed");
+    assert!(matches!(locks.acquire("s1"), Err(LockError::Held { .. })), "a third would run beside the second");
+    drop(second);
+    assert!(!locks.path("s1").exists());
+}
+
 #[test]
 fn a_rekey_moves_the_lock_to_the_new_id() {
     let (_tmp, locks) = dir("Claude Code Manager");

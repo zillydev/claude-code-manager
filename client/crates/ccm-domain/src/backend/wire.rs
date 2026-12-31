@@ -35,6 +35,9 @@ pub const AUTOMATIONS: &str = "automations";
 /// ends an older one's connection, so neither end uses it before the other declared this.
 pub const OPENCODE: &str = "opencode";
 
+/// A daemon that takes `ComposerCommand::SetCreation`.
+pub const CREATIONS: &str = "composer_creations";
+
 /// A daemon, or a session's shim, that takes `ChatCommand::CloseIdle`.
 pub const CLOSE_IDLE: &str = "close_idle";
 

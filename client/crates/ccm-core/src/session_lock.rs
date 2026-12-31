@@ -4,7 +4,8 @@
 //! The kernel drops a flock with the last descriptor of its holder, so a lock whose process died (a crash, SIGKILL) is
 //! free at once and a leftover file is simply re-taken: no pid is trusted to decide anything. The file's text
 //! (`<pid> <owner>`) only names the holder in a refusal. A holder unlinks its file before it lets go, and a taker checks
-//! that the file it locked is still the one at the path, so two takers never hold two inodes of one name.
+//! that the file it locked is still the one at the path, so two takers never hold two inodes of one name. Only deleting
+//! the folder under a holder breaks that, and such a holder leaves the file at the path to whoever took it since.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -20,11 +21,11 @@ pub struct LockDir {
     pub owner: String,
 }
 
-/// A held lock; dropping it removes the file and lets go.
+/// A held lock; dropping it removes the file, while that is still the one it holds, and lets go.
 #[derive(Debug)]
 pub struct SessionLock {
     /// Held open for the flock on it: closing it lets go.
-    _held: File,
+    held: File,
     path: PathBuf,
 }
 
@@ -79,14 +80,14 @@ impl LockDir {
             if !try_flock(&file, libc::LOCK_EX).map_err(LockError::Io)? {
                 return Err(LockError::Held { session: session.to_owned(), holder: read_holder(&mut file) });
             }
+            let mut lock = SessionLock { held: file, path: path.clone() };
             // A holder that let go unlinked this inode after it was opened: take the file now at the path instead.
-            let same = std::fs::metadata(&path).ok().zip(file.metadata().ok()).is_some_and(|(at, held)| at.ino() == held.ino());
-            if !same {
+            if !lock.current() {
                 continue;
             }
-            file.set_len(0).map_err(LockError::Io)?;
-            writeln!(file, "{} {}", std::process::id(), self.owner).map_err(LockError::Io)?;
-            return Ok(SessionLock { _held: file, path });
+            lock.held.set_len(0).map_err(LockError::Io)?;
+            writeln!(lock.held, "{} {}", std::process::id(), self.owner).map_err(LockError::Io)?;
+            return Ok(lock);
         }
         Err(LockError::Io(io::Error::other(format!("{} kept changing while it was taken", path.display()))))
     }
@@ -114,12 +115,20 @@ impl SessionLock {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Whether the file at the path is still the one held: another there is a later holder's.
+    pub fn current(&self) -> bool {
+        let at = std::fs::metadata(&self.path).ok().zip(self.held.metadata().ok());
+        at.is_some_and(|(at, held)| (at.dev(), at.ino()) == (held.dev(), held.ino()))
+    }
 }
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
         // Unlinked before the descriptor closes, so no later taker locks this inode once it is free.
-        std::fs::remove_file(&self.path).ok();
+        if self.current() {
+            std::fs::remove_file(&self.path).ok();
+        }
     }
 }
 

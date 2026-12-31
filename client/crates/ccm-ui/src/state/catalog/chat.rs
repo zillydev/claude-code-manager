@@ -551,7 +551,8 @@ impl Data {
             | ComposerCommand::MoveDraft { from: key, .. }
             | ComposerCommand::PushStash { key, .. }
             | ComposerCommand::RemoveStash { key, .. }
-            | ComposerCommand::ClearStashes { key } => self.composer_machine(key),
+            | ComposerCommand::ClearStashes { key }
+            | ComposerCommand::SetCreation { key, .. } => self.composer_machine(key),
         };
         let now = self.now_ms;
         let docs = self.docs_mut(&machine);

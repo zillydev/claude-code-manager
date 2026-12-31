@@ -512,3 +512,18 @@ fn a_shared_ids_host_on_the_hidden_machine_never_reads_as_the_shown_ones() {
     data.absorb(Event::Sessions(Vec::new()));
     assert_eq!(hosted(&data), ["both", "worker"], "once only omarchy lists it, the host is that session's");
 }
+
+/// Workspaces are made on This Mac alone, and another Mac's own desktop keeps its start screens under the same keys.
+#[test]
+fn a_pending_creation_is_this_macs_whatever_a_remote_stores_under_its_key() {
+    let mut data = Data::default();
+    let stored = |key: &str, id: &str| {
+        let command = ComposerCommand::SetCreation { key: key.into(), id: Some(id.into()) };
+        Event::Composer { rev: 1, doc: ComposerDoc::default().edited(command, 1) }
+    };
+    data.absorb(stored("lazy:dev", "ours"));
+    data.absorb(on(&omarchy(), stored("lazy:dev", "theirs")));
+    assert_eq!(data.composer.creation("lazy:dev"), Some("ours"));
+    data.absorb(on(&omarchy(), stored("lazy:other", "theirs")));
+    assert_eq!((data.composer.creation("lazy:dev"), data.composer.creation("lazy:other")), (Some("ours"), None));
+}

@@ -226,7 +226,8 @@ impl Shared {
             | ComposerCommand::SetPick { key, .. }
             | ComposerCommand::PushStash { key, .. }
             | ComposerCommand::RemoveStash { key, .. }
-            | ComposerCommand::ClearStashes { key } => resolve(key),
+            | ComposerCommand::ClearStashes { key }
+            | ComposerCommand::SetCreation { key, .. } => resolve(key),
             ComposerCommand::MoveDraft { from, to } => {
                 resolve(from);
                 resolve(to);

@@ -52,6 +52,7 @@ fn an_automation_needs_the_user_until_each_thing_it_asks_is_settled() {
         (AutomationView { unresolved: vec![failed.clone()], ..automation(false) }, Group::NeedsYou),
         (AutomationView { stale: true, ..automation(true) }, Group::NeedsYou),
         (AutomationView { clock_error: true, ..automation(true) }, Group::NeedsYou),
+        (AutomationView { history_error: Some("bad row".into()), ..automation(false) }, Group::NeedsYou),
         (AutomationView::default(), Group::Paused),
     ];
     for (a, group) in table {
@@ -63,7 +64,7 @@ fn an_automation_needs_the_user_until_each_thing_it_asks_is_settled() {
         .iter()
         .map(|need| match need {
             Need::Answer(Asker::Run(r)) | Need::Unopened(r) | Need::StuckCancel(r) => r.number,
-            Need::Answer(Asker::Session(_)) | Need::Clock | Need::Stale => 0,
+            Need::Answer(Asker::Session(_)) | Need::Clock | Need::History(_) | Need::Stale => 0,
         })
         .collect();
     assert_eq!(numbers, [9, 5, 3, 0], "a later run never hides an unopened one");

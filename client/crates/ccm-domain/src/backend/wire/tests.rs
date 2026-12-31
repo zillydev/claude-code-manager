@@ -34,6 +34,7 @@ fn every_command() {
         Meta(MetaCommand::Load),
         Meta(MetaCommand::SetPromoted { session: id(), promoted: true }),
         Composer(ComposerCommand::Load),
+        Composer(ComposerCommand::SetCreation { key: s(), id: Some(s()) }),
         LoadTodos,
         Todo {
             ask: 7,
