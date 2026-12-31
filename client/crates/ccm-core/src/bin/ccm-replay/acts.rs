@@ -142,7 +142,9 @@ fn append_steps(file: &Path, session: &str) -> Result<(), String> {
             .prepare("SELECT name, sql FROM src.sqlite_master WHERE type = 'table'")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        let tx = db.transaction()?;
+        // The write lock first: SQLite waits for it only where no read came before, and a reader rebuilding the WAL index
+        // holds it for a moment.
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (name, sql) in tables {
             let columns = sql.find('(').map_or("", |at| &sql[at..]);
             tx.execute_batch(&format!("CREATE TABLE IF NOT EXISTS main.\"{name}\" {columns}"))?;

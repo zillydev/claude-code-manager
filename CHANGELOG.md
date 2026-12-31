@@ -125,6 +125,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Esc right after you send always stops the prompt.** Pressing Esc, ⌃C or ⌘. in the moment before the session starts, or while its transcript is still opening, now brings the prompt back to the box. The Stop button does the same while the transcript opens.
 
+- **The app no longer crashes while it follows an Antigravity session.** Checking a session's database for changes could let `agy` shrink a file the app was still reading, which closed the app without a word.
+
 - **The last todo stops clear of the window's edge.** The Todos list keeps the same gap under its last row however its spaces and repos fold and unfold.
 
 - **The model panel covers the new session page's text cleanly.** It opens from the box's left edge, so in a small window no slivers of the title or the folder and branch icons show beside it, on any provider's tab.

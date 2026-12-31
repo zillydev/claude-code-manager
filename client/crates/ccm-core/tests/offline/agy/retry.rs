@@ -16,6 +16,8 @@ use crate::{NEVER, field};
 const MISSING: &str = "NOT_FOUND (code 404): Requested entity was not found.";
 const FAST: [Duration; 2] = [Duration::ZERO; 2];
 const HELD: [Duration; 2] = [NEVER; 2];
+/// The session the recording's agy mints.
+const SESSION: &str = "3ee1c1fb-3d5e-4153-97a1-812e39f37596";
 
 fn start(progress: bool, outcomes: &[Option<&str>], delays: [Duration; 2]) -> Run {
     start_with(progress, outcomes, delays, |_, sink| sink)
@@ -161,6 +163,23 @@ fn a_user_prompt_takes_over_the_wait_and_gets_its_own_budget() {
     assert_eq!(run.count(|e| matches!(e, ChatEvent::Failure { .. })), 0);
 }
 
+/// A reader that rebuilds the WAL index holds the write lock for a moment, as `reader` does here for longer.
+#[test]
+fn the_replay_waits_for_a_reader_that_holds_its_databases_write_lock() {
+    let mut run = start(true, &[Some(MISSING), None], HELD);
+    retry(&mut run, 1, NEVER);
+    let db = ccm_core::agy::steps::conversation_db(&ccm_core::real::agy_store(run.home.path()), SESSION);
+    let reader = rusqlite::Connection::open(db).unwrap();
+    reader.execute_batch("BEGIN IMMEDIATE").unwrap();
+    run.prompt("p2", "next", false);
+    run.written_until("the second prompt", |v| v["method"] == "session/prompt" && v["params"]["prompt"][0]["text"] == "next");
+    // Long enough for a replay that does not wait to give up.
+    ccm_core::timing::poll_interval(Duration::from_millis(200));
+    reader.execute_batch("ROLLBACK").unwrap();
+    assert!(matches!(run.turn_ended(), ChatEvent::TurnEnded { ok: true, .. }));
+    run.close();
+}
+
 #[test]
 fn closing_during_the_second_wait_cancels_it() {
     let mut run = start(true, &[Some(MISSING), Some(MISSING)], [Duration::ZERO, AGY_RETRY[1]]);
@@ -223,7 +242,7 @@ fn unexpected_exit_during_the_second_wait_reports_the_404_before_the_crash() {
 fn parent_status(home: &std::path::Path, status: &str) {
     use claude_code_manager_core::store::agy::testkit::{SummaryFixture, write_summaries};
 
-    let id = uuid::Uuid::parse_str("3ee1c1fb-3d5e-4153-97a1-812e39f37596").unwrap();
+    let id = uuid::Uuid::parse_str(SESSION).unwrap();
     let root = ccm_core::real::agy_store(home);
     write_summaries(&root, &[SummaryFixture { id, status, not_fully_idle: true, ..Default::default() }]);
 }

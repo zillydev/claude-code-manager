@@ -22,6 +22,7 @@ use ccm_domain::backend::transcript::{Block, Transcript, TurnKind};
 use crate::support::live::{
     ASK, Action, Backend, COMPOSER, CWD, DRAFT, FIRST, LAST, LiveJob, RUN, SESSION, STATUS, TAB, again, ask, asked_file, asking_settings,
     find_count, hit_cards, hit_sessions, last_row, minted_once, no_orphans, reply_row, run_token, shut_down_once, spawn_live,
+    spawn_live_after,
 };
 use crate::support::live_sandbox::{Sandbox, tally};
 
@@ -61,7 +62,7 @@ fn walk_each_cli_then_fork_find_and_reopen() {
             tally(Provider::Claude, "live-claude", || {
                 let walked = walk(sandbox, run, Provider::Claude, &claude_dir);
                 let _ = done.send(());
-                let sessions = fork_and_find(sandbox, run, &walked);
+                let sessions = fork_and_find(sandbox, run, &walked, &["live-claude"]);
                 // The other walks may still be on their first prompt: the Claude session and its fork are certain.
                 assert!(sessions >= 2, "find listed {sessions} sessions holding {run}, not the Claude session and its fork");
             })
@@ -73,7 +74,7 @@ fn walk_each_cli_then_fork_find_and_reopen() {
             panic!("the Claude walk ended without its session");
         }
         tally(Provider::Agy, "live-fork-find-agy", || {
-            let sessions = fork_and_find(sandbox, run, &agy);
+            let sessions = fork_and_find(sandbox, run, &agy, &["live-agy", "live-claude"]);
             assert!(sessions >= 3, "find listed {sessions} sessions holding {run}: the Claude and Agy sessions and the Agy fork at least");
         });
         joined(claude);
@@ -128,8 +129,9 @@ fn walk(sandbox: &Sandbox, run: &str, provider: Provider, cwd: &Path) -> Walked 
 }
 
 /// Forks `source` from its first reply and finds `run` globally: the fork is beside its source, every hit says `run`,
-/// the first hit opens a session holding it on disk, and the number of sessions find lists comes back.
-fn fork_and_find(sandbox: &Sandbox, run: &str, source: &Walked) -> usize {
+/// the first hit opens a session holding it on disk, and the number of sessions find lists comes back. It starts once the
+/// walks `after` ended.
+fn fork_and_find(sandbox: &Sandbox, run: &str, source: &Walked, after: &[&str]) -> usize {
     let name = match source.provider {
         Provider::Claude => "live-fork-find-claude",
         Provider::Agy => "live-fork-find-agy",
@@ -152,7 +154,7 @@ fn fork_and_find(sandbox: &Sandbox, run: &str, source: &Walked) -> usize {
         config: &[],
         unwaited: &[],
     };
-    let live = spawn_live(&job);
+    let live = spawn_live_after(&job, after);
     live.reached(&["start", "shown", "opened", "forked", "searching", "found", "jumped", "details", "end"]);
     shut_down_once(&live);
     no_orphans(&live, std::slice::from_ref(&source.cwd));
@@ -230,7 +232,7 @@ fn reopen(sandbox: &Sandbox, run: &str, provider: Provider, (id, transcript): (&
         config: &left,
         unwaited: &[],
     };
-    let live = spawn_live(&job);
+    let live = spawn_live_after(&job, &[&format!("live-{}", provider.as_str())]);
     live.reached(&["start", "opened", "asked", "replied", "listed", "end"]);
     shut_down_once(&live);
     no_orphans(&live, &[cwd.to_path_buf()]);

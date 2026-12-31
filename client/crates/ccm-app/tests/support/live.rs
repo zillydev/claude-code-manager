@@ -7,7 +7,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ccm_core::process::{phys_footprint, wait_group_gone};
 pub use ccm_core::real::live_log::{
@@ -96,9 +96,14 @@ pub struct LiveRun {
     pub tree: Elements,
 }
 
-/// Runs `job` dark in its own claimed folder and Rune root, holding a GPU slot, and fails naming the job
-/// when the process fails or an action does.
+/// `spawn_live_after` for a job that follows no other.
 pub fn spawn_live(job: &LiveJob) -> LiveRun {
+    spawn_live_after(job, &[])
+}
+
+/// Runs `job` dark in its own claimed folder and Rune root, holding a GPU slot, and fails naming it when the process or an
+/// action fails. `after` names the jobs whose end it waited for, whose queueing (`live-queue.sh`) held it up too.
+pub fn spawn_live_after(job: &LiveJob, after: &[&str]) -> LiveRun {
     assert!(
         std::env::var(APP_TESTS_ENV).is_ok_and(|v| v == "1"),
         "run client/scripts/app-tests.sh: binary tests run only after its structure gates and tooling test"
@@ -160,7 +165,10 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let after = if after.is_empty() { "-".to_owned() } else { after.join(",") };
+    slot_line(job.name, "asks", &format!(" {after}"));
     let _slot = gpu_slot::take();
+    slot_line(job.name, "holds", "");
     let started = Instant::now();
     mark(&mut command);
     let mut child = command.spawn().unwrap_or_else(|e| panic!("{}: {BIN}: {e}", job.name));
@@ -200,11 +208,18 @@ pub fn spawn_live(job: &LiveJob) -> LiveRun {
         errors.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
     });
     let status = child.wait().unwrap_or_else(|e| panic!("{}: {e}", job.name));
+    slot_line(job.name, "frees", "");
     let said = stderr.join("\n");
     assert!(status.success(), "{} failed ({status}) after marks {marks:?}:\n{said}", job.name);
     assert!(failed.is_empty(), "{} (marks {marks:?}): {failed:?}\n{said}", job.name);
     let raw = std::fs::read_to_string(&tree).unwrap_or_else(|e| panic!("{}: {e}", tree.display()));
     LiveRun { name: job.name.to_owned(), marks, footprints, reads, stderr, tree: parse_tree(&raw) }
+}
+
+/// What `live-queue.sh` reads: when, in epoch seconds, job `name` asked for its GPU slot, got it and was done with it.
+fn slot_line(name: &str, does: &str, after: &str) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    println!("ccm-gpu-slot: {name} {does} {now:.3}{after}");
 }
 
 /// `stderr`'s lines, read to its end; with `run` (`$CCM_LIVE_RUN`), each line's process group and sessions (`named`) are

@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, ErrorCode, TransactionBehavior};
 
 use super::codec::{self, COLUMNS};
 use super::{CachedFile, SCHEMA_VERSION};
+use crate::store::sqlite::create_private;
 
 /// Short: another process holding the file costs a cold parse or a deferred write, never a stalled startup.
 const BUSY: Duration = Duration::from_millis(100);
@@ -67,12 +68,7 @@ pub(super) fn open(path: &Path) -> Result<(Connection, bool), Failure> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Created before SQLite opens it, so the file and its WAL are the user's alone from the start.
-        std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
-    }
+    create_private(path)?;
     let empty = std::fs::metadata(path)?.len() == 0;
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(BUSY)?;

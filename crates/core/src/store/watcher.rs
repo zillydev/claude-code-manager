@@ -32,14 +32,18 @@ pub fn watch_file(path: &Path, tx: Sender<()>) -> Result<FileWatcher> {
     Ok(FileWatcher { _watching: Arc::new(Mutex::new(watcher)) })
 }
 
-/// Whether a changed file is one of the session's: its database and WAL, its rename, its export.
+/// Whether a changed file is one of the session's: its database and WAL, its rename, its export. Not its `-shm`, which
+/// ccm's own look can reset once `agy` is gone: waking on that would look again.
 fn is_session_file(path: &Path, id: &str) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    if name.ends_with("-shm") {
+        return false;
+    }
     name.starts_with(&format!("{id}.db")) || name == format!("{id}.pbtxt") || name == "transcript_full.jsonl"
 }
 
-/// How often a database is looked at: what its CLI commits shows this soon. A look costs a `stat` and a 96-byte read
-/// (Agy) or a query of one row (OpenCode), and a change a render of the session.
+/// How often a database is looked at: what its CLI commits shows this soon. A look costs a `stat` and a connection
+/// that reads the WAL-index header (Agy) or one row (OpenCode), and a change a render of the session.
 pub const WAL_POLL: Duration = Duration::from_millis(250);
 
 /// Watches an `agy` session's files through directories `agy` already made: ccm never creates one in its tree.
@@ -53,7 +57,6 @@ pub fn watch_agy_session(db_path: &Path, tx: Sender<()>) -> Result<(FileWatcher,
     // root/brain, brain/<id>, .system_generated, logs: each one's arrival is a change on the way to the export.
     let way: Vec<PathBuf> = logs.ancestors().take_while(|d| d.starts_with(files.root.join("brain"))).map(Path::to_path_buf).collect();
     let tails: Vec<PathBuf> = way.iter().filter_map(|d| d.strip_prefix(&files.root).ok().map(Path::to_path_buf)).collect();
-    let wal = files.db.with_extension("db-wal");
     let polled = tx.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<NotifyEvent>| {
         let wakes = |p: &PathBuf| is_session_file(p, &id) || tails.iter().any(|t| p.ends_with(t));
@@ -67,9 +70,9 @@ pub fn watch_agy_session(db_path: &Path, tx: Sender<()>) -> Result<(FileWatcher,
         watcher.watch(annotations, RecursiveMode::NonRecursive)?;
     }
     let watcher = Arc::new(Mutex::new(watcher));
-    let shm = wal.with_extension("db-shm");
+    let db = files.db.clone();
     // It moves once when a commit's frames land and again when SQLite publishes it, should a look fall between the two.
-    poll("ccm-agy-wal", move || WalStamp::of(&wal, &shm), polled, Arc::downgrade(&watcher))?;
+    poll("ccm-agy-wal", move || WalStamp::of(&db), polled, Arc::downgrade(&watcher))?;
     // Deepest first, then the root, whose `brain/` is the first step down.
     let mut dirs = way;
     dirs.push(files.root.clone());
@@ -235,10 +238,11 @@ mod tests {
     fn a_commit_published_after_its_last_wal_write_wakes_the_tail() {
         use std::io::{Seek, SeekFrom, Write};
         let db = AgyDb::new("commit");
-        fs::write(&db.0, b"").unwrap();
+        let agy = rusqlite::Connection::open(&db.0).unwrap();
+        agy.execute_batch("pragma journal_mode = wal; create table steps(n integer);").unwrap();
         let mut wal = fs::OpenOptions::new().create(true).append(true).open(db.0.with_extension("db-wal")).unwrap();
-        let mut shm = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(db.0.with_extension("db-shm")).unwrap();
-        shm.write_all(&[0u8; 32 * 1024]).unwrap();
+        // Open to the end: closing it would drop `agy`'s locks.
+        let mut shm = fs::OpenOptions::new().write(true).open(db.0.with_extension("db-shm")).unwrap();
         let (tx, rx) = channel();
         let (_w, _logs) = watch_agy_session(&db.0, tx).unwrap();
         quiet(&rx);
@@ -248,6 +252,7 @@ mod tests {
         shm.seek(SeekFrom::Start(16)).unwrap();
         shm.write_all(&7u32.to_ne_bytes()).unwrap();
         rx.recv_timeout(Duration::from_secs(3)).expect("the commit published in the WAL-index header woke nothing");
+        drop((agy, shm));
     }
 
     /// Each transaction a connection agy keeps open commits wakes the tail, as SQLite itself writes the files.

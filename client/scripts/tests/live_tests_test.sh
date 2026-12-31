@@ -12,7 +12,7 @@
 # installed, and the version they ran is named; a process group a test recorded that outlives the run fails it, a failed one
 # included, as does any process with a file of the run open, of which the runner ends OpenCode's service and the daemon's
 # shim and names the rest; trees still running at the deadline (2× the budget) are ended,
-# with KILL when they ignore TERM; and a TERM to the runner ends the trees before it exits. Nothing real runs: no
+# with KILL when they ignore TERM; queueing for a GPU slot counts in neither the budget nor the deadline; and a TERM to the runner ends the trees before it exits. Nothing real runs: no
 # CLI, no model turn.
 set -Eeuo pipefail
 
@@ -74,7 +74,7 @@ TOKEN="sk-ant-oat01-stub-token-never-printed"
 HOME_DIR="$TMP/home"
 AUTH="$HOME_DIR/.config/claude-code-manager/agents/agy-home/.gemini"
 mkdir -p "$TMP/client/scripts" "$TMP/bin" "$AUTH/antigravity-cli"
-cp "$CLIENT/scripts/live-tests.sh" "$CLIENT/scripts/live-signins.sh" "$TMP/client/scripts/"
+cp "$CLIENT/scripts/live-tests.sh" "$CLIENT/scripts/live-signins.sh" "$CLIENT/scripts/live-queue.sh" "$TMP/client/scripts/"
 mkdir -p "$TMP/scripts"
 cp "$CLIENT/../scripts/cool.sh" "$TMP/scripts/"
 # What the shells of the user's own terminals export.
@@ -148,6 +148,13 @@ $seen
 if [[ -n "\${STUB_APP_GROUP:-}" ]]; then echo "\$STUB_APP_GROUP" >"\$CCM_LIVE_RUN/groups/walk"; fi
 if [[ -n "\${STUB_RESIST:-}" ]]; then trap '' TERM; sleep "\$STUB_RESIST.4"; fi
 if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.2"; fi
+# STUB_QUEUE: a walk asks for a GPU slot, gets it after that many seconds and is done.
+if [[ -n "\${STUB_QUEUE:-}" ]]; then
+  echo "ccm-gpu-slot: live-claude asks \$(date +%s) -"
+  sleep "\$STUB_QUEUE"
+  echo "ccm-gpu-slot: live-claude holds \$(date +%s)"
+  echo "ccm-gpu-slot: live-claude frees \$(date +%s)"
+fi
 cat "\$STUB_APP_LOG"
 exit "\${STUB_APP_RC:-0}"
 STUB
@@ -291,7 +298,7 @@ mkdir -p "$TMP/bg-deadline" "$TMP/bg-term" "$TMP/bg-early/usertemp"
   rm -f "$TMP/bg-deadline.pid"
   out="$(cat "$TMP/bg-deadline/out")"
   [[ "$rc" == 1 ]] || fail "a run past its deadline exited $rc, not 1: $out"
-  says "the trees still ran 2s after they started (2× the 1s budget); ended them"
+  says "a tree still ran after 2s beside its queueing for a GPU slot (2× the 1s budget); ended them all"
   left="$(pgrep -lf "sleep $hang\.4" || true)"
   if [[ -n "$left" ]]; then
     pkill -KILL -f "sleep $hang\.4" || true
@@ -301,6 +308,21 @@ mkdir -p "$TMP/bg-deadline" "$TMP/bg-term" "$TMP/bg-early/usertemp"
 ) >"$TMP/bg-deadline.log" 2>&1 </dev/null &
 bg_pids+=("$!")
 bg_names+=("bg-deadline")
+
+# A tree that queues for a GPU slot past the deadline is left to run.
+sed 's/finished in [0-9.]*s/finished in 0.50s/' "$TMP/core.log" >"$TMP/bg-queue-core.log"
+sed 's/finished in [0-9.]*s/finished in 0.50s/' "$TMP/app.log" >"$TMP/bg-queue-app.log"
+mkdir -p "$TMP/bg-queue"
+(
+  trap - EXIT INT TERM
+  rc=0
+  env -u XDG_CONFIG_HOME STUB_OUT="$TMP/bg-queue" STUB_QUEUE=4 HOME="$BG_HOME" STUB_CORE_LOG="$TMP/bg-queue-core.log" \
+    STUB_OPENCODE_LOG="$TMP/opencode.log" STUB_APP_LOG="$TMP/bg-queue-app.log" PATH="$TMP/bin:$PATH" \
+    bash "$TMP/client/scripts/live-tests.sh" --budget 1 >"$TMP/bg-queue/out" 2>&1 </dev/null || rc=$?
+  [[ "$rc" == 0 ]] || fail "a run that queued 4 s with a deadline of 2 s exited $rc: $(cat "$TMP/bg-queue/out")"
+) >"$TMP/bg-queue.log" 2>&1 </dev/null &
+bg_pids+=("$!")
+bg_names+=("bg-queue")
 
 # A TERM to the runner ends the trees' process groups and waits for them before it exits.
 (
@@ -460,6 +482,23 @@ expect_exit 1
 says "20 integration tests passed but 19 printed a ccm-live-test line: declare each with live!"
 
 canned 18 1 45.00
+expect_exit 1
+says "over budget: 45.00s >= 45s"
+
+# A walk that queued 20 s behind another checkout's run: that comes off, and what is left is held to the budget.
+queued() {
+  canned 18 1 "$1"
+  sed -i '' '/Running tests\/live/a\
+ccm-gpu-slot: live-claude asks 1798700000.000 -\
+ccm-gpu-slot: live-claude holds 1798700020.000\
+ccm-gpu-slot: live-claude frees 1798700050.000
+' "$TMP/app.log"
+  sed -i '' 's/finished in [0-9.]*s/finished in 12.00s/' "$TMP/core.log"
+}
+queued 64.99
+expect_exit 0
+says "the slowest tree ran 44.99s (budget 45s): it finished in 64.99s, 20.00s of them queueing for a GPU slot"
+queued 65.00
 expect_exit 1
 says "over budget: 45.00s >= 45s"
 

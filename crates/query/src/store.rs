@@ -13,6 +13,7 @@ use serde_json::json;
 use claude_code_manager_core::store::agy::transcript;
 use claude_code_manager_core::store::paths::Roots;
 use claude_code_manager_core::store::recorded::read_recorded;
+use claude_code_manager_core::store::sqlite::create_private;
 use claude_code_manager_core::store::{open_session, Provider};
 
 use crate::children;
@@ -266,12 +267,7 @@ impl Store {
     }
 
     fn connect(path: &Path) -> Result<Connection> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Created before SQLite opens it, so the file and its WAL are the user's alone from the start.
-            std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
-        }
+        create_private(path).with_context(|| format!("could not create {}", path.display()))?;
         let conn = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
         conn.busy_timeout(BUSY)?;
         conn.execute_batch(PRAGMAS)?;

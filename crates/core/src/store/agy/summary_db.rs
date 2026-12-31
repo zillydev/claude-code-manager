@@ -85,7 +85,7 @@ fn read_summaries(db: &Path) -> rusqlite::Result<Summaries> {
 type SummariesCache = HashMap<PathBuf, (DbStamp, Arc<Summaries>)>;
 
 /// `<root>/conversation_summaries.db`, re-read only when it or its WAL changed: `agy` rewrites a row on every
-/// run-state change, and a poll must not open SQLite for nothing. A root without one reads as empty.
+/// run-state change, and a poll must not read every row for nothing. A root without one reads as empty.
 pub fn summaries(root: &Path) -> Result<Arc<Summaries>, String> {
     static CACHE: OnceLock<Mutex<SummariesCache>> = OnceLock::new();
     let db = root.join("conversation_summaries.db");

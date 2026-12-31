@@ -16,8 +16,9 @@
 # counts and the OpenCode it ran; it fails when either of the trees that sign in passed no test, an integration test
 # passed without that line, a provider ran no test that the run targets (Claude and agy always, Codex when signed in,
 # OpenCode unless its tests say that there is none, with a filter only those it names), the largest
-# cargo `finished in` is at least S seconds, the trees still run 2×S seconds after they started (they are then ended),
-# or a process group a test ran, a process naming a test's session or one with a file of the run open outlives the run.
+# cargo `finished in` is at least S seconds or a tree still runs 2×S seconds after it started (all are then ended), its
+# queueing for a GPU slot behind other checkouts' runs counted in neither (live-queue.sh), or a process group a test ran, a
+# process naming a test's session or one with a file of the run open outlives the run.
 # Each tree runs in a process group of its own, which a deadline, an INT or a TERM ends (KILL after about 2 s of TERM) and
 # waits for before the run's folder goes. Real model turns, so it runs on demand only.
 set -euo pipefail
@@ -29,6 +30,8 @@ source "$CLIENT/../scripts/cool.sh"
 say() { printf '\033[1;35m[live]\033[0m %s\n' "$*" >&2; }
 # shellcheck source=live-signins.sh
 source "$CLIENT/scripts/live-signins.sh"
+# shellcheck source=live-queue.sh
+source "$CLIENT/scripts/live-queue.sh"
 
 if [[ "${1:-}" != --budget || ! "${2:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   echo "usage: live-tests.sh --budget S [TEST NAME FILTER...]" >&2
@@ -36,7 +39,7 @@ if [[ "${1:-}" != --budget || ! "${2:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
 fi
 BUDGET="$2"
 shift 2
-# Wall-clock seconds the trees may run before they are ended, whole.
+# Wall-clock seconds a tree may run, beside its queueing, before all are ended, whole.
 DEADLINE="$(awk -v b="$BUDGET" 'BEGIN { d = 2 * b; print (d == int(d)) ? d : int(d) + 1 }')"
 # Read and validate before live_signins clears CCM_LIVE_* so child trees never inherit test timing overrides and
 # invalid values never fail inside finish() before RUN is removed.
@@ -54,12 +57,30 @@ live_signins
 live_run ccm-live
 WORKERS=()
 
-# Whether a worker still runs: one that exited stays a zombie until `wait`, which a signal still reaches.
+# Whether worker PID still runs: one that exited stays a zombie until `wait`, which a signal still reaches.
+running() {
+  local state
+  state="$(ps -o stat= -p "$1" 2>/dev/null || true)"
+  [[ -n "$state" && "$state" != Z* ]]
+}
+
 workers_running() {
-  local pid state
+  local pid
   for pid in ${WORKERS[@]+"${WORKERS[@]}"}; do
-    state="$(ps -o stat= -p "$pid" 2>/dev/null || true)"
-    if [[ -n "$state" && "$state" != Z* ]]; then return 0; fi
+    if running "$pid"; then return 0; fi
+  done
+  return 1
+}
+
+# Whether a tree still running has had DEADLINE seconds, its queueing for a GPU slot aside.
+past_deadline() {
+  local i elapsed=$((SECONDS - started))
+  [[ $elapsed -ge $DEADLINE ]] || return 1
+  for i in "${!WORKERS[@]}"; do
+    if running "${WORKERS[$i]}" \
+      && awk -v e="$elapsed" -v q="$(queued_by "$(date +%s)" "${LOGS[$i]}")" -v d="$DEADLINE" 'BEGIN { exit !(e - q >= d) }'; then
+      return 0
+    fi
   done
   return 1
 }
@@ -123,6 +144,8 @@ if [[ "$#" -eq 0 ]]; then app_filters=(live::); fi
 own_group() { exec perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "$ARGV[0]: $!"' "$@"; }
 
 say "running the trees (deadline ${DEADLINE}s); their logs follow once all end"
+# In the order of WORKERS.
+LOGS=("$RUN/core.log" "$RUN/opencode.log" "$RUN/app.log")
 set +e
 # OpenCode's tests come last by name and wait for no model, so beside the others they add nothing to the run's time. Four at
 # once, since each has a service of up to 350 MB.
@@ -141,7 +164,7 @@ WORKERS+=("$app")
 started=$SECONDS
 late=0
 while workers_running; do
-  if [[ $((SECONDS - started)) -ge $DEADLINE ]]; then
+  if past_deadline; then
     late=1
     stop_workers
     break
@@ -160,10 +183,9 @@ sed 's/^/[core] /' "$RUN/core.log"
 sed 's/^/[opencode] /' "$RUN/opencode.log"
 sed 's/^/[app] /' "$RUN/app.log"
 if [[ $late == 1 ]]; then
-  say "the trees still ran ${DEADLINE}s after they started (2× the ${BUDGET}s budget); ended them"
+  say "a tree still ran after ${DEADLINE}s beside its queueing for a GPU slot (2× the ${BUDGET}s budget); ended them all"
   exit 1
 fi
-LOGS=("$RUN/core.log" "$RUN/opencode.log" "$RUN/app.log")
 status=$core_status
 if [[ "$status" -eq 0 ]]; then status=$opencode_status; fi
 if [[ "$status" -eq 0 ]]; then status=$app_status; fi
@@ -225,7 +247,7 @@ if [[ "$status" -eq 0 ]]; then
   fi
 fi
 
-secs="$(cat "${LOGS[@]}" | sed -n 's/^test result: .*finished in \([0-9.]*\)s$/\1/p' | sort -n | tail -1)"
+read -r secs queued finished <<<"$(slowest "${LOGS[@]}")"
 if [[ -z "$secs" ]]; then
   say "no cargo test printed a finished in"
   secs="?"
@@ -234,5 +256,9 @@ elif [[ "$status" -eq 0 ]] && awk -v s="$secs" -v b="$BUDGET" 'BEGIN { exit !(s 
   say "over budget: ${secs}s >= ${BUDGET}s"
   status=1
 fi
-say "the slowest tree finished in ${secs}s (budget ${BUDGET}s)"
+if [[ "${queued:-0.00}" == 0.00 ]]; then
+  say "the slowest tree finished in ${secs}s (budget ${BUDGET}s)"
+else
+  say "the slowest tree ran ${secs}s (budget ${BUDGET}s): it finished in ${finished}s, ${queued}s of them queueing for a GPU slot"
+fi
 exit "$status"

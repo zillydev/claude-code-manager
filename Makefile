@@ -147,13 +147,14 @@ _test-client:
 	run check-structure 'bash client/scripts/tests/check_structure_test.sh'; \
 	run app-tests-script 'bash client/scripts/tests/app_tests_test.sh'; \
 	run live-tests-script 'bash client/scripts/tests/live_tests_test.sh'; \
+	run live-queue-script 'bash client/scripts/tests/live_queue_test.sh'; \
 	run bundle-app-script 'bash client/scripts/tests/bundle_app_test.sh'; \
 	run install-app-script 'bash client/scripts/tests/install_app_test.sh'; \
 	$(PAR_WAIT)
 
 # The live tests (client/scripts/live-tests.sh): ccm-core's integration tests and ccm-app's live walks on the installed
 # claude, agy, codex and opencode at once, each test in a sandbox of its own, so sibling worktrees run them at once too; the
-# largest cargo `finished in` must stay under the budget. Real model turns, so never part of `test`.
+# largest cargo `finished in`, less its queueing for a GPU slot, must stay under the budget. Real model turns, so never part of `test`.
 # Then crates/orch's live tests (scripts/orch-live.sh): `ran` fails the run when one named here did not run.
 LIVE_BUDGET_S := 45
 ORCH_LIVE := $(foreach cli,claude agy codex opencode,$(cli)_session_lifecycle $(cli)_workspace_guidance $(cli)_automation_reload) guidance::payload::agy_full_startup_and_guard
