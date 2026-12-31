@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# A bare `cargo test` of a shared crate runs each test binary through cargo-runner.sh at utility QoS, in a work slot and on
-# 4 threads; `cargo run`, --ignored tests, client/ and a run under the heavy-test lock go straight through. Real cargo
-# and the real .cargo/config.toml on a scratch workspace, with stubs for work-slot.sh and taskpolicy that log and exec.
+# A bare `cargo test` in crates/ or client/crates/ runs each test binary through cargo-runner.sh at utility QoS, in a work
+# slot and on 4 threads; `cargo run`, --ignored tests, heavy-test lock, and CCM_NO_WORK_SLOT go straight through.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
@@ -9,7 +8,7 @@ TMP="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "cargo_runner_test: $*" >&2; exit 1; }
 
-unset CCM_COOLED CCM_NO_COOL CCM_HEAVY_LOCK_HELD CCM_WORK_SLOT_HELD RUST_TEST_THREADS CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
+unset CCM_COOLED CCM_NO_COOL CCM_HEAVY_LOCK_HELD CCM_WORK_SLOT_HELD CCM_NO_WORK_SLOT RUST_TEST_THREADS CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 export LOG="$TMP/log"
 mkdir -p "$TMP/bin" "$TMP/scripts" "$TMP/.cargo"
 cp "$REPO/.cargo/config.toml" "$TMP/.cargo/"
@@ -43,7 +42,8 @@ fn live() {
 RS
 }
 crate "$TMP/crates/probe"
-crate "$TMP/client/probe"
+crate "$TMP/client/crates/probe"
+crate "$TMP/outside/probe"
 
 # logs WANT DIR CARGO-ARGS...: what running cargo in DIR logs, one line per step.
 logs() {
@@ -59,7 +59,12 @@ RUST_TEST_THREADS=2 logs "${cooled}test threads=2" crates/probe test -q
 logs live crates/probe test -q -- --ignored
 logs 'run ["a b"]' crates/probe run -q -- "a b"
 CCM_HEAVY_LOCK_HELD=1 logs "test threads=" crates/probe test -q
-logs "test threads=" client/probe test -q
+CCM_NO_WORK_SLOT=1 logs "test threads=" crates/probe test -q
+logs "${cooled}test threads=4" client/crates/probe test -q
+logs live client/crates/probe test -q -- --ignored
+CCM_HEAVY_LOCK_HELD=1 logs "test threads=" client/crates/probe test -q
+CCM_NO_WORK_SLOT=1 logs "test threads=" client/crates/probe test -q
+logs "test threads=" outside/probe test -q
 status=0
 (cd "$TMP/crates/probe" && PATH="$TMP/bin:$PATH" LOG=/no/such/dir/log cargo test -q >/dev/null 2>&1) || status=$?
 [ "$status" = 101 ] || fail "a failing test left cargo test with status $status, not 101"

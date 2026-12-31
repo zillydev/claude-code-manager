@@ -51,8 +51,8 @@ cd "$CLIENT"
 # The filters go to the test harness, which takes several (cargo's own TESTNAME takes one).
 args=()
 if [[ "${#filters[@]}" -gt 0 || "${#harness[@]}" -gt 0 ]]; then args=(-- ${filters[@]+"${filters[@]}"} ${harness[@]+"${harness[@]}"}); fi
-# The tooling test vouches for the binary tests only if it ran, so it is named exactly and must be the one that passed.
-out="$(cargo test -p ccm-app --bin ccm-app --locked -- --exact tests::rune_tooling_is_compiled_in)" || { printf '%s\n' "$out"; exit 1; }
+# The tooling test vouches for the binary tests only if it ran; skip work-slot queueing for this 1 ms compile-time check.
+out="$(CCM_NO_WORK_SLOT=1 cargo test -p ccm-app --bin ccm-app --locked -- --exact tests::rune_tooling_is_compiled_in)" || { printf '%s\n' "$out"; exit 1; }
 printf '%s\n' "$out"
 if [[ "$out" != *"test result: ok. 1 passed;"* ]]; then
   echo "app-tests: tests::rune_tooling_is_compiled_in did not run; restore it in ccm-app/src/main.rs before any binary test spawns ccm-app" >&2

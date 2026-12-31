@@ -2,8 +2,7 @@
 [build]
 jobs = 4
 
-# Queues a bare `cargo test` of the shared crates with the other checkouts' suites, as `make test` is; the work slots are
-# built on macOS tools.
+# Queues bare `cargo test` in both workspaces with other checkouts' suites, as `make test` does.
 [target.'cfg(target_os = "macos")']
 runner = "scripts/cargo-runner.sh"
 
