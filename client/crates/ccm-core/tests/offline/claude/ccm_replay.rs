@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::{Arc, Barrier};
 
 use ccm_core::driver::{ChatDriver, DriverError, DriverInput};
 use ccm_domain::backend::chat::{ChatEvent, HostPhase, PromptStage};
@@ -92,6 +93,43 @@ fn the_log_keeps_every_stdin_line_in_the_order_it_was_read() {
     let lines = logged_until(&log, "the prompt", |l| l["type"] == "user");
     let kinds: Vec<_> = lines.iter().map(|l| l["request"]["subtype"].as_str().unwrap_or(l["type"].as_str().unwrap_or_default())).collect();
     assert_eq!(kinds[..3], ["initialize", "get_settings", "user"], "{lines:#?}");
+}
+
+#[test]
+fn replays_sharing_a_log_never_write_inside_each_others_lines() {
+    const CLIS: usize = 4;
+    const LINES: usize = 2_000;
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let log = dir.path().join("stdin.log");
+    let said = |who: usize| (0..LINES).map(|n| format!("{who}:{n}")).collect::<Vec<_>>();
+    let spawned = |_| {
+        std::process::Command::new(replay())
+            .args([claude_trace("turn-reply"), "--log".into(), path(&log)])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let clis: Vec<_> = (0..CLIS).map(spawned).collect();
+    // All run before any is fed, so their writes meet in the log.
+    let start = Arc::new(Barrier::new(CLIS));
+    let feed = |(who, mut cli): (usize, std::process::Child)| {
+        let (start, lines) = (Arc::clone(&start), said(who).join("\n") + "\n");
+        std::thread::spawn(move || {
+            let mut stdin = cli.stdin.take().unwrap_or_else(|| panic!("no stdin"));
+            start.wait();
+            std::io::Write::write_all(&mut stdin, lines.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+            drop(stdin);
+            cli.wait().unwrap_or_else(|e| panic!("{e}"))
+        })
+    };
+    let runs: Vec<_> = clis.into_iter().enumerate().map(feed).collect();
+    assert!(runs.into_iter().all(|run| run.join().is_ok()), "every replay read all it was sent");
+    let logged = std::fs::read_to_string(&log).unwrap_or_else(|e| panic!("{e}"));
+    for who in 0..CLIS {
+        let from = |l: &&str| l.starts_with(&format!("{who}:"));
+        assert_eq!(logged.lines().filter(from).collect::<Vec<_>>(), said(who), "every line of {who}'s whole and in order");
+    }
 }
 
 /// The driver holds its first prompt until `get_settings` answers; this trace records that request only near its end,

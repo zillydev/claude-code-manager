@@ -188,7 +188,7 @@ impl State {
                 RunState::Running if chat.composer_turn() == ComposerTurn::WaitingOnTasks => return TurnActivity::Idle,
                 RunState::Running => return TurnActivity::Running,
                 RunState::RequiresAction => return TurnActivity::AwaitingInput,
-                RunState::Idle if chat.starting() => return TurnActivity::Starting,
+                RunState::Idle if chat.busy() => return TurnActivity::Starting,
                 RunState::Idle => outlived = chat.outlived(),
             }
         }

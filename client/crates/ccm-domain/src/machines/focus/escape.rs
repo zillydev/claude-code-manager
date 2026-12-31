@@ -46,7 +46,7 @@ pub enum KeyFocus {
 pub enum TurnActivity {
     #[default]
     Idle,
-    /// The host is starting for a sent prompt.
+    /// A prompt was sent and its turn is not heard to run yet, whether or not its host is.
     Starting,
     Running,
     /// The CLI is parked on a question or permission card, inside a turn.

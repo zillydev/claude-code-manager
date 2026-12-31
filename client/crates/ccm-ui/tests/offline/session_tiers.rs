@@ -107,18 +107,14 @@ fn the_open_session_keeps_its_place_while_read_and_settles_once_another_opens() 
     settle(&mut app.rt);
     let unread_at = at(&app, "inbox/notes");
     assert_eq!(status_of(&app, "inbox/notes"), "unread");
-    let notes = app.row("inbox/notes");
-    click(&mut app.rt, &notes);
-    settle(&mut app.rt);
+    crate::transcript::open(&mut app, "inbox/notes");
     assert_eq!(status_of(&app, "inbox/notes"), "idle", "opening it reads it");
     assert_eq!(at(&app, "inbox/notes"), unread_at, "but its row stays under the pointer");
     app.advance_clock(60_000);
     app.land_turn("inbox/store");
     assert_eq!(status_of(&app, "inbox/store"), "unread", "a background turn relists");
     assert!(at(&app, "inbox/notes") < at(&app, "inbox/login"), "the open row stays among the unread, above the running one");
-    let tokens = app.row("inbox/tokens");
-    click(&mut app.rt, &tokens);
-    settle(&mut app.rt);
+    crate::transcript::open(&mut app, "inbox/tokens");
     assert!(at(&app, "inbox/notes") > at(&app, "inbox/login"), "another opened: the read row settles among the rest");
     let rows = drawn(&app.rt);
     assert!(rows.iter().map(|(_, s)| rank(s)).is_sorted(), "{rows:?}");
@@ -127,9 +123,8 @@ fn the_open_session_keeps_its_place_while_read_and_settles_once_another_opens() 
 #[test]
 fn a_resort_settles_the_open_session_into_its_true_group() {
     let mut app = every_status(inbox().size(TALL));
-    let notes = app.row("inbox/notes");
-    click(&mut app.rt, &notes);
-    settle(&mut app.rt);
+    crate::transcript::open(&mut app, "inbox/notes");
+    assert_eq!(status_of(&app, "inbox/notes"), "idle", "opening it reads it");
     assert!(at(&app, "inbox/notes") < at(&app, "inbox/login"), "held among the unread while read");
     click(&mut app.rt, Column::Updated.key());
     settle(&mut app.rt);

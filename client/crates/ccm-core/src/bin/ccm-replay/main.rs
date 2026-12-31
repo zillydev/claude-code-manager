@@ -228,7 +228,7 @@ fn run() -> Result<(), String> {
                 }
             }
             if let Some(log) = log.as_mut()
-                && let Err(e) = log.write_all(&raw).and_then(|()| log.write_all(b"\n")).and_then(|()| log.flush())
+                && let Err(e) = log_line(log, &raw)
             {
                 eprintln!("ccm-replay: --log: {e}");
             }
@@ -423,6 +423,11 @@ const FLAGS: [&str; 11] =
 
 fn open_log(path: &Path) -> Result<std::fs::File, String> {
     std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// One write per line: replays of several sessions append to one log, where a line written in parts takes in another's.
+fn log_line(log: &mut std::fs::File, line: &[u8]) -> std::io::Result<()> {
+    log.write_all(&[line, b"\n"].concat())
 }
 
 fn signal(name: &str) -> Result<i32, String> {

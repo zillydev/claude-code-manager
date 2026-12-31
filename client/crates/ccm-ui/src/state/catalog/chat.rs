@@ -374,6 +374,17 @@ impl SessionChat {
         self.folder.as_deref().filter(|_| !self.busy() && self.queued().next().is_none())
     }
 
+    /// The held prompts, which never left the app, come back to the box each was sent from.
+    pub(in crate::state) fn return_held(&mut self, now_ms: i64) {
+        for (_, command) in std::mem::take(&mut self.held) {
+            if let ChatCommand::Send { prompt, text, images, .. } = command {
+                self.apply(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Cancelled }, now_ms);
+                let returned = vec![ReturnedPrompt { text, images }];
+                self.apply(ChatEvent::Returned { owner: None, returned, prompts: vec![prompt] }, now_ms);
+            }
+        }
+    }
+
     /// The host starts for a prompt sent to it, no turn running yet.
     pub fn starting(&self) -> bool {
         self.phase == HostPhase::Starting && !self.live.prompts().is_empty()
@@ -501,14 +512,7 @@ impl Data {
             self.chat.iter().filter(|(id, c)| !c.held.is_empty() && self.machine_of(id) == *machine).map(|(id, _)| id.clone()).collect();
         let now = self.now_ms;
         for id in held {
-            let chat = self.chat_mut(&id);
-            for (_, command) in std::mem::take(&mut chat.held) {
-                if let ChatCommand::Send { prompt, text, images, .. } = command {
-                    chat.apply(ChatEvent::Prompt { prompt: prompt.clone(), stage: PromptStage::Cancelled }, now);
-                    let returned = vec![ReturnedPrompt { text, images }];
-                    chat.apply(ChatEvent::Returned { owner: None, returned, prompts: vec![prompt] }, now);
-                }
-            }
+            self.chat_mut(&id).return_held(now);
         }
     }
 

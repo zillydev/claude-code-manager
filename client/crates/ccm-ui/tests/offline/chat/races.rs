@@ -8,11 +8,12 @@
 use ccm_core::Command;
 use ccm_domain::SessionId;
 use ccm_domain::SessionState::{Idle, Running};
-use ccm_domain::backend::chat::{ChatCommand, RunState};
-use ccm_domain::backend::composer::{folder_key, session_key};
-use rune::{Key, Mods};
+use ccm_domain::backend::chat::{ChatCommand, HostPhase, RunState};
+use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key};
+use ccm_ui::chat::button::Role;
+use rune::{Key, Mods, TextEdit};
 
-use super::{HOSTED, PROMPT, box_text, enter, on_its_way, on_wire, sent, show};
+use super::{HOSTED, PROMPT, box_text, enter, on_its_way, on_wire, queue_key, sent, show};
 use crate::support::{BEFORE_RESULT, INTERRUPT, Replay, Seed, TestApp, click, cmd, elements, escape, press, settle, type_text};
 
 const QUEUE: &str = "claude-wire/queue-send-now";
@@ -33,13 +34,114 @@ fn a_stop_while_the_host_starts_keeps_the_draft_and_hands_the_prompt_back_ahead_
     type_text(&mut app.rt, "and then this");
     escape(&mut app.rt);
     assert_eq!(box_text(&app.rt), "and then this", "the Stop leaves the draft alone");
+    handed_back(&mut app, "Start the work.\n\nand then this");
+}
+
+/// Lets the CLI at hold `start` go once the Stop is in its host: the prompt is back in the box, which holds `want`.
+fn handed_back(app: &mut TestApp, want: &str) {
     // The Stop waits in the backend's job queue while the CLI's answers reach the host directly: released first, they
     // make it ready, it writes the prompt as a turn, and the Stop interrupts that turn instead of handing it back.
     app.barrier(HOSTED);
     app.release("start");
     app.pump_until("the prompt back", |rt| box_text(rt).starts_with("Start the work."));
     settle(&mut app.rt);
-    assert_eq!(box_text(&app.rt), "Start the work.\n\nand then this", "the prompt back, ahead of the draft");
+    assert_eq!(box_text(&app.rt), want, "the prompt back, ahead of any draft");
+    assert!(!app.wire(HOSTED).contains("Start the work."), "the CLI never got it");
+}
+
+#[test]
+fn an_escape_before_the_window_hears_of_the_host_still_stops_the_send() {
+    let play = Replay::new("claude-wire/turn-reply").hold("start", COMMANDS);
+    let mut app = Seed::new().replay(HOSTED, play).start();
+    show(&mut app, HOSTED);
+    app.rt.state.shared().hold_events_for_test(true);
+    type_text(&mut app.rt, "Start the work.");
+    enter(&mut app.rt);
+    app.hold("start");
+    escape(&mut app.rt);
+    app.rt.state.shared().hold_events_for_test(false);
+    handed_back(&mut app, "Start the work.");
+}
+
+/// `HOSTED` clicked and "Start the work." sent from its box while its transcript is still opening, no backend event
+/// folded: the send waits in the app.
+fn sent_while_opening() -> TestApp {
+    let mut app = Seed::new().replay(HOSTED, Replay::new("claude-wire/turn-reply")).start();
+    app.rt.state.shared().hold_events_for_test(true);
+    let row = app.row(HOSTED);
+    click(&mut app.rt, &row);
+    click(&mut app.rt, "composer");
+    type_text(&mut app.rt, "Start the work.");
+    enter(&mut app.rt);
+    assert_eq!(held(&app), 1, "the send waits for the transcript");
+    app
+}
+
+/// How many of `HOSTED`'s prompts wait in the app.
+fn held(app: &TestApp) -> usize {
+    app.rt.state.shared().chat_now(&app.sid(HOSTED)).map_or(0, |c| c.held.len())
+}
+
+/// The prompt is back in the box while its transcript is still opening, and once that opens no host was ever asked for.
+fn taken_back_unsent(app: &mut TestApp) {
+    settle(&mut app.rt);
+    assert_eq!((box_text(&app.rt).as_str(), held(app)), ("Start the work.", 0), "back before anything was sent");
+    app.rt.state.shared().hold_events_for_test(false);
+    app.until_shown(&app.sid(HOSTED));
+    // The backend takes commands in order, so once this draft is on disk it has taken any send too.
+    let marker = ComposerCommand::SetDraft { key: "barrier".into(), text: "past any send".into() };
+    app.rt.state.shared().compose_for_test(marker);
+    let file = app.config.path().join("composer.json");
+    let written = || std::fs::read_to_string(&file).is_ok_and(|t| t.contains("past any send"));
+    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, written));
+    app.quiet();
+    let phase = app.rt.state.session().chat().map(|c| c.phase);
+    assert_eq!((phase, app.wire(HOSTED).as_str()), (Some(HostPhase::None), ""), "no host started");
+    assert_eq!(box_text(&app.rt), "Start the work.", "in the box once");
+}
+
+#[test]
+fn an_escape_while_a_send_waits_for_the_transcript_takes_it_back_unsent() {
+    let mut app = sent_while_opening();
+    escape(&mut app.rt);
+    taken_back_unsent(&mut app);
+}
+
+#[test]
+fn two_escapes_while_a_send_waits_for_the_transcript_take_it_back_once() {
+    let mut app = sent_while_opening();
+    queue_key(&mut app.rt, Key::Escape);
+    queue_key(&mut app.rt, Key::Escape);
+    app.rt.frame(0.0);
+    taken_back_unsent(&mut app);
+}
+
+#[test]
+fn a_stop_with_a_turn_running_goes_to_it_at_once_and_leaves_a_held_send_waiting() {
+    let play = Replay::new("claude-wire/turn-reply").hold("end", BEFORE_RESULT);
+    let mut app = Seed::new().replay(HOSTED, play).start();
+    let id = app.sid(HOSTED);
+    let open = id.clone();
+    app.rt.update(move |s, _| {
+        let s = s.session_mut();
+        s.select(&open);
+        s.chat.draft = TextEdit::new("Start the work.");
+        assert!(s.submit(false).is_some(), "sent");
+    });
+    assert_eq!(held(&app), 1, "the send waits for the transcript");
+    app.send(HOSTED, "Go on.");
+    app.hold("end");
+    // Folded with no frame, so the transcript's answer stays unread and the send held.
+    let shared = std::sync::Arc::clone(app.rt.state.shared());
+    let running = ccm_core::timing::poll_until(crate::test_app::NEVER, || {
+        shared.absorb_checking(None);
+        shared.chat_now(&id).is_some_and(|c| c.run == RunState::Running)
+    });
+    assert!(running, "the turn sent elsewhere runs");
+    app.rt.update(|s, _| s.session_mut().press_chat_button(Role::Stop));
+    let stopped = ccm_core::timing::poll_until(crate::test_app::NEVER, || app.wire(HOSTED).contains(INTERRUPT));
+    assert!(stopped, "the Stop reached the running turn");
+    assert_eq!((held(&app), app.wire(HOSTED).contains("Start the work.")), (1, false), "the held send waits on");
 }
 
 /// What a Claude CLI prints answering `initialize`.

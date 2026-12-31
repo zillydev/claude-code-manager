@@ -67,7 +67,7 @@ pub const CASES: [Case; 15] = [
         name: "chat-question-opencode",
         seed: || asking("cards"),
         setup: question,
-        shows: &["chat-card", "card-header", "card-option-1", "card-own", "card-keys"],
+        shows: &["chat-card", "card-header", "card-option-1", "card-own", "card-keys-armed"],
         sidebar: false,
     },
     Case {
@@ -197,6 +197,8 @@ fn question(app: &mut TestApp, size: (f32, f32)) {
     type_text(&mut app.rt, "Ask me two things");
     crate::chat::enter(&mut app.rt);
     app.pump_until("the question", |rt| rt.find("card-option-1").is_some());
+    // The service runs on the wall's clock, so only a card past its dwell keeps one state while the case is drawn.
+    crate::chat::past_dwell(app);
     settle(&mut app.rt);
 }
 

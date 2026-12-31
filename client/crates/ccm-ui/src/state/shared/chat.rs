@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ccm_core::Command;
-use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, ReturnedPrompt, SendMode};
+use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, ReturnedPrompt, RunState, SendMode};
 use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, Pick, session_key};
 use ccm_domain::backend::meta::MetaCommand;
 use ccm_domain::backend::request::RequestSource;
@@ -97,14 +97,25 @@ impl Shared {
     /// Sends `command` to `session`'s host for `window`. A `Send` is folded first, so every window draws the prompt at
     /// once. Ahead of a new session's first prompt goes the provider its start screen's tab chose (`SetProvider`), and
     /// ahead of the run's first prompt the pick `ComposerDoc::replay_for` takes from what `ran` says; while that is
-    /// still `Opening` and nothing stored decides it, the prompt is held (`release_held`). An `Answer` goes through
-    /// the app-wide lock, which sets the flight before it leaves (or refuses a second one).
+    /// still `Opening` and nothing stored decides it, the prompt is held (`release_held`). A `Stop` with
+    /// no turn running takes held prompts back to the box; else it goes to the host at once and they wait on. An `Answer`
+    /// goes through the app-wide lock, which sets the flight before it leaves (or refuses a second one).
     pub(in crate::state) fn send_chat(&self, session: &SessionId, window: &WindowKey, command: ChatCommand, ran: Ran) {
         if let ChatCommand::Answer { request, answer } = command {
             let step = self.on_chat(session, |chat| chat.lock.step(LockInput::Answer { request, answer }));
             return self.answer(session, window, &step);
         }
         let mut out = Vec::new();
+        if matches!(command, ChatCommand::Stop) {
+            let mut catalog = lock(&self.catalog);
+            // A held prompt never left the app: with no turn of the host's to stop, the Stop is for it.
+            if catalog.chat_of(session).is_some_and(|c| !c.held.is_empty() && c.run == RunState::Idle) {
+                let now = self.now_ms();
+                catalog.chat_mut(session).return_held(now);
+                drop(catalog);
+                return self.wake_all(None);
+            }
+        }
         if let ChatCommand::Send { prompt, text, images, mode } = &command {
             let mut catalog = lock(&self.catalog);
             let unborn = catalog.created.get(session).filter(|c| !c.sent).and_then(|c| c.provider);
