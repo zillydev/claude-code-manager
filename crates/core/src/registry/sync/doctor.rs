@@ -1,6 +1,7 @@
 use super::super::{catalog::main_of, copies, kb};
 use super::{
     codex, git,
+    managed::strays,
     scripts::{Extractor, EXTRACTOR},
     trust, RegistryStore, Space,
 };
@@ -53,6 +54,12 @@ fn external(name: &str, space: &Space) -> Result<String> {
     git::checked(out, "harness doctor")
 }
 
+fn report_strays(root: &Path, issues: &mut Vec<String>) {
+    issues.extend(strays(root).iter().map(|path| {
+        format!("leftover sync folder {}. A ccm command that was killed can leave one. If no ccm command is running, save anything you need from it and delete it", path.display())
+    }));
+}
+
 impl RegistryStore {
     pub fn doctor(&self, key: Option<&str>) -> Result<Vec<String>> {
         let reg = self.load().context(
@@ -75,6 +82,9 @@ impl RegistryStore {
             issues.push(format!("Hook JSON extraction failed. {e:#}"));
         }
         for installation in self.installations() {
+            if let Some(home) = installation.path.parent() {
+                report_strays(home, &mut issues);
+            }
             if let Err(e) = installation.check() {
                 issues.push(format!("{} {}: {e:#}. Repair any malformed JSON or edited scripts and run ccm space sync", installation.client.name(), installation.path.display()));
             }
@@ -199,6 +209,8 @@ impl RegistryStore {
                 }
             }
             let work = space.root.join("w");
+            report_strays(&space.root, &mut issues);
+            report_strays(&work, &mut issues);
             if let Ok(entries) = fs::read_dir(&work) {
                 for entry in entries.flatten() {
                     if let Ok(id) = Uuid::parse_str(&entry.file_name().to_string_lossy()) {
@@ -220,6 +232,7 @@ impl RegistryStore {
                     ));
                     continue;
                 }
+                report_strays(&w.path, &mut issues);
                 let mut unfinished = false;
                 for (suffix, command) in [
                     ("land", "ccm repo land or ccm kb land"),

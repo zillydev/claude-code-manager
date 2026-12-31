@@ -81,8 +81,12 @@ fn checkout_name(checkout: &Path) -> String {
     name
 }
 
+fn in_place(checkout: &Path) -> bool {
+    checkout.is_dir() && checkout.canonicalize().is_ok_and(|path| path == checkout)
+}
+
 fn repo_rule(checkout: &Path) -> Option<String> {
-    if !checkout.is_dir() || checkout.canonicalize().ok()? != checkout {
+    if !in_place(checkout) {
         return None;
     }
     let file = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"]
@@ -99,12 +103,35 @@ fn repo_rule(checkout: &Path) -> Option<String> {
     ))
 }
 
+/// Where a checkout keeps its own skills, which stay there: clients load only the space's.
+fn repo_skills(checkout: &Path) -> Option<String> {
+    if !in_place(checkout) {
+        return None;
+    }
+    let folder = [".agents/skills", ".claude/skills"]
+        .into_iter()
+        .find(|name| {
+            checkout.join(name).canonicalize().is_ok_and(|path| {
+                path.starts_with(checkout)
+                    && fs::read_dir(path).is_ok_and(|mut entries| {
+                        entries.any(|e| e.is_ok_and(|e| !managed::disposable(&e.file_name())))
+                    })
+            })
+        })?;
+    let dir = checkout_name(checkout);
+    Some(format!("Its skills are in `worktrees/{dir}/{folder}/`."))
+}
+
 impl Opened {
     pub fn instruction_notice(&self) -> String {
-        repo_rule(&self.path).unwrap_or_else(|| {
+        let rule = repo_rule(&self.path).unwrap_or_else(|| {
             let dir = checkout_name(&self.path);
             format!("Opened `worktrees/{dir}` without repo instructions.")
-        })
+        });
+        match repo_skills(&self.path) {
+            Some(skills) => format!("{rule} {skills}"),
+            None => rule,
+        }
     }
 }
 
@@ -117,16 +144,31 @@ fn worktrees_root(w: &Workspace) -> Result<Option<PathBuf>> {
     Ok(Some(base))
 }
 
-fn repo_rules(w: &Workspace) -> Result<Vec<String>> {
+/// What the open checkouts supply, a line each, and whether any has skills.
+fn repo_pointers(w: &Workspace) -> Result<(Vec<String>, bool)> {
     let Some(base) = worktrees_root(w)? else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     let mut entries = fs::read_dir(base)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_cached_key(|entry| entry.file_name());
-    Ok(entries
-        .into_iter()
-        .filter_map(|entry| repo_rule(&entry.path()))
-        .collect())
+    let mut lines = Vec::new();
+    let mut any_skills = false;
+    for entry in entries {
+        let checkout = entry.path();
+        let skills = repo_skills(&checkout);
+        any_skills |= skills.is_some();
+        lines.extend(match (repo_rule(&checkout), skills) {
+            (Some(rule), Some(skills)) => Some(format!("{rule} {skills}")),
+            (None, Some(skills)) => {
+                let dir = checkout_name(&checkout);
+                Some(format!(
+                    "`worktrees/{dir}` has no repo instructions. {skills}"
+                ))
+            }
+            (rule, None) => rule,
+        });
+    }
+    Ok((lines, any_skills))
 }
 
 fn out_of_date(e: &anyhow::Error) -> String {
@@ -441,7 +483,7 @@ impl RegistryStore {
         {
             layers.push(parents(client, &space, &w));
         }
-        let pointers = repo_rules(&w)?;
+        let (pointers, any_skills) = repo_pointers(&w)?;
         let mut text = layers.join("\n");
         if !pointers.is_empty() {
             let list = pointers.join("\n");
@@ -452,6 +494,11 @@ impl RegistryStore {
                 && text.chars().count() + list.chars().count() > 9000
             {
                 text.push_str("Read the instruction file in each `worktrees/<dir>` before changing that repo.");
+                if any_skills {
+                    text.push_str(
+                        " Its skills are in `.agents/skills/` or `.claude/skills/` there.",
+                    );
+                }
             } else {
                 text.push_str(&list);
             }
@@ -510,5 +557,43 @@ mod tests {
         fs::rename(&base, root.join("away")).unwrap();
         symlink("away", &base).unwrap();
         assert!(repo_rule(&checkout).is_none());
+    }
+
+    #[test]
+    fn a_checkouts_skills_are_named_only_when_it_holds_some_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let checkout = root.join("worktrees/app");
+        let (agents, claude) = (checkout.join(".agents"), checkout.join(".claude"));
+        let outside = root.join("outside");
+        for dir in [&agents, &claude, &outside.join("skills/other")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let named = |folder: &str| Some(format!("Its skills are in `worktrees/app/{folder}/`."));
+        assert_eq!(repo_skills(&checkout), None);
+        fs::create_dir(agents.join("skills")).unwrap();
+        fs::write(agents.join("skills/.DS_Store"), "").unwrap();
+        assert_eq!(
+            repo_skills(&checkout),
+            None,
+            "a folder with no skills in it"
+        );
+        fs::create_dir_all(claude.join("skills/run")).unwrap();
+        assert_eq!(repo_skills(&checkout), named(".claude/skills"));
+        fs::create_dir(agents.join("skills/run")).unwrap();
+        assert_eq!(repo_skills(&checkout), named(".agents/skills"));
+        fs::remove_dir_all(claude.join("skills")).unwrap();
+        fs::remove_dir_all(&agents).unwrap();
+        symlink(&outside, &agents).unwrap();
+        assert_eq!(repo_skills(&checkout), None, "a parent that leads outside");
+        fs::remove_file(&agents).unwrap();
+        fs::create_dir(&agents).unwrap();
+        symlink(outside.join("skills"), agents.join("skills")).unwrap();
+        assert_eq!(repo_skills(&checkout), None, "a folder that leads outside");
+        fs::create_dir_all(checkout.join("tools/skills/run")).unwrap();
+        symlink("../tools/skills", claude.join("skills")).unwrap();
+        assert_eq!(repo_skills(&checkout), named(".claude/skills"));
+        symlink(&checkout, root.join("worktrees/alias")).unwrap();
+        assert_eq!(repo_skills(&root.join("worktrees/alias")), None);
     }
 }

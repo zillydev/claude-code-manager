@@ -11,6 +11,7 @@ use super::about::{agent_stats, count_line, run_line, short, Kin};
 use super::family::{links, spawn_at, Child, Counts};
 use super::stats::{self, Stats, Totals};
 use super::workflow::NO_RECORD;
+use super::paging::emit_lines;
 use super::view::{chars, Opts};
 use super::{fmt_tok, one_line, tok, Doc, DocKind, Part};
 use crate::store::agy::swarm::read_board;
@@ -329,8 +330,13 @@ fn phases(doc: &Doc, kin: &Kin) -> Vec<Phase> {
         .collect()
 }
 
-/// The tree as text, with box-drawing branches.
+/// The tree as text, with box-drawing branches, up to the budget.
 pub fn text(tree: &Tree, o: &Opts) -> String {
+    let lines = whole(tree, o).split_inclusive('\n').map(str::to_owned).collect();
+    emit_lines(lines, o, "tree", "a child's address")
+}
+
+fn whole(tree: &Tree, o: &Opts) -> String {
     let mut out = format!("{} · {} · {}\n", tree.addr, tree.kind, one_line(&tree.title, 100));
     if !tree.phases.is_empty() {
         phases_text(&mut out, tree);

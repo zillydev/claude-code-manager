@@ -7,6 +7,49 @@ use super::{
 };
 use std::path::Path;
 
+/// The files `sed` or `perl` edits in place, without the script and the backup suffix.
+fn in_place<'a>(cmd: &str, args: &'a [String], is_file: impl Fn(&str) -> bool) -> Vec<&'a str> {
+    let sed = cmd == "sed";
+    let (flags, mut files) = if sed {
+        let valued = Valued {
+            short: "ef",
+            attached: "iI",
+            long: &["expression", "file", "line-length"],
+        };
+        valued.split(args)
+    } else {
+        let valued = Valued {
+            short: "EIe",
+            attached: "CFMVimx",
+            ..Valued::default()
+        };
+        valued.leading(args)
+    };
+    let edits = flags.iter().any(|f| match f.name {
+        "" => false,
+        "I" => sed,
+        name if sed => "in-place".starts_with(name),
+        name => name == "i",
+    });
+    if !edits {
+        return Vec::new();
+    }
+    let scripted = flags
+        .iter()
+        .any(|f| matches!(f.name, "e" | "E" | "f" | "expression" | "file"));
+    // BSD `sed` takes the suffix as a word of its own. GNU reads that word as the script: never a dotted one, and an
+    // empty one only when a file follows.
+    let suffix =
+        files.len() > 2 && (files[0].starts_with('.') || files[0].is_empty() && !is_file(files[1]));
+    let skipped = match (scripted, sed && suffix) {
+        (true, _) => 0,
+        (false, true) => 2,
+        (false, false) => 1,
+    };
+    files.drain(..skipped.min(files.len()));
+    files
+}
+
 impl Shell<'_> {
     pub(super) fn write(&mut self, cwd: Option<&Path>, file: &str) {
         for root in self.found.roots(cwd, file, self.home) {
@@ -82,12 +125,10 @@ impl Shell<'_> {
                     self.write(cwd, file);
                 }
             }
-            "sed" | "perl"
-                if rest
-                    .iter()
-                    .any(|a| a.starts_with("-i") || a.starts_with("-pi")) =>
-            {
-                for file in operands().skip(1) {
+            "sed" | "perl" => {
+                let is_file =
+                    |word: &str| resolve(cwd, word, self.home).is_some_and(|path| path.exists());
+                for file in in_place(cmd, rest, is_file) {
                     self.write(cwd, file);
                 }
             }

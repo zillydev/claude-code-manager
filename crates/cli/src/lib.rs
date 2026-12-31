@@ -197,6 +197,8 @@ enum SessionOp {
     Tree {
         /// Session id, a unique prefix of one, its file's path, or a child's address (<session>/<child>).
         session: String,
+        #[command(flatten)]
+        out: OutArgs,
         #[arg(long)]
         json: bool,
     },
@@ -411,17 +413,17 @@ fn session(roots: &Roots, op: &SessionOp) -> Result<()> {
                 print!("{}", view::info(&t.doc, &kin, &o));
             }
         }
-        SessionOp::Tree { session, json } => {
+        SessionOp::Tree { session, out, json } => {
+            if *json && out.budget.is_some() {
+                bail!("--budget cuts text only. With --json, write the whole tree to a file with -o <file>");
+            }
             let address::Opened { doc, name, family } = address::open_tree(roots, session)?;
             let mut t = Target { doc, name, family, slices: Vec::new(), to: None };
             let kin = t.kin_unread();
-            let o = t.opts(plain.0, plain.1, None)?;
+            let o = t.opts(plain.0, plain.1, Some(out))?;
             let tree = tree::build(&t.doc, &kin, &t.name);
-            if *json {
-                println!("{}", serde_json::to_string_pretty(&tree::json(&tree))?);
-            } else {
-                print!("{}", tree::text(&tree, &o));
-            }
+            let text = if *json { serde_json::to_string_pretty(&tree::json(&tree))? + "\n" } else { tree::text(&tree, &o) };
+            deliver(&text, out)?;
         }
         SessionOp::Prompts { session, range, out, full } => {
             let t = Target::open(roots, session, Some(range))?;

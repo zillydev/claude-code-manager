@@ -230,9 +230,15 @@ fn startup_context_respects_native_discovery_and_client_limits() {
     }
     let text = told(&s, "claude", json!({"cwd":w, "source":"clear"})).unwrap();
     assert!(text.chars().count() <= 9000 && text.starts_with(&rules));
-    assert!(text.ends_with(
-        "Read the instruction file in each `worktrees/<dir>` before changing that repo."
-    ));
+    let generic = "Read the instruction file in each `worktrees/<dir>` before changing that repo.";
+    assert!(text.ends_with(generic));
+    let skills = format!("worktrees/repo0-{}/.agents/skills/run", "x".repeat(200));
+    fs::create_dir_all(w.join(skills)).unwrap();
+    let text = told(&s, "claude", json!({"cwd":w, "source":"clear"})).unwrap();
+    assert!(text.chars().count() <= 9000);
+    assert!(text.ends_with(&format!(
+        "{generic} Its skills are in `.agents/skills/` or `.claude/skills/` there."
+    )));
 }
 
 #[test]

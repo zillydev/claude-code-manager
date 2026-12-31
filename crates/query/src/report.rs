@@ -163,11 +163,11 @@ order by day desc, out_tok desc, workspace, model",
         sql: r"select hook, event, sum(blocked) as blocked, sum(errors) as errors, sum(runs) as runs,
        substr(max(ts), 1, 10) as last_seen, max(example) as example
 from (
-  select substr(result_head, instr(result_head, '[') + 1, instr(result_head, ']') - instr(result_head, '[') - 1) as hook,
+  select regexp_substr(result_head, '^\w+:\S+ hook error: \[([^\]]+)\]') as hook,
          substr(result_head, 1, instr(result_head, ' hook error') - 1) as event,
          1 as blocked, 0 as errors, 0 as runs, ts, at as example
   from failures
-  where result_head regexp '^\w+:\S+ hook error: \['
+  where result_head regexp '^\w+:\S+ hook error:'
   union all
   select json_extract(data, '$.command'), json_extract(data, '$.hookName'), 0,
          json_extract(data, '$.outcome') <> 'success', 1, ts,

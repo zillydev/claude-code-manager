@@ -410,3 +410,37 @@ fn a_global_install_error_stops_sync_and_only_ordinary_commands_restore_hooks() 
     assert!(skill.is_file());
     s.check_scripts();
 }
+
+#[test]
+fn doctor_names_every_staging_folder_a_killed_sync_left() {
+    let s = Sandbox::minimal(true);
+    s.ok(&["space", "doctor"]);
+    // Files and links are not what a sync stages in, the space's own marker included.
+    fs::write(s.cwd.join(".ccm-notes"), "").unwrap();
+    std::os::unix::fs::symlink(&s.root, s.cwd.join(".ccm-link")).unwrap();
+    s.ok(&["space", "doctor"]);
+    let space = s.root.join("dev");
+    let left = [
+        space.join(".ccm-aB3dE1"),
+        space.join(".claude/.ccm-aB3dE2"),
+        space.join("w/.ccm-aB3dE3"),
+        s.cwd.join(".ccm-aB3dE4"),
+        s.cwd.join(".agents/.ccm-aB3dE5"),
+        s.cwd.join(".opencode/plugins/.ccm-aB3dE6"),
+        s.root.join(".claude/.ccm-aB3dE7"),
+        s.root.join(".codex/.ccm-aB3dE8"),
+        s.root.join(".gemini/config/.ccm-aB3dE9"),
+    ];
+    for dir in &left {
+        fs::create_dir_all(dir.join("new")).unwrap();
+    }
+    let report = s.error(&["space", "doctor"]);
+    let told = report.lines().filter(|l| l.starts_with("leftover sync folder "));
+    assert_eq!(told.count(), left.len(), "{report}");
+    for dir in &left {
+        assert!(report.contains(&format!("{}. ", dir.display())), "{report}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(report.contains("If no ccm command is running"), "{report}");
+    s.ok(&["space", "doctor"]);
+}

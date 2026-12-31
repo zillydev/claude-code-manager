@@ -15,6 +15,37 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// How the temporary folders that outputs are staged in start.
+const STAGE: &str = ".ccm-";
+/// The folders in a space, a workspace or a client's home that outputs are staged in, beside the root itself.
+const PARENTS: [&str; 7] = [
+    ".agents",
+    ".agents/plugins",
+    ".agents/rules",
+    ".claude",
+    ".claude/rules",
+    ".opencode",
+    ".opencode/plugins",
+];
+
+/// Staging folders a killed sync left in `root`.
+pub(super) fn strays(root: &Path) -> Vec<PathBuf> {
+    let Ok(root) = root.canonicalize() else {
+        return Vec::new();
+    };
+    let dirs = PARENTS.iter().map(|dir| root.join(dir));
+    let mut found: Vec<_> = std::iter::once(root.clone())
+        .chain(dirs.filter(|dir| dir.canonicalize().is_ok_and(|path| path == *dir)))
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|e| e.file_name().as_bytes().starts_with(STAGE.as_bytes()))
+        .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    found.sort();
+    found
+}
+
 type Records = BTreeMap<PathBuf, Record>;
 
 /// Files Python and Finder leave in any folder they touch.
@@ -191,6 +222,17 @@ fn publish(src: &Path, dst: &Path, replace: bool) -> Result<()> {
     Ok(())
 }
 
+/// Puts `src` where `dst` holds `actual`, or changes nothing when `dst` no longer does.
+fn exchange(src: &Path, dst: &Path, actual: &Option<String>) -> Result<()> {
+    publish(src, dst, actual.is_some())?;
+    // The exchange took out whatever was there, a file added a moment ago included, readable or not.
+    if actual.is_some() && !digest(src).is_ok_and(|taken| taken == *actual) {
+        publish(src, dst, true)?;
+        anyhow::bail!("file changed during sync");
+    }
+    Ok(())
+}
+
 fn records(path: &Path) -> Result<Records> {
     match fs::read(path) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),
@@ -311,6 +353,15 @@ impl<'a> Outputs<'a> {
         Ok(self.root.join(rel))
     }
 
+    /// The path of `rel`, once more right before a change to it: still `actual`, and below no link.
+    fn unchanged(&self, rel: &Path, actual: &Option<String>) -> Result<PathBuf> {
+        ensure!(
+            digest(&self.target(rel)?)? == *actual,
+            "file changed during sync"
+        );
+        self.target(rel)
+    }
+
     pub fn copy_text_in(&mut self, staging: &Path, rel: &Path, text: String) {
         self.generate_in(staging, rel, |dst| Ok(fs::write(dst, text)?));
     }
@@ -343,9 +394,7 @@ impl<'a> Outputs<'a> {
             let stage = if self.check {
                 tempfile::tempdir()?
             } else {
-                tempfile::Builder::new()
-                    .prefix(".ccm-")
-                    .tempdir_in(staging)?
+                tempfile::Builder::new().prefix(STAGE).tempdir_in(staging)?
             };
             let src = stage.path().join("new");
             write(&src)?;
@@ -380,12 +429,12 @@ impl<'a> Outputs<'a> {
                     "preserving an unmanaged or modified file"
                 );
                 ensure!(!self.check, "missing or stale generated output");
-                fs::create_dir_all(dst.parent().context("missing parent")?)?;
+                let parent = self.target(rel)?;
+                fs::create_dir_all(parent.parent().context("missing parent")?)?;
                 copy_additions(&dst, &src, &added)?;
                 self.pending.insert(rel.to_owned(), new.clone());
                 json_file::save(&self.sidecar, &self.pending)?;
-                ensure!(digest(&dst)? == actual, "file changed during sync");
-                publish(&src, &dst, actual.is_some())?;
+                exchange(&src, &self.unchanged(rel, &actual)?, &actual)?;
             }
             Ok(new)
         })();

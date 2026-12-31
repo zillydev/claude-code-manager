@@ -48,6 +48,29 @@ fn a_session_opens_by_its_id_a_prefix_in_any_case_and_the_path_info_prints() {
 }
 
 #[test]
+fn a_tree_goes_to_a_file_whole_and_to_the_terminal_within_a_budget() {
+    let store = Store::of(&["subagents"]);
+    let file = store.home.state.join("tree.out");
+    let path = file.to_str().unwrap();
+    for format in [&[][..], &["--json"]] {
+        let tree = [&["session", "tree", "ses_d43dce4b"], format].concat();
+        let shown = ccm(&store, &tree);
+        let said = ccm(&store, &[&tree[..], &["-o", path]].concat());
+        assert!(said.starts_with(&format!("wrote {path} · ")) && said.lines().count() == 1, "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), shown);
+        assert!(shown.contains("ses_d43dce38"), "{shown}");
+    }
+    let json: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(json.is_object());
+    let cut = ccm(&store, &["session", "tree", "ses_d43dce4b", "--budget", "1"]);
+    assert!(cut.ends_with(" or add -o <file> to write all of `tree`\n"), "{cut}");
+    let both = invoke(&store, &[("OPENCODE_DB", &store.home.db)], &["session", "tree", "ses_d43dce4b", "--json", "--budget", "1"]);
+    let said = String::from_utf8(both.stderr).unwrap();
+    assert!(!both.status.success() && both.stdout.is_empty(), "{said}");
+    assert!(said.contains("--budget") && said.contains("--json"), "{said}");
+}
+
+#[test]
 fn the_database_is_read_by_flag_by_variable_and_from_opencodes_own_folder() {
     let store = Store::of(&["subagents"]);
     let list = |vars: &[(&str, &Path)], flag: Option<&Path>| {

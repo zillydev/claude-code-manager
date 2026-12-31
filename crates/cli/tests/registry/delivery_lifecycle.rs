@@ -125,3 +125,40 @@ fn unarchive_migrates_legacy_claude_md_and_warns_when_not_safe() {
     assert!(linked.join("CLAUDE.md").is_symlink());
     assert!(!linked.join("AGENTS.md").exists());
 }
+
+#[test]
+fn a_checkouts_own_skills_are_pointed_to_and_never_copied() {
+    let s = Sandbox::repos();
+    let source = s.source("alice", "app");
+    fs::create_dir_all(source.join(".agents/skills/run")).unwrap();
+    s.commit(&source, ".agents/skills/run/SKILL.md", "private-skill-text");
+    let remote = s.root.join("alice/app.git");
+    s.git(&source, &["push", remote.to_str().unwrap(), "main"]);
+    let add = |dir: &str| {
+        let out = s
+            .cli()
+            .args(["repo", "add", "app", "--as", dir])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let skills = "Its skills are in `worktrees/one/.agents/skills/`.";
+    assert_eq!(
+        add("one"),
+        format!("Opened `worktrees/one` without repo instructions. {skills}\n")
+    );
+    let one = s.cwd.join("worktrees/one");
+    assert!(s.context(&s.cwd).contains(&format!(
+        "`worktrees/one` has no repo instructions. {skills}"
+    )));
+    fs::write(one.join("AGENTS.md"), "rules").unwrap();
+    s.ok(&["repo", "add", "kit"]);
+    s.ok(&["space", "sync"]);
+    let context = s.context(&s.cwd);
+    assert!(context.contains(&format!(
+        "Read `worktrees/one/AGENTS.md` before changing this repo. {skills}"
+    )));
+    assert!(!context.contains("worktrees/kit") && !context.contains("private-skill-text"));
+    assert!(!s.cwd.join(".agents").exists() && !s.cwd.join(".claude").exists());
+}

@@ -206,3 +206,42 @@ fn cleanup_preserves_additions_and_never_prunes_through_links() {
     }
     s.ok(&["space", "doctor"]);
 }
+
+#[test]
+fn restore_keeps_workspace_hooks_until_the_global_ones_are_in_place() {
+    let s = Sandbox::with_workspace_hooks();
+    let id = s.cwd.file_name().unwrap().to_str().unwrap();
+    s.ok(&["workspace", "archive"]);
+    let before = s.guidance();
+    let config = s.root.join(".gemini/config/hooks.json");
+    let original = fs::read(&config).unwrap();
+    fs::write(&config, "{").unwrap();
+    // Every ordinary command says on stderr that it cannot restore the hooks.
+    let out = s
+        .cli()
+        .args(["workspace", "unarchive", id, "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let restored: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let warnings = restored["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings[0].as_str().unwrap();
+    for text in [
+        "global hooks could not be synced",
+        "left unchanged",
+        "hooks.json",
+        "ccm space sync",
+    ] {
+        assert!(warning.contains(text), "{warning}");
+    }
+    assert!(restored["archived_at"].is_null());
+    assert_eq!(
+        s.guidance(),
+        before,
+        "the workspace's own hooks still guard it"
+    );
+    fs::write(&config, original).unwrap();
+    s.ok(&["space", "sync"]);
+    s.assert_clean();
+}

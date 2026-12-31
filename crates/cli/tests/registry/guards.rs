@@ -297,6 +297,29 @@ fn a_link_inside_the_automation_store_does_not_lead_an_edit_past_it() {
 }
 
 #[test]
+fn an_in_place_edit_from_a_snapshot_is_judged_by_the_files_it_changes() {
+    let s = guarded();
+    let read = s.cwd.join("read/kit@abcd");
+    fs::create_dir_all(&read).unwrap();
+    let other = s.cwd.join("scratch/file");
+    for client in CLIENTS {
+        for edit in ["sed -i '' 's|a|b|'", "sed -i 's|a|b|'", "perl -pi -e 's|a|b|'"] {
+            let out = s.hook(
+                client,
+                input(client, &read, &format!("{edit} {}", other.display())),
+            );
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(!text.contains("deny"), "{client} {edit}: {text}");
+            s.refuse(
+                client,
+                input(client, &read, &format!("{edit} file")),
+                "read-only",
+            );
+        }
+    }
+}
+
+#[test]
 fn every_client_enforces_all_boundaries_without_logging_protected_input() {
     let s = guarded();
     let main = s.main_copy();

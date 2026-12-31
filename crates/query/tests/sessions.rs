@@ -445,6 +445,34 @@ fn rereads_names_the_earliest_read_whatever_its_turns_id_sorts_as() {
 }
 
 #[test]
+fn the_hooks_report_counts_a_block_whether_or_not_it_names_its_hook() {
+    let root = Root::new();
+    let mut l = Lines::new("/work/app");
+    l.user("a1", "edit it");
+    for (n, said) in [
+        "PreToolUse:Bash hook error: [python3 /hooks/guard.py]: blocked: use the worktree",
+        "PreToolUse:Bash hook error: This is a read-only snapshot. Run ccm repo add app",
+        "PreToolUse:Bash hook error: Use ccm todo to change [todos.json].",
+        "PreToolUse:Edit hook error: This main copy changes only by merge.",
+        "The docs say PreToolUse:Bash hook error: [guard] means a block",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = format!("t{n}");
+        l.assistant(&format!("b{n}"), &format!("m{n}"), "", &[(&call, "Bash", json!({ "command": "touch a" }))])
+            .result(&format!("c{n}"), &call, said, true);
+    }
+    root.write(A, &l);
+    insta::assert_snapshot!(q(&root.all(), report::find("hooks").unwrap().sql), @r"
+        hook                     event            blocked  errors  runs  last_seen   example
+                                 PreToolUse:Bash  2        0       0     2026-03-01  aaaaaaaa b0b0b0b0.3
+                                 PreToolUse:Edit  1        0       0     2026-03-01  aaaaaaaa b0b0b0b0.4
+        python3 /hooks/guard.py  PreToolUse:Bash  1        0       0     2026-03-01  aaaaaaaa b0b0b0b0.1
+        ");
+}
+
+#[test]
 fn the_silent_report_finds_the_shell_errors_an_exit_status_hid() {
     let root = Root::new();
     let bash = |command: &str| json!({ "command": command });

@@ -64,6 +64,12 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Create permanent workspaces with `ccm workspace create`.** Register a space with `ccm space add` to start workspaces from its harness template. Renames and archives keep the folder and session history in place. Open workspace todos block archiving unless you pass `--force`.
 
+- **Save a session's tree to a file.** `ccm session tree <id> -o <file>` writes what a session started to a file, as text or with `--json`. Like the other `ccm session` readers, `tree` now takes `--budget` and stops at 6k tokens in the terminal, saying how to see the rest.
+
+- **Agents hear about a repo's own skills.** When an open worktree has skills in `.agents/skills/` or `.claude/skills/`, a session in the workspace is told where they are as it starts, and so is an agent that runs `ccm repo add`. The skills stay in the repo.
+
+- **`ccm space doctor` finds what a killed sync left behind.** It lists leftover `.ccm-*` folders in the space, its workspaces and the CLIs' config folders, and says when you can delete them.
+
 - **Toggle Codex Fast mode (`priority` service tier) from the model picker.** For Codex models advertising the `priority` tier, the ⌥P model picker shows a **Fast** checkbox below the effort strip (hotkey `F`) with each model's speed/usage note, appends `· fast` to the model chip when active, updates live sessions via `thread/settings/update` and `turn/start`, saves with `⌘↵`, and restores from `turn_context.service_tier` when reopening a rollout.
 - **Draft icon on sidebar session rows.** Unselected sessions with an unsent composer draft show an amber compose icon beside the timestamp on the row's top line (dimmed when a remote machine is offline), staying hidden on the currently open session, persisting across session switches and windows, ignoring whitespace-only input and masked secret prompts, and clearing when sent, cleared, or stashed.
 - **Codex generated images and 0.179 spend-limit errors render in transcripts.** Codex `imageGeneration` items appear as `image_generation` tool calls with their revised prompt, saved or inline image preview, and quota failure details, and Codex 0.179 budget/spend-limit and flex-capacity errors map to rate-limit and overloaded notices.
@@ -97,7 +103,7 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **All todos** separates spaces with a thin divider. Space names, repo names and top-level todo circles share a left edge. Click a space heading or press ← or → to collapse or expand it. The total stays visible, and reopening the space restores which repos you had open. Claimed todos stay in their own group.
 
-- **Workspace guards run through global hooks.** `ccm space sync` clears managed workspace hooks, leaving only `.agents/skills/` when the space supplies skills and no generated workspace files otherwise. Archived workspaces get the same cleanup on restore. If you edited a hook, CCM keeps its script and reports the conflict.
+- **Workspace guards run through global hooks.** `ccm space sync` clears managed workspace hooks, leaving only `.agents/skills/` when the space supplies skills and no generated workspace files otherwise. Archived workspaces get the same cleanup on restore, and `ccm workspace unarchive` keeps their old hooks, with a warning, when the global ones cannot be set up. If you edited a hook, CCM keeps its script and reports the conflict.
 
 - **The project selector opens the repo you have selected.** It unfolds only the repo you filter by, or the one your selected workspace is under. The repo with the newest session no longer opens by itself.
 - **A session is read when you reach its bottom.** Opening a session, sending it a prompt or having it open while scrolled up no longer marks its replies read. It turns read once the end of the transcript shows in the window you are using, in the sidebar and in `session-status.json` alike. A remote machine whose `ccm` is older keeps marking a session read as soon as its window has focus.
@@ -192,6 +198,12 @@ What changed in each release, written for people using the app. Build-time detai
 - **Landed worktrees no longer linger in a workspace.** `ccm repo land` takes the worktree it deleted off the workspace's list, and archiving and unarchiving keep only worktrees that can be opened, so Open in Zed offers none that are gone. Searching or filtering by a landed repo still finds the workspace and its sessions. A worktree deleted by hand leaves the menu too. Run `ccm space sync` once to clean up older entries, which `ccm space doctor` reports.
 
 - **A branch that unarchive could not reopen comes back with one command.** The warning names a `ccm repo add <repo> --as <dir> --branch <branch>` command to run once the way is clear, and the worktree is then listed in the workspace. Use `--branch` to open any existing branch.
+
+- **The guard no longer takes a `sed` script for a file.** `sed -i '' 's|a|b|' <file>` run from a read-only snapshot was refused even when the file was somewhere else. `sed` and `perl` edits are now judged by the files they change, and forms such as `sed -Ei`, `sed --in-place` and `perl -0777pi` are checked too.
+
+- **`ccm sessions report hooks` counts every blocked call.** Blocks from hooks that print only a reason, such as `ccm`'s own guard in Claude Code, were left out.
+
+- **`ccm space sync` keeps a file you add while it runs.** A file saved into a skills folder at the moment sync replaced or removed that folder could be lost.
 
 - **Mockups on a question card keep their columns.** An option's preview is drawn in the mono font exactly as Claude wrote it, so boxes and indents line up. A preview with a fenced code block is still drawn as Markdown. A tall preview scrolls with the card's options, under one scroll bar.
 

@@ -192,6 +192,80 @@ fn writes_are_distinct_from_path_mentions() {
 }
 
 #[test]
+fn an_in_place_edit_writes_its_files_and_never_its_script_or_backup_suffix() {
+    for (command, files) in [
+        ("sed -i '' 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i '' 's|a|b|' /x/f g", vec!["/x/f", "/w/g"]),
+        ("sed -Ei '' 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i '' -E 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i '' -e 's|a|b|' /x/f", vec!["/x/f"]),
+        (
+            "sed -i '' -e 's|a|b|' -e 's|c|d|' /x/f g",
+            vec!["/x/f", "/w/g"],
+        ),
+        ("sed -i '' -f edits.sed /x/f", vec!["/x/f"]),
+        ("sed -i .bak 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -I '' 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i 's|a|b|' /x/f g", vec!["/x/f", "/w/g"]),
+        ("sed 's|a|b|' -i /x/f", vec!["/x/f"]),
+        ("sed -ni p /x/f", vec!["/x/f"]),
+        ("sed -i.bak 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i -e 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i -es/a/b/ /x/f", vec!["/x/f"]),
+        ("sed -ne 's|a|b|p' -i /x/f", vec!["/x/f"]),
+        ("sed -i --expression='s|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i --expression 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i --file edits.sed /x/f", vec!["/x/f"]),
+        ("sed --in-place 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed --in-place=.bak 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed --in-pl -e 's|a|b|' /x/f", vec!["/x/f"]),
+        ("sed -i 's|a|b|' -- /x/f", vec!["/x/f"]),
+        // GNU reads the empty word as the script, and `-n` then empties the file.
+        ("sed -n -i '' /x/f", vec!["/x/f"]),
+        // `-l` has a value only in GNU `sed`, so it never hides the flag after it.
+        ("sed -l -i -e p /x/f", vec!["/x/f"]),
+        ("perl -pi -e 's|a|b|' /x/f", vec!["/x/f"]),
+        ("perl -i.bak -pe 's|a|b|' /x/f g", vec!["/x/f", "/w/g"]),
+        ("perl -i -e's|a|b|' /x/f", vec!["/x/f"]),
+        ("perl -0777 -pi -e 's|a|b|' /x/f", vec!["/x/f"]),
+        ("perl -0777pi -e 's|a|b|' /x/f", vec!["/x/f"]),
+        ("perl -lpi -E 's|a|b|' /x/f", vec!["/x/f"]),
+        ("perl -I lib -Mstrict -pi -e 's|a|b|' /x/f", vec!["/x/f"]),
+        ("perl -pi edit.pl /x/f", vec!["/x/f"]),
+        ("perl -pi -e 's|a|b|' -- /x/f", vec!["/x/f"]),
+        ("sed -n 's|a|b|p' /x/f", vec![]),
+        ("sed -e -i /x/f", vec![]),
+        ("perl -ne 'print' /x/f", vec![]),
+        ("perl -Mbigint -e 1 /x/f", vec![]),
+        ("perl tool.pl -i /x/f", vec![]),
+    ] {
+        let files: Vec<_> = files.iter().map(|f| Action::Write(f.into())).collect();
+        assert_eq!(found(command), files, "{command}");
+    }
+}
+
+#[test]
+fn an_empty_word_after_sed_i_is_a_script_when_a_file_follows_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (f, g) = (root.join("f"), root.join("g"));
+    for file in [&f, &g] {
+        std::fs::write(file, "a").unwrap();
+    }
+    let both = [Action::Write(f.clone()), Action::Write(g.clone())];
+    let (f, g) = (f.display(), g.display());
+    for command in [
+        format!("sed -n -i '' {f} {g}"),
+        format!("sed -i '' 's|a|b|' {f} {g}"),
+    ] {
+        assert_eq!(found(&command), both, "{command}");
+    }
+    let relative = actions("sed -n -i '' f g", &root, Path::new("/home/test"));
+    assert_eq!(relative, both);
+}
+
+#[test]
 fn a_patch_names_files_only_in_its_headers() {
     for (patch, files) in [
         (

@@ -311,7 +311,13 @@ impl RegistryStore {
         warnings.extend(migrate_legacy_claude_md(&w.path));
         drop(_locks);
         drop(_workspace);
-        warnings.extend(self.refresh_warning(id));
+        // The refresh retires the workspace's own hooks, which guard it until the global ones do.
+        warnings.extend(match self.sync_hooks() {
+            Ok(()) => self.refresh_warning(id),
+            Err(e) => Some(format!(
+                "global hooks could not be synced, so this workspace's guidance was left unchanged: {e:#}"
+            )),
+        });
         Ok(Restored {
             workspace,
             warnings,

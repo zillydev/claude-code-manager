@@ -50,6 +50,21 @@ impl Valued {
         flag("", "", 1)
     }
 
+    /// The flags before the first operand, and every word from there on, for a program that reads no flag after it.
+    pub fn leading<'a>(&self, mut args: &'a [String]) -> (Vec<Flag<'a>>, Vec<&'a str>) {
+        let mut flags = Vec::new();
+        while let Some(word) = args.first().filter(|w| w.starts_with('-') && w.len() > 1) {
+            if word == "--" {
+                args = &args[1..];
+                break;
+            }
+            let flag = self.read(args);
+            args = args.get(flag.words..).unwrap_or_default();
+            flags.push(flag);
+        }
+        (flags, args.iter().map(String::as_str).collect())
+    }
+
     /// Every flag, and the words that are neither a flag nor its value.
     pub fn split<'a>(&self, mut args: &'a [String]) -> (Vec<Flag<'a>>, Vec<&'a str>) {
         let (mut flags, mut operands) = (Vec::new(), Vec::new());

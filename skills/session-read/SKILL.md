@@ -39,7 +39,7 @@ Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI,
 | `read <s> [--from <a>] [--to <b>]` | Conversation text (`--detail prose\|calls\|results\|full`, default `calls`, `--cap N`). Keep `calls` and `show` specifics. |
 | `read <s> --tail [N] [-o <file>]` | Both `read <s> --tail` and `read --tail <s>` print only the latest reply's prose. A positive N selects the last N turns with normal detail and budget options. Omit `--from` and `--to`. |
 | `show <s> <turn>[.<k>]` | Whole turn or one call's input + result; on a workflow run, `show <wf> script\|args\|logs\|result\|error` prints one section. On `<turn>.<k>` and sections only: `--lines a-b` (or `a-`), `--grep '<regex>' -C 2`. |
-| `tree <s> [--json]` | What it started: workflow runs, its swarm (board, workers), teammates and subagents, each with its spawning `#n.k`, address and the stats the `children` view holds (model, state, turns = prompts + replies, calls, failed); for a workflow run, its phases and agents. |
+| `tree <s> [--json] [-o <file>]` | What it started: workflow runs, its swarm (board, workers), teammates and subagents, each with its spawning `#n.k`, address and the stats the `children` view holds (model, state, turns = prompts + replies, calls, failed); for a workflow run, its phases and agents. |
 | `files <s> [--tree]` | Files touched by file tools only (shell edits like `sed`/`cp`/`git` are omitted). |
 | `commands <s> [--failed] [--tree]` | Shell commands in order. `--failed` checks exit status only (`cmd \| tail` can hide as `ok`; search results with `find`). |
 
@@ -53,7 +53,7 @@ Start with `ccm session info <s>` (~300 tok). Its `provider` line names the CLI,
 
 ## Output and coverage
 
-- **Budgets:** default 6K tokens (`--budget 20k` or `-o <file>` for uncut; `info`/`chunks` unbudgeted; sizes = `chars / 4`). `read`, `prompts`, `outline`, and `show <turn>.<k>` print an exact continuation command; `find`, `files`, and `commands` ask you to narrow `--from/--to` (with `--tree`, to one document's address) or use `-o`.
+- **Budgets:** default 6K tokens (`--budget 20k` or `-o <file>` for uncut; `info`/`chunks` unbudgeted; sizes = `chars / 4`). `read`, `prompts`, `outline`, and `show <turn>.<k>` print an exact continuation command; `find`, `files`, and `commands` ask you to narrow `--from/--to` (with `--tree`, to one document's address) or use `-o`; `tree` asks for a child's address or `-o`.
 - **`recap` turns:** compaction summaries (Claude Code compaction or Agy checkpoint). `read` collapses them to one line and `find` skips them; `show <s> <turn>` prints one whole.
 - **Children & board wakeups:** child documents are separate from the parent; `info` counts them on `children` and `tree <s>` lists them. In `read`/`show`, spawning calls end with `[→ <addr> · …]` (and workflow agent calls with `[→ <addr>]` for the agent's transcript). On a workflow run, `read <wf>` prints header sections, phases/agents, and the result head; `show <wf> 1.1` prints one agent's full prompt + result. In an Agy coordinator's `outline` and `read`, board-wakeup runs fold into `#15–#40 board · 9 wakeups (seq #10–#18) · ccm session read <s>/board --from 10 --to 18` (`--detail full` and `show` print the literal turns).
 - **Background reports** land in a later `task` turn (`outline` or `find --tool task`, then `show <s> <turn>.1`). Rewound branches stay unread (`info` counts them).
