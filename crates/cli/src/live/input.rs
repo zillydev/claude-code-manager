@@ -421,6 +421,7 @@ mod tests {
         for id in PARENTS {
             std::fs::write(project.join(format!("{id}.jsonl")), "").unwrap();
         }
+        std::fs::create_dir(&cfg.state_dir).unwrap();
         let journal = Journal::new(&cfg.state_dir);
         for id in ["cccccccc-worker", "dddddddd-minted"] {
             let known = Entry::Known {

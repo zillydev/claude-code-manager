@@ -9,13 +9,10 @@ use claude_code_manager_orch::clock::VirtualClock;
 use claude_code_manager_orch::config::OrchConfig;
 use claude_code_manager_orch::daemon::{self, Handle};
 use claude_code_manager_orch::journal::Journal;
-use claude_code_manager_orch::protocol::{Request, Response};
+use claude_code_manager_orch::protocol::{Request, Response, WatchKind};
 
 use crate::script::Factory;
-use crate::{NEVER, Rig};
-
-/// Longer than the daemon goes between looks at its socket, and shorter than its idle exit.
-const LOOK: u64 = 10_000;
+use crate::{LOOK, NEVER, Rig};
 
 /// How the daemon ended. One still running is leaked, since joining it would hang the test instead of failing it.
 fn ended(daemon: Handle) -> Result<(), String> {
@@ -50,6 +47,29 @@ fn a_daemon_ends_its_sessions_and_exits_once_its_runtime_dir_is_gone() {
     rig.clock.advance(LOOK);
     assert_eq!(ended(daemon), Ok(()));
     assert!(host.closed(), "nothing could reach the session again");
+}
+
+/// What its sessions say reaches the journal at once, before the daemon next looks at its socket.
+#[test]
+fn a_session_that_speaks_after_the_folders_are_deleted_does_not_bring_them_back() {
+    let mut rig = Rig::start();
+    let (session, host) = rig.spawn(Provider::Claude, None);
+    let mut heard = rig.open(Request::Watch {
+        sessions: vec![session],
+        tools_only: false,
+    });
+    rig.sync();
+    let daemon = rig.daemon.take().unwrap();
+    fs::remove_dir_all(&rig.cfg.runtime_dir).unwrap();
+    fs::remove_dir_all(&rig.cfg.state_dir).unwrap();
+    host.turn_ended("done");
+    let said = heard.find(|line| {
+        matches!(line, Ok(Response::Watch(line)) if line.kind == WatchKind::Reply && line.text == "done")
+    });
+    assert!(said.is_some());
+    rig.clock.advance(LOOK);
+    assert_eq!(ended(daemon), Ok(()));
+    assert!(!rig.cfg.runtime_dir.exists() && !rig.cfg.state_dir.exists());
 }
 
 /// A service manager restarts only a daemon that failed.
@@ -93,7 +113,7 @@ fn a_daemon_leaves_its_successors_locks_and_index_alone() {
     let mut rig = Rig::start();
     let first = rig.daemon.take().unwrap();
     // Its sessions change after the successor wrote its index, and end as it exits.
-    let (_, host) = rig.spawn(Provider::Claude, None);
+    let (old, host) = rig.spawn(Provider::Claude, None);
     fs::remove_dir_all(&rig.cfg.runtime_dir).unwrap();
     fs::remove_dir_all(&rig.cfg.state_dir).unwrap();
 
@@ -114,6 +134,8 @@ fn a_daemon_leaves_its_successors_locks_and_index_alone() {
     rig.clock.advance(LOOK);
     assert_eq!(ended(first), Ok(()));
     assert_eq!(hosted(), [session], "the successor's index was overwritten");
+    let journaled = Journal::new(&rig.cfg.state_dir).records(&old);
+    assert_eq!(journaled, [], "the successor's journal was written to");
 
     let refused = start(&rig)
         .map(|(third, _)| drop(third.shutdown()))

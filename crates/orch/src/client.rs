@@ -71,7 +71,7 @@ pub(crate) const RETIRE: Duration = Duration::from_secs(30);
 const RACE: Duration = Duration::from_secs(5);
 
 mod responses;
-pub use responses::Responses;
+pub use responses::{Lease, Responses};
 
 /// How a client starts a daemon: the command that runs one (`ccm _daemon --config …`, or a test's stand-in).
 pub type Starter<'a> = &'a dyn Fn() -> Command;
@@ -167,11 +167,11 @@ pub fn reserve_workspace(
     cfg: &OrchConfig,
     workspace: String,
     exclude: Option<String>,
-) -> Result<Responses, String> {
+) -> Result<Lease, String> {
     let request = Request::ReserveWorkspace { workspace, exclude };
     let mut lease = self::request(cfg, &request, None)?.deadline(RACE);
     match lease.next().transpose()?.ok_or(NO_ANSWER)? {
-        Response::Reserved => Ok(lease),
+        Response::Reserved => Ok(Lease(lease)),
         Response::Error { message, .. } => Err(message),
         _ => Err("the daemon did not reserve the workspace".into()),
     }

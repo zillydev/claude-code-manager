@@ -263,3 +263,49 @@ fn a_manual_run_blocks_forced_archive_and_get_shows_the_latest_history_entry() {
     assert_eq!(row["active"]["phase"], "pending");
     assert!(s.registry()["workspaces"][id.to_string()]["archived_at"].is_null());
 }
+
+/// `other`'s run is found whichever automation the store lists first, so both take a turn at being unreadable.
+#[test]
+fn logs_finds_a_run_past_another_automations_unreadable_history() {
+    use claude_code_manager_core::automations::{history::Entry, plan::Outcome};
+    let s = setup(Some("timed"));
+    let db = RegistryStore::new(s.root.join("config")).automations();
+    let made = ["A", "B"].map(|name| {
+        let made = s.ok(&["automation", "init", "--name", name]);
+        let id = Uuid::parse_str(made["id"].as_str().unwrap()).unwrap();
+        let run = Uuid::now_v7();
+        let entry = Entry {
+            number: 1,
+            run_id: run,
+            attempt: 1,
+            transition: "settled".into(),
+            at_ms: 100,
+            slot: None,
+            outcome: Some(Outcome::Quiet),
+            sessions: vec![],
+            extra: Default::default(),
+        };
+        db.history(id).append(&entry).unwrap();
+        let log = db.log(id, run, 1);
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(log, format!("from {name}\n")).unwrap();
+        (id, run.to_string(), format!("from {name}"))
+    });
+    for (broken, other) in [(0, 1), (1, 0)] {
+        let (id, lost, _) = &made[broken];
+        let (_, run, said) = &made[other];
+        let path = db.history(*id).path().to_owned();
+        let kept = fs::read(&path).unwrap();
+        fs::write(&path, "half a row\n").unwrap();
+        assert_eq!(s.run(&["automation", "logs", run], 0).trim_end(), said);
+        for missing in [lost, &Uuid::nil().to_string()] {
+            let why = s.error(&["automation", "logs", missing]);
+            for part in [missing, &id.to_string(), "runs.jsonl line 1"] {
+                assert!(why.contains(part), "{why}");
+            }
+        }
+        fs::write(&path, kept).unwrap();
+    }
+    let unknown = s.error(&["automation", "logs", &Uuid::nil().to_string()]);
+    assert_eq!(unknown, format!("unknown run {}", Uuid::nil()));
+}

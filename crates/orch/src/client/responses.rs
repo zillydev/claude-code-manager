@@ -7,6 +7,7 @@ use crate::{
 };
 use ccm_core::transport::local::connect_socket;
 use std::io::{BufRead, BufReader, ErrorKind};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -130,6 +131,18 @@ impl Responses {
         })?;
         self.reader = BufReader::new(stream);
         Ok(None)
+    }
+}
+
+/// A workspace held for an archive. Its drop returns once the daemon let go, so the next archive finds it free.
+pub struct Lease(pub(super) Responses);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let reader = &mut self.0.reader;
+        reader.get_ref().shutdown(Shutdown::Write).ok();
+        // The daemon hangs up in turn after the release; the deadline ends the wait for one that never does.
+        std::io::copy(reader, &mut std::io::sink()).ok();
     }
 }
 

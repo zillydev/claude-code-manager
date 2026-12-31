@@ -67,7 +67,7 @@ fn running(index: &SessionIndex<'_>, deadline: Duration) -> Result<HashMap<Uuid,
     Ok(map)
 }
 
-pub(super) fn reserve(id: Uuid) -> Result<client::Responses> {
+pub(super) fn reserve(id: Uuid) -> Result<client::Lease> {
     let own = live::own_sessions(|k| std::env::var(k).ok()).next();
     client::reserve_workspace(&live::config()?, id.to_string(), own)
         .map_err(|e| anyhow!(e))

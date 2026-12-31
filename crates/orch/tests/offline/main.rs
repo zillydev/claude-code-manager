@@ -32,6 +32,9 @@ use script::{Factory, Scripted};
 /// Bounds every blocking read here: only a hung daemon reaches it; a passing read takes milliseconds.
 pub const NEVER: Duration = Duration::from_secs(20);
 
+/// Longer than the daemon goes between looks at its socket, and shorter than its idle exit.
+pub const LOOK: u64 = 10_000;
+
 pub struct Rig {
     pub cfg: OrchConfig,
     pub clock: VirtualClock,

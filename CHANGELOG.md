@@ -139,7 +139,11 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **One automation with an unreadable run history no longer hides the others.** Its page says why its runs can't be read and keeps what was last read of them. Every other automation stays listed, with its runs and its buttons working.
 
-- **A session daemon whose folders are deleted exits.** It keeps no memory growing and no processor time busy in the background, and sessions still running are picked up by the next daemon when only its socket file went.
+- **Archiving a workspace right after another try no longer fails as “reserved for archive”.** The first try gives the workspace back before it reports how it went.
+
+- **`ccm automation logs` finds a run even when another automation's history can't be read.** If the run is in none it can read, the error names the automation whose history is broken.
+
+- **A session daemon whose folders are deleted exits.** It keeps no memory growing and no processor time busy in the background, and sessions still running are picked up by the next daemon when only its socket file went. If its folders went too, or its installed service would kill those sessions with it, they are closed properly instead of being left where nothing can reach them. Deleted folders stay deleted.
 
 - **Antigravity transcripts leave out what hooks inject.** The workspace rules a `SessionStart` hook hands the model no longer fill the top of the chat, as in Claude Code sessions. The model still reads them, and `ccm sessions` still lists each hook run.
 

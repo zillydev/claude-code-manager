@@ -96,20 +96,10 @@ impl Daemon {
             }) {
                 return self.reply(conn, Response::error("daemon build changed"), true);
             }
-            if !self.detachable() {
-                return self.reply(
-                    conn,
-                    Response::error("this daemon has in-process sessions"),
-                    true,
-                );
-            }
-            if (!self.host.engine.hosts().activity().is_empty()
-                || crate::scheduler::live(&self.cfg))
-                && let Err(why) = crate::service::check_reload(&self.cfg, Some(std::process::id()))
-            {
-                return self.reply(conn, Response::error(why), true);
-            }
-            if let Err(why) = crate::service::recovery::arm(&self.cfg) {
+            let ready = self
+                .leavable()
+                .and_then(|()| crate::service::recovery::arm(&self.cfg));
+            if let Err(why) = ready {
                 return self.reply(conn, Response::error(why), true);
             }
             self.reload = Some(conn);

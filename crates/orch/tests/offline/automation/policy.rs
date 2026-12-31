@@ -28,7 +28,7 @@ fn reservation_blocks_manual_and_scheduled_claims_and_overlap_replaces_only_afte
     assert!(site.state().active.is_none());
     drop(lease);
     assert!(poll_until(NEVER, || {
-        clock.advance(300);
+        tick(&clock);
         site.cwd.join("starts").is_file()
     }));
     let first = site.state().active.unwrap().run_id;
@@ -37,7 +37,7 @@ fn reservation_blocks_manual_and_scheduled_claims_and_overlap_replaces_only_afte
     assert!(client::reserve_workspace(&site.cfg, site.id.to_string(), None).is_err());
     clock.advance_wall(60_000);
     assert!(poll_until(NEVER, || {
-        clock.advance(300);
+        tick(&clock);
         fs::read_to_string(site.cwd.join("starts"))
             .unwrap()
             .lines()
@@ -58,7 +58,7 @@ fn reservation_blocks_manual_and_scheduled_claims_and_overlap_replaces_only_afte
     site.cli(&["pause"]);
     site.cli(&["cancel", &second.to_string()]);
     assert!(poll_until(NEVER, || {
-        clock.advance(300);
+        tick(&clock);
         site.state().active.is_none()
     }));
 }

@@ -10,6 +10,9 @@ impl Journal {
         now: Millis,
         backfill: impl FnOnce(BTreeMap<&str, &str>) -> std::io::Result<()>,
     ) -> Vec<Recovered> {
+        if let Err(err) = ccm_core::persist::private_dir(&self.dir) {
+            eprintln!("ccm-orch: closing {}: {err}", self.dir.display());
+        }
         let mut plan = Retention {
             cutoff: now.saturating_sub(cfg.timers.journal_ttl_ms),
             ..Default::default()
@@ -152,6 +155,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<Timers>(json).unwrap(), cfg.timers);
         let week = 7 * 86_400_000;
         assert_eq!(cfg.timers.journal_ttl_ms, week);
+        std::fs::create_dir(&cfg.state_dir).unwrap();
         let journal = Journal::new(&cfg.state_dir);
         journal.append("first", 0, known()).unwrap();
         journal.rekey("first", "native", 4).unwrap();
@@ -181,6 +185,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = OrchConfig::in_dir(dir.path());
         cfg.timers.journal_ttl_ms = 10;
+        std::fs::create_dir(&cfg.state_dir).unwrap();
         let j = Journal::new(&cfg.state_dir);
         j.append("first", 1, known()).unwrap();
         j.append("minted", 2, alias("first")).unwrap();

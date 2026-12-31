@@ -274,10 +274,13 @@ fn a_desktop_without_the_capability_or_on_another_machine_hears_of_no_automation
             action: pause,
         };
         send(&mut s, 5, Ask::Automations(pause));
-        let mut heard = hear(
-            &mut s,
-            |e| matches!(e, Event::ProjectAction { ask, .. } if *ask == 2),
-        );
+        let mut heard = Vec::new();
+        for want in [2, 3] {
+            let answer = |e: &Event| matches!(e, Event::ProjectAction { ask, .. } if *ask == want);
+            if !heard.iter().any(answer) {
+                heard.extend(hear(&mut s, answer));
+            }
+        }
         if !heard.iter().any(|e| row(e, session).is_some()) {
             heard.extend(hear(&mut s, |e| row(e, session).is_some()));
         }

@@ -4,12 +4,11 @@
 
 mod prune;
 
-use std::fs::OpenOptions;
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use ccm_core::persist::private_dir;
 use ccm_domain::session::Provider;
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +50,11 @@ impl Journal {
 
     pub fn append(&self, session: &str, at_ms: Millis, entry: Entry) -> io::Result<()> {
         let rekey = matches!(entry, Entry::Rekeyed { .. } | Entry::RekeyedFrom { .. });
-        private_dir(&self.dir)?;
+        // Only the folder itself, since a state dir deleted under the daemon must stay deleted.
+        match DirBuilder::new().mode(0o700).create(&self.dir) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
         let mut line = crate::protocol::line(&Record { at_ms, entry });
         line.push('\n');
         let mut file = OpenOptions::new()
@@ -160,7 +163,6 @@ impl Journal {
     }
 
     pub fn write_index(&self, index: &Index) -> io::Result<()> {
-        private_dir(self.index.parent().unwrap_or(Path::new(".")))?;
         let tmp = ccm_core::persist::tmp_path(&self.index, std::process::id());
         ccm_core::persist::write_via(&tmp, &self.index, crate::protocol::line(index).as_bytes())
     }

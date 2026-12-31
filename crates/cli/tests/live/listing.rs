@@ -49,10 +49,17 @@ fn check(env: &Env, flags: &[&str], offline: bool, ids: &[&str], omitted: usize)
     list
 }
 
+/// The journal in the state dir a daemon would have made.
+fn journal(env: &Env) -> Journal {
+    let state = env.path("state");
+    std::fs::create_dir(&state).unwrap();
+    Journal::new(&state)
+}
+
 #[test]
 fn offline_and_online_ls_prioritize_failures_then_longest_elapsed_before_limiting() {
     let env = Env::sandboxed();
-    let j = Journal::new(&env.path("state"));
+    let j = journal(&env);
     let now = SystemClock::new().now();
     for (id, age, state) in [
         ("alpha", 10, State::Cold),
@@ -110,7 +117,7 @@ fn offline_and_online_ls_prioritize_failures_then_longest_elapsed_before_limitin
 #[test]
 fn a_listing_keeps_its_columns_whichever_cli_a_row_names() {
     let env = Env::sandboxed();
-    let journal = Journal::new(&env.path("state"));
+    let journal = journal(&env);
     let now = SystemClock::new().now();
     for provider in Provider::ALL {
         // OpenCode's ids open with the vendor, which would leave no room for the model.
@@ -156,7 +163,7 @@ fn a_compatible_daemon_can_ignore_the_new_ls_fields() {
     let env = Env::sandboxed();
     env.runtime();
     use claude_code_manager_orch::journal::{Index, Live};
-    Journal::new(&env.path("state"))
+    journal(&env)
         .write_index(&Index {
             pid: 0,
             sessions: vec![Live {

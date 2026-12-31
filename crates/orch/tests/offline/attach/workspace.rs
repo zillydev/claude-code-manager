@@ -137,6 +137,16 @@ fn starting_and_busy_sessions_block_both_archivers_except_the_caller() {
     ui.backend.detach();
 }
 
+/// An archive that follows another on its workspace must not find the first one's reservation still there.
+#[test]
+fn a_dropped_reservation_is_free_for_the_next_archive() {
+    let (rig, id) = workspace();
+    for n in 0..200 {
+        let lease = client::reserve_workspace(&rig.cfg, id.clone(), None);
+        assert!(lease.is_ok(), "reservation {n}: {:?}", lease.err());
+    }
+}
+
 #[test]
 fn reservation_outlives_idle_timeout_and_ends_on_disconnect() {
     let (mut rig, id) = workspace();

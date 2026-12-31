@@ -208,6 +208,13 @@ impl Drop for Site {
     }
 }
 
+/// Lets the scheduler's delays pass with the wall clock left where it was: a poll loop on a loaded machine turns often
+/// enough to carry it into the next slot otherwise.
+fn tick(clock: &VirtualClock) {
+    clock.advance(300);
+    clock.rewind_wall(300);
+}
+
 #[test]
 fn real_supervisor_survives_reload_caps_output_and_records_reports() {
     let mut site = Site::new(
@@ -316,7 +323,7 @@ fn dark_wake_waits_and_clock_rewind_does_not_reclaim() {
     site.full.store(true, Ordering::SeqCst);
     clock.advance_wall(3000);
     assert!(poll_until(NEVER, || {
-        clock.advance(500);
+        tick(&clock);
         site.cwd.join("starts").exists() && site.state().active.is_none()
     }));
     clock.rewind_wall(10000);

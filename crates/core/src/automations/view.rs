@@ -6,7 +6,7 @@ use super::{
     store::{Data, Store},
 };
 use crate::registry::Registry;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
 use std::{collections::BTreeSet, fs, path::PathBuf};
 use uuid::Uuid;
@@ -84,25 +84,32 @@ pub fn runs(db: &Store, id: Uuid, limit: usize) -> Result<Vec<Entry>> {
         .collect())
 }
 
+/// One automation's unreadable history never hides another's run, and is named only when no readable one has it.
 pub fn logs(db: &Store, run: Uuid, attempt: Option<u32>) -> Result<String> {
+    let mut unread = Vec::new();
     for (id, r) in db.load()?.automations {
         let active = r.active.filter(|a| a.run_id == run).map(|a| a.attempt);
-        let latest = match active {
-            Some(n) => Some(n),
-            None => {
-                let entries = db.history(id).entries()?;
-                entries
-                    .iter()
-                    .rev()
-                    .find(|e| e.run_id == run)
-                    .map(|e| e.attempt)
+        let latest = active.map_or_else(|| last_attempt(db, id, run), |n| Ok(Some(n)));
+        match latest {
+            Ok(Some(n)) => {
+                let log = db.log(id, run, attempt.unwrap_or(n));
+                let bytes = fs::read(&log).with_context(|| format!("reading {}", log.display()))?;
+                return Ok(String::from_utf8_lossy(&bytes).into_owned());
             }
-        };
-        if let Some(n) = latest {
-            let log = db.log(id, run, attempt.unwrap_or(n));
-            let bytes = fs::read(&log).with_context(|| format!("reading {}", log.display()))?;
-            return Ok(String::from_utf8_lossy(&bytes).into_owned());
+            Ok(None) => {}
+            Err(e) => unread.push(format!("automation {id}: {e:#}")),
         }
     }
-    anyhow::bail!("unknown run {run}")
+    ensure!(
+        unread.is_empty(),
+        "run {run} is in no readable history. Could not read {}",
+        unread.join("; ")
+    );
+    bail!("unknown run {run}")
+}
+
+fn last_attempt(db: &Store, id: Uuid, run: Uuid) -> Result<Option<u32>> {
+    let entries = db.history(id).entries()?;
+    let last = entries.iter().rev().find(|e| e.run_id == run);
+    Ok(last.map(|e| e.attempt))
 }

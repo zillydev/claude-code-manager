@@ -22,13 +22,11 @@ use crate::protocol::{Response, WatchLine, line};
 
 mod reload;
 mod requests;
+mod retire;
 use ccm_domain::{
     Command, Event,
     backend::{ChatCommand, ChatEvent, wire::*},
 };
-
-/// How often a daemon checks that clients still find its socket, which nothing tells it.
-const LOOK_MS: Millis = 5_000;
 
 pub struct Daemon {
     cfg: OrchConfig,
@@ -52,6 +50,8 @@ pub struct Daemon {
     pub(super) listening: Option<(Endpoint, JoinHandle<()>)>,
     /// When the socket file is next looked at.
     look_at: Millis,
+    /// The last look missed only the socket file, and the next says whether its folder went too.
+    settling: bool,
     lost: Option<Lost>,
 }
 
@@ -73,7 +73,7 @@ impl Daemon {
         held: DaemonLocks,
     ) -> Daemon {
         let roots = disk::roots(&cfg);
-        let look_at = clock.now().saturating_add(LOOK_MS);
+        let look_at = clock.now().saturating_add(retire::LOOK_MS);
         Daemon {
             cfg,
             clock,
@@ -95,6 +95,7 @@ impl Daemon {
             held,
             listening: None,
             look_at,
+            settling: false,
             lost: None,
         }
     }
@@ -147,10 +148,11 @@ impl Daemon {
                     }
                 }
                 Some(Msg::Gone { conn }) => {
+                    // Before the reply channel, whose end tells the client that its reservation is gone.
+                    self.reservations.remove(&conn);
                     self.peers.remove(&conn);
                     self.replies.remove(&conn);
                     self.watches.remove(&conn);
-                    self.reservations.remove(&conn);
                     self.step(Input::Gone { conn });
                 }
                 Some(Msg::Request {
@@ -178,23 +180,6 @@ impl Daemon {
             }
         }
         self.finish()
-    }
-
-    /// Whether no client can reach this daemon again, whatever it still hosts.
-    fn unreachable(&mut self) -> bool {
-        let now = self.clock.now();
-        if now >= self.look_at {
-            self.look_at = now.saturating_add(LOOK_MS);
-            self.lost = self.listening.as_ref().and_then(|(at, _)| at.lost());
-        }
-        self.lost.is_some()
-    }
-
-    /// Whether every live session runs in a shim, which the next daemon can take over.
-    fn detachable(&self) -> bool {
-        self.machine
-            .sessions()
-            .all(|s| !s.warm() || s.shim_pid.is_some())
     }
 
     /// Feeds the machine every queued hosts event, and what those effects make the hosts say in turn.
@@ -500,7 +485,10 @@ impl Daemon {
                     {
                         eprintln!("ccm-orch: recording {session}'s parent: {err}");
                     }
-                    if let Err(err) = self.journal.append(&session, now, entry) {
+                    // Folders deleted under this daemon stay deleted, and ones made since are its successor's.
+                    if self.held.owns_state()
+                        && let Err(err) = self.journal.append(&session, now, entry)
+                    {
                         eprintln!("ccm-orch: journaling {session}: {err}");
                     }
                 }
@@ -516,7 +504,9 @@ impl Daemon {
                     if let Err(err) = self.host.engine.rekey_spawn_parent(&from, &to) {
                         eprintln!("ccm-orch: rekeying spawn parents {from} -> {to}: {err}");
                     }
-                    if let Err(err) = self.journal.rekey(&from, &to, now) {
+                    if self.held.owns_state()
+                        && let Err(err) = self.journal.rekey(&from, &to, now)
+                    {
                         eprintln!("ccm-orch: moving {from}'s journal to {to}: {err}");
                     }
                 }
@@ -552,48 +542,5 @@ impl Daemon {
         {
             self.replies.remove(&conn);
         }
-    }
-
-    fn finish(&mut self) -> Result<(), String> {
-        self.scheduler.stop();
-        if let Some((endpoint, accepting)) = self.listening.take() {
-            endpoint.stop();
-            accepting
-                .join()
-                .map_err(|_| "the accept thread panicked".to_owned())?;
-            endpoint.remove();
-        }
-        let hosting = self.machine.sessions().any(|s| s.warm());
-        let adoptable = self.lost == Some(Lost::Socket)
-            && hosting
-            && self.detachable()
-            && self.held.current();
-        if self.reload.is_some() || adoptable {
-            self.handoff(self.reload);
-            return self.outcome();
-        }
-        self.host.shutdown();
-        if self.held.owns_state() {
-            self.journal
-                .write_index(&Index {
-                    pid: std::process::id(),
-                    sessions: Vec::new(),
-                })
-                .ok();
-        }
-        // Replies still owed (a watch) end with the daemon.
-        self.replies.clear();
-        self.outcome()
-    }
-
-    /// A service manager restarts only a daemon that failed, so a persistent one that lost its socket says it did.
-    fn outcome(&self) -> Result<(), String> {
-        if self.lost.is_some() && self.cfg.timers.persist {
-            return Err(format!(
-                "the daemon's socket {} is gone",
-                self.cfg.socket().display()
-            ));
-        }
-        Ok(())
     }
 }
