@@ -131,6 +131,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Your answer to Codex's question reads as an answer.** Once you answer a question Codex waited on, the chat shows it in the same bubble as Claude's: the question, its options with your pick marked, and anything you typed. It no longer shows as raw JSON, and it stays when tool calls are hidden. `ccm session prompts` lists the answer too.
 
+- **`ccm session prompts` lists only what you answered.** A question call that failed, or that you declined or dismissed, no longer prints its error as your answer. `read` and `show` still print it.
+
 - **The delete confirm closes when nothing it asks about is left.** It no longer stays open on “Delete 0 sessions?” after its sessions went away or moved to another machine. A session that vanished here never puts another machine's workers up for deletion.
 
 - **A first send tried again after a restart uses the workspace it already made.** If you quit while a new workspace is being created, sending the kept prompt after you reopen the app goes there instead of making a second one.
@@ -141,15 +143,17 @@ What changed in each release, written for people using the app. Build-time detai
 
 - **Antigravity transcripts leave out what hooks inject.** The workspace rules a `SessionStart` hook hands the model no longer fill the top of the chat, as in Claude Code sessions. The model still reads them, and `ccm sessions` still lists each hook run.
 
-- **The commands `ccm sessions` prints work as they are.** A command to continue a page, open a match or expand a section repeats the `--root`, `--agy-root`, `--codex-root`, `--opencode-root` and `--cache-dir` you gave, quoted for the shell, so it reads the same sessions.
+- **The commands `ccm sessions` prints work as they are.** A command to continue a page, open a match or expand a section repeats the `--root`, `--agy-root`, `--codex-root`, `--opencode-root` and `--cache-dir` you gave, quoted for the shell, so it reads the same sessions. Values that hold spaces or open with a hyphen work too, such as `--in 'prose, calls'`, `--cache-dir=-cache` or a pattern like `-rf`.
+
+- **`ccm sessions find --tree --ids --after` takes the owner's short ID.** A listing continues after a session even when its first match is in a worker it spawned.
 
 - **`ccm sessions` counts forked workers once.** An owner's delegated calls, failures, tokens and time leave out the turns a worker copied when it was forked. Add `--copies` to include them.
 
-- **`ccm sessions find --tree` searches every worker it can read.** Workers whose owner failed to load are searched too, after the other sessions. `report failures --tree` names that owner beside the failures of the agents they started, and its header says which workers it did not reach.
+- **`ccm sessions find --tree` searches every worker it can read.** Workers whose owner failed to load are searched too, after the other sessions. `report failures --tree` names that owner beside the failures of the agents they started, and its header says which workers it did not reach. With `--session <owner>`, the header also counts that owner's workers that failed to load.
 
-- **`ccm sessions list` is easier to read.** Titles line up under their heading however long a workspace's name is, and one session, prompt or document is counted in the singular.
+- **`ccm sessions list` is easier to read.** Titles line up under their heading however long a workspace's name is, in any script and with emoji (as do the columns of `sql`, `report` and `find --by workspace`), and one session, prompt or document is counted in the singular.
 
-- **`ccm session spawn --parent` takes a short ID.** Give a unique prefix, a full ID or a session file and the worker nests under that session. A parent that matches no session, or several, is refused before anything starts.
+- **`ccm session spawn --parent` takes a short ID.** Give a unique prefix, a full ID or a session file and the worker nests under that session. A file names exactly the session it holds, archived ones included, and a file that is no session's own is refused as such. A parent that matches no session, or several, is refused before anything starts.
 
 - **The guard sees a removal however `find` runs it.** `find <folder> -exec sudo rm -rf {} +` is refused above a main copy or store like the plain `rm` form, as are `env`, `command`, `nohup`, `timeout`, `/bin/rm`, `sh -c` and the `-execdir`, `-ok` and `-okdir` flags. Agent launches, and edits to a path the command spells out, are checked when `find` or `env -S` runs them.
 

@@ -148,6 +148,26 @@ fn a_worker_that_failed_to_load_is_reported_and_adds_to_nothing() {
 }
 
 #[test]
+fn an_owner_named_outright_reports_the_workers_below_it_that_failed_to_load() {
+    let root = fleet();
+    sync_without(&root, DEEP);
+    let unreadable = |scope: Scope| {
+        let s = root.open_spawned(scope, SPAWNED);
+        let line = "failed to load: 1 session · list them: ccm sessions cache --errors\n";
+        for tree in [false, true] {
+            assert_eq!(s.header.coverage(tree).contains(line), s.header.unreadable == 1, "{}", s.header.coverage(tree));
+        }
+        s.header.unreadable
+    };
+    assert_eq!(unreadable(named(&["aaaa"])), 1);
+    assert_eq!(unreadable(named(&["aaaa", "2222"])), 1, "one named beside its owner counts once");
+    assert_eq!(unreadable(Scope { workers: true, ..named(&["aaaa"]) }), 1);
+    assert_eq!(unreadable(Scope { until: Some("2026-03-01T23:00:00.000Z".into()), ..named(&["aaaa"]) }), 1, "time filters apply to owners");
+    assert_eq!(unreadable(Scope { exclude: vec!["2222".into()], ..named(&["aaaa"]) }), 0);
+    assert_eq!(unreadable(named(&["4444"])), 0, "another session's worker is not this one's");
+}
+
+#[test]
 fn an_owner_s_children_and_rollups_hold_every_worker_below_it_once() {
     let root = fleet();
     let s = root.open_spawned(Scope::default(), SPAWNED);
@@ -273,6 +293,28 @@ fn a_title_starts_under_its_heading_whatever_the_workspaces_are_called() {
     assert!(entries.iter().any(|e| e.text.contains(long)), "{entries:?}");
     for e in &entries {
         assert_eq!(at(&e.text, "count the stripes"), at(&columns, "title"), "{columns}{}", e.text);
+    }
+}
+
+#[test]
+fn columns_after_a_name_line_up_by_the_cells_it_takes_on_a_terminal() {
+    let root = Root::new();
+    // Each with the cells it takes: wide characters, a name macOS decomposed, and an emoji joined from three.
+    let names = [(LEAD, "日本語", 6), (DEEP, "zoe\u{308}", 3), (LOST, "👩\u{200d}🚀 lab", 6), (AGY, "a-long-workspace", 16)];
+    for (hour, (id, name, _)) in names.iter().enumerate() {
+        let mut l = Lines::new(&format!("/work/{name}"));
+        l.at(&format!("2026-03-02T1{hour}:00:00Z")).user("f1", "count the zebra");
+        root.write(id, &l);
+    }
+    let s = root.all();
+    let listed: String = list::entries(&list::rows(s.conn(), list::Sort::Recent).unwrap(), Zone::Utc).1.into_iter().map(|e| e.text).collect();
+    let totals = find::search(s.conn(), &zebra(), false).unwrap().totals(false, Zone::Utc);
+    let table = q(&s, "select label, 'next' as n from sessions");
+    for (_, name, cells) in names {
+        let pad = " ".repeat(16 - cells);
+        for (text, next) in [(&listed, "count the zebra"), (&totals, "1 in 1 session"), (&table, "next")] {
+            assert!(text.contains(&format!("{name}{pad}  {next}\n")), "{name}:\n{text}");
+        }
     }
 }
 

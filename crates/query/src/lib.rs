@@ -17,6 +17,7 @@ pub mod rows;
 pub mod scope;
 pub mod sql;
 pub mod store;
+mod width;
 mod workers;
 
 use std::collections::BTreeMap;

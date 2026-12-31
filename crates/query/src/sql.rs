@@ -17,6 +17,7 @@ use claude_code_manager_core::session::reader::{chars_for, find, one_line, tok};
 use crate::out::commas;
 use crate::rows::iso;
 use crate::scope::age;
+use crate::width;
 
 pub const TIME_LIMIT: Duration = Duration::from_secs(10);
 pub const DEFAULT_WIDTH: usize = 120;
@@ -153,10 +154,10 @@ impl Table {
     /// Aligned columns, each cell on one line of at most `width` characters, cut at `budget` tokens.
     pub fn text(&self, width: usize, budget: Option<usize>) -> String {
         let cells: Vec<Vec<String>> = self.rows.iter().map(|r| r.iter().map(|v| one_line(&cell(v), width.max(2))).collect()).collect();
-        let mut widths: Vec<usize> = self.columns.iter().map(|c| c.chars().count()).collect();
+        let mut widths: Vec<usize> = self.columns.iter().map(|c| width::width(c)).collect();
         for row in &cells {
             for (w, c) in widths.iter_mut().zip(row) {
-                *w = (*w).max(c.chars().count());
+                *w = (*w).max(width::width(c));
             }
         }
         let line = |row: &[String]| {
@@ -165,9 +166,10 @@ impl Table {
                 if i > 0 {
                     out.push_str("  ");
                 }
-                out.push_str(c);
                 if i + 1 < row.len() {
-                    out.extend(std::iter::repeat_n(' ', w - c.chars().count()));
+                    out.push_str(&width::pad(c, *w));
+                } else {
+                    out.push_str(c);
                 }
             }
             out.trim_end().to_string() + "\n"

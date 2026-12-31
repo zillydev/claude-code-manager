@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-use super::opencode;
+use super::{codex, opencode, Provider};
 
 /// Derive a human label for a project directory name.
 ///
@@ -217,14 +217,43 @@ pub fn resolve_session(roots: &Roots, session: &str) -> anyhow::Result<(PathBuf,
 }
 
 /// Resolve a session path, id or unique id prefix to the full id. `known` pairs the id of each session that may have
-/// no file yet with a name it goes by.
+/// no file yet with a name it goes by. A path names the session its file holds, which no list need hold.
 pub fn resolve_session_id(roots: &Roots, known: Vec<(String, String)>, session: &str) -> anyhow::Result<String> {
     let direct = Path::new(session);
-    let named = super::exists(direct).then(|| session_id(direct)).flatten();
+    let is_path = super::exists(direct);
+    let held = if is_path { held_session(direct) } else { None };
     let (files, searched) = all_session_files(roots);
     let stored = files.into_iter().map(|(_, id)| (id.clone(), id));
     let all: Vec<_> = known.into_iter().chain(stored).collect();
-    the_one(&all, named.as_deref().unwrap_or(session), &searched).map(|(id, _)| id.clone())
+    if let Some(id) = held {
+        return Ok(exact(&all, &id).map_or(id, |(full, _)| full.clone()));
+    }
+    // An id typed in a folder that holds a file of the same name still names its session.
+    the_one(&all, session, &searched).map(|(id, _)| id.clone()).map_err(|e| {
+        if is_path {
+            anyhow::anyhow!("'{session}' is not a session's own file: give the session's transcript or its id")
+        } else {
+            e
+        }
+    })
+}
+
+/// The id of the session whose own file is at `path`, archived or moved included; `None` for a subagent's or any other.
+fn held_session(path: &Path) -> Option<String> {
+    let path = std::path::absolute(path).ok()?;
+    match Provider::from_path(&path) {
+        Provider::Claude => {
+            let id = path.file_stem()?.to_str()?;
+            (path.extension()? == "jsonl" && Uuid::parse_str(id).is_ok()).then(|| id.to_string())
+        }
+        Provider::Agy => session_id(&agy_db_from_transcript(&path).unwrap_or(path)),
+        Provider::Codex => session_id(&path).filter(|_| codex::head_meta(&path).is_none_or(|meta| meta.agent.is_none())),
+        Provider::OpenCode => opencode::Locator::parse(&path).filter(|session| opencode::top_of(session) == *session).map(|session| session.id),
+    }
+}
+
+fn exact<'a, T>(all: &'a [(T, String)], id: &str) -> Option<&'a (T, String)> {
+    all.iter().find(|(_, name)| name.eq_ignore_ascii_case(id))
 }
 
 /// The session `typed` names among `all`, each beside a name it goes by: the one whose name it is, else the only one
@@ -234,8 +263,8 @@ fn the_one<'a, T: Ord>(all: &'a [(T, String)], typed: &str, searched: &[String])
         let after = if id_starts_with(typed, OPENCODE_PREFIX) { " after 'ses_'" } else { "" };
         return Err(anyhow::anyhow!("'{typed}' is too short to name a session: give 4 or more characters of its id{after}"));
     }
-    if let Some(exact) = all.iter().find(|(_, name)| name.eq_ignore_ascii_case(typed)) {
-        return Ok(exact);
+    if let Some(named) = exact(all, typed) {
+        return Ok(named);
     }
     let hits: BTreeMap<&T, &(T, String)> = all.iter().filter(|(_, name)| id_starts_with(name, typed)).map(|hit| (&hit.0, hit)).collect();
     match (hits.len(), hits.into_values().next()) {
@@ -286,7 +315,7 @@ pub fn short_past(id: &str, shared: usize) -> &str {
 /// A session's id from its path: the stem of a Claude Code `.jsonl` or an Antigravity `.db`, the uuid ending a Codex
 /// rollout's name, or the last part of an OpenCode one, whose ids hold no dot.
 pub fn session_id(path: &Path) -> Option<String> {
-    if let Some(id) = super::codex::rollout_id(path) {
+    if let Some(id) = codex::rollout_id(path) {
         return Some(id.to_string());
     }
     path.file_stem()?.to_str().map(str::to_string)
@@ -314,8 +343,8 @@ fn all_session_files(roots: &Roots) -> (Vec<(PathBuf, String)>, Vec<String>) {
         files.extend(session_files(&conversations, "db"));
     }
     if let Some(root) = &roots.codex {
-        searched.push(super::codex::sessions_dir(root).display().to_string());
-        files.extend(super::codex::index(root).sessions().map(|r| r.path.clone()));
+        searched.push(codex::sessions_dir(root).display().to_string());
+        files.extend(codex::index(root).sessions().map(|r| r.path.clone()));
     }
     if let Some(home) = &roots.opencode {
         searched.push(home.db.display().to_string());

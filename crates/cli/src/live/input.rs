@@ -495,6 +495,48 @@ mod tests {
     }
 
     #[test]
+    fn a_parent_named_by_its_file_is_the_session_that_file_holds_listed_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = sessions(dir.path());
+        let archived = cfg.codex_root.join("archived_sessions");
+        std::fs::create_dir_all(&archived).unwrap();
+        let thread = |id: &str, first_line: &str| {
+            let path = archived.join(format!("rollout-2026-12-06T21-13-00-{id}.jsonl"));
+            std::fs::write(&path, first_line).unwrap();
+            path
+        };
+        let plain = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let own = "01a24c05-d534-7320-9a90-502c272b95e4";
+        let moved = "99999999-3333-0000-0000-000000000000";
+        for (file, id) in [
+            (thread(own, ""), own),
+            (plain(&format!("{moved}.jsonl")), moved),
+        ] {
+            let parent = spawn_parent(file.to_str(), &cfg, |_| None).unwrap();
+            assert_eq!(parent.as_deref(), Some(id), "{}", file.display());
+        }
+
+        let agent = r#"{"type":"session_meta","payload":{"id":"x","thread_source":"subagent","parent_thread_id":"y"}}"#;
+        for file in [
+            plain("bbbbbbbb.jsonl"),
+            plain("bbbbbbbb-3333.txt"),
+            plain("notes.txt"),
+            thread("01a24d63-6aaa-70e1-bf18-58f3b284b54e", agent),
+        ] {
+            let error = spawn_parent(file.to_str(), &cfg, |_| None).unwrap_err();
+            let want = format!("--parent: '{}' is not a session's own file", file.display());
+            assert!(error.to_string().starts_with(&want), "{error}");
+        }
+        let gone = dir.path().join("bbbbbbbb-gone.jsonl");
+        let error = spawn_parent(gone.to_str(), &cfg, |_| None).unwrap_err();
+        assert!(error.to_string().contains("not an existing path"), "{error}");
+    }
+
+    #[test]
     fn session_ids_parse_comments_whitespace_and_deduplicate_in_order() {
         let raw = "# header\n\nid1 # builder-1\nid2\tid3\r\nid1  id4 # dupe id1\n   # trailing\n";
         let got = session_ids_with_stdin(&["-".into()], None, || Ok(raw.into())).unwrap();

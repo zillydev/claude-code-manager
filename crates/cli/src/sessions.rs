@@ -14,7 +14,10 @@ use claude_code_manager_query::out::{self, commas, plural, Commands, Entry, Zone
 use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Scope, Sessions, Store};
 
 use crate::{deliver, parse_tokens, OutArgs};
+use command::{shell_word, Command};
+pub(crate) use command::flag;
 
+mod command;
 mod evidence;
 mod reports;
 mod search;
@@ -97,27 +100,27 @@ impl ScopeArgs {
     /// The flags as typed, for the command that continues a page.
     fn flags(&self) -> String {
         let mut out = String::new();
-        let mut flag = |name: &str, value: &str| out.push_str(&format!(" {name} {}", shell_word(value)));
+        let mut add = |name: &str, value: &str| out.push_str(&flag(name, value));
         for (name, value) in [("--repo",&self.repo),("--workspace",&self.workspace),("--kind",&self.kind),("--space",&self.space)] {
-            if let Some(v) = value { flag(name,v); }
+            if let Some(v) = value { add(name,v); }
         }
         if let Some(p) = &self.provider {
-            flag("--provider", p);
+            add("--provider", p);
         }
         if let Some(s) = &self.since {
-            flag("--since", s);
+            add("--since", s);
         }
         if let Some(u) = &self.until {
-            flag("--until", u);
+            add("--until", u);
         }
         for s in &self.sessions {
-            flag("--session", s);
+            add("--session", s);
         }
         if let Some(path) = &self.session_file {
-            flag("--session-file", &path.to_string_lossy());
+            add("--session-file", &path.to_string_lossy());
         }
         for id in &self.exclude {
-            flag("--exclude-session", id);
+            add("--exclude-session", id);
         }
         if self.copies {
             out.push_str(" --copies");
@@ -130,14 +133,6 @@ impl ScopeArgs {
 
     fn json(&self, scope: &Scope) -> serde_json::Value {
         json!({ "repo": self.repo, "workspace": self.workspace, "kind": self.kind, "space": self.space, "provider": self.provider, "since": self.since, "until": self.until, "sessions": scope.sessions, "exclude": self.exclude, "copies": self.copies, "workers": self.workers })
-    }
-}
-
-pub(crate) fn shell_word(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:,=@".contains(c)) {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 
@@ -306,7 +301,7 @@ impl PromptArgs {
             out.push_str(" --full");
         }
         if let Some(p) = &self.grep {
-            out.push_str(&format!(" --grep {}", shell_word(p)));
+            out.push_str(&flag("--grep", p));
         }
         if self.after_interrupt {
             out.push_str(" --after-interrupt");
@@ -346,7 +341,7 @@ fn lines(rows: &serde_json::Value) -> String {
 }
 
 /// `head`, then the entries that fit the budget, then the command that continues. `what` names one entry.
-fn paged(head: &str, entries: &[Entry], page: &Page, out: &OutArgs, what: &str, command: &str) -> Result<String> {
+fn paged(head: &str, entries: &[Entry], page: &Page, out: &OutArgs, what: &str, command: &Command) -> Result<String> {
     let rest = out::resume(entries, page.after.as_deref())?;
     let slice = page.take(rest);
     if page.jsonl {
@@ -361,11 +356,12 @@ fn paged(head: &str, entries: &[Entry], page: &Page, out: &OutArgs, what: &str, 
     let mut text = format!("{head}{body}");
     if let Some((cursor, left)) = more {
         let limit = page.limit.map(|n| format!(" --limit {n}")).unwrap_or_default();
-        let size = out.budget.as_ref().map(|v| format!(" --budget {}", shell_word(v))).unwrap_or_default();
-        let cursor = shell_word(cursor);
+        let size = out.budget.as_ref().map(|v| flag("--budget", v)).unwrap_or_default();
+        let next = command.with(&format!("{limit}{size}{}", flag("--after", cursor)));
         let all = if page.limit.is_some() { "remove --limit and add" } else { "add" };
+        let place = if command.ends_in_pattern() { " before --" } else { "" };
         text.push_str(&format!(
-            "── {reason} reached: {} · continue: {command}{limit}{size} --after {cursor} · or {all} -o <file> to write it all\n",
+            "── {reason} reached: {} · continue: {next} · or {all} -o <file>{place} to write it all\n",
             plural(left, &format!("more {what}"), &format!("more {what}s"))
         ));
     }
@@ -410,7 +406,7 @@ pub fn run(roots: &Roots, cache: Option<&Path>, commands: Commands, op: &Session
             }
             let (columns, entries) = list::entries(&rows, Zone::Local);
             let sorted = if sort == "recent" { String::new() } else { format!(" --sort {sort}") };
-            let command = format!("{} list{}{sorted}", s.header.commands.sessions, scope.flags());
+            let command = Command::new(format!("{} list{}{sorted}", s.header.commands.sessions, scope.flags()));
             let head = format!("{}{columns}", s.header.text(s.scope.copies));
             deliver(&paged(&head, &entries, page, out, "session", &command)?, out)
         }
@@ -423,7 +419,7 @@ pub fn run(roots: &Roots, cache: Option<&Path>, commands: Commands, op: &Session
                 head.push_str(&format!(" · {}", plural(counts.answers, "answer", "answers")));
             }
             head.push_str(&format!(" in {}, oldest first\n{}\n", plural(counts.sessions, "session", "sessions"), s.header.left_out()));
-            let command = format!("{} prompts{}{}", s.header.commands.sessions, scope.flags(), show.flags());
+            let command = Command::new(format!("{} prompts{}{}", s.header.commands.sessions, scope.flags(), show.flags()));
             deliver(&paged(&head, &entries, page, out, "prompt", &command)?, out)
         }
         SessionsOp::Sql { query, scope, out, table: t } => {
@@ -529,21 +525,30 @@ mod tests {
         assert_eq!(command, "ccm sessions list --repo 'my app' --since 7d --session 59a0dc6a --copies --workers");
 
         let out = OutArgs { budget: Some("8".into()), out: None };
-        let first = paged("head\n", &entries(5), &Page::default(), &out, "session", &command).unwrap();
+        let first = paged("head\n", &entries(5), &Page::default(), &out, "session", &Command::new(command.clone())).unwrap();
         assert_eq!(
             first,
             format!("head\nentry number 1\nentry number 2\n── budget reached: 3 more sessions · continue: {command} --budget 8 --after s2 · or add -o <file> to write it all\n")
         );
-        let rest = paged("head\n", &entries(5), &Page { after: Some("s2".into()), ..Page::default() }, &OutArgs { budget: None, out: Some("f".into()) }, "session", &command).unwrap();
+        let rest = paged("head\n", &entries(5), &Page { after: Some("s2".into()), ..Page::default() }, &OutArgs { budget: None, out: Some("f".into()) }, "session", &Command::new(command.clone())).unwrap();
         assert_eq!(rest, "head\nentry number 3\nentry number 4\nentry number 5\n");
-        assert!(paged("", &entries(2), &Page { after: Some("s9".into()), ..Page::default() }, &out, "session", &command).is_err());
+        assert!(paged("", &entries(2), &Page { after: Some("s9".into()), ..Page::default() }, &out, "session", &Command::new(command.clone())).is_err());
+    }
+
+    #[test]
+    fn a_command_ending_in_its_pattern_says_to_put_the_file_flag_before_it() {
+        let page = Page { limit: std::num::NonZeroUsize::new(1), ..Page::default() };
+        let command = Command::search("ccm sessions find".into(), "--tree");
+        let text = paged("", &entries(2), &page, &OutArgs { budget: None, out: None }, "session", &command).unwrap();
+        assert!(text.contains("continue: ccm sessions find --limit 1 --after s1 -- --tree · or "), "{text}");
+        assert!(text.ends_with(" -o <file> before -- to write it all\n"), "{text}");
     }
 
     #[test]
     fn a_page_that_leaves_one_entry_counts_it_in_the_singular() {
         let page = Page { limit: std::num::NonZeroUsize::new(1), ..Page::default() };
         let left = |n: usize, what: &str| {
-            let text = paged("", &entries(n), &page, &OutArgs { budget: None, out: None }, what, "ccm sessions list").unwrap();
+            let text = paged("", &entries(n), &page, &OutArgs { budget: None, out: None }, what, &Command::new("ccm sessions list".into())).unwrap();
             text.split_once("reached: ").unwrap().1.split_once(" · ").unwrap().0.to_string()
         };
         assert_eq!([left(2, "session"), left(3, "session"), left(2, "document")], ["1 more session", "2 more sessions", "1 more document"]);
@@ -565,10 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flag_value_is_quoted_when_the_shell_would_split_it() {
-        assert_eq!(shell_word("force-push"), "force-push");
-        assert_eq!(shell_word("it's|that"), "'it'\\''s|that'");
-        assert_eq!(shell_word(""), "''");
+    fn the_prompt_flags_are_printed_as_typed() {
         let show = PromptArgs { context: 0, full: true, grep: Some("why do I".into()), after_interrupt: true };
         assert_eq!(show.flags(), " --context 0 --full --grep 'why do I' --after-interrupt");
     }

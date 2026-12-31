@@ -416,6 +416,7 @@ pub struct Header {
     pub unreached_workers: usize,
     /// Sessions in scope that are spawned workers themselves.
     pub included_workers: usize,
+    /// Sessions in scope that failed to load, with the workers a filter skipped and those of an owner in scope.
     pub unreadable: usize,
     pub commands: Commands,
 }
@@ -423,9 +424,9 @@ pub struct Header {
 pub fn header(conn: &Connection) -> Result<Header> {
     let n = |r: &rusqlite::Row, i: usize| r.get::<_, Option<i64>>(i).map(|v| v.unwrap_or(0) as usize);
     let mut h = conn.query_row(
-        "select sum(error is null), sum(error is null and copied > 0), sum(subagents), sum(workflows), sum(error is not null) from sessions",
+        "select sum(error is null), sum(error is null and copied > 0), sum(subagents), sum(workflows) from sessions",
         [],
-        |r| Ok(Header { sessions: n(r, 0)?, hold_copies: n(r, 1)?, subagents: n(r, 2)?, workflows: n(r, 3)?, unreadable: n(r, 4)?, ..Header::default() }),
+        |r| Ok(Header { sessions: n(r, 0)?, hold_copies: n(r, 1)?, subagents: n(r, 2)?, workflows: n(r, 3)?, ..Header::default() }),
     )?;
     let mut q = conn.prepare(&format!("select provider, count(*) from sessions where error is null group by provider order by {}", provider_order()))?;
     h.providers = q.query_map([], |r| Ok((r.get::<_, String>(0)?, n(r, 1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -434,14 +435,19 @@ pub fn header(conn: &Connection) -> Result<Header> {
     }
     h.spawned_workers = conn.query_row("select count(*) from x_workers", [], |r| n(r, 0))?;
     h.included_workers = conn.query_row("select sum(error is null and spawned_by is not null) from sessions", [], |r| n(r, 0))?;
-    let skipped_unreadable: usize;
-    (h.excluded_workers, h.unreached_workers, skipped_unreadable) = conn.query_row(
-        "select sum(s.error is null), sum(s.error is null and coalesce(o.in_scope, 0) = 0), sum(s.error is not null)
+    (h.excluded_workers, h.unreached_workers) = conn.query_row(
+        "select sum(s.error is null), sum(s.error is null and coalesce(o.in_scope, 0) = 0)
          from x_sessions x join s_sessions s on s.key = x.session left join x_sessions o on o.session = x.spawn_root_key where x.skipped",
         [],
-        |r| Ok((n(r, 0)?, n(r, 1)?, n(r, 2)?)),
+        |r| Ok((n(r, 0)?, n(r, 1)?)),
     )?;
-    h.unreadable += skipped_unreadable;
+    // A worker is read with its owner, so its failure counts even where a filter such as --session leaves the worker itself out.
+    h.unreadable = conn.query_row(
+        "select count(*) from x_sessions x join s_sessions s on s.key = x.session left join x_sessions o on o.session = x.spawn_root_key
+         where s.error is not null and (x.in_scope or x.skipped or o.in_scope)",
+        [],
+        |r| n(r, 0),
+    )?;
     h.prompts = conn.query_row("select count(*) from prompts", [], |r| n(r, 0))?;
     (h.calls, h.failed) = conn.query_row("select count(*), sum(is_error = 1 and rejected = 0) from calls", [], |r| Ok((n(r, 0)?, n(r, 1)?)))?;
     Ok(h)
@@ -535,6 +541,8 @@ pub struct InScope {
     pub id: String,
     pub key: i64,
     pub sid: String,
+    /// The short id of the session `id` names, which differs from `sid` for a child or a worker.
+    pub owner_sid: String,
     pub provider: String,
     pub path: String,
     pub label: Option<String>,
@@ -547,7 +555,7 @@ pub fn sessions_in_scope(conn: &Connection) -> Result<Vec<InScope>> {
          where x.in_scope and s.error is null order by s.started, x.sid",
     )?;
     let rows = q.query_map([], |r| {
-        Ok(InScope { id: r.get(5)?, key: r.get(0)?, sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, label: r.get(4)? })
+        Ok(InScope { id: r.get(5)?, key: r.get(0)?, sid: r.get(1)?, owner_sid: r.get(1)?, provider: r.get(2)?, path: r.get(3)?, label: r.get(4)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -556,12 +564,15 @@ pub fn sessions_in_scope(conn: &Connection) -> Result<Vec<InScope>> {
 /// in scope that are not in scope themselves. `key`, `id` and `label` stay the owner's, so a match selects the owner.
 pub fn workers_in_tree(conn: &Connection) -> Result<Vec<(i64, InScope)>> {
     let mut q = conn.prepare(
-        "select w.worker, o.id, w.owner, w.sid, s.provider, s.path, w.label from x_workers w
+        "select w.worker, o.id, w.owner, w.sid, s.provider, s.path, w.label, w.owner_sid from x_workers w
          join s_sessions s on s.key = w.worker join s_sessions o on o.key = w.owner
          where not w.in_scope order by w.owner, s.started, w.sid",
     )?;
     let rows = q.query_map([], |r| {
-        Ok((r.get(0)?, InScope { id: r.get(1)?, key: r.get(2)?, sid: r.get(3)?, provider: r.get(4)?, path: r.get(5)?, label: r.get(6)? }))
+        let session = InScope {
+            id: r.get(1)?, key: r.get(2)?, sid: r.get(3)?, owner_sid: r.get(7)?, provider: r.get(4)?, path: r.get(5)?, label: r.get(6)?,
+        };
+        Ok((r.get(0)?, session))
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }

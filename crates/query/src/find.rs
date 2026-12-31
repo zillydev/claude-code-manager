@@ -14,6 +14,7 @@ use claude_code_manager_core::session::reader::{one_line, Doc, Kind, Slice};
 
 use crate::out::{commas, Entry, Zone};
 use crate::scope::{self, InScope};
+use crate::width::{pad, widest};
 
 /// A session's turns in the scope, as the reader's slices: those it owns, and those copied from another session.
 pub(crate) fn slices(doc: &Doc, window: &[(usize, bool)], copies: bool) -> (Vec<Slice>, Vec<Slice>) {
@@ -254,11 +255,10 @@ impl Found {
         if !by_day {
             rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         }
-        let width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+        let width = widest(rows.iter().map(|r| r.0.as_str()));
         rows.iter()
             .map(|(key, matches, sessions)| {
-                let pad = " ".repeat(width - key.chars().count());
-                format!("{key}{pad}  {} in {} session{}\n", commas(*matches), sessions, if *sessions == 1 { "" } else { "s" })
+                format!("{}  {} in {} session{}\n", pad(key, width), commas(*matches), sessions, if *sessions == 1 { "" } else { "s" })
             })
             .collect()
     }

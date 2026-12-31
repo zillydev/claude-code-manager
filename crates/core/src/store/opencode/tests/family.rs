@@ -36,6 +36,8 @@ fn a_session_opens_by_id_prefix_or_path() {
     let archived = store.session(ARCHIVED).path().display().to_string();
     assert_eq!(open(&store, &archived).doc.session_id, ARCHIVED, "a path opens an archived one");
     assert!(refused(&store, ARCHIVED).contains("not found"), "but no list names it");
+    let id_at = |path: &str| paths::resolve_session_id(&roots(&store), Vec::new(), path);
+    assert_eq!((id_at(&given).unwrap(), id_at(&archived).unwrap()), (PROMPTED[0].to_string(), ARCHIVED.to_string()));
     let db = store.home.db.display();
     assert!(refused(&store, "ses_nothing").contains(&format!("no session id under {db} starts with it")));
     assert_eq!(refused(&store, &format!("{db}/ses_none")), format!("no session ses_none in {db}"));
@@ -55,6 +57,8 @@ fn a_subagent_opens_under_its_sessions_address_however_it_is_named() {
             assert_eq!(opened.doc.origin.kind, DocKind::Subagent);
         }
     }
+    let error = paths::resolve_session_id(&roots(&store), Vec::new(), &path(OUTER)).unwrap_err().to_string();
+    assert!(error.contains("is not a session's own file"), "{error}");
     assert_eq!(open(&store, &format!("{TOP}/{OUTER}/{INNER}")).doc.session_id, INNER);
     assert!(refused(&store, "ses_d43dce3").starts_with("'ses_d43dce3' matches 2 agents: "));
     assert!(refused(&store, &format!("{TOP}/{INNER}/{OUTER}")).starts_with("no child"));

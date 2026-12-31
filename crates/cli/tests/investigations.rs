@@ -169,31 +169,39 @@ fn spawned_workers_are_read_from_the_config_dir_and_fold_into_their_owner() {
     assert_eq!(run(&root, &["list", "--ids"]).lines().count(), 3, "an unreadable record leaves every session listed");
 }
 
+/// `line` run by a shell in the fixture's folder, as someone who copied it would.
+fn sh(root: &Root, line: &str) -> String {
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_ccm")).parent().unwrap();
+    let path = std::env::join_paths([bin.into(), "/usr/bin".into(), std::path::PathBuf::from("/bin")]).unwrap();
+    let out = Command::new("/bin/sh")
+        .args(["-c", line])
+        .current_dir(&root.dir)
+        .env_clear()
+        .env("HOME", &root.dir)
+        .env("PATH", &path)
+        .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", root.dir.join("config"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The command a cut page says continues it.
+fn continuation(page: &str) -> &str {
+    page.split_once("continue: ").unwrap().1.split_once(" · or ").unwrap().0
+}
+
 #[test]
 fn a_printed_command_reads_the_store_the_page_came_from() {
     let root = Root::of(&["commands", "resume", "mixed"]);
     std::os::unix::fs::symlink(&root.dir, root.dir.join("my codex")).unwrap();
     let flags = ["--codex-root", "my codex", "--cache-dir", "it's a cache"];
-    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_ccm")).parent().unwrap();
-    let path = std::env::join_paths([bin.into(), "/usr/bin".into(), std::path::PathBuf::from("/bin")]).unwrap();
-    let sh = |line: &str| {
-        let out = Command::new("/bin/sh")
-            .args(["-c", line])
-            .current_dir(&root.dir)
-            .env_clear()
-            .env("HOME", &root.dir)
-            .env("PATH", &path)
-            .env("CLAUDE_CODE_MANAGER_CONFIG_DIR", root.dir.join("config"))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{line}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap()
-    };
+    let sh = |line: &str| sh(&root, line);
     let ccm = |args: &str| sh(&format!("ccm {} '{}' {} \"{}\" sessions {args}", flags[0], flags[1], flags[2], flags[3]));
     let typed = r"ccm --codex-root 'my codex' --cache-dir 'it'\''s a cache' sessions ";
     for args in ["list --limit 1", "find . --tree --limit 1", "prompts --limit 1"] {
         let page = ccm(args);
-        let next = page.split_once("continue: ").unwrap().1.split_once(" · or ").unwrap().0;
+        let next = continuation(&page);
         assert!(next.starts_with(typed), "{args}: {next}");
         let rest = sh(next);
         assert!(!rest.is_empty() && rest != page, "{args}: {rest}");
@@ -214,4 +222,44 @@ fn a_printed_command_reads_the_store_the_page_came_from() {
     ccm("pack --view read --dir packed");
     let packed = std::fs::read_to_string(root.dir.join("packed/chunk-01.txt")).unwrap();
     assert!(!packed.contains("ccm session "), "{packed}");
+}
+
+#[test]
+fn a_printed_command_keeps_values_that_hold_spaces_or_open_with_a_hyphen() {
+    let root = Root::of(&["commands", "resume", "mixed"]);
+    let ccm = "ccm --codex-root . --cache-dir=-cache sessions";
+    for args in [
+        "list --limit 1",
+        "prompts --grep=-?. --limit 1",
+        "find . --in 'prose, calls' --max 1 --limit 1",
+        "find --max 1 --limit 1 -- '-|.'",
+        "find --tree --max 1 --limit 1 --budget 2k -- '-|e'",
+    ] {
+        let page = sh(&root, &format!("{ccm} {args}"));
+        let next = continuation(&page);
+        let rest = sh(&root, next);
+        assert!(!rest.is_empty() && rest != page, "{next}: {rest}");
+        for more in page.lines().filter_map(|l| l.split_once("more in that session: ")) {
+            assert!(!sh(&root, more.1).is_empty(), "{}", more.1);
+        }
+    }
+}
+
+#[test]
+fn a_tree_selection_resumes_after_an_owner_whose_first_match_is_its_worker_s() {
+    let root = Root::of(&["commands", "resume", "mixed"]);
+    let id = |prefix: &str| {
+        let rollout = root.rollout(prefix);
+        rollout.file_stem().unwrap().to_str().unwrap()["rollout-2026-12-06T21-13-00-".len()..].to_string()
+    };
+    let (owner, worker, other) = (id("01a24c05"), id("01a24d62"), id("01a24b03"));
+    std::fs::create_dir_all(root.dir.join("config")).unwrap();
+    let doc = serde_json::json!({"version": 1, "parents": {(worker.as_str()): owner}});
+    std::fs::write(root.dir.join("config/spawn-parents.json"), doc.to_string()).unwrap();
+
+    let find = |extra: &[&str]| run(&root, &[&["find", "echo alpha|bypasses", "--tree", "--sort", "recent", "--ids"], extra].concat());
+    assert_eq!(find(&[]), format!("{owner}\n{other}\n"), "only the worker of the first matches");
+    for cursor in [&owner[..8], &owner] {
+        assert_eq!(find(&["--after", cursor]), format!("{other}\n"), "--after {cursor}");
+    }
 }

@@ -870,6 +870,23 @@ mod tests {
     }
 
     #[test]
+    fn prompts_leave_out_a_question_call_that_failed_which_read_and_show_keep() {
+        const REJECTED: &str = "The user doesn't want to proceed with this tool use.";
+        let ask = |id| [(id, "AskUserQuestion", json!({ "questions": [{ "question": "Which?" }] }))];
+        let mut l = Lines::new();
+        l.assistant("b1", "", &ask("t1")).result("c1", "t1", REJECTED, true).assistant("b2", "", &ask("t2"));
+        l.result("c2", "t2", "User has answered: blue", false);
+        let doc = l.doc();
+        let text = prompts(&doc, &all(&doc), None, false, &opts(Detail::Calls));
+        assert!(text.contains(" answer\nUser has answered: blue\n"), "{text}");
+        assert!(text.matches(" answer\n").count() == 1 && !text.contains(REJECTED), "{text}");
+        assert!(read(&doc, &all(&doc), None, &opts(Detail::Full)).contains(REJECTED));
+        let call = doc.turns.iter().find(|t| t.call_count() > 0).unwrap().addr() + ".1";
+        let shown = show(&doc, doc.resolve(&call).unwrap(), &LineFilter::default(), &opts(Detail::Calls)).unwrap();
+        assert!(shown.contains(REJECTED), "{shown}");
+    }
+
+    #[test]
     fn prompts_leave_out_a_codex_question_that_failed_and_word_one_answered() {
         const FAILED: &str = "request_user_input is unavailable in Default mode";
         let printed = |outputs: &[&str]| {

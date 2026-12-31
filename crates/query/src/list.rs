@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use claude_code_manager_core::session::reader::{fmt_tok, one_line, tok};
 
 use crate::out::{Entry, Zone};
+use crate::width::{pad, widest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
@@ -91,12 +92,15 @@ pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
+fn label(r: &Row) -> &str {
+    r.label.as_deref().unwrap_or("-")
+}
+
 /// The column header and one entry per row. `spawned by` is a column only when a row is a spawned worker.
 pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
     let sid = rows.iter().map(|r| r.sid.len()).max().unwrap_or(8).max(8);
     let by = rows.iter().filter_map(|r| r.spawned_by.as_ref()).map(|s| s.len().max("spawned by".len())).max();
-    let label = |r: &Row| r.label.clone().unwrap_or_else(|| "-".to_string());
-    let work = rows.iter().map(|r| label(r).chars().count()).max().unwrap_or(0).max("workspace".len());
+    let work = widest(rows.iter().map(label).chain(["workspace"]));
     let spawned = |cell: &str| by.map_or_else(String::new, |width| format!("{cell:<width$}  "));
     let head = format!(
         "{:<sid$}  provider  last active  prompts  calls  failed  workers  {}read        {:<work$}  title\n",
@@ -108,7 +112,7 @@ pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
         .iter()
         .map(|r| Entry {
             text: format!(
-                "{:<sid$}  {:<8}  {:<11}  {:>7}  {:>5}  {:>6}  {:>7}  {}{:<10}  {:<work$}  {}\n",
+                "{:<sid$}  {:<8}  {:<11}  {:>7}  {:>5}  {:>6}  {:>7}  {}{:<10}  {}  {}\n",
                 r.sid,
                 r.provider,
                 zone.stamp(r.last_active.as_deref(), "%m-%d %H:%M"),
@@ -118,7 +122,7 @@ pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
                 r.workers,
                 spawned(r.spawned_by.as_deref().unwrap_or("-")),
                 fmt_tok(r.read_chars),
-                label(r),
+                pad(label(r), work),
                 one_line(&r.title, 60)
             ),
             cursor: r.sid.clone(),

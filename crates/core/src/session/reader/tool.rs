@@ -291,9 +291,9 @@ fn codex_answers(result: &str, questions: &[&Value]) -> Option<Answers> {
 }
 
 /// What the user said to a question call: Codex's answers as Claude Code words them, any other tool's result as it is.
-/// `None` for a Codex result that holds no answers, which says why the call failed.
+/// `None` for a call that failed, whose result says why; a Codex rollout marks none, so there a result without answers.
 pub fn answer_text(c: &super::Call) -> Option<Cow<'_, str>> {
-    let result = c.result.as_ref()?;
+    let result = c.result.as_ref().filter(|r| !r.is_error)?;
     let questions: Vec<&Value> = c.input.get("questions").and_then(Value::as_array).into_iter().flatten().collect();
     let Some(said) = codex_answers(&result.text, &questions) else {
         return (c.name != "request_user_input").then_some(Cow::Borrowed(&result.text));
@@ -431,6 +431,24 @@ mod tests {
         let failed = call("request_user_input is unavailable in Default mode");
         assert_eq!(call_answers(&failed).unwrap(), Answers { values: vec![None, None], skipped: false });
         assert_eq!(answer_text(&failed), None, "the CLI's words, not the user's");
+    }
+
+    #[test]
+    fn a_question_call_that_failed_holds_no_answer_whichever_cli_made_it() {
+        for name in ["AskUserQuestion", "ask_question", "question", "request_user_input"] {
+            let call = |text: &str, is_error: bool| super::super::Call {
+                k: 1,
+                id: "c".into(),
+                name: name.into(),
+                input: serde_json::json!({ "questions": [{ "id": "a", "question": "Which?" }] }),
+                result: Some(super::super::CallResult { text: text.into(), is_error, images: 0 }),
+            };
+            let said = r#"{"answers":{"a":{"answers":["Rust"]}}}"#;
+            assert_eq!(answer_text(&call(said, false)).as_deref(), Some(r#""Which?"="Rust""#), "{name}");
+            for failed in ["The user dismissed this question", said] {
+                assert_eq!(answer_text(&call(failed, true)), None, "{name}: {failed}");
+            }
+        }
     }
 
     #[test]

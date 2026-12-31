@@ -84,7 +84,7 @@ impl Search {
             eprint!("{head}");
             let mut seen = std::collections::HashSet::new();
             let matches: Vec<_> = found.sessions.iter().filter(|d| !d.hits.is_empty() && seen.insert(d.session.key)).collect();
-            let rest = page.sessions(&matches, |d| (d.session.sid.split('/').next().unwrap_or_default(), &d.session.id))?;
+            let rest = page.sessions(&matches, |d| (&d.session.owner_sid, &d.session.id))?;
             let text = rest.iter().map(|d| format!("{}\n", d.session.id)).collect::<String>();
             return deliver(&text, out);
         }
@@ -103,19 +103,19 @@ impl Search {
             }
         }
         if fields != "prose,calls,results" {
-            narrow.push_str(&format!(" --in {fields}"));
+            narrow.push_str(&flag("--in", fields));
         }
         if let Some(r) = role {
-            narrow.push_str(&format!(" --role {r}"));
+            narrow.push_str(&flag("--role", r));
         }
         if let Some(t) = tool {
-            narrow.push_str(&format!(" --tool {}", shell_word(t)));
+            narrow.push_str(&flag("--tool", t));
         }
         if let Some(o) = op {
-            narrow.push_str(&format!(" --op {}", shell_word(o)));
+            narrow.push_str(&flag("--op", o));
         }
-        let more =
-            |sid: &str| format!("{} find {} {}{narrow}{}", s.header.commands.session, shell_word(sid), shell_word(pattern), if self.conversation { " --in prose" } else { "" });
+        let prose = if self.conversation { " --in prose" } else { "" };
+        let more = |sid: &str| Command::search(format!("{} find {}", s.header.commands.session, shell_word(sid)), pattern).with(&format!("{narrow}{prose}"));
         let shown = if *count { 0 } else { *max };
         let mut entries = found.entries(shown, Zone::Local, &more);
         if page.jsonl {
@@ -133,23 +133,24 @@ impl Search {
                 e.text = json!({"cursor":e.cursor, "id":d.session.id, "workspace":d.session.label, "provider":d.session.provider, "matches":d.matches(), "hits":hits}).to_string();
             }
         }
-        let mut command = format!("{} find {}{}{narrow}", s.header.commands.sessions, shell_word(pattern), scope.flags());
+        let mut command = Command::search(format!("{} find", s.header.commands.sessions), pattern);
+        command.push(&format!("{}{narrow}", scope.flags()));
         if self.tree {
-            command.push_str(" --tree");
+            command.push(" --tree");
         }
         if self.conversation {
-            command.push_str(" --conversation");
+            command.push(" --conversation");
         }
         if self.context > 0 {
-            command.push_str(&format!(" --context {}", self.context));
+            command.push(&format!(" --context {}", self.context));
         }
         if let Some(sort) = &self.sort {
-            command.push_str(&format!(" --sort {sort}"));
+            command.push(&format!(" --sort {sort}"));
         }
         if *count {
-            command.push_str(" --count");
+            command.push(" --count");
         } else if *max != 2 {
-            command.push_str(&format!(" --max {max}"));
+            command.push(&format!(" --max {max}"));
         }
         deliver(&paged(&head, &entries, page, out, if self.tree { "document" } else { "session" }, &command)?, out)
     }

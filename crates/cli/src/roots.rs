@@ -9,7 +9,7 @@ use claude_code_manager_core::store::paths::{self, Roots};
 use claude_code_manager_query::out::Commands;
 
 use super::live::RootFlag;
-use super::sessions::shell_word;
+use super::sessions;
 use super::Cli;
 
 /// The flags that name a folder to read, one per CLI.
@@ -43,7 +43,7 @@ impl RootArgs {
 
     /// How the commands an output suggests start, with these flags as typed; only `ccm sessions` reads the cache.
     pub(super) fn commands(&self, cache_dir: Option<&Path>) -> Commands {
-        let typed = |flag: &str, path: Option<&Path>| path.map(|p| format!(" {flag} {}", shell_word(&p.to_string_lossy()))).unwrap_or_default();
+        let typed = |flag: &str, path: Option<&Path>| path.map(|p| sessions::flag(flag, &p.to_string_lossy())).unwrap_or_default();
         let roots: String = [("--root", &self.root), ("--agy-root", &self.agy_root), ("--codex-root", &self.codex_root), ("--opencode-root", &self.opencode_root)]
             .into_iter()
             .map(|(flag, path)| typed(flag, path.as_deref()))
