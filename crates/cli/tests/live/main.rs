@@ -7,6 +7,7 @@
 
 mod batch;
 mod contract;
+mod fork;
 mod listing;
 mod management;
 mod parent;

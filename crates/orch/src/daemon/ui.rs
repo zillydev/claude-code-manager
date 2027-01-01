@@ -52,6 +52,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             PROMPT_STASH.into(),
             USAGE.into(),
             CLAIM_HOSTS.into(),
+            FORK_TAGS.into(),
             MEDIA_SNAPSHOTS.into(),
             PROJECTS.into(),
             TODOS.into(),

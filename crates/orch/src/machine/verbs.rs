@@ -4,7 +4,9 @@
 use super::record::Entry;
 use super::session::Session;
 use super::wait::Waiter;
-use super::{Closing, ConnId, Effect, HostCmd, Machine, Millis, Spawning, Watcher, session_env};
+use super::{
+    Closing, ConnId, Effect, Forked, HostCmd, Machine, Millis, Spawning, Watcher, session_env,
+};
 use crate::protocol::{AnswerSpec, Request, Response, State, WaitSpec};
 use ccm_domain::{
     Provider,
@@ -21,7 +23,10 @@ impl Machine {
         out: &mut Vec<Effect>,
     ) {
         match request {
-            Request::Automation(_) | Request::Reload | Request::ReserveWorkspace { .. } => reply(
+            Request::Automation(_)
+            | Request::Reload
+            | Request::ReserveWorkspace { .. }
+            | Request::Fork { .. } => reply(
                 out,
                 conn,
                 Response::error("this request is handled by the daemon"),
@@ -160,6 +165,7 @@ impl Machine {
                 ChatCommand::Send { text, mode, .. } => {
                     let mut said = vec![];
                     let action = s.send(*mode, now, &mut said);
+                    s.seeded = false;
                     out.push(Effect::Journal {
                         session: id.clone(),
                         entry: Entry::Sent {
@@ -191,9 +197,7 @@ impl Machine {
                 }
                 ChatCommand::SetModel { model } if takes => s.model.clone_from(model),
                 ChatCommand::SetEffort { effort } if takes => s.effort.clone_from(effort),
-                ChatCommand::Close { force } if *force || !s.holds_card() => {
-                    s.closing = s.warm()
-                }
+                ChatCommand::Close { force } if *force || !s.holds_card() => s.closing = s.warm(),
                 _ => {}
             }
         }
@@ -243,6 +247,7 @@ impl Machine {
             (_, false) => SendMode::Queue,
         };
         let action = s.send(mode, now, &mut said);
+        let seeded = std::mem::take(&mut s.seeded);
         let sent = Entry::Sent {
             prompt: cap(&prompt),
             action,
@@ -252,12 +257,15 @@ impl Machine {
         if takes && model.is_some() {
             s.model.clone_from(&model);
         }
-        if takes && effort.is_some() {
+        // A fork's inherited level belongs to its inherited model.
+        if takes && (effort.is_some() || seeded && model.is_some()) {
             s.effort.clone_from(&effort);
         }
         let cmd = if cold {
-            let (model, effort) = if own {
+            let (model, effort) = if own && (!seeded || model.is_some()) {
                 (model, effort)
+            } else if own {
+                (s.model.clone(), effort.or_else(|| s.effort.clone()))
             } else {
                 (s.model.clone(), s.effort.clone())
             };
@@ -291,6 +299,62 @@ impl Machine {
             Response::Sent {
                 session: id,
                 action,
+            },
+        );
+    }
+
+    /// Records a fork before its caller hears its id, so a `send` or `ls` right after finds it.
+    pub(super) fn forked(
+        &mut self,
+        conn: ConnId,
+        fork: Forked,
+        now: Millis,
+        out: &mut Vec<Effect>,
+    ) {
+        let Forked {
+            session,
+            from,
+            provider,
+            cwd,
+            model,
+            effort,
+            parent,
+            turn,
+            turn_id,
+            repairs,
+        } = fork;
+        let parent = parent.map(|p| self.current(&p).to_owned());
+        let s = self
+            .sessions
+            .entry(session.clone())
+            .or_insert_with(|| Session::new(session.clone(), provider, cwd, now));
+        s.parent = parent;
+        // The app can list the copy and send to it before this hears of it.
+        if !s.warm() {
+            (s.model, s.effort, s.seeded) = (model, effort, true);
+        }
+        out.push(Effect::Journal {
+            session: session.clone(),
+            entry: Entry::Forked {
+                from: from.clone(),
+                provider,
+                cwd: s.cwd.clone(),
+                model: s.model.clone(),
+                effort: s.effort.clone(),
+                parent: s.parent.clone(),
+                seeded: s.seeded,
+            },
+        });
+        reply(
+            out,
+            conn,
+            Response::Forked {
+                session,
+                from,
+                provider,
+                turn,
+                turn_id,
+                repairs,
             },
         );
     }

@@ -7,6 +7,7 @@
 //! app's rows in `discover`; the app's transcript, find and previews in `transcript`.
 
 pub(crate) mod discover;
+mod content;
 mod index;
 mod meta;
 mod previews;

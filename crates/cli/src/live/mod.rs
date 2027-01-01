@@ -1,4 +1,4 @@
-//! `ccm session`'s live verbs: spawn, send, wait, answer, stop, close, ls and watch, served by the orchestrator's
+//! `ccm session`'s live verbs: spawn, fork, send, wait, answer, stop, close, ls and watch, served by the orchestrator's
 //! daemon (`ccm _daemon`, started on first use, gone a minute after its last host). Every verb takes `--json` for the
 //! daemon's own lines; `wait` exits 0 (turn done), 2 (awaiting input or a note), 3 (failed or host died) or 124
 //! (quiet or timed out); a refusal exits 1 and a command line `ccm` cannot read exits 64.
@@ -24,8 +24,8 @@ pub(crate) use input::own_sessions;
 use input::{check_spawn_cwd, duration_ms, session_ids, spawn_parent, AnswerFlags, PromptArgs};
 
 /// The names of the live verbs, for a usage error's exit code.
-const VERBS: [&str; 8] = [
-    "spawn", "send", "wait", "answer", "stop", "close", "ls", "watch",
+const VERBS: [&str; 9] = [
+    "spawn", "fork", "send", "wait", "answer", "stop", "close", "ls", "watch",
 ];
 
 /// Whether a command line, from its command on, runs a live verb (`session <verb>`).
@@ -62,6 +62,32 @@ pub enum LiveOp {
         /// `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID`, first set wins).
         #[arg(long, value_name = "SESSION")]
         parent: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a session up to a turn into a new one and print its ID. The copy is cold: `ccm session send` starts it, on
+    /// the model and effort of the last reply it keeps. The source is only read, so it may be running.
+    Fork {
+        /// The session to copy: its ID, a unique prefix of it or its file.
+        session: String,
+        /// Keep everything through this turn, by its number or ID in `ccm session outline` (default: the last finished
+        /// one). A reply is kept whole. On a prompt (Claude Code and Antigravity CLI only) the fork ends unanswered, and
+        /// the next `send` adds to that prompt: use --before to replace it.
+        #[arg(long, value_name = "TURN", conflicts_with = "before")]
+        at: Option<String>,
+        /// Keep only what comes before this turn: on a prompt, to ask something else in its place. Works on every CLI.
+        #[arg(long, value_name = "TURN")]
+        before: Option<String>,
+        /// Name the copy, as a rename in the app does.
+        #[arg(long, value_name = "TITLE")]
+        name: Option<String>,
+        /// The session this one works for: its id, a unique prefix of it or its file (default: the session this command
+        /// runs in, as for `spawn`). The app lists it under that session.
+        #[arg(long, value_name = "SESSION", conflicts_with = "no_parent")]
+        parent: Option<String>,
+        /// Make it a session of its own, even from inside another session.
+        #[arg(long)]
+        no_parent: bool,
         #[arg(long)]
         json: bool,
     },
@@ -264,6 +290,7 @@ fn refuse_root_flags(given: &[RootFlag]) -> Result<()> {
 fn json(op: &LiveOp) -> bool {
     match op {
         LiveOp::Spawn { json, .. }
+        | LiveOp::Fork { json, .. }
         | LiveOp::Send { json, .. }
         | LiveOp::Wait { json, .. }
         | LiveOp::Answer { json, .. }
@@ -371,7 +398,9 @@ fn serve(op: &LiveOp) -> Result<ExitCode> {
             eprintln!("error: {message}");
         } else {
             write!(stdout, "{}", for_stdout(&render::human(&response)))?;
-            if let Some(note) = render::spawned_note(&response, &cwd) {
+            if let Some(note) =
+                render::spawned_note(&response, &cwd).or_else(|| render::forked_note(&response))
+            {
                 eprint!("{note}");
             }
         }
@@ -424,6 +453,31 @@ fn request(
                 model: model.clone(),
                 effort: effort.clone(),
                 parent,
+            };
+            (request, true)
+        }
+        LiveOp::Fork {
+            session,
+            at,
+            before,
+            name,
+            parent,
+            no_parent,
+            ..
+        } => {
+            if name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+                bail!("--name is blank: give the fork a title, or leave --name out");
+            }
+            let request = Request::Fork {
+                session: session.clone(),
+                at: at.clone(),
+                before: before.clone(),
+                name: name.clone(),
+                parent: if *no_parent {
+                    None
+                } else {
+                    spawn_parent(parent.as_deref(), cfg, var)?
+                },
             };
             (request, true)
         }

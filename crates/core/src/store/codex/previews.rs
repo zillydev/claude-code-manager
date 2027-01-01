@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{read, results, secret};
+use super::{content, results, secret};
 use crate::image_file::{image_from_data_url, read_image_file};
 use crate::session::render::RenderedImage;
 
@@ -110,7 +110,7 @@ impl Previews {
 }
 
 fn prompt_images(event: &Value, prior: Option<(&[u8], u64)>) -> Vec<RenderedImage> {
-    let parts: Vec<_> = read::image_parts(event["item"].get("content")).collect();
+    let parts: Vec<_> = content::image_parts(event["item"].get("content")).collect();
     // Codex pairs a local path with the pixels sent to the model. The clipboard file can disappear or change.
     let recorded = prior.filter(|_| parts.iter().any(|p| p["type"] == "local_image"))
         .and_then(|(bytes, ordinal)| recorded_urls(bytes, ordinal, event))

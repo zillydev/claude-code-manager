@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use ccm_domain::session::Provider;
-use claude_code_manager_core::session::reader::address;
+use claude_code_manager_core::session::reader::{Doc, address};
 use claude_code_manager_core::store::opencode;
 use claude_code_manager_core::store::paths::Roots;
 
@@ -27,23 +27,34 @@ pub fn roots(cfg: &OrchConfig) -> Roots {
     }
 }
 
-/// `id` (a session id or a unique prefix of one) as the CLIs' files name it.
-pub fn find(roots: &Roots, id: &str) -> Result<Found, String> {
+/// The session `id` (its id or a unique prefix of one) as its CLI's files have it.
+pub fn open(roots: &Roots, id: &str) -> Result<Doc, String> {
     let opened = address::open(roots, id).map_err(|e| e.to_string())?;
     if opened.family.is_some() {
         return Err(format!(
             "{id} names a subagent or workflow, not a session a CLI can resume"
         ));
     }
-    let doc = opened.doc;
-    let cwd = doc
-        .cwd
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| format!("session {id} names no working folder to resume it in"))?;
+    Ok(opened.doc)
+}
+
+/// `id` (a session id or a unique prefix of one) as the CLIs' files name it.
+pub fn find(roots: &Roots, id: &str) -> Result<Found, String> {
+    let doc = open(roots, id)?;
+    let cwd = folder(&doc)?;
     Ok(Found {
         session: doc.session_id,
         provider: ccm_core::store::provider(doc.provider),
         cwd,
+    })
+}
+
+/// The folder `doc`'s session is resumed in.
+pub fn folder(doc: &Doc) -> Result<String, String> {
+    let cwd = doc.cwd.clone().filter(|c| !c.is_empty());
+    cwd.ok_or_else(|| {
+        let id = &doc.session_id;
+        format!("session {id} names no working folder to resume it in")
     })
 }
 

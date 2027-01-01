@@ -21,6 +21,7 @@ Use `ccm`; if it is missing, tell the user to run `cargo install --git https://g
 - **Turn:** printed `#n <kind> <8-char-id>` (`-` if uuid-less). Address by `n` (digits only — **no `#`**) or any unique 4+ hex prefix of a message id. Cite a turn by its id in anything kept; `#n` is a position in the current rendering. A reply is one turn however many messages and tool calls it holds; a stop is its own `interrupt` turn.
 - **Call:** `<turn>.<k>`, 1-based (`13.4`, `8fa93966.4`).
 - **Range:** `--from <addr> --to <addr>` (inclusive; either end optional; accepts `<turn>` or `<turn>.<k>`). Works on `prompts`, `outline`, `read`, `find`, `chunks`, `files`, and `commands`. Pass both when the user gives two message ids.
+- **Fork:** `ccm session fork <s> --at <turn>` (kept) or `--before <turn>` (dropped) takes the same turn addresses, never a call's, and starts a new session from there (see `session-run`).
 
 ## Reading one session
 

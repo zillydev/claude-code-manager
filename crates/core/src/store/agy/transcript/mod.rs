@@ -117,6 +117,19 @@ impl Loaded {
             .sum()
     }
 
+    /// Uuids of the steps that end a turn: a reply that calls nothing, and whatever failed or was canceled.
+    pub fn ends(&self) -> HashSet<String> {
+        let over = |s: &StepView<'_>| {
+            let calls = s.line.is_some_and(|l| !l.tool_calls.is_empty()) || s.db.is_some_and(|d| !d.calls.is_empty());
+            match (s.kind(), s.progress()) {
+                (StepKind::Planner, Progress::Done) => !calls,
+                (StepKind::Planner, Progress::Error) | (StepKind::Planner | StepKind::ToolResult, Progress::Canceled) => true,
+                _ => false,
+            }
+        };
+        self.steps().iter().filter(|s| over(s)).map(|s| super::agy_step_uuid(self.files.id, s.idx).to_string()).collect()
+    }
+
     /// Every step to render, in index order: those with a line, plus canceled and failed rows that have none (a
     /// step stored in a format the rebuild does not read).
     fn steps(&self) -> Vec<StepView<'_>> {

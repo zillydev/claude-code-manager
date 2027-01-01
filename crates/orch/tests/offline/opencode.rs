@@ -521,7 +521,21 @@ fn spawn_on(provider: Provider, cwd: String) -> Request {
 }
 
 #[test]
-fn a_spawn_an_older_daemon_cannot_read_names_the_daemon_and_is_never_sent() {
+fn a_request_an_older_daemon_cannot_read_names_the_daemon_and_is_never_sent() {
+    let fork = Request::Fork {
+        session: "s".into(),
+        at: None,
+        before: None,
+        name: None,
+        parent: None,
+    };
+    never_sent(spawn_on(Provider::OpenCode, "/w".into()), "OpenCode", 3);
+    never_sent(fork, "`ccm session fork`", 4);
+}
+
+/// `request` to a daemon that speaks `line`, one short of what it needs.
+fn never_sent(request: Request, what: &str, line: u32) {
+    let op = serde_json::to_value(&request).unwrap()["op"].to_string();
     let dir = tempfile::tempdir().unwrap();
     let cfg = OrchConfig::in_dir(dir.path());
     cfg.prepare_runtime().unwrap();
@@ -530,31 +544,29 @@ fn a_spawn_an_older_daemon_cannot_read_names_the_daemon_and_is_never_sent() {
         let mut asked = Vec::new();
         while !asked
             .last()
-            .is_some_and(|line: &String| line.contains("spawn") || line.contains("last"))
+            .is_some_and(|line: &String| !line.contains("hello"))
         {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = String::new();
             BufReader::new(&stream).read_line(&mut request).unwrap();
             asked.push(request);
-            let hello = r#"{"type":"hello","build":"older","checks_roots":true,"protocol":2,"duplex":true,"retiring":false}"#;
+            let hello = serde_json::json!({"type":"hello","build":"older","checks_roots":true,"protocol":2,"line":line,"duplex":true,"retiring":false});
             writeln!(stream, "{hello}").ok();
         }
         asked
     });
-    let work = dir.path().display().to_string();
     let start: client::Starter<'_> = &|| panic!("must not start a daemon");
-    let refused = client::request(&cfg, &spawn_on(Provider::OpenCode, work), Some(start))
-        .err()
-        .unwrap();
+    let refused = client::request(&cfg, &request, Some(start)).err().unwrap();
     assert!(
-        refused.contains("(build older) is older than this ccm")
-            && refused.ends_with("ccm daemon reload"),
+        refused.contains(&format!(
+            "(build older) is older than this ccm and does not know {what}."
+        )) && refused.ends_with("ccm daemon reload"),
         "{refused}"
     );
     writeln!(UnixStream::connect(cfg.socket()).unwrap(), "last").unwrap();
     let asked = daemon.join().unwrap();
     assert!(
-        asked.iter().all(|line| !line.contains("opencode\"")),
+        asked.iter().all(|line| !line.contains(&op)),
         "an older daemon was sent {asked:#?}"
     );
 }

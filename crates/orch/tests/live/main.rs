@@ -1,6 +1,6 @@
 //! L4 (`make test-live`): the daemon on the installed `claude`, `agy`, `codex` and `opencode`, each test in its own signed-in
 //! sandbox (ccm-core's `live_sandbox`, which `scripts/orch-live.sh` hands the sign-ins to): spawn, wait, a follow-up
-//! send, a background command's wake, stop, the app's lock refused while the daemon hosts the session, and close.
+//! send, a background command's wake, stop, the app's lock refused while the daemon hosts the session, and close; and a fork that goes on (`fork`).
 //! Real model turns on each CLI's cheapest settings, OpenCode's on a scripted model, so only `--ignored` runs them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -10,6 +10,7 @@
 #[path = "../../../../client/crates/ccm-core/tests/shared/live_sandbox.rs"]
 mod live_sandbox;
 mod automation;
+mod fork;
 mod guidance;
 
 use std::sync::{Arc, mpsc};
@@ -442,5 +443,37 @@ fn codex_automation_reload() {
 fn opencode_automation_reload() {
     tally(Provider::OpenCode, "opencode_automation_reload", || {
         automation::verify(Provider::OpenCode)
+    });
+}
+
+#[test]
+#[ignore = "real CLI turns through scripts/orch-live.sh"]
+fn claude_session_fork() {
+    tally(Provider::Claude, "orch_claude_session_fork", || {
+        fork::verify(Provider::Claude)
+    });
+}
+
+#[test]
+#[ignore = "real CLI turns through scripts/orch-live.sh"]
+fn agy_session_fork() {
+    tally(Provider::Agy, "orch_agy_session_fork", || {
+        fork::verify(Provider::Agy)
+    });
+}
+
+#[test]
+#[ignore = "real CLI turns through scripts/orch-live.sh"]
+fn codex_session_fork() {
+    tally(Provider::Codex, "orch_codex_session_fork", || {
+        fork::verify(Provider::Codex)
+    });
+}
+
+#[test]
+#[ignore = "the installed opencode through scripts/orch-live.sh"]
+fn opencode_session_fork() {
+    tally(Provider::OpenCode, "orch_opencode_session_fork", || {
+        fork::verify(Provider::OpenCode)
     });
 }

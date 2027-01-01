@@ -25,9 +25,11 @@ pub mod code {
 }
 
 pub const LINE_MIN: u32 = 1;
-pub const LINE_MAX: u32 = 4;
+pub const LINE_MAX: u32 = 5;
 /// From this line on, either end reads OpenCode's name; the whole message is lost on one that does not.
 pub const OPENCODE_LINE: u32 = 4;
+/// From this line on, a daemon reads `Fork`.
+pub const FORK_LINE: u32 = 5;
 pub use ccm_domain::backend::run::Attempt;
 fn legacy_protocol() -> u32 {
     LINE_MIN
@@ -88,6 +90,22 @@ pub enum Request {
         #[serde(default)]
         effort: Option<String>,
     },
+    /// Copies a session up to a turn into a new one that no CLI runs yet. Never repeated: each makes a copy.
+    Fork {
+        session: String,
+        /// The last turn kept, as `ccm session outline` names it; the last finished one with neither this nor `before`.
+        #[serde(default)]
+        at: Option<String>,
+        /// The first turn left out.
+        #[serde(default)]
+        before: Option<String>,
+        /// The copy's alias.
+        #[serde(default)]
+        name: Option<String>,
+        /// The session the caller runs in, for `ls`'s run tree.
+        #[serde(default)]
+        parent: Option<String>,
+    },
     Wait(WaitSpec),
     Answer {
         session: String,
@@ -127,6 +145,7 @@ impl Request {
                 provider: Provider::OpenCode,
                 ..
             } => OPENCODE_LINE,
+            Self::Fork { .. } => FORK_LINE,
             Self::Automation(_)
             | Self::Spawn {
                 automation: Some(_),
@@ -136,6 +155,18 @@ impl Request {
                 until_done: true, ..
             }) => 3,
             _ => LINE_MIN,
+        }
+    }
+
+    /// What a daemon that speaks an older line than this request's is missing, for a refusal to name.
+    pub fn needs(&self) -> Option<&'static str> {
+        match self {
+            Self::Spawn {
+                provider: Provider::OpenCode,
+                ..
+            } => Some("OpenCode"),
+            Self::Fork { .. } => Some("`ccm session fork`"),
+            _ => None,
         }
     }
 }
@@ -216,6 +247,18 @@ pub enum Response {
         provider: Provider,
         model: Option<String>,
         effort: Option<String>,
+    },
+    Forked {
+        session: String,
+        /// The session it copies.
+        from: String,
+        provider: Provider,
+        /// The last turn it keeps, by number and as an address.
+        turn: usize,
+        turn_id: String,
+        /// What the copy lacks or had to repair.
+        #[serde(default)]
+        repairs: Vec<String>,
     },
     Sent {
         session: String,

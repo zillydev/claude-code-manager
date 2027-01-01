@@ -13,7 +13,7 @@ When an agent delegates work via `ccm session spawn`, every worker lands in the 
 
 ## Data & Persistence
 
-- **Durable spawn ancestry (`spawn-parents.json`):** `ParentsStore` in `ccm-core/src/persist/parents.rs` persists `child_id -> parent_id` atomically in `config_dir` (independent of `orch/journal`'s 7-day `journal_ttl_ms`). `crates/orch` records edges on `Entry::Spawned`, rekeys both keys and parent values on `Entry::Rekeyed` / `JournalRekey`, and backfills existing `orch/journal/*.jsonl` parent links on startup before `journal.startup()` prunes expired journals.
+- **Durable spawn ancestry (`spawn-parents.json`):** `ParentsStore` in `ccm-core/src/persist/parents.rs` persists `child_id -> parent_id` atomically in `config_dir` (independent of `orch/journal`'s 7-day `journal_ttl_ms`). `crates/orch` records edges on `Entry::Spawned` and `Entry::Forked`, rekeys both keys and parent values on `Entry::Rekeyed` / `JournalRekey`, and backfills existing `orch/journal/*.jsonl` parent links on startup before `journal.startup()` prunes expired journals.
 - **Row & wire contract:** `SessionRow` gains `#[serde(default, skip_serializing_if = "Option::is_none")] pub spawned_by: Option<SessionId>`, overlaid by `ccm-core`'s `Shared::refresh` from `ParentsStore` (reloaded when mtime/len changes). `SessionActivity` gains `#[serde(default, skip_serializing_if = "Option::is_none")] pub waiting_since_ms: Option<i64>` stamped by `Hosts` when entering `AwaitingInput`. Older daemons and clients remain wire-compatible.
 - **Promotion state:** `SessionMeta` gains `#[serde(default, skip_serializing_if = "std::ops::Not::not")] pub promoted: bool`, with `MetaCommand::SetPromoted { session, promoted }`, 3-way merge in `merge.rs`, rekey carry-over, and remote-machine sync.
 

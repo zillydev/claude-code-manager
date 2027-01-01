@@ -17,7 +17,7 @@ pub mod translate;
 pub mod usage;
 
 pub use driver::CodexDriver;
-pub use native::HELD_ELSEWHERE;
+pub use native::{FORK_HELD_ELSEWHERE, HELD_ELSEWHERE};
 pub use probe::{Page, models_page, probe};
 pub use title::untitled;
 pub use translate::Translator;

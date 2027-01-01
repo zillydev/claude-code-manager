@@ -1,6 +1,6 @@
 ---
 name: session-run
-description: Use when spawning a worker, delegating to Claude Code, Antigravity (agy), Codex or OpenCode, waiting on or steering a live session, answering a worker's question/approval, or checking on live workers via `ccm session`. Pairs with `session-read` for transcript inspection.
+description: Use when spawning a worker, forking a session to retry or branch from a turn, delegating to Claude Code, Antigravity (agy), Codex or OpenCode, waiting on or steering a live session, answering a worker's question/approval, or checking on live workers via `ccm session`. Pairs with `session-read` for transcript inspection.
 ---
 
 # Running live sessions (`ccm session`)
@@ -51,11 +51,26 @@ ccm session wait --file "$IDS_FILE" --json
 
 Check the exit status and inspect `sessions[]` before closing any worker. Default `wait` can return while other workers are still running, so never pass `active.ids` to `close`. Set `DONE_ID` to the full ID of a finished, idle worker you spawned, then run `printf '%s\n' "$DONE_ID" | ccm session close -`.
 
+## Forking
+
+```bash
+# Try another approach from the prompt at turn 7, with everything the session knew before it:
+FORK=$(ccm session fork "$ID" --before 7 --name "retry with sqlite") && ccm session send "$FORK" --file "$SCRATCH/retry.md"
+ccm session wait "$FORK" --json
+```
+
+- **`--before <prompt>` replaces a prompt; `--at <prompt>` adds to it.** After `--at <prompt>` the prompt stays unanswered and the model sees it together with your next `send`. Codex and OpenCode cut only where a turn ended, so they take `--before <prompt>` alone; a refusal names the nearest turn that works.
+- **Model and effort carry over** from the last reply kept, on the first `send` and later ones. To change them, name them on that `send`: `ccm session send "$FORK" --model M --effort E …`.
+- **The fork is your worker by default**, as a spawned one is: nested under you in `ls` and in the app, and deleted with you. When the user wants a session of their own, pass `--no-parent`.
+- **Same folder:** the fork works in its source's folder. Do not let both edit the same files at once.
+- **`warning:` on stderr (`repairs` in `--json`)** means a mid-turn `--at` cut left a tool call without its result. Say in your next prompt whether to run it again.
+
 ## Verbs
 
 | Command (`ccm session …`) | Notes |
 |---|---|
 | `spawn --provider <claude\|agy\|codex\|opencode> [--model M] [--effort E] [--cwd DIR] [--allow-unregistered] [--allow-worktree] [--parent ID] (--file F \| PROMPT \| -)` | Requires a nonempty prompt (`-`, `--file`, or arg). Waits for handshake, prints bare native ID to stdout (summary to stderr). When any space is registered, `--cwd` (default `.`, so omit it at the workspace root) must be an active workspace root (`ccm workspace get --path`, or `ccm workspace get <ref> --path` for another workspace); outside all spaces pass `--allow-unregistered`, and inside a linked git worktree also pass `--allow-worktree` (both checked before contacting the daemon). `--parent` defaults to the caller's own session (`OPENCODE_SESSION_ID` walking up to the top session, else `CCM_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`, `CODEX_THREAD_ID`), so `spawn` records a Claude Code, Agy, Codex or OpenCode caller as the worker's parent (`parent` in `ls --json`) without it; `ls` nests workers under the caller when the caller is itself listed. For OpenCode, pass `--model <vendor>/<model>` from the service's listed models (and omit `--effort` or pass `default` to clear an override). |
+| `fork <s> [--at T \| --before T] [--name TITLE] [--parent ID \| --no-parent]` | Copies a session up to a turn into a new one and prints its bare ID to stdout (where it ends to stderr). The copy is **cold**: `send` starts it, then `wait`. With no flag it ends after the last finished reply. `--at T` keeps through turn `T` (a number or ID from `ccm session outline`); `--before T` keeps what comes before it. The source is only read, so it can be running, yours included. It takes no prompt, model or folder. |
 | `send <id> [--now] [--model M] [--effort E] (--file F \| PROMPT \| -)` | Requires a nonempty prompt. Resumes cold sessions transparently (follow with `wait` since cold resume errors surface there). Mid-turn: plain `send` queues on Claude/Codex/OpenCode and steers on Agy; `--now` interrupts Claude or steers Codex/OpenCode. |
 | `wait (<id...> \| - \| --file F) [--all] [--idle] [--until-done] [--timeout D] [--quiet D]` | Level-triggered sleep (durations: `500ms`, `90s`, `5m`, `1h`, or bare seconds; `--quiet` defaults to `5m`). `-` reads whitespace/newline-separated IDs from stdin and `--file F` reads them from a file (`#` comments ignored, duplicates dropped). `--idle` waits for provider-reported background work too (asserted on Claude). |
 | `answer <id> <req_id> [picks... \| --text T \| --stdin \| --answers JSON \| --allow \| --deny [--reason R] \| --dismiss]` | Use the exact host-qualified `card.request` from the latest `wait`. Multi-select uses comma-separated picks (`1,3`); multi-question cards take one pick per question in order; `--text`/`--stdin` answer question 1 only; `--answers` takes a JSON object keyed by question text/key. |

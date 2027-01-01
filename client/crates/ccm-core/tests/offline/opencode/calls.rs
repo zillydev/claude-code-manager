@@ -134,14 +134,15 @@ fn a_fork_keeps_the_turn_it_is_offered_on_and_none_of_ccms_rules() {
     let ours = json!([ask("shell"), ask("edit"), ask("external_directory")]);
     let made = json!({"data": {"id": COPY, "permissions": ours}});
     let asked = place.serve(move |asked| if asked.line().starts_with("PATCH") { (204, Value::Null) } else { (200, made.clone()) });
-    let fork = |end: &str| native(&place, NativeCall::Fork { session: sid(SESSION), point: message_uuid(end).to_string() });
+    let at = |point: String| native(&place, NativeCall::Fork { session: sid(SESSION), point, model: None, effort: None });
+    let fork = |end: &str| at(message_uuid(end).to_string());
     assert_eq!(fork(&first), Ok(NativeDone::Forked(sid(COPY))));
     let path = format!("POST /api/session/{SESSION}/fork");
     let cleared = (format!("PATCH /api/session/{COPY}"), json!({"permissions": []}));
     assert_eq!(calls(&asked), [(path.clone(), json!({"before": next})), cleared.clone()]);
     assert_eq!(fork(&last), Ok(NativeDone::Forked(sid(COPY))));
     assert_eq!(calls(&asked), [(path, json!({})), cleared], "the last turn's is of the whole session");
-    let unknown = native(&place, NativeCall::Fork { session: sid(SESSION), point: "nothing".into() });
+    let unknown = at("nothing".into());
     assert!(matches!(&unknown, Err(DriverError::Refused(why)) if why.contains("nothing")), "{unknown:?}");
     assert_eq!(calls(&asked), []);
     let theirs = json!({"data": {"id": COPY, "permissions": [ask("shell")]}});

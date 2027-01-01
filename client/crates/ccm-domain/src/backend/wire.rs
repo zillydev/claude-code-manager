@@ -11,6 +11,8 @@ pub const PROTOCOL: u32 = 2;
 pub const PROMPT_STASH: &str = "prompt_stash";
 /// A daemon that decodes `Command::ClaimHosts` to re-home live hosts to restored windows after a restart.
 pub const CLAIM_HOSTS: &str = "claim_hosts";
+/// A daemon that gives a fork its source's tags; for one that does not, the desktop sets them.
+pub const FORK_TAGS: &str = "fork_tags";
 
 /// A daemon that answers `Command::RefreshUsage`, or a desktop that decodes `Event::Usage`.
 pub const USAGE: &str = "usage";

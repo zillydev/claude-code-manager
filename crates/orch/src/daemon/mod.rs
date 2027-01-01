@@ -152,7 +152,16 @@ fn start_inner(
     let journal = Journal::new(&cfg.state_dir);
     let now = clock.now();
     let machine = Machine::new(cfg.timers, cfg.build_id.clone(), now);
-    let mut daemon = run::Daemon::new(cfg, clock.clone(), machine, scheduler, host, journal, held);
+    let mut daemon = run::Daemon::new(
+        cfg,
+        clock.clone(),
+        machine,
+        scheduler,
+        host,
+        journal,
+        held,
+        tx.clone(),
+    );
     daemon.startup()?;
     let (endpoint, acceptor) = Endpoint::bind(&runtime_dir, socket.clone())
         .map_err(|e| format!("could not listen on {}: {e}", socket.display()))?;

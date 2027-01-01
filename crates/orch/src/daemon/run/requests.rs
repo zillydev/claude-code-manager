@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::Daemon;
+use super::{Daemon, fork};
 use crate::daemon::disk;
 use crate::journal::{Index, Live};
 use crate::machine::{ConnId, Input, listing};
@@ -29,9 +29,10 @@ impl Daemon {
                 provider: Provider::OpenCode,
                 ..
             }
-        ) || named(&mut request)
-            .iter()
-            .any(|id| id_starts_with(id, "ses_"));
+        ) || matches!(&request, Request::Fork { session, .. } if id_starts_with(session, "ses_"))
+            || named(&mut request)
+                .iter()
+                .any(|id| id_starts_with(id, "ses_"));
         match roots {
             Some(roots) if self.cfg.session_roots().refuse(&roots, opencode) => {
                 return self.reply(conn, Response::error(
@@ -91,6 +92,10 @@ impl Daemon {
                     true,
                 );
             }
+            if !self.forks.is_empty() {
+                let why = "a session fork is in progress; reload again in a moment";
+                return self.reply(conn, Response::error(why), true);
+            }
             if expected_build.is_some_and(|expected| {
                 expected != self.cfg.build_id || !crate::config::is_newer_build(&build, &expected)
             }) {
@@ -108,6 +113,25 @@ impl Daemon {
         if let Request::Ls(spec) = request {
             let listing = self.listing(spec, protocol_max);
             return self.reply(conn, Response::Listing(listing), true);
+        }
+        if let Request::Fork {
+            session,
+            at,
+            before,
+            name,
+            parent,
+        } = request
+        {
+            return self.fork(
+                conn,
+                fork::Ask {
+                    session,
+                    at,
+                    before,
+                    name,
+                    parent,
+                },
+            );
         }
         for id in named(&mut request) {
             if self.machine.session(id).is_some() {
@@ -186,6 +210,7 @@ impl Daemon {
             Request::Spawn {
                 parent, automation, ..
             } => (parent, Some(automation)),
+            Request::Fork { parent, .. } => (parent, None),
             Request::ReserveWorkspace { exclude, .. } => (exclude, None),
             _ => return,
         };
@@ -338,6 +363,8 @@ fn named(request: &mut Request) -> Vec<&mut String> {
         | Request::Hello
         | Request::Spawn { .. }
         | Request::Ls(_) => Vec::new(),
+        // The thread that makes the copy finds its source, which the daemon need not list.
+        Request::Fork { .. } => Vec::new(),
     }
 }
 

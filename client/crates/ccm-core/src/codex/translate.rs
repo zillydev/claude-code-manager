@@ -2,11 +2,12 @@
 //! `DriverInput`s into `ChatEvent`s and the lines to write, with no process, clock or thread.
 //!
 //! The thread opens with `thread/start` (Codex mints its id, and `Info.session` rekeys the session to it) or
-//! `thread/resume`; each prompt is a `turn/start` carrying the model and effort chosen last. A turn runs from its
-//! `turn/start` to its `turn/completed`, whose `status` says how it ended; a Stop asks `turn/interrupt` and settles on
-//! that `turn/completed`. `items` streams the turn's items and settles each by the id its rollout line carries;
-//! `turn` reads usage, failures and the turn's end; `ask` makes cards of what Codex asks and replies to them. A Stop
-//! refuses every open ask before it interrupts. An untitled session asks Claude for a name (`super::title`) and sets
+//! `thread/resume`, which names the model only when it comes with no effort; each prompt is a `turn/start` carrying the
+//! model and effort chosen last. A turn runs from its `turn/start` to its `turn/completed`, whose `status` says how it
+//! ended; a Stop asks `turn/interrupt` and settles on that `turn/completed`. `items` streams the turn's items and
+//! settles each by the id its rollout line carries; `turn` reads usage, failures and the turn's end; `ask` makes cards
+//! of what Codex asks and replies to them. A Stop refuses every open ask before it interrupts. An untitled session asks
+//! Claude for a name (`super::title`) and sets
 //! it with `thread/name/set`; `thread/name/updated` says Codex holds a name.
 //!
 //! One connection also streams the session's subagents' threads: their turns and items are theirs, never the
@@ -200,6 +201,11 @@ impl Translator {
                     params["excludeTurns"] = json!(true);
                     if self.spec.moved {
                         params["cwd"] = json!(self.spec.cwd.to_string_lossy());
+                    }
+                    // Codex restores a thread's stored level unless the resume names a model: one wanted with none takes
+                    // Codex's own.
+                    if let (Some(model), None) = (&self.spec.model, &self.spec.effort) {
+                        params["model"] = json!(model);
                     }
                     "thread/resume"
                 } else {

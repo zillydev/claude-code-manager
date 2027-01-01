@@ -509,10 +509,6 @@ impl Seed {
             live: None,
         });
         let backend = Arc::new(backend.unwrap_or_else(|e| panic!("backend: {e}")));
-        let (tx, wakes) = mpsc::channel();
-        backend.add_waker(Arc::new(move || {
-            tx.send(()).ok();
-        }));
         let fleet = (fleet || !remotes.is_empty()).then(|| {
             let clock = Arc::clone(&clock);
             fleet::Fleet::new(Arc::clone(&backend), &remotes, at(&clock, runs), Arc::new(move || at(&clock, runs)))
@@ -524,6 +520,11 @@ impl Seed {
             Some(fleet) => fleet.clone(),
             None => backend.clone(),
         };
+        // On what the app itself listens to, so a remote's answer ends a wait as This Mac's does.
+        let (tx, wakes) = mpsc::channel();
+        serving.add_waker(Arc::new(move || {
+            tx.send(()).ok();
+        }));
         let windows: Vec<ccm_ui::RelaunchWindow> = relaunch
             .into_iter()
             .map(|w| {

@@ -144,7 +144,7 @@ pub fn native(spec: &DriverSpec, call: &NativeCall) -> Result<NativeDone, Driver
     let service = Service::of(spec)?;
     let place = |session: &SessionId| Locator { db: service.home.db.clone(), id: session.as_str().to_owned() };
     match call {
-        NativeCall::Fork { session, point } => fork(service.clone(), &place(session), point),
+        NativeCall::Fork { session, point, .. } => fork(service.clone(), &place(session), point),
         NativeCall::Archive { session } => archive(service.clone(), &place(session)),
     }
 }

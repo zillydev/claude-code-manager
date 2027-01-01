@@ -1,7 +1,7 @@
 //! One thread owns the machine and handles I/O for its effects. The wall time shared by a journal entry and its
 //! watch lines is independent of the monotonic deadline that woke the loop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -20,6 +20,7 @@ use crate::lock::DaemonLocks;
 use crate::machine::{ConnId, Effect, Entry, Input, Machine, Millis, UiChat};
 use crate::protocol::{Response, WatchLine, line};
 
+mod fork;
 mod reload;
 mod requests;
 mod retire;
@@ -38,6 +39,10 @@ pub struct Daemon {
     roots: Roots,
     replies: BTreeMap<ConnId, Sender<Reply>>,
     reservations: BTreeMap<ConnId, ccm_core::hosts::WorkspaceReservation>,
+    /// Forks being made, by who asked: the daemon stays for them, and for a reload.
+    forks: BTreeSet<ConnId>,
+    /// Its own inbox, for the threads that make them.
+    inbox: Sender<Msg>,
     peers: BTreeMap<ConnId, Peer>,
     rev: u64,
     index: Option<Index>,
@@ -63,6 +68,7 @@ impl Drop for Daemon {
 }
 
 impl Daemon {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: OrchConfig,
         clock: Arc<dyn Clock>,
@@ -71,6 +77,7 @@ impl Daemon {
         host: Host,
         journal: Journal,
         held: DaemonLocks,
+        inbox: Sender<Msg>,
     ) -> Daemon {
         let roots = disk::roots(&cfg);
         let look_at = clock.now().saturating_add(retire::LOOK_MS);
@@ -84,6 +91,8 @@ impl Daemon {
             roots,
             replies: BTreeMap::new(),
             reservations: BTreeMap::new(),
+            forks: BTreeSet::new(),
+            inbox,
             peers: BTreeMap::new(),
             rev: 0,
             index: None,
@@ -105,7 +114,7 @@ impl Daemon {
         super::tests::inject_panic();
         loop {
             self.pump(None);
-            if self.machine.exited() || self.unreachable() {
+            if self.machine.exited() || (self.unreachable() && self.forks.is_empty()) {
                 break;
             }
             let deadline = self
@@ -147,6 +156,7 @@ impl Daemon {
                         self.ui(conn, frame, size)
                     }
                 }
+                Some(Msg::Forked { conn, made }) => self.forked(conn, made),
                 Some(Msg::Gone { conn }) => {
                     // Before the reply channel, whose end tells the client that its reservation is gone.
                     self.reservations.remove(&conn);
@@ -169,7 +179,9 @@ impl Daemon {
             }
             self.step(Input::Presence {
                 attached: !self.peers.is_empty(),
-                pending: self.host.engine.pending() || !self.reservations.is_empty(),
+                pending: self.host.engine.pending()
+                    || !self.reservations.is_empty()
+                    || !self.forks.is_empty(),
             });
             if self
                 .machine
@@ -477,6 +489,10 @@ impl Daemon {
                 Effect::Journal { session, entry } => {
                     self.gap.record(&session, now, &entry);
                     if let Entry::Spawned {
+                        parent: Some(parent),
+                        ..
+                    }
+                    | Entry::Forked {
                         parent: Some(parent),
                         ..
                     } = &entry

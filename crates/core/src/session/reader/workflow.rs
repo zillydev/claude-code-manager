@@ -106,7 +106,7 @@ pub fn open(record: &Path) -> Result<Doc> {
             parts.push(Part::Call(call));
         }
         let ts = started.and_then(DateTime::<Utc>::from_timestamp_millis);
-        turns.push(Turn { n: p + 1, id: String::new(), uuids: Vec::new(), segment: 1, kind: Kind::Phase, ts, parts });
+        turns.push(Turn { n: p + 1, id: String::new(), uuids: Vec::new(), segment: 1, kind: Kind::Phase, ts, parts, fork: None, reply: None });
     }
     let mut meta = pick(&run, META);
     meta.insert("runId".to_string(), json!(run_id));

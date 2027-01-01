@@ -15,7 +15,9 @@ pub fn human(response: &Response) -> String {
         Response::Reserved => "Workspace reserved\n".into(),
         Response::Reloading => "Daemon reloading\n".into(),
         Response::Hello { build, .. } => format!("daemon build {build}\n"),
-        Response::Spawned { session, .. } => format!("{session}\n"),
+        Response::Spawned { session, .. } | Response::Forked { session, .. } => {
+            format!("{session}\n")
+        }
         Response::Sent { session, action } => format!("{session}: {}\n", action_text(*action)),
         Response::Waited(report) => wait_report(report),
         Response::Answered { session, request } => format!("{session}: answered {request}\n"),
@@ -76,6 +78,35 @@ pub fn spawned_note(response: &Response, cwd: &str) -> Option<String> {
         "spawned {} session {session}{settings} in {cwd}; next: ccm session wait {session}\n",
         provider.as_str()
     ))
+}
+
+/// What `fork` adds on stderr: the turn the copy ends on, the next command, and a line for each repair.
+pub fn forked_note(response: &Response) -> Option<String> {
+    let Response::Forked {
+        session,
+        from,
+        provider,
+        turn,
+        turn_id,
+        repairs,
+    } = response
+    else {
+        return None;
+    };
+    // A turn with no id goes by its number.
+    let id = if *turn_id == turn.to_string() {
+        String::new()
+    } else {
+        format!(" {turn_id}")
+    };
+    let mut note = format!(
+        "forked {from} through #{turn}{id} ({}, cold); next: ccm session send {session} ...\n",
+        provider.as_str()
+    );
+    for repair in repairs {
+        let _ = writeln!(note, "warning: {repair}");
+    }
+    Some(note)
 }
 
 fn action_text(action: SendAction) -> &'static str {

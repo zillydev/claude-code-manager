@@ -45,7 +45,10 @@ impl Retention {
     pub fn observe(&mut self, id: &str, records: &[Record], complete: bool) {
         // Rekeys refresh retention even though they don't reset the elapsed time displayed by ls.
         let known = records.iter().any(|r| match &r.entry {
-            Entry::Spawned { .. } | Entry::Known { .. } | Entry::Refused { .. } => true,
+            Entry::Spawned { .. }
+            | Entry::Forked { .. }
+            | Entry::Known { .. }
+            | Entry::Refused { .. } => true,
             Entry::Rekeyed { to } => to != id,
             _ => false,
         });

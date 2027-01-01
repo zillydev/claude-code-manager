@@ -32,6 +32,8 @@ pub fn open(board: &Path) -> Result<Doc> {
             kind: if p.brief { Kind::Brief } else { Kind::Post },
             ts: p.time.as_deref().and_then(local_time),
             parts: vec![Part::Text(format!("{}: {}", p.agent, p.text))],
+            fork: None,
+            reply: None,
         })
         .collect();
     assign_ids(&mut turns);

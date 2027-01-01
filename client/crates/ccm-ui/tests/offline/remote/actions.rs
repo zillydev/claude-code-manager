@@ -1,17 +1,18 @@
 //! What an action does at a remote whose connection is in doubt: a send or a start waits for a machine that answers
 //! now (not one inside the display's grace), a transcript closes on the machine that opened it, a draft the dead
 //! connection swallowed goes again, the browser asks again after a reconnect, a start screen offers that machine's
-//! models, and a delete reports the sessions an offline machine kept.
+//! models, a fork is tagged by the desktop only where its daemon does not, and a delete reports the sessions an offline
+//! machine kept.
 
 use ccm_core::Command;
-use ccm_domain::backend::ComposerCommand;
 use ccm_domain::backend::chat::{ChatCommand, ChatInfo, ModelChoice};
+use ccm_domain::backend::{ComposerCommand, MetaCommand};
 use ccm_domain::{Event, Provider};
 use ccm_ui::state::{Menu, Surface};
 use rune::{Key, Mods};
 
 use super::{fleet, past_grace};
-use crate::support::{TestApp, click, press, settle, type_text};
+use crate::support::{Seed, TestApp, click, press, settle, type_text};
 
 fn show(app: &mut TestApp, label: &str, at: usize) -> ccm_domain::SessionId {
     let id = app.fleet.clone().unwrap().session(label, at);
@@ -138,4 +139,32 @@ fn a_delete_across_machines_reports_what_an_offline_machine_kept() {
     assert!(report.sessions.contains(&here));
     assert_eq!(report.refused, [(gone, "build-box is offline".to_owned())]);
     assert!(app.rt.state.session().overlays.layers().iter().all(|l| !matches!(l.surface, Surface::ConfirmDelete(_))));
+}
+
+/// The tags the desktop sends `remote` for a fork made there of its last session, once the fork is open with them.
+fn tags_sent_for_a_fork(remote: crate::test_app::fleet::Remote) -> Vec<Vec<String>> {
+    let mut app = Seed::new().remotes(vec![remote.tagged("infra")]).start();
+    app.settle();
+    let from = show(&mut app, "omarchy", 1);
+    let tagged = |rt: &rune::Runtime<ccm_ui::WindowShell>, id: &ccm_domain::SessionId| {
+        rt.state.session().data().meta.sessions.get(id.as_str()).is_some_and(|m| m.tags == ["infra"])
+    };
+    app.pump_until("the tagged session's transcript", |rt| tagged(rt, &from) && !rt.state.session().transcript_view().rows().is_empty());
+    let row = app.rt.state.session().transcript_view().rows()[0].key.clone();
+    app.rt.update(|s, _| s.session_mut().fork_from(&row));
+    app.pump_until("the fork, tagged", |rt| rt.state.session().active_id().is_some_and(|id| *id != from && tagged(rt, id)));
+    let made = app.rt.state.session().active_id().cloned().unwrap();
+    let fleet = app.fleet.clone().unwrap();
+    let sent = fleet.sent_to("omarchy").into_iter().filter_map(|c| match c {
+        Command::Meta(MetaCommand::SetTags { session, tags }) if session == made => Some(tags),
+        _ => None,
+    });
+    assert!(!fleet.sent_to("This Mac").iter().any(|c| matches!(c, Command::Meta(MetaCommand::SetTags { .. }))), "it lives on omarchy");
+    sent.collect()
+}
+
+#[test]
+fn a_fork_on_an_older_machine_gets_its_sources_tags_from_the_desktop() {
+    assert_eq!(tags_sent_for_a_fork(super::omarchy().without_fork_tags()), [["infra"]]);
+    assert_eq!(tags_sent_for_a_fork(super::omarchy()), Vec::<Vec<String>>::new(), "its own daemon tags it");
 }

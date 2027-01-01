@@ -1,6 +1,6 @@
 //! What a live verb reads besides its flags: a prompt (an argument, `--file`, or stdin for `-`), session ID lists
 //! (positional args, `-`, or `--file`), spawn cwd worktree checks, a duration (`90s`, `5m`, `1h`, `500ms`, bare
-//! seconds), the caller's own session (the parent of what it spawns) and an answer.
+//! seconds), the caller's own session (the parent of what it spawns or forks) and an answer.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -244,7 +244,7 @@ pub fn own_sessions(var: impl Fn(&str) -> Option<String>) -> impl Iterator<Item 
         .filter(|v| !v.is_empty())
 }
 
-/// What a spawn nests under: the full id of the session `--parent` names, else the caller's own session from the first
+/// What a spawn or a fork nests under: the full id of the session `--parent` names, else the caller's own session from the first
 /// nonblank variable.
 pub fn spawn_parent(
     explicit: Option<&str>,

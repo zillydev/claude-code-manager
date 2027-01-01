@@ -12,7 +12,7 @@ use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::projects::ProjectActionOutcome;
-use ccm_domain::backend::wire::{CLAIM_HOSTS, OPENCODE, PROMPT_STASH, WireEvent};
+use ccm_domain::backend::wire::{CLAIM_HOSTS, FORK_TAGS, OPENCODE, PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{AutomationsCommand, ComposerCommand, MetaCommand, SessionActivity};
 use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionState};
 
@@ -38,18 +38,19 @@ struct RemoteSession {
     state: Option<SessionState>,
     /// The place of the session that spawned it.
     parent: Option<usize>,
+    tags: Vec<String>,
 }
 
 impl Remote {
     pub fn new(label: &'static str) -> Remote {
-        let capabilities = vec![PROMPT_STASH.to_owned(), CLAIM_HOSTS.to_owned()];
+        let capabilities = vec![PROMPT_STASH.to_owned(), CLAIM_HOSTS.to_owned(), FORK_TAGS.to_owned()];
         Remote { label, sessions: Vec::new(), folders: Vec::new(), online: true, drafts: Vec::new(), capabilities }
     }
 
     /// A session in `~/my/Dev/<project>`, named `alias`, whose newest turn was `ago_ms` before the clock's start.
     pub fn session(mut self, project: &'static str, alias: &'static str, ago_ms: i64) -> Remote {
         let template = "inbox/store";
-        self.sessions.push(RemoteSession { template, project, alias, ago_ms, state: None, parent: None });
+        self.sessions.push(RemoteSession { template, project, alias, ago_ms, state: None, parent: None, tags: Vec::new() });
         self
     }
 
@@ -69,6 +70,14 @@ impl Remote {
         self
     }
 
+    /// The last session added, tagged `tag`.
+    pub fn tagged(mut self, tag: &str) -> Remote {
+        if let Some(last) = self.sessions.last_mut() {
+            last.tags.push(tag.to_owned());
+        }
+        self
+    }
+
     /// A folder `~/my/Dev/<name>`, a git checkout on `branch` when one is given.
     pub fn folder(mut self, name: &'static str, branch: Option<&'static str>) -> Remote {
         self.folders.push((name, branch));
@@ -84,6 +93,12 @@ impl Remote {
     /// Its daemon predates Prompt Stash: its `Welcome` offers no `prompt_stash`.
     pub fn without_stash(mut self) -> Remote {
         self.capabilities.retain(|c| c != PROMPT_STASH);
+        self
+    }
+
+    /// Its daemon leaves a fork's tags to the desktop: its `Welcome` offers no `fork_tags`.
+    pub fn without_fork_tags(mut self) -> Remote {
+        self.capabilities.retain(|c| c != FORK_TAGS);
         self
     }
 
@@ -314,7 +329,8 @@ fn machine(remote: &Remote, root: &Path, now_ms: i64, clock: Arc<dyn Fn() -> i64
     for (at, s) in remote.sessions.iter().enumerate() {
         let id = format!("{}-0000-4000-8000-{at:012x}", &uuid(remote.label)[24..32]);
         clone_session(s.template, root, &id, &dev.join(s.project), now_ms - s.ago_ms);
-        meta.sessions.entry(id.clone()).or_default().alias = Some(s.alias.into());
+        let entry = meta.sessions.entry(id.clone()).or_default();
+        (entry.alias, entry.tags) = (Some(s.alias.into()), s.tags.clone());
         ids.push(SessionId::new(id).unwrap_or_else(|e| panic!("{e}")));
     }
     for (name, branch) in &remote.folders {

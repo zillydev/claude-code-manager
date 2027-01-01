@@ -33,7 +33,7 @@ pub struct Reading {
 
 impl Reading {
     pub fn into_recorded(self) -> (Doc, Recorded) {
-        let meta = DocMeta { path: self.path, file_bytes: self.bytes, recaps: HashSet::new(), abandoned: self.abandoned };
+        let meta = DocMeta { path: self.path, file_bytes: self.bytes, recaps: HashSet::new(), ends: HashSet::new(), abandoned: self.abandoned };
         (Doc::from_rendered(self.rendered, meta), self.recorded)
     }
 }

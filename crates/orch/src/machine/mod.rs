@@ -70,6 +70,11 @@ pub enum Input {
         provider: Provider,
         cwd: String,
     },
+    /// A fork `conn` asked for is made: nothing runs it yet.
+    Forked {
+        conn: ConnId,
+        fork: Box<Forked>,
+    },
     /// What the daemon's journal held at its start.
     Recovered(Vec<Recovered>),
     Host {
@@ -87,6 +92,22 @@ pub enum Input {
     Gone {
         conn: ConnId,
     },
+}
+
+/// A session a fork made, and what its first `send` starts it with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Forked {
+    pub session: String,
+    pub from: String,
+    pub provider: Provider,
+    pub cwd: String,
+    /// What the last reply it keeps ran on: no CLI resumes a fork on its source's.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub parent: Option<String>,
+    pub turn: usize,
+    pub turn_id: String,
+    pub repairs: Vec<String>,
 }
 
 /// What the machine tells the daemon to do, in order.
@@ -270,6 +291,7 @@ impl Machine {
                     self.sessions.insert(session, admitted);
                 }
             }
+            Input::Forked { conn, fork } => self.forked(conn, *fork, now, &mut out),
             Input::Recovered(found) => self.recover(found, &mut out),
             Input::Host { session, fact } => self.fact(&session, fact, now, &mut out),
             Input::Rekeyed { from, to } => self.rekey(&from, &to, &mut out),

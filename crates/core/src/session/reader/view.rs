@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::about::{self, Kin};
 use super::models;
+use super::fork::run_len;
 use super::paging::{emit, page, Piece};
 pub use super::paging::Frame;
 pub use super::paging::LineFilter;
@@ -387,13 +388,7 @@ pub fn outline_framed(doc: &Doc, slices: &[Slice], to: Option<Addr>, preview: us
     let mut i = 0usize;
     while i < slices.len() {
         let turn = &doc.turns[slices[i].turn];
-        let mut j = i + 1;
-        if turn.kind == Kind::Assistant {
-            let same_reply = |t: &Turn| t.kind == Kind::Assistant && t.segment == turn.segment;
-            while slices.get(j).is_some_and(|s| same_reply(&doc.turns[s.turn])) {
-                j += 1;
-            }
-        }
+        let j = i + run_len(slices[i..].iter().map(|s| &doc.turns[s.turn]));
         let run: Vec<&Turn> = slices[i..j].iter().map(|s| &doc.turns[s.turn]).collect();
         let mut text = String::new();
         if doc.segments > 1 && turn.segment != segment {

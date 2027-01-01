@@ -34,7 +34,7 @@ use claude_code_manager_core::store::paths::{self, Roots};
 #[command(
     name = "ccm",
     version,
-    about = "Manage spaces, workspaces, repos, todos, kb notes and hooks; read Claude Code, Antigravity CLI, Codex CLI and OpenCode sessions, and run live ones (ccm session spawn, send, wait, answer, stop, close, ls, watch)"
+    about = "Manage spaces, workspaces, repos, todos, kb notes and hooks; read Claude Code, Antigravity CLI, Codex CLI and OpenCode sessions, and run live ones (ccm session spawn, fork, send, wait, answer, stop, close, ls, watch)"
 )]
 struct Cli {
     #[command(flatten)]
@@ -56,7 +56,7 @@ enum Command {
     #[command(flatten)]
     Registry(registry::Command),
     /// Read a session without loading its file (sizes, outline, text, search, chunk plans), or run live ones: spawn,
-    /// send, wait, answer, stop, close, ls, watch.
+    /// fork, send, wait, answer, stop, close, ls, watch.
     Session {
         #[command(subcommand)]
         op: SessionOp,

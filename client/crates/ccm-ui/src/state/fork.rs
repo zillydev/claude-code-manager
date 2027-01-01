@@ -1,6 +1,5 @@
 //! Fork from here: `Event::Forked` reaches every window, so each fork carries an ask number and only the window that
-//! asked opens the session its answer names (I10) and tags it with its source's tags (an alias, a note and bookmarks
-//! are not inherited). A failure shows in that window alone, until the next fork.
+//! asked opens the session its answer names (I10). A failure shows in that window alone, until the next fork.
 
 use std::sync::Arc;
 
@@ -51,8 +50,7 @@ impl State {
         (self.active.as_ref() == Some(from)).then_some(why.as_str())
     }
 
-    /// The catalog's outcomes moved: each of this window's forks now answered opens here with its source's tags, or
-    /// its failure shows.
+    /// The catalog's outcomes moved: each of this window's forks now answered opens here, or its failure shows.
     pub(super) fn follow_fork(&mut self) {
         let forked = Arc::clone(&self.data.forked);
         let (answered, waiting): (Vec<Pending>, Vec<Pending>) =
@@ -61,9 +59,11 @@ impl State {
         for p in answered {
             match forked.get(&p.ask) {
                 Some(Ok(made)) => {
-                    let tags = self.data.meta.sessions.get(p.from.as_str()).map(|m| m.tags.clone()).unwrap_or_default();
-                    if !tags.is_empty() {
-                        self.shared.edit_meta(MetaCommand::SetTags { session: made.clone(), tags });
+                    if self.data.tags_forks(&self.data.machine_of(&p.from)) == Some(false) {
+                        let tags = self.data.meta.sessions.get(p.from.as_str()).map(|m| m.tags.clone()).unwrap_or_default();
+                        if !tags.is_empty() {
+                            self.shared.edit_meta(MetaCommand::SetTags { session: made.clone(), tags });
+                        }
                     }
                     self.fork.failed = None;
                     self.select(made);

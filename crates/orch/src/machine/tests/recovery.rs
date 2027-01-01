@@ -232,6 +232,7 @@ fn a_restart_journals_an_interruption_only_for_cut_off_sessions() {
         cwd: "/w".into(),
         model: None,
         effort: None,
+        seeded: false,
         parent: None,
         last,
         failure: None,

@@ -128,6 +128,25 @@ fn a_resumed_thread_keeps_its_id_and_asks_with_the_user_s_permissions() {
     assert_eq!(open.t.thread(), Some(THREAD));
 }
 
+/// Codex answers a resume with the thread's stored level, or with its own for the model when the resume names one.
+#[test]
+fn a_resume_names_its_model_only_to_drop_the_level_stored_with_the_last_one() {
+    let resumed = |model: Option<&str>, effort: Option<&str>, level: &str| {
+        let wants = DriverSpec { model: model.map(Into::into), effort: effort.map(Into::into), ..spec() };
+        let mut open = Open::starting(DriverSpec { session: sid(THREAD), resume: true, ..wants });
+        open.reply("initialize", json!({"userAgent": "ccm/0.180.0 (Mac OS 27; arm64)"}));
+        open.reply("model/list", models());
+        open.reply("thread/resume", json!({"thread": {"id": THREAD, "path": ROLLOUT}, "model": "stored", "reasoningEffort": level}));
+        open.prompt("p1");
+        let named = sent(&open.written, "thread/resume")["params"].get("model").cloned();
+        let turn = &sent(&open.written, "turn/start")["params"];
+        (named, turn["model"].clone(), turn["effort"].clone())
+    };
+    assert_eq!(resumed(Some("luna"), None, "low"), (Some(json!("luna")), json!("luna"), json!("low")));
+    assert_eq!(resumed(Some("luna"), Some("high"), "medium"), (None, json!("luna"), json!("high")));
+    assert_eq!(resumed(None, None, "medium"), (None, json!("stored"), json!("medium")));
+}
+
 #[test]
 fn a_thread_whose_folder_moved_is_resumed_in_the_new_one() {
     let open = Open::new(DriverSpec { session: sid(THREAD), resume: true, moved: true, cwd: "/moved".into(), ..spec() });

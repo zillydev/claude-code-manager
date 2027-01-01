@@ -39,6 +39,11 @@ pub enum Msg {
         envelope: Envelope,
         reply: Sender<Reply>,
     },
+    /// The thread making the fork `conn` asked for is done.
+    Forked {
+        conn: ConnId,
+        made: Result<Box<crate::machine::Forked>, String>,
+    },
     /// The client went away before its last reply.
     Gone {
         conn: ConnId,

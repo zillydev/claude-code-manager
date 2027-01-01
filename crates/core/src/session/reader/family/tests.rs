@@ -344,7 +344,7 @@ fn doc_of(path: PathBuf, provider: Provider, turns: Vec<Vec<Part>>) -> Doc {
     let turns = turns
         .into_iter()
         .enumerate()
-        .map(|(i, parts)| Turn { n: i + 1, id: String::new(), uuids: Vec::new(), segment: 1, kind: Kind::Assistant, ts: None, parts })
+        .map(|(i, parts)| Turn { n: i + 1, id: String::new(), uuids: Vec::new(), segment: 1, kind: Kind::Assistant, ts: None, parts, fork: None, reply: None })
         .collect();
     Doc {
         session_id: SID.to_string(),

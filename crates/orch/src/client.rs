@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::config::OrchConfig;
-use crate::protocol::{Envelope, LINE_MAX, LsSpec, OPENCODE_LINE, Request, Response, State, line};
+use crate::protocol::{Envelope, LINE_MAX, LsSpec, Request, Response, State, line};
 pub use ccm_domain::backend::wire::PROTOCOL;
 
 pub use ccm_core::transport::framing::BRIDGE_READY;
@@ -138,15 +138,15 @@ pub fn request(
         Response::Error { message, .. } => return Err(message),
         _ => return Err("unexpected response to the daemon handshake".into()),
     }
-    if request.minimum() >= OPENCODE_LINE {
-        speaks(cfg, start, request.minimum())?;
+    if let Some(what) = request.needs() {
+        speaks(cfg, start, request.minimum(), what)?;
     }
     send(connect_settled(cfg, Some(start))?, cfg, request)
 }
 
 /// Asks the daemon that will take a request for the line it speaks: one too old can't read the request at all, so its own
 /// refusal would blame this ccm. It may still run after an automatic replacement, which leaves live sessions alone.
-fn speaks(cfg: &OrchConfig, start: Starter<'_>, minimum: u32) -> Result<(), String> {
+fn speaks(cfg: &OrchConfig, start: Starter<'_>, minimum: u32, what: &str) -> Result<(), String> {
     let hello = send(connect_settled(cfg, Some(start))?, cfg, &Request::Hello)?
         .next()
         .transpose()?
@@ -154,7 +154,7 @@ fn speaks(cfg: &OrchConfig, start: Starter<'_>, minimum: u32) -> Result<(), Stri
     match hello {
         Response::Hello { line, .. } if line >= minimum => Ok(()),
         Response::Hello { build, .. } => Err(format!(
-            "the running ccm daemon (build {build}) is older than this ccm and does not know OpenCode. Replace it with: \
+            "the running ccm daemon (build {build}) is older than this ccm and does not know {what}. Replace it with: \
              ccm daemon reload"
         )),
         Response::Error { message, .. } => Err(message),

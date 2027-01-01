@@ -95,6 +95,9 @@ pub struct Session {
     /// What was last asked for here, or, on OpenCode, what the session last said it runs on (`says_settings`).
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// They are a fork's source's, which its first prompt starts it on, on OpenCode too.
+    #[serde(default)]
+    pub(super) seeded: bool,
     /// The models (and their efforts) the CLI last listed, which a `send --model`/`--effort` is held to.
     #[serde(skip)]
     pub models: Vec<ModelChoice>,
@@ -156,6 +159,7 @@ impl Session {
             cwd,
             model: None,
             effort: None,
+            seeded: false,
             models: Vec::new(),
             automation: None,
             interrupted: false,

@@ -15,9 +15,9 @@ use uuid::Uuid;
 use super::proto::{self, Field, Message, Value};
 use super::transcript::read_manifests;
 use super::{
-    agy_step_uuid, read_steps, tool_name, DbStep, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK, SPAWN_TOOL,
+    agy_step_uuid, read_steps, tool_name, DbCall, DbStep, Progress, SessionFiles, StepKind, PLANNER_RESPONSE, REF_FORK, SPAWN_TOOL,
 };
-use crate::session::clone::CommitResult;
+use crate::session::clone::{CommitResult, Violation};
 use crate::store::sqlite::open_db_ro;
 use crate::store::Provider;
 
@@ -71,7 +71,7 @@ pub fn fork(src_db: &Path, cut: Uuid) -> Result<CommitResult> {
     Ok(CommitResult {
         new_session_id: new.id.to_string(),
         new_path: new.db.to_string_lossy().into_owned(),
-        repairs: Vec::new(),
+        repairs: open_calls(&steps, k).into_iter().map(open_call).collect(),
         provider: Provider::Agy,
     })
 }
@@ -182,6 +182,21 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
         .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |_| Ok(()))
         .optional()?
         .is_some())
+}
+
+/// The calls of the last reply up to step `k` that no finished step answers there.
+fn open_calls(steps: &BTreeMap<u64, DbStep>, k: u64) -> Vec<&DbCall> {
+    let asks = |s: &DbStep| matches!(s.kind(), StepKind::Planner | StepKind::UserInput);
+    let Some((&p, planner)) = steps.range(..=k).rev().find(|(_, s)| asks(s)) else { return Vec::new() };
+    let answers = || steps.range(p..=k).skip(1).filter(|(_, s)| s.kind() == StepKind::ToolResult && Progress::of_db(s.status) != Progress::Pending);
+    let answered = |(at, call): &(u64, &DbCall)| answers().any(|(idx, s)| s.call.as_ref().map_or(idx == at, |c| c.id == call.id));
+    (p + 1..).zip(&planner.calls).filter(|open| !answered(open)).map(|(_, call)| call).collect()
+}
+
+/// `agy` resumes such a fork: it cancels a call whose step was still running, and leaves out one that has no step.
+fn open_call(call: &DbCall) -> Violation {
+    let detail = format!("{} ({}) had no result yet, so the fork goes on without one", tool_name(&call.name), call.id);
+    Violation { kind: "open_trailing_tool_use".into(), detail }
 }
 
 /// The step the fork ends on: the one `cut` names, carried past the results that answer it when it is a call.
@@ -647,6 +662,32 @@ mod tests {
         assert_eq!(s.forked_from, Some(src.id.to_string()));
         let rendered = transcript::open(&new.db, String::new(), crate::store::Generating::Draw).unwrap();
         assert_eq!(rendered.turns.len(), 4);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_fork_that_ends_on_an_open_call_says_so() {
+        let root = temp_root("fork-open-call");
+        let ls = |dir: &str| ("run_command", json!({ "CommandLine": format!("ls {dir}") }));
+        let opens = |f: &mut Fixture, cut: u64| -> Vec<String> {
+            let made = fork(&f.write().db, agy_step_uuid(f.cid, cut)).unwrap();
+            made.repairs.into_iter().map(|v| format!("{}: {}", v.kind, v.detail)).collect()
+        };
+        let mut f = Fixture::new(&root, Uuid::new_v4(), "/work/app");
+        f.user("go").planner("", &[ls("a"), ls("b")]);
+        let ids: Vec<String> = f.steps[1].calls.iter().map(|c| c.0.clone()).collect();
+        let open = |id: &str| format!("open_trailing_tool_use: run_command ({id}) had no result yet, so the fork goes on without one");
+        assert_eq!(opens(&mut f, 1), [open(&ids[0]), open(&ids[1])], "no result row at all");
+        assert!(opens(&mut f, 0).is_empty(), "the prompt before the calls");
+
+        f.result("a's files").result("b's files").step(|s| s.status = 2);
+        assert_eq!(opens(&mut f, 1), [open(&ids[1])], "one answered, one whose row still runs");
+        f.step(|s| s.status = 3);
+        assert!(opens(&mut f, 1).is_empty(), "both answered");
+
+        f.planner("", &[ls("c")]).canceled_result().user("next");
+        assert!(opens(&mut f, 4).is_empty(), "a canceled call is settled");
+        assert!(opens(&mut f, 6).is_empty(), "a prompt after settled calls");
         std::fs::remove_dir_all(&root).ok();
     }
 

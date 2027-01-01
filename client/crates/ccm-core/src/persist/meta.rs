@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use ccm_domain::SessionId;
 use ccm_domain::backend::meta::{MetaCommand, MetaDoc, TagDef};
 use serde::Serialize;
 
@@ -100,12 +101,27 @@ impl MetaStore {
         })
     }
 
-    pub(crate) fn automatic_title(&self, session: ccm_domain::SessionId, title: String) -> io::Result<Stored> {
+    pub(crate) fn automatic_title(&self, session: SessionId, title: String) -> io::Result<Stored> {
         self.update(None, |current| {
             if current.sessions.get(session.as_str()).is_some_and(|m| m.alias.is_some()) {
                 return current.clone();
             }
             edited(current, MetaCommand::SetAlias { session, alias: Some(title) })
+        })
+    }
+
+    /// Gives the fork `to` its source's tags and the alias `name`; an alias, a note and bookmarks are not inherited.
+    pub(crate) fn fork(&self, from: &SessionId, to: &SessionId, name: Option<&str>) -> io::Result<Stored> {
+        self.update(None, |current| {
+            let tags = current.sessions.get(from.as_str()).map(|m| m.tags.clone()).unwrap_or_default();
+            let mut doc = current.clone();
+            if !tags.is_empty() {
+                doc = edited(&doc, MetaCommand::SetTags { session: to.clone(), tags });
+            }
+            if let Some(name) = name {
+                doc = edited(&doc, MetaCommand::SetAlias { session: to.clone(), alias: Some(name.to_owned()) });
+            }
+            doc
         })
     }
 

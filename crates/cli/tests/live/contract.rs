@@ -16,6 +16,11 @@ fn a_live_verbs_usage_error_exits_64_and_a_readers_keeps_clap_s_2() {
         &["session", "spawn", "hi"],
         &["session", "send", "x", "--now", "--bogus"],
         &["session", "answer", "x"],
+        &["session", "fork"],
+        &["session", "fork", "x", "a prompt"],
+        &["session", "fork", "x", "--at", "1", "--before", "2"],
+        &["session", "fork", "x", "--parent", "y", "--no-parent"],
+        &["session", "fork", "x", "--model", "opus"],
         &["--root", "a", "--agy-root", "b", "--codex-root", "c", "--cache-dir", "d", "session", "wait"],
     ] {
         let out = env.run(args);
@@ -519,7 +524,7 @@ fn the_help_names_the_live_verbs_and_what_claude_does_with_models_and_background
     let env = Env::sandboxed();
     let top = stdout(&env.run(&["--help"]));
     assert!(
-        top.contains("run live ones (ccm session spawn, send, wait"),
+        top.contains("run live ones (ccm session spawn, fork, send, wait"),
         "{top}"
     );
     let session = stdout(&env.run(&["session", "--help"]));
@@ -599,6 +604,7 @@ fn a_live_verb_refuses_the_readers_root_flags_and_starts_no_daemon() {
             &["session", "stop", "x"][..],
             &["session", "spawn", "--provider", "claude", "hi"],
             &["session", "ls"],
+            &["session", "fork", "x"],
         ] {
             let args = [flags, verb].concat();
             let out = env.run(&args);

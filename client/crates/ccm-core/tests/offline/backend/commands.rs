@@ -107,6 +107,23 @@ fn a_fork_is_listed_before_it_is_answered_and_joins_the_lineage() {
     rig.until("the failed fork", |e| matches!(e, Event::Forked { ask: 8, made: Err(_), .. }));
 }
 
+/// The copy is this backend's, so a fork made in any window or by `ccm session fork` has its source's tags, and by the time
+/// its window hears of it.
+#[test]
+fn a_fork_takes_its_sources_tags_and_none_of_its_alias_or_note() {
+    let mut rig = rich();
+    let alias = Some("mine".to_owned());
+    rig.send(Command::Meta(MetaCommand::SetAlias { session: sid(RICH_ID), alias }));
+    rig.send(Command::Meta(MetaCommand::SetNote { session: sid(RICH_ID), note: Some("keep".into()) }));
+    rig.send(Command::Meta(MetaCommand::SetTags { session: sid(RICH_ID), tags: vec!["Infra".into(), "wip".into()] }));
+    rig.send(Command::Fork { session: sid(RICH_ID), at_message: u(5), ask: 1 });
+    let Event::Forked { made: Ok(session), .. } = rig.until("the fork", |e| matches!(e, Event::Forked { .. })) else { panic!() };
+    let doc = rig.seen.iter().rev().find_map(|e| if let Event::Meta { doc, .. } = e { Some(doc.clone()) } else { None });
+    let doc = doc.unwrap_or_else(|| panic!("no meta"));
+    let meta = &doc.sessions[session.as_str()];
+    assert_eq!((&meta.tags[..], &meta.alias, &meta.note), (&["Infra".to_owned(), "wip".to_owned()][..], &None, &None));
+}
+
 #[test]
 fn delete_trashes_claude_removes_agy_with_its_meta_and_refuses_the_unknown() {
     let cid = uuid::Uuid::new_v4();

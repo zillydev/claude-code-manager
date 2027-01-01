@@ -34,6 +34,21 @@ pub enum Entry {
         provider: Provider,
         cwd: String,
     },
+    /// A copy of `from`, and what it runs on.
+    Forked {
+        from: String,
+        provider: Provider,
+        cwd: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+        /// As `Session::seeded`: false for a copy the app ran before this was journaled.
+        #[serde(default)]
+        seeded: bool,
+    },
     Sent {
         prompt: String,
         action: SendAction,
@@ -149,6 +164,8 @@ pub struct Recovered {
     pub cwd: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// As `Session::seeded`.
+    pub seeded: bool,
     pub automation: Option<crate::protocol::Attempt>,
     pub interrupted: bool,
     pub parent: Option<String>,
@@ -172,6 +189,7 @@ impl Recovered {
         session.recovered_failure = failed;
         session.model = self.model;
         session.effort = self.effort;
+        session.seeded = self.seeded;
         session.automation = self.automation;
         session.interrupted = self.interrupted;
         session.parent = self.parent;
@@ -303,7 +321,9 @@ fn fold_session(
             found = None;
             continue;
         }
-        if let Entry::Spawned { provider, cwd, .. } | Entry::Known { provider, cwd } = &record.entry
+        if let Entry::Spawned { provider, cwd, .. }
+        | Entry::Forked { provider, cwd, .. }
+        | Entry::Known { provider, cwd } = &record.entry
             && found
                 .as_ref()
                 .is_none_or(|r| r.provider != *provider || r.cwd != *cwd)
@@ -315,6 +335,7 @@ fn fold_session(
                 cwd: cwd.clone(),
                 model: None,
                 effort: None,
+                seeded: false,
                 automation: found.as_ref().and_then(|r| r.automation.clone()),
                 interrupted: false,
                 parent: found.and_then(|r| r.parent),
@@ -342,6 +363,16 @@ fn fold_session(
                     parent.clone(),
                     automation.clone(),
                 )
+            }
+            Entry::Forked {
+                model,
+                effort,
+                parent,
+                seeded,
+                ..
+            } => {
+                (r.model, r.effort, r.parent) = (model.clone(), effort.clone(), parent.clone());
+                r.seeded = *seeded;
             }
             Entry::TurnInterrupted => r.interrupted = true,
             Entry::State { state } => {
@@ -376,7 +407,8 @@ fn fold_session(
                 if took && model.is_some() {
                     r.model.clone_from(model);
                 }
-                if took && effort.is_some() {
+                let seeded = std::mem::take(&mut r.seeded);
+                if took && (effort.is_some() || seeded && model.is_some()) {
                     r.effort.clone_from(effort);
                 }
             }

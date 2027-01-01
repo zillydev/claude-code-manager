@@ -6,6 +6,7 @@
 
 mod attach;
 mod automation;
+mod fork;
 mod handshake;
 mod locks;
 mod multi;
@@ -38,6 +39,7 @@ pub const LOOK: u64 = 10_000;
 pub struct Rig {
     pub cfg: OrchConfig,
     pub clock: VirtualClock,
+    pub factory: Arc<Factory>,
     pub started: mpsc::Receiver<Scripted>,
     pub daemon: Option<Handle>,
     pub dir: tempfile::TempDir,
@@ -62,14 +64,23 @@ impl Rig {
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         let clock = VirtualClock::new();
         let (factory, started) = Factory::new();
-        let daemon = daemon::start(cfg.clone(), Arc::new(clock.clone()), Some(factory)).unwrap();
+        let daemon =
+            daemon::start(cfg.clone(), Arc::new(clock.clone()), Some(factory.clone())).unwrap();
         Rig {
             cfg,
             clock,
+            factory,
             started,
             daemon: Some(daemon),
             dir,
         }
+    }
+
+    /// The daemon ends and another starts on the same folders.
+    pub fn restart(mut self) -> Rig {
+        self.daemon.take().unwrap().shutdown().unwrap();
+        let dir = std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap());
+        Rig::start_in(dir)
     }
 
     pub fn work(&self) -> String {

@@ -6,7 +6,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 
 use ccm_core::agy::Reconciled;
 use ccm_core::driver::{
-    ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, Placement, Sink,
+    ChatDriver, DriverError, DriverFactory, DriverInput, DriverSpec, NativeCall, NativeDone,
+    Placement, Sink,
 };
 use ccm_domain::Provider;
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo, HostExit, PromptStage, RunState};
@@ -141,8 +142,12 @@ impl Scripted {
     }
 }
 
+type Native = Box<dyn Fn(NativeCall, DriverSpec) -> Result<NativeDone, DriverError> + Send + Sync>;
+
 pub struct Factory {
     started: Mutex<mpsc::Sender<Scripted>>,
+    /// What a CLI answers a fork or an archive that it makes itself.
+    pub native: Mutex<Option<Native>>,
 }
 
 impl Factory {
@@ -151,6 +156,7 @@ impl Factory {
         (
             Arc::new(Factory {
                 started: Mutex::new(tx),
+                native: Mutex::default(),
             }),
             rx,
         )
@@ -176,6 +182,19 @@ impl DriverFactory for Factory {
             })?));
         }
         Ok(self.scripted(provider, spec, sink))
+    }
+
+    fn native(
+        &self,
+        _provider: Provider,
+        spec: DriverSpec,
+        call: NativeCall,
+    ) -> Result<NativeDone, DriverError> {
+        let native = self.native.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = native
+            .as_ref()
+            .unwrap_or_else(|| panic!("unasked: {call:?}"));
+        answer(call, spec)
     }
 }
 

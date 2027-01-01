@@ -12,11 +12,13 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Value};
 
+use super::content::{texts, user_parts};
 use super::meta::{meta_of, Meta};
 use super::previews::Previews;
 use super::results;
 use super::secret::redact;
 use super::{file_path, rollout_id, root_of, titles};
+use crate::session::reader::fork::Reply;
 use crate::session::reader::{assign_ids, one_line, Call, CallResult, Doc, Kind, Origin, Part, Turn};
 use crate::store::recorded::{CallRecord, Completion, Recorded, TurnRecord, Usage};
 use crate::store::Provider;
@@ -293,7 +295,7 @@ impl Builder {
 
     fn push(&mut self, turn: &str, kind: Kind, uuid: Option<String>, at: Option<DateTime<Utc>>, parts: Vec<Part>) -> usize {
         let i = self.turns.len();
-        self.turns.push(Turn { n: i + 1, id: String::new(), uuids: uuid.into_iter().collect(), segment: 1, kind, ts: at, parts });
+        self.turns.push(Turn { n: i + 1, id: String::new(), uuids: uuid.into_iter().collect(), segment: 1, kind, ts: at, parts, fork: None, reply: None });
         let usage = (kind == Kind::Assistant).then(Usage::default);
         let record = TurnRecord { usage, ..TurnRecord::default() };
         self.info.push(TurnInfo { record, codex_turn: turn.to_string(), ..TurnInfo::default() });
@@ -549,6 +551,11 @@ impl Builder {
             self.info[last].record.interrupted |= ct.aborted;
             self.info[last].forks_here = (ct.completed || ct.aborted) && self.turns[last].kind == Kind::Assistant;
         }
+        for (turn, info) in self.turns.iter_mut().zip(&self.info) {
+            turn.fork = info.forks_here.then(|| info.codex_turn.clone());
+            let ran = || Reply { model: info.record.model.clone(), effort: info.record.effort.clone(), ended: info.forks_here };
+            turn.reply = (turn.kind == Kind::Assistant).then(ran);
+        }
         let completions = self
             .completions
             .iter()
@@ -578,23 +585,4 @@ impl Builder {
         let (context, last_at) = (self.context, self.last_at);
         Reading { doc, meta, turns: self.info, calls: self.calls, completions, ended, running, context, last_at }
     }
-}
-
-/// The `type: kind` parts' text, joined.
-fn texts(content: Option<&Value>, kind: &str) -> String {
-    let parts = content.and_then(Value::as_array).into_iter().flatten();
-    let text: Vec<&str> = parts.filter(|c| c.get("type").and_then(Value::as_str) == Some(kind)).filter_map(|c| c.get("text")?.as_str()).collect();
-    text.join("")
-}
-
-pub(super) fn image_parts(content: Option<&Value>) -> impl Iterator<Item = &Value> {
-    content.and_then(Value::as_array).into_iter().flatten()
-        .filter(|part| matches!(part["type"].as_str(), Some("local_image" | "image" | "input_image")))
-}
-
-/// A prompt's text, then a part per image it attached.
-fn user_parts(content: Option<&Value>) -> Vec<Part> {
-    let all = content.and_then(Value::as_array).into_iter().flatten();
-    let text: Vec<_> = all.filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect();
-    std::iter::once(Part::Text(text.join("\n"))).chain(image_parts(content).map(|_| Part::Image)).collect()
 }

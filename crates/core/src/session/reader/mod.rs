@@ -10,6 +10,8 @@ mod collapse;
 pub mod family;
 pub mod fanout;
 pub mod find;
+pub mod fork;
+mod ids;
 mod kind;
 pub mod marks;
 mod models;
@@ -23,11 +25,13 @@ pub mod tree;
 pub mod view;
 pub mod workflow;
 
+pub use ids::rewound;
+pub(crate) use ids::assign_ids;
 pub use kind::{DocKind, Kind, Origin, Section};
 pub use text::{chars_for, fmt_tok, one_line, tok, tokens};
 pub use tool::{answer_text, call_path, call_summary, input_text, op, Op};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
@@ -37,6 +41,7 @@ use serde_json::Value;
 use super::display;
 use super::event::Event;
 use super::render::{render_session, RenderedBlock, RenderedSession, RenderedTurn};
+use super::status::Line;
 use super::Session;
 use crate::store::agy::transcript::{Loaded, Reading};
 use crate::store::recorded::read_recorded;
@@ -81,6 +86,10 @@ pub struct Turn {
     pub kind: Kind,
     pub ts: Option<DateTime<Utc>>,
     pub parts: Vec<Part>,
+    /// What this turn's CLI takes to fork the session just after it; `None` where it can't cut.
+    pub fork: Option<String>,
+    /// `None` for a turn that is no reply.
+    pub reply: Option<fork::Reply>,
 }
 
 impl Turn {
@@ -151,6 +160,8 @@ pub struct DocMeta {
     pub file_bytes: u64,
     /// Uuids of the turns a compaction wrote as its recap.
     pub recaps: HashSet<String>,
+    /// Uuids of the lines that end a model's turn; empty for a CLI whose fork points say so (`fork::cuts_turns`).
+    pub ends: HashSet<String>,
     /// Messages on branches the session rewound away from.
     pub abandoned: usize,
 }
@@ -218,11 +229,13 @@ impl Doc {
                 _ => None,
             })
             .collect();
+        let ends = session.events.iter().filter(|e| Line::of(e) == Some(Line::Reply)).filter_map(|e| e.uuid()).map(|u| u.to_string());
         let meta = DocMeta {
             path: session.file_path.clone(),
             file_bytes: session.bytes_read,
             recaps,
-            abandoned: abandoned(session),
+            ends: ends.collect(),
+            abandoned: ids::abandoned(session),
         };
         Doc::from_rendered(render_session(session), meta)
     }
@@ -237,7 +250,7 @@ impl Doc {
             .filter(|(t, _)| !matches!(t, RenderedTurn::Compaction { .. }))
             .map(|(_, s)| s)
             .collect();
-        let meta = DocMeta { path: loaded.files.db.clone(), file_bytes: loaded.file_bytes(), recaps: HashSet::new(), abandoned: 0 };
+        let meta = DocMeta { path: loaded.files.db.clone(), file_bytes: loaded.file_bytes(), recaps: HashSet::new(), ends: loaded.ends(), abandoned: 0 };
         (Doc::from_rendered(rendered, meta), loaded, steps)
     }
 
@@ -247,6 +260,7 @@ impl Doc {
         let mut turns: Vec<Turn> = Vec::new();
         let mut segment = 1usize;
         for rt in rendered.turns {
+            let (fork, reply) = fork::of_rendered(&rt, rendered.provider, &meta.ends);
             let (kind, ts, uuids, parts) = match rt {
                 RenderedTurn::Compaction { .. } => {
                     segment += 1;
@@ -314,7 +328,7 @@ impl Doc {
                 }
             };
             let uuids: Vec<String> = uuids.into_iter().filter(|u| !u.is_empty()).collect();
-            turns.push(Turn { n: turns.len() + 1, id: String::new(), uuids, segment, kind, ts, parts });
+            turns.push(Turn { n: turns.len() + 1, id: String::new(), uuids, segment, kind, ts, parts, fork, reply });
         }
         assign_ids(&mut turns);
         let models: Vec<_> = rendered.stats.models.into_iter().filter(|m| !m.model.starts_with('<')).collect();
@@ -533,56 +547,6 @@ fn clean(s: &str) -> String {
     display::strip_ansi(s).into_owned()
 }
 
-/// Give each turn the shortest prefix of its head uuid (from 8 digits) that no other turn's uuids share.
-pub(crate) fn assign_ids(turns: &mut [Turn]) {
-    let mut by8: HashMap<String, HashSet<usize>> = HashMap::new();
-    for (i, t) in turns.iter().enumerate() {
-        for u in &t.uuids {
-            by8.entry(u.chars().take(8).collect()).or_default().insert(i);
-        }
-    }
-    let ids: Vec<String> = turns
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let Some(head) = t.uuids.first() else { return String::new() };
-            let short: String = head.chars().take(8).collect();
-            let rivals: Vec<usize> = by8.get(&short).into_iter().flatten().copied().filter(|j| *j != i).collect();
-            if rivals.is_empty() {
-                return short;
-            }
-            (9..=head.len())
-                .map(|len| &head[..len])
-                .find(|p| !rivals.iter().any(|j| turns[*j].uuids.iter().any(|u| u.starts_with(p))))
-                .unwrap_or(head)
-                .to_string()
-        })
-        .collect();
-    for (t, id) in turns.iter_mut().zip(ids) {
-        t.id = id;
-    }
-}
-
-fn abandoned(session: &Session) -> usize {
-    let on_path: HashSet<uuid::Uuid> = super::tree::segments_with_leaf(&session.events, session.leaf)
-        .iter()
-        .flatten()
-        .filter_map(|e| e.uuid())
-        .collect();
-    session.events.iter().filter(|e| rewound(e, &on_path)).count()
-}
-
-/// A message the session rewound away from: one of its own off `on_path`, the lines its trees show. A sidechain's
-/// lines are its agent's, and a parallel call's result is a sibling off the path, not a rewound message.
-pub fn rewound(ev: &Event, on_path: &HashSet<uuid::Uuid>) -> bool {
-    let message = match ev {
-        Event::Assistant(a) => !a.is_sidechain,
-        Event::User(u) => !u.is_sidechain && !ev.hidden_from_transcript() && !ev.is_tool_results_only(),
-        _ => false,
-    };
-    message && ev.uuid().is_some_and(|u| !on_path.contains(&u))
-}
-
 #[cfg(test)]
 pub(crate) mod testkit {
     use super::*;
@@ -601,13 +565,15 @@ pub(crate) mod testkit {
         message: Option<String>,
         /// The reasoning effort the next assistant lines ran at; `None` writes none.
         effort: Option<String>,
+        /// Why the next assistant lines stopped; `None` writes no reason.
+        stop: Option<String>,
         /// Every line is an agent's: `isSidechain`, as in an `agent-<id>.jsonl`.
         pub sidechain: bool,
     }
 
     impl Lines {
         pub fn new() -> Self {
-            Lines { out: Vec::new(), last: None, ts: 0, message: None, effort: None, sidechain: false }
+            Lines { out: Vec::new(), last: None, ts: 0, message: None, effort: None, stop: None, sidechain: false }
         }
 
         /// The next assistant lines are content blocks of API message `id`.
@@ -619,6 +585,12 @@ pub(crate) mod testkit {
         /// The next assistant lines ran at reasoning effort `effort`.
         pub fn effort(&mut self, effort: &str) -> &mut Self {
             self.effort = Some(effort.to_string());
+            self
+        }
+
+        /// The next assistant lines stopped for `reason` (`end_turn`, `tool_use`).
+        pub fn stop(&mut self, reason: &str) -> &mut Self {
+            self.stop = Some(reason.to_string());
             self
         }
 
@@ -651,7 +623,7 @@ pub(crate) mod testkit {
             for (tid, name, input) in calls {
                 content.push(serde_json::json!({ "type": "tool_use", "id": tid, "name": name, "input": input }));
             }
-            let message = serde_json::json!({ "id": self.message, "role": "assistant", "model": "claude-test", "content": content });
+            let message = serde_json::json!({ "id": self.message, "role": "assistant", "model": "claude-test", "content": content, "stop_reason": self.stop });
             self.push("assistant", id, serde_json::json!({ "message": message, "effort": self.effort }))
         }
 
@@ -779,6 +751,8 @@ mod tests {
                 kind: Kind::User,
                 ts: None,
                 parts: Vec::new(),
+                fork: None,
+                reply: None,
             })
             .collect();
         assign_ids(&mut turns);

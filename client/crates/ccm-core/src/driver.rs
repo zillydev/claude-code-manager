@@ -277,8 +277,9 @@ pub type UsageDone = Box<dyn FnOnce(Result<UsageSnapshot, UsageFailure>) + Send>
 /// A change to a session's files that its CLI makes itself (`Provider::forks_natively`), in one short run of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeCall {
-    /// A new session holding `session`'s turns up to and including the one whose `fork_uuid` is `point`.
-    Fork { session: SessionId, point: String },
+    /// A new session holding `session`'s turns up to and including the one whose `fork_uuid` is `point`, to run on `model`
+    /// at `effort` where the CLI's fork takes them (Codex's, which otherwise starts on its default).
+    Fork { session: SessionId, point: String, model: Option<String>, effort: Option<String> },
     /// `session` leaves the CLI's list, kept where the CLI can restore it.
     Archive { session: SessionId },
 }

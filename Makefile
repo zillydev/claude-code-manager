@@ -157,7 +157,7 @@ _test-client:
 # largest cargo `finished in`, less its queueing for a GPU slot, must stay under the budget. Real model turns, so never part of `test`.
 # Then crates/orch's live tests (scripts/orch-live.sh): `ran` fails the run when one named here did not run.
 LIVE_BUDGET_S := 45
-ORCH_LIVE := $(foreach cli,claude agy codex opencode,$(cli)_session_lifecycle $(cli)_workspace_guidance $(cli)_automation_reload) guidance::payload::agy_full_startup_and_guard
+ORCH_LIVE := $(foreach cli,claude agy codex opencode,$(cli)_session_lifecycle $(cli)_session_fork $(cli)_workspace_guidance $(cli)_automation_reload) guidance::payload::agy_full_startup_and_guard
 test-live:
 	client/scripts/live-tests.sh --budget $(LIVE_BUDGET_S)
 	@$(call ran,scripts/orch-live.sh,$(ORCH_LIVE))

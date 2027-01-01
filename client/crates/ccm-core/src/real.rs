@@ -15,6 +15,7 @@ mod dirs;
 mod engine;
 mod executable;
 mod find;
+mod fork;
 pub mod live_log;
 mod media;
 mod poller;
@@ -43,6 +44,7 @@ pub use zone::{OffsetAt, offset_at, os_offset_at};
 
 pub use client::EngineClient;
 pub use engine::HostEngine;
+pub use fork::{ForkAsk, Forker, Made};
 pub use zone::offset_at_instant;
 
 use crate::{Command, DataPaths, Event, Waker};
