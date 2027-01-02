@@ -1,4 +1,4 @@
-//! One window's chat pane: the box (its text swapped per shown session and stored as a draft), its attachments, ↑/↓
+//! One window's chat pane: the box (its text and images swapped per shown session and stored as a draft), ↑/↓
 //! recall, the menus over it, the line under it, the notices dismissed and the start screen. What every window shares
 //! (the live turn, the cards and their flight, the activity row) is the catalog's `SessionChat`; this module reads it
 //! and sends through `Shared`, so each window draws the same session the same way.
@@ -8,6 +8,7 @@ mod cards;
 mod dock;
 mod draft;
 mod floor;
+mod images;
 mod keys;
 pub mod lazy;
 mod menus;
@@ -24,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ccm_domain::backend::chat::{ChatCommand, ChatInfo, ImageAttachment, PromptId};
-use ccm_domain::backend::composer::{ComposerCommand, folder_key, session_key, start_key, tab_key};
+use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, folder_key, session_key, start_key, tab_key};
 use ccm_domain::machines::focus::escape::KeyFocus;
 use ccm_domain::machines::queue::{Recall, return_to_box};
 use ccm_domain::machines::request::{ARRIVAL_DWELL_MS, LockInput, SecretBox};
@@ -42,7 +43,6 @@ use super::catalog::SessionChat;
 use super::moment::{self, Moment};
 use super::shared::Ran;
 use crate::chat::activity::{row_line, since_tick_ms};
-use crate::chat::attach::decoded_len;
 use crate::chat::keys::Held;
 use crate::chat::model::Menu as ModelMenu;
 use crate::chat::slash::CommandList;
@@ -56,6 +56,8 @@ use crate::tokens::chat::{CLOCK_TICK, DRAFT_SAVE, STASH_HINT};
 pub struct Attached {
     pub name: Option<String>,
     pub bytes: usize,
+    /// Its file among the draft and stash blobs.
+    pub blob: String,
     pub image: ImageAttachment,
     /// Its thumbnail in the transcript's image cache.
     pub thumb: u64,
@@ -75,10 +77,14 @@ pub struct ChatPane {
     /// Who owns the box while a card with a secret question waits, and the draft parked for it.
     secret_box: SecretBox,
     key: Option<String>,
-    /// The text last stored under `key`, and the pause after typing before it is stored again.
-    saved: String,
+    /// The draft last stored under `key`, and the pause after typing before it is stored again.
+    saved: images::Saved,
     save: Option<Moment<()>>,
     pub attachments: Vec<Attached>,
+    /// The stored draft's images not in `attachments` yet: still read, or their read failed in a way that may pass.
+    restoring: Vec<StashAttachment>,
+    /// The line said that one of `restoring` failed to read.
+    restore_told: bool,
     /// Dropped image files asked of the backend, by path, until their bytes arrive; a catalog copy older than
     /// `files_asked` (its picture version) still holds an earlier read of them.
     files: Vec<String>,
@@ -86,8 +92,9 @@ pub struct ChatPane {
     recall: Option<Recall>,
     /// Prompts ↑ took back, oldest first: the box takes their texts together, in this order, once each is back.
     taking: Vec<(PromptId, String)>,
-    /// Texts handed back that this box took since the user last edited it.
+    /// Texts and images handed back that this box took since the user last edited it.
     claimed: Vec<String>,
+    claimed_images: Vec<StashAttachment>,
     /// The card this window last showed, so the lock's dwell starts when it is drawn here.
     shown_card: Option<String>,
     card_shots: card_shots::CardShots,
@@ -245,8 +252,8 @@ impl State {
         self.chat.dismissed.contains(&(id.clone(), chat.notice_at))
     }
 
-    /// The box moves to the session this window shows now (`was` before): the outgoing text is stored, the incoming
-    /// draft restored and a snapshot requested even when a cached fold exists.
+    /// The box moves to the session this window shows now (`was` before): the outgoing draft is stored, the incoming
+    /// one restored and a snapshot requested even when a cached fold exists.
     pub(super) fn chat_shown(&mut self, was: Option<SessionId>) {
         if let (Some(from), Some(to)) = (&was, self.active.clone())
             && self.data.rekeyed.get(from) == Some(&to)
@@ -268,8 +275,10 @@ impl State {
         pane.card_shots = Default::default();
         pane.taking.clear();
         pane.claimed.clear();
+        pane.claimed_images.clear();
         pane.live_seen = None;
         pane.attachments.clear();
+        pane.restoring.clear();
         pane.files.clear();
         pane.held.clear();
         pane.keys_open = false;
@@ -288,10 +297,7 @@ impl State {
             }
             self.chat.fresh = Some(Fresh { session: session.clone(), cwd, sent, tab });
         }
-        let key = session_key(&session);
-        let text = self.shared.composer_doc().draft(&key).to_owned();
-        self.chat.draft.replace_text(text.clone());
-        (self.chat.key, self.chat.saved) = (Some(key), text);
+        self.show_draft(session_key(&session));
         // A line or emptied box the fold numbered before this showing is not news here.
         let now = self.shared.chat_now(&session);
         let seen = |at: Option<u64>| at.unwrap_or(0);
@@ -309,8 +315,9 @@ impl State {
         if let Some(fresh) = self.chat.fresh.as_mut() {
             fresh.session = to.clone();
         }
-        let stored = self.shared.composer_doc().draft(&session_key(&to)).to_owned();
-        (self.chat.key, self.chat.saved) = (Some(session_key(&to)), stored);
+        let key = session_key(&to);
+        self.chat.saved = images::Saved::of(&self.shared.composer_doc(), &key);
+        self.chat.key = Some(key);
         self.store_draft();
         self.shared.showing(&self.key, Some(to));
         self.follow_chat();
@@ -365,12 +372,15 @@ impl State {
                     let text = return_to_box(&self.chat.draft.text, &texts);
                     self.set_box(text);
                 }
-                self.store_draft();
                 self.chat.claimed.extend(texts);
             }
+            let held = self.chat.attachments.len();
             for image in returned.into_iter().flat_map(|r| r.images) {
-                self.attach_image(None, decoded_len(&image.base64), image);
+                self.attach_image(None, image);
             }
+            self.chat.claimed_images.extend(self.chat.attachments[held..].iter().map(Attached::stored));
+            // The host lets go of what it handed back only once the draft holds it.
+            self.store_draft();
             self.shared.acknowledge_restored(&session);
         }
         if let Some((at, line)) = chat.line.as_ref().filter(|(at, _)| *at > self.chat.line_seen) {

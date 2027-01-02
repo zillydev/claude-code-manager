@@ -5,7 +5,7 @@ use super::*;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn set(key: &str, text: &str) -> ComposerCommand {
-    ComposerCommand::SetDraft { key: key.into(), text: text.into() }
+    ComposerCommand::SetDraft { key: key.into(), text: text.into(), attachments: Vec::new() }
 }
 
 fn moved(from: &str, to: &str) -> ComposerCommand {
@@ -54,7 +54,7 @@ fn each_seat_of_a_target_has_a_key_that_names_it_alone() {
 #[test]
 fn a_draft_is_stamped_when_it_changes_and_an_empty_one_is_removed() {
     let doc = ComposerDoc::default().edited(set("s1", "hello"), 10);
-    assert_eq!(doc.drafts.get("s1"), Some(&Draft { text: "hello".into(), at_ms: 10 }));
+    assert_eq!(doc.drafts.get("s1"), Some(&Draft { text: "hello".into(), at_ms: 10, ..Draft::default() }));
     assert_eq!(doc.edited(set("s1", "hello"), 20), doc, "the same text keeps its time");
     assert_eq!(doc.edited(set("s1", "hello!"), 20).drafts["s1"].at_ms, 20);
     let other = doc.edited(set("s2", "there"), 30);
@@ -256,7 +256,7 @@ fn stashes_are_lifo_deduped_capped_and_removed_cleanly() {
     doc = doc.edited(ComposerCommand::PushStash { key: "s2".into(), entry: img1 }, 10);
     doc = doc.edited(ComposerCommand::PushStash { key: "s2".into(), entry: img2 }, 20);
     assert_eq!(doc.stashes("s2").len(), 2);
-    assert_eq!(doc.stash_blobs(), BTreeSet::from(["aaa.png", "bbb.png"]));
+    assert_eq!(doc.blobs(), BTreeSet::from(["aaa.png", "bbb.png"]));
 
     // Remove by id and clear all.
     doc = doc.edited(ComposerCommand::RemoveStash { key: "s2".into(), id: "img-1".into() }, 30);
@@ -305,4 +305,68 @@ fn stashes_follow_move_draft_rekey_and_thirty_day_sweep() {
         let back: ComposerCommand = serde_json::from_value(json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(back, command);
     }
+}
+
+fn image(blob: &str) -> StashAttachment {
+    StashAttachment { blob: blob.into(), name: Some("shot.png".into()), media_type: "image/png".into(), bytes: 128 }
+}
+
+fn set_with(key: &str, text: &str, blobs: &[&str]) -> ComposerCommand {
+    ComposerCommand::SetDraft { key: key.into(), text: text.into(), attachments: blobs.iter().map(|b| image(b)).collect() }
+}
+
+#[test]
+fn a_draft_of_images_alone_is_stored_moved_and_kept_like_any_other() {
+    let doc = ComposerDoc::default().edited(set_with("new:/w", "", &["a.png"]), 10);
+    assert!(doc.has_draft("new:/w"));
+    assert_eq!((doc.draft("new:/w"), doc.draft_attachments("new:/w")), ("", &[image("a.png")][..]));
+    assert_eq!(doc.edited(set_with("new:/w", "", &["a.png"]), 20), doc, "the same images keep its time");
+    assert_eq!(doc.edited(set_with("new:/w", "", &["b.png"]), 20).drafts["new:/w"].at_ms, 20, "another image is a change");
+    assert_eq!(doc.swept(10 + MAX_AGE_MS), doc);
+    assert!(doc.swept(11 + MAX_AGE_MS).drafts.is_empty());
+
+    let moved_doc = doc.edited(moved("new:/w", "s1"), 20);
+    assert_eq!((moved_doc.has_draft("new:/w"), moved_doc.draft_attachments("s1")), (false, &[image("a.png")][..]));
+    let taken = doc.edited(set_with("s1", "", &["b.png"]), 15).edited(moved("new:/w", "s1"), 20);
+    assert_eq!(taken.draft_attachments("s1"), [image("b.png")], "a box holding an image is no empty box");
+    assert!(taken.has_draft("new:/w"), "what could not move stays");
+    let blank = doc.edited(set("s1", "  "), 15).edited(moved("new:/w", "s1"), 20);
+    assert_eq!((blank.draft("s1"), blank.draft_attachments("s1")), ("", &[image("a.png")][..]), "whitespace alone is one");
+
+    let (from, to) = (SessionId::new("s1").unwrap_or_else(|e| panic!("{e}")), SessionId::new("s2").unwrap_or_else(|e| panic!("{e}")));
+    assert_eq!(moved_doc.rekeyed(&from, &to, 30).draft_attachments("s2"), [image("a.png")]);
+    assert!(!moved_doc.edited(set("s1", ""), 40).drafts.contains_key("s1"), "no text and no image removes it");
+}
+
+#[test]
+fn a_blob_is_named_while_any_draft_or_stash_holds_it() {
+    let push = ComposerCommand::PushStash { key: "s1".into(), entry: stash("e", "", &["shared.png", "stash.png"]) };
+    let doc = ComposerDoc::default().edited(set_with("s1", "", &["shared.png", "draft.png"]), 1).edited(push, 2);
+    assert_eq!(doc.blobs(), BTreeSet::from(["draft.png", "shared.png", "stash.png"]));
+    let sent = doc.edited(set("s1", ""), 3);
+    assert_eq!(sent.blobs(), BTreeSet::from(["shared.png", "stash.png"]));
+    let dropped = doc.edited(ComposerCommand::ClearStashes { key: "s1".into() }, 3);
+    assert_eq!(dropped.blobs(), BTreeSet::from(["draft.png", "shared.png"]));
+}
+
+#[test]
+fn a_drafts_wire_and_file_shapes_name_its_images_only_when_it_has_any() {
+    let json = |v: &ComposerCommand| serde_json::to_value(v).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(json(&set("k", "hi")), serde_json::json!({"op": "set_draft", "key": "k", "text": "hi"}), "what an older daemon reads");
+    let older: ComposerCommand =
+        serde_json::from_value(serde_json::json!({"op": "set_draft", "key": "k", "text": "hi"})).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(older, set("k", "hi"));
+    let with = set_with("k", "", &["a.png"]);
+    assert_eq!(serde_json::from_value::<ComposerCommand>(json(&with)).unwrap_or_else(|e| panic!("{e}")), with);
+
+    let legacy = r#"{"version":1,"drafts":{"s1":{"text":"half","at_ms":5}},"picks":{}}"#;
+    let doc: ComposerDoc = serde_json::from_str(legacy).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(doc.drafts["s1"], Draft { text: "half".into(), at_ms: 5, ..Draft::default() });
+    assert_eq!(serde_json::to_string(&doc).unwrap_or_else(|e| panic!("{e}")), legacy);
+    let images = doc.edited(set_with("s1", "", &["a.png"]), 6);
+    let back = serde_json::to_value(&images).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(back["drafts"]["s1"]["text"], "", "an older app needs the text field");
+    assert_eq!(serde_json::from_value::<ComposerDoc>(back).unwrap_or_else(|e| panic!("{e}")), images);
+    let partial: Draft = serde_json::from_str(r#"{"at_ms":1}"#).unwrap_or_else(|e| panic!("{e}"));
+    assert!(partial.is_empty());
 }

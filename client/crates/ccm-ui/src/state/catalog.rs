@@ -25,8 +25,9 @@ pub use chat::{Handed, SessionChat};
 pub use machines::{Docs, GRACE_MS, Link, Machine, QUIET_MS, THIS_MAC};
 pub use pictures::{Again, Picture, TurnPicture};
 pub use retitle::Retitle;
-use stash::StashMove;
+use stash::Move;
 pub use stash::blob_gone;
+pub(in crate::state) use stash::stored;
 
 /// Each part's count of changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -196,10 +197,10 @@ pub struct Data {
     pub turn_pictures: Arc<BTreeMap<MachineId, BTreeMap<ccm_domain::backend::TurnImageKey, TurnPicture>>>,
     /// Recent `(machine, session)` order for bounding `turn_pictures` memory.
     turn_picture_sessions: VecDeque<(MachineId, SessionId)>,
-    /// Stashed prompt attachment blobs, by machine and blob filename.
+    /// The image blobs of drafts and stashed prompts, by machine and blob filename.
     pub stash_blobs: Arc<BTreeMap<ccm_domain::MachineId, BTreeMap<String, Picture>>>,
-    /// Stash moves between machines still waiting on their images' reads (`move_stashes`).
-    stash_moves: Vec<StashMove>,
+    /// Drafts and stashes on their way to another machine, still waiting on their images' reads.
+    moves: Vec<Move>,
     pub lineage: Arc<BTreeMap<SessionId, Vec<LineageNode>>>,
     /// The last `DELETES_KEPT` delete answers, numbered from 1 in the order they came, so a window reads every one
     /// that came since it last looked even when several fold between two of its frames.
@@ -560,11 +561,13 @@ impl Data {
                         Command::Composer(command) => doc.edited(command.clone(), now),
                         _ => doc,
                     });
-                    docs.composer = Arc::new(doc);
-                    if std::mem::take(&mut docs.resync_composer) {
+                    let resync = std::mem::take(&mut docs.resync_composer);
+                    let unstored = self.take_composer(machine, doc);
+                    if resync {
                         self.flush_outbox(machine, |c| matches!(c, Command::Composer(_) | Command::WriteStashBlob { .. }));
                     }
                     self.merge_docs();
+                    self.store_images(machine, unstored);
                     self.versions.composer += 1;
                 }
             }

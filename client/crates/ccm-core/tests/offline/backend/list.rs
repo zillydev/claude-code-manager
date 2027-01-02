@@ -74,7 +74,11 @@ fn a_pinned_clock_stamps_writes_and_poll_now_lists_a_session_no_timer_would() {
         config.poll_interval = None;
     });
     assert_eq!(rig.backend.now_ms(), PINNED);
-    rig.send(Command::Composer(ccm_domain::backend::composer::ComposerCommand::SetDraft { key: "s1".into(), text: "x".into() }));
+    rig.send(Command::Composer(ccm_domain::backend::composer::ComposerCommand::SetDraft {
+        key: "s1".into(),
+        text: "x".into(),
+        attachments: Vec::new(),
+    }));
     let stamped = rig.until("the draft", |e| matches!(e, Event::Composer { .. }));
     assert!(matches!(&stamped, Event::Composer { doc, .. } if doc.drafts.get("s1").map(|d| d.at_ms) == Some(PINNED)), "{stamped:?}");
     rig.send(Command::LoadSessions);

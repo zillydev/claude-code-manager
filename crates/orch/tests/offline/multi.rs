@@ -265,6 +265,7 @@ fn documents_are_machine_scoped_and_cached_without_upload_on_restart() {
             Command::Composer(ComposerCommand::SetDraft {
                 key: ID.into(),
                 text: text.into(),
+                attachments: Vec::new(),
             }),
         );
         let mut settings = stale.sessions.clone();

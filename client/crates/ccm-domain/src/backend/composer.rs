@@ -50,15 +50,29 @@ impl Default for ComposerDoc {
     }
 }
 
-/// Text the box holds and has not sent; never empty in a stored document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Text and images the box holds and has not sent; never empty in a stored document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
+    #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<StashAttachment>,
     /// When it last changed, epoch ms.
     pub at_ms: i64,
 }
 
-/// Metadata for an image attached to a stashed prompt; its bytes live in `<config>/stash-attachments/<blob>`.
+impl Draft {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.attachments.is_empty()
+    }
+
+    /// Nothing in it is worth keeping another draft out for: whitespace alone.
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.attachments.is_empty()
+    }
+}
+
+/// Metadata for an image attached to a draft or a stashed prompt; its bytes live in `<config>/stash-attachments/<blob>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StashAttachment {
     /// Content-addressed filename `<sha256>.<ext>` under `<config>/stash-attachments/`.
@@ -116,10 +130,16 @@ pub struct Pick {
 pub enum ComposerCommand {
     /// Answered by `Event::Composer` with the stored document.
     Load,
-    /// The box under `key` now holds `text`; an empty text removes the draft.
-    SetDraft { key: String, text: String },
+    /// The box under `key` now holds `text` and `attachments`; neither removes the draft.
+    SetDraft {
+        key: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<StashAttachment>,
+    },
     /// The draft under `from` moves to `to` (a rekey, a start screen shown or left), only into an empty box: one that
-    /// already holds text keeps its own. Picks stay: a start screen's are its tabs' (`start_key`).
+    /// already holds text or an image keeps its own. Picks stay: a start screen's are its tabs' (`start_key`).
     MoveDraft { from: String, to: String },
     /// Stores `pick` under `key`; `None` removes it.
     SetPick { key: String, pick: Option<Pick> },
@@ -196,9 +216,19 @@ impl ComposerDoc {
         doc
     }
 
-    /// The draft under `key`, or empty.
+    /// The text of the draft under `key`, or empty.
     pub fn draft(&self, key: &str) -> &str {
         self.drafts.get(key).map_or("", |d| d.text.as_str())
+    }
+
+    /// The images of the draft under `key`.
+    pub fn draft_attachments(&self, key: &str) -> &[StashAttachment] {
+        self.drafts.get(key).map_or(&[], |d| d.attachments.as_slice())
+    }
+
+    /// Whether the draft under `key` holds an image or more than whitespace.
+    pub fn has_draft(&self, key: &str) -> bool {
+        self.drafts.get(key).is_some_and(|d| !d.is_blank())
     }
 
     /// The stashed prompts under `key`, newest first.
@@ -211,9 +241,11 @@ impl ComposerDoc {
         self.creations.get(key).map(|c| c.id.as_str())
     }
 
-    /// Every attachment blob filename referenced by any stashed prompt in this document.
-    pub fn stash_blobs(&self) -> BTreeSet<&str> {
-        self.stashes.values().flat_map(|entries| entries.iter()).flat_map(|e| e.attachments.iter()).map(|a| a.blob.as_str()).collect()
+    /// Every attachment blob filename any draft or stashed prompt in this document names: only these files are kept.
+    pub fn blobs(&self) -> BTreeSet<&str> {
+        let drafts = self.drafts.values().flat_map(|d| &d.attachments);
+        let stashes = self.stashes.values().flatten().flat_map(|e| &e.attachments);
+        drafts.chain(stashes).map(|a| a.blob.as_str()).collect()
     }
 
     /// The pick that answers a send under `key`: its own, else `ran` (what the session's file says it last ran on), else
@@ -246,15 +278,17 @@ impl ComposerDoc {
         let mut doc = self.clone();
         match command {
             ComposerCommand::Load => {}
-            ComposerCommand::SetDraft { key, text } if text.is_empty() => drop(doc.drafts.remove(&key)),
-            ComposerCommand::SetDraft { key, text } => {
-                if doc.draft(&key) != text {
-                    doc.drafts.insert(key, Draft { text, at_ms: now_ms });
+            ComposerCommand::SetDraft { key, text, attachments } => {
+                let draft = Draft { text, attachments, at_ms: now_ms };
+                if draft.is_empty() {
+                    doc.drafts.remove(&key);
+                } else if doc.draft(&key) != draft.text || doc.draft_attachments(&key) != draft.attachments {
+                    doc.drafts.insert(key, draft);
                 }
             }
             ComposerCommand::MoveDraft { from, to } if from == to => {}
             ComposerCommand::MoveDraft { from, to } => {
-                if !doc.draft(&from).is_empty() && doc.draft(&to).trim().is_empty() {
+                if doc.drafts.get(&from).is_some_and(|d| !d.is_empty()) && !doc.has_draft(&to) {
                     let draft = doc.drafts.remove(&from).map(|d| Draft { at_ms: now_ms, ..d });
                     doc.drafts.extend(draft.map(|d| (to.clone(), d)));
                 }
@@ -297,7 +331,7 @@ impl ComposerDoc {
     pub fn swept(&self, now_ms: i64) -> ComposerDoc {
         let fresh = |at_ms: i64| now_ms.saturating_sub(at_ms) <= MAX_AGE_MS;
         let mut doc = self.clone();
-        doc.drafts.retain(|_, d| fresh(d.at_ms) && !d.text.is_empty());
+        doc.drafts.retain(|_, d| fresh(d.at_ms) && !d.is_empty());
         doc.picks.retain(|key, p| key.starts_with(DEFAULT_PREFIX) || fresh(p.at_ms));
         doc.creations.retain(|_, c| fresh(c.at_ms));
         doc.stashes.retain(|_, list| {

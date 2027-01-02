@@ -1,4 +1,4 @@
-//! `composer.json`: each session's unsent draft and model pick, the start screen's drafts and each provider's default
+//! `composer.json`: each session's unsent draft, stashes and model pick, the start screen's drafts and each provider's default
 //! pick (`backend::composer`). Writes are per key, read-change-write under the file's process-wide lock, and raise the
 //! rev only when the file changed, so windows hearing writes out of order keep the newest.
 
@@ -44,11 +44,11 @@ impl ComposerStore {
     }
 
     /// The stored document at `now_ms`: what is older than 30 days is swept (and the file rewritten without it), orphan
-    /// stash attachment blobs are garbage-collected, and a file that does not parse is set aside and replaced by an
+    /// attachment blobs are garbage-collected, and a file that does not parse is set aside and replaced by an
     /// empty document. An unreadable file is an error.
     pub fn load(&self, now_ms: i64) -> io::Result<StoredComposer> {
         let stored = self.update(|doc| doc.swept(now_ms))?;
-        let _ = self.blobs.gc(&stored.doc.stash_blobs());
+        let _ = self.blobs.gc(&stored.doc.blobs());
         Ok(stored)
     }
 
@@ -80,8 +80,8 @@ impl ComposerStore {
         if doc != current || healing {
             file::write_json(&self.path, &doc)?;
             *rev += 1;
-            let after = doc.stash_blobs();
-            let dropped: Vec<&str> = current.stash_blobs().into_iter().filter(|b| !after.contains(b)).collect();
+            let after = doc.blobs();
+            let dropped: Vec<&str> = current.blobs().into_iter().filter(|b| !after.contains(b)).collect();
             self.blobs.remove_many(dropped);
         }
         Ok(StoredComposer { rev: *rev, doc })

@@ -582,6 +582,7 @@ fn edits_broadcast_the_origin_and_attachments_keep_the_daemon_but_not_idle_hosts
     a.backend.send(Command::Composer(ComposerCommand::SetDraft {
         key: session.clone(),
         text: "draft".into(),
+        attachments: Vec::new(),
     }));
     a.backend.ping().unwrap();
     b.backend.ping().unwrap();
@@ -924,6 +925,7 @@ fn queued_peer_broadcasts_cannot_consume_a_local_edit_with_the_same_operation_nu
             .send(Command::Composer(ComposerCommand::SetDraft {
                 key: "one".into(),
                 text: value.into(),
+                attachments: Vec::new(),
             }));
         let mut sessions = ccm_domain::backend::settings::SessionSettings::default();
         sessions.codex.binary_path = value.into();
@@ -1012,7 +1014,7 @@ fn older_desktop(rig: &Rig) -> std::os::unix::net::UnixStream {
     assert_eq!(PROJECTS, "projects_v3");
     let older = ["projects", "projects_v2"];
     assert!(!welcome.capabilities.iter().any(|c| older.contains(&c.as_str())));
-    for offered in [USAGE, PROJECTS] {
+    for offered in [USAGE, PROJECTS, DRAFT_ATTACHMENTS] {
         assert!(
             welcome.capabilities.iter().any(|c| c == offered),
             "the daemon offers {offered}"

@@ -122,17 +122,21 @@ fn returned_images_wait_for_the_box_and_a_withdrawn_rows_images_are_not_lost_to_
     assert_eq!(chat.timed.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["withdrawn"]);
 }
 
-/// A stored draft holds text alone: what goes to it leaves the fold, and the images wait on for the next box.
+/// A draft whose machine stores text alone takes the texts, and the images wait on for the next box; any other takes both.
 #[test]
-fn taking_the_texts_for_a_stored_draft_leaves_the_images_waiting() {
+fn a_stored_draft_takes_the_images_handed_back_only_where_they_are_stored() {
     let mut data = Data::default();
     let returned = vec![ReturnedPrompt { text: "look".into(), images: vec![shot("a")] }, ReturnedPrompt::from("plain".to_owned())];
     data.absorb(at(0, 0, ChatEvent::Returned { owner: None, returned, prompts: Vec::new() }));
     let chat = data.chat_mut(&sid("s"));
-    assert!(chat.unclaimed_text());
-    assert_eq!(chat.take_unclaimed_texts(), ["look", "plain"]);
-    assert_eq!(chat.unclaimed, [Handed { text: String::new(), images: vec![shot("a")], to: None }]);
-    assert!(!chat.unclaimed_text(), "nothing left for a draft");
+    assert!(chat.orphaned(false));
+    assert_eq!(chat.take_unclaimed(false).into_iter().map(|h| h.text).collect::<Vec<_>>(), ["look", "plain"]);
+    let image = Handed { text: String::new(), images: vec![shot("a")], to: None };
+    assert_eq!(chat.unclaimed, std::slice::from_ref(&image));
+    assert!(!chat.orphaned(false), "nothing left for a draft of text");
+    assert!(chat.orphaned(true));
+    assert_eq!(chat.take_unclaimed(true), [image]);
+    assert!(chat.unclaimed.is_empty());
 }
 
 #[test]
@@ -245,7 +249,7 @@ fn a_crash_mid_reply_ends_the_phase_and_activity_so_no_row_says_writing_under_it
 #[test]
 fn a_rekey_moves_the_fold_and_the_draft_and_pick() {
     let mut data = Data::default();
-    data.compose(ComposerCommand::SetDraft { key: session_key(&sid("s")), text: "typed".into() });
+    data.compose(ComposerCommand::SetDraft { key: session_key(&sid("s")), text: "typed".into(), attachments: Vec::new() });
     data.take_writes();
     data.absorb(at(1, 1, ChatEvent::Run { run: RunState::Running }));
     data.absorb(Event::SessionRekeyed { from: sid("s"), to: sid("t") });

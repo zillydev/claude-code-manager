@@ -398,6 +398,9 @@ impl DaemonBackend {
         if names_opencode(&command) && !self.offers(OPENCODE) {
             return op_id;
         }
+        if matches!(command, Command::WriteStashBlob { .. }) && !self.offers(PROMPT_STASH) {
+            return op_id;
+        }
         // Kept for the replay: the daemon may be a newer one after a reconnect.
         if matches!(command, Command::WindowReading { .. }) && !self.offers(READ_AT_BOTTOM) {
             lock(&self.shared.state).replay.observe(&command);

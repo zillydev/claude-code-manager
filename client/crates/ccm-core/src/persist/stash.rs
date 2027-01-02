@@ -1,9 +1,10 @@
-//! Content-addressed sidecar storage for stashed prompt images (`<config>/stash-attachments/<sha256>.<ext>`),
+//! Content-addressed sidecar storage for draft and stashed prompt images (`<config>/stash-attachments/<sha256>.<ext>`),
 //! keeping `composer.json` lightweight while surviving restarts and deduplicating identical attachments.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -11,6 +12,9 @@ use ccm_domain::backend::chat::ImageAttachment;
 use claude_code_manager_core::image_file::MAX_IMAGE_BYTES;
 
 use super::file;
+
+/// How long a blob no document names is left alone: each is written ahead of the draft or stash naming it.
+const ORPHAN_GRACE: Duration = Duration::from_secs(60);
 
 /// Computes the deterministic content-addressed filename `<64-hex-sha256>.<ext>` for `bytes` and `media_type`.
 pub fn stash_blob_name(bytes: &[u8], media_type: &str) -> String {
@@ -43,7 +47,7 @@ fn sniff_media_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Sidecar directory holding raw image bytes for stashed composer drafts.
+/// Sidecar directory holding raw image bytes for composer drafts and stashed prompts.
 #[derive(Clone, Debug)]
 pub struct StashBlobStore {
     dir: PathBuf,
@@ -106,7 +110,8 @@ impl StashBlobStore {
         }
     }
 
-    /// Removes every blob file in `<dir>` not named in `referenced`; ignores in-flight `.tmp` files.
+    /// Removes every blob file in `<dir>` not named in `referenced`, but for in-flight `.tmp` files and those younger than
+    /// `ORPHAN_GRACE`, whose draft or stash may be right behind them.
     pub fn gc(&self, referenced: &BTreeSet<&str>) -> io::Result<usize> {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -118,6 +123,10 @@ impl StashBlobStore {
             let file_name = entry.file_name();
             let Some(name) = file_name.to_str() else { continue };
             if name.ends_with(".tmp") || referenced.contains(name) {
+                continue;
+            }
+            let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+            if age.is_some_and(|age| age < ORPHAN_GRACE) {
                 continue;
             }
             if entry.file_type().is_ok_and(|t| t.is_file()) && std::fs::remove_file(entry.path()).is_ok() {
@@ -226,6 +235,10 @@ mod tests {
         let orphan = store.dir().join(format!("{}.png", "a".repeat(64)));
         std::fs::write(&orphan, TINY_PNG).unwrap_or_else(|e| panic!("{e}"));
         let kept = BTreeSet::from([blob.as_str()]);
+        assert_eq!(store.gc(&kept).unwrap_or_else(|e| panic!("{e}")), 0, "its draft or stash may be right behind it");
+        let old = std::time::SystemTime::now() - ORPHAN_GRACE;
+        let file = std::fs::File::options().write(true).open(&orphan).unwrap_or_else(|e| panic!("{e}"));
+        file.set_modified(old).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(store.gc(&kept).unwrap_or_else(|e| panic!("{e}")), 1);
         assert!(!orphan.exists());
         assert!(store.dir().join(&blob).exists());

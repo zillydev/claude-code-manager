@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ccm_core::Command;
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::backend::wire::{AUTOMATIONS, CLAIM_HOSTS, FORK_TAGS, OPENCODE, PROMPT_STASH, USAGE};
+use ccm_domain::backend::wire::{AUTOMATIONS, CLAIM_HOSTS, DRAFT_ATTACHMENTS, FORK_TAGS, OPENCODE, PROMPT_STASH, USAGE};
 use ccm_domain::backend::{ComposerDoc, MetaDoc, SessionActivity};
 use ccm_domain::machines::host::Floors;
 use ccm_domain::{MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionRow};
@@ -40,6 +40,8 @@ pub struct Docs {
     pub listed: bool,
     /// Document writes made while it was unreachable, sent once it reconnects.
     pub(super) outbox: Vec<Command>,
+    /// Its drafts hold images its daemon cannot store, which this app alone has.
+    pub(super) unkept_images: bool,
     /// Drafts, picks and stash blobs sent and not yet answered, oldest first: a dropped connection hands them back to
     /// `outbox`.
     pub(super) inflight: Vec<Command>,
@@ -169,6 +171,11 @@ impl Data {
     /// Whether `id`'s daemon stores stashed prompts.
     pub fn takes_stashes(&self, id: &MachineId) -> Option<bool> {
         self.offers(id, PROMPT_STASH)
+    }
+
+    /// Whether `id`'s daemon stores the images of drafts.
+    pub fn keeps_draft_images(&self, id: &MachineId) -> Option<bool> {
+        self.offers(id, DRAFT_ATTACHMENTS)
     }
 
     /// Whether `id`'s daemon gives a fork its source's tags.

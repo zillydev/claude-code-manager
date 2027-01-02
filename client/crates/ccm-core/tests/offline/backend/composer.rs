@@ -14,7 +14,7 @@ use super::Rig;
 use crate::{MAIN, NEVER, ended, sid};
 
 fn draft(key: &str, text: &str) -> Command {
-    Command::Composer(ComposerCommand::SetDraft { key: key.into(), text: text.into() })
+    Command::Composer(ComposerCommand::SetDraft { key: key.into(), text: text.into(), attachments: Vec::new() })
 }
 
 #[test]

@@ -4,27 +4,19 @@
 use ccm_domain::backend::composer::{ComposerCommand, Pick, session_key};
 use ccm_domain::{MachineId, Provider, SessionId};
 
-use super::Attached;
+use super::images::Saved;
 use super::lazy::LazyTarget;
 use crate::list::ProjectPick;
 use crate::list::projects::{Folder, groups};
 use crate::list::registry::Project;
 use crate::state::State;
 
-/// What a start screen's box and model chip held, on the way to another place.
+/// What a start screen held beside its draft, on the way to another place.
 struct Carried {
-    text: String,
-    images: Vec<Attached>,
     /// Dropped files still being read.
     files: Vec<String>,
     /// The tab and its pick, when the user chose either there.
     model: Option<(Provider, Option<Pick>)>,
-}
-
-impl Carried {
-    fn holds_prompt(&self) -> bool {
-        !self.text.trim().is_empty() || !self.images.is_empty() || !self.files.is_empty()
-    }
 }
 
 impl State {
@@ -97,12 +89,11 @@ impl State {
         if self.chat.lazy.as_ref().is_some_and(|l| target.seat_of(&l.target.key()).is_some()) {
             return;
         }
-        let Some(carried) = self.take_start() else { return };
-        self.leave_for_lazy();
-        let seat =
-            if carried.holds_prompt() { self.shared.empty_seat(&self.key, &target) } else { self.shared.seat(&self.key, &target, None) };
+        let holds_prompt = self.box_has_content() || !self.chat.files.is_empty();
+        let seat = if holds_prompt { self.shared.empty_seat(&self.key, &target) } else { self.shared.seat(&self.key, &target, None) };
         let target = LazyTarget { seat, ..target };
-        self.leave_text(target.key(), &carried);
+        let Some(carried) = self.take_start(&target.key()) else { return };
+        self.leave_for_lazy();
         self.show_lazy(target);
         self.land(carried);
     }
@@ -122,41 +113,35 @@ impl State {
 
     /// `session`, made for the shown start screen, opens with what that held.
     pub(in crate::state) fn carry_to(&mut self, session: &SessionId) {
-        let carried = self.take_start();
-        if let Some(carried) = &carried {
-            // Stored first, so the folder's own draft finds the box taken and stays the folder's.
-            self.leave_text(session_key(session), carried);
-        }
+        // The draft goes first, so the folder's own finds the box taken and stays the folder's.
+        let carried = self.take_start(&session_key(session));
         self.select(session);
         if let Some(carried) = carried {
             self.land(carried);
         }
     }
 
-    /// Takes what the shown start screen holds, which leaves nothing waiting there.
-    fn take_start(&mut self) -> Option<Carried> {
+    /// Takes what the shown start screen holds, which leaves nothing waiting there: its draft becomes the one under `to`,
+    /// which the screen about to open there shows.
+    fn take_start(&mut self, to: &str) -> Option<Carried> {
         let (tab, key) = (self.start_tab()?, self.pick_key()?);
         let pick = self.shared.composer_doc().picks.get(&key).cloned();
         if pick.is_some() {
             self.shared.compose(ComposerCommand::SetPick { key, pick: None });
         }
         let chose = pick.is_some() || tab != self.config().ui.default_new_provider;
-        let carried = Carried {
-            text: self.chat.draft.text.clone(),
-            images: std::mem::take(&mut self.chat.attachments),
-            files: std::mem::take(&mut self.chat.files),
-            model: chose.then_some((tab, pick)),
-        };
+        let carried = Carried { files: std::mem::take(&mut self.chat.files), model: chose.then_some((tab, pick)) };
+        self.store_draft();
+        if let Some(key) = self.chat.key.clone().filter(|_| self.box_has_content()) {
+            self.shared.move_draft(&key, to);
+            // One still on its way (`Data::move_draft`) stays stored here, so the emptied box counts as stored.
+            self.chat.saved = Saved::default();
+        }
+        self.chat.attachments.clear();
+        self.chat.restoring.clear();
         self.set_box(String::new());
         self.store_draft();
         Some(carried)
-    }
-
-    /// The carried text becomes the draft under `key`, which the screen about to open there shows.
-    fn leave_text(&self, key: String, carried: &Carried) {
-        if !carried.text.trim().is_empty() {
-            self.shared.compose(ComposerCommand::SetDraft { key, text: carried.text.clone() });
-        }
     }
 
     /// The rest of what was carried, onto the start screen now shown.
@@ -168,9 +153,6 @@ impl State {
             if let (Some(key), Some(pick)) = (self.pick_key(), pick) {
                 self.shared.compose(ComposerCommand::SetPick { key, pick: Some(pick) });
             }
-        }
-        for image in carried.images {
-            self.attach_image(image.name, image.bytes, image.image);
         }
         self.chat.files.extend(carried.files);
         self.chat_files();

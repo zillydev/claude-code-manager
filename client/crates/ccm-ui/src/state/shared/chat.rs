@@ -1,5 +1,5 @@
 //! The chat pane's app-wide side of `Shared`: commands to a session's host that the fold must see first (a sent prompt
-//! drawn at once, the request flight set before its answer leaves), the stored drafts and picks, and the texts handed
+//! drawn at once, the request flight set before its answer leaves), the stored drafts and picks, and the prompts handed
 //! back to the composer, which go into exactly one box: the window showing their session, else the stored draft.
 
 use std::collections::BTreeSet;
@@ -7,16 +7,16 @@ use std::sync::Arc;
 
 use ccm_core::Command;
 use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, ReturnedPrompt, RunState, SendMode};
-use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, Pick, session_key};
+use ccm_domain::backend::composer::{ComposerCommand, ComposerDoc, Pick, StashAttachment, session_key};
 use ccm_domain::backend::meta::MetaCommand;
 use ccm_domain::backend::request::RequestSource;
 use ccm_domain::backend::transcript::Turn;
-use ccm_domain::machines::queue::return_to_box;
 use ccm_domain::machines::request::{ComposerEnter, LockEffect, LockInput, LockStep};
 use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 
 use super::{Shared, lock};
 use crate::state::catalog::{Data, Handed, Picture, SessionChat};
+use crate::state::chat::Attached;
 
 impl Shared {
     /// `key`'s window now shows `session`: texts handed back to it wait for that window's box.
@@ -41,6 +41,36 @@ impl Shared {
         self.compose(command);
     }
 
+    /// The machine the draft and stashes under `key` are stored on.
+    pub(in crate::state) fn composer_machine(&self, key: &str) -> MachineId {
+        lock(&self.catalog).composer_machine(key)
+    }
+
+    /// The box under `key` holds `text` and `attachments`, `images` being those already read (`Data::store_draft`).
+    pub(in crate::state) fn store_draft(&self, key: &str, text: String, attachments: Vec<StashAttachment>, images: &[Attached]) {
+        self.composing(|catalog| catalog.store_draft(key, text, attachments, images.iter().map(|a| (a.blob.as_str(), &a.image))));
+    }
+
+    /// The draft under `from` moves into an empty box at `to` (`Data::move_draft`).
+    pub(in crate::state) fn move_draft(&self, from: &str, to: &str) {
+        self.composing(|catalog| catalog.move_draft(from, to, false));
+    }
+
+    /// A start screen's draft and stashes go back to its folder (`Data::park_draft`).
+    pub(in crate::state) fn park_draft(&self, from: &str, to: &str) {
+        self.composing(|catalog| catalog.park_draft(from, to));
+    }
+
+    /// The user edits the box under `key`: no draft still on its way lands there.
+    pub(in crate::state) fn keep_box(&self, key: &str) {
+        lock(&self.catalog).keep_box(key);
+    }
+
+    /// The images a box on `machine` shows, kept while it is filled again (`Data::keep_blob`).
+    pub(in crate::state) fn keep_blobs(&self, machine: &MachineId, images: &[Attached]) {
+        self.composing(|catalog| images.iter().for_each(|a| catalog.keep_blob(machine, &a.blob, &a.image)));
+    }
+
     /// A stashed attachment's bytes, cached here and written to `machine` (`Data::write_stash_blob`).
     pub(in crate::state) fn write_stash_blob(&self, machine: &MachineId, blob: String, image: ImageAttachment) {
         self.composing(|catalog| catalog.write_stash_blob(machine.clone(), blob, image));
@@ -55,6 +85,11 @@ impl Shared {
         for blob in asks {
             self.backend.send_to(machine, Command::ReadStashBlob { blob });
         }
+    }
+
+    #[doc(hidden)]
+    pub fn stash_blob_for_test(&self, machine: &MachineId, blob: &str) -> Option<Picture> {
+        self.stash_blob(machine, blob)
     }
 
     pub(in crate::state) fn stash_blob(&self, machine: &MachineId, blob: &str) -> Option<Picture> {
@@ -314,9 +349,9 @@ impl Shared {
         self.wake_all(None);
     }
 
-    /// After a drain, a window's close or the quit: the composer writes the fold made go out, texts handed back to a
-    /// session no window shows go into its stored draft, ahead of what it holds (a new session's whose CLI never took a
-    /// prompt, with that draft, into its folder's), its held prompts leave, and such a session's fold lets go of the
+    /// After a drain, a window's close or the quit: the composer writes the fold made go out, prompts handed back to a
+    /// session no window shows go into its stored draft, images included where its machine stores them (a new session's
+    /// whose CLI never took a prompt, with that draft, into its folder's), its held prompts leave, and such a session's fold lets go of the
     /// turns its file holds, which the transcript reads when a window shows it again.
     pub(in crate::state) fn chat_absorbed(&self) {
         let shown: BTreeSet<SessionId> = lock(&self.registry).windows.values().filter_map(|s| s.showing.clone()).collect();
@@ -331,16 +366,15 @@ impl Shared {
             held = unshown.iter().filter(|id| catalog.chat_of(id).is_some_and(|c| !c.held.is_empty())).cloned().collect();
             for id in unshown {
                 catalog.park_unborn(&id);
+                let images = catalog.keeps_draft_images(&catalog.machine_of(&id)) == Some(true);
                 let Some(chat) = catalog.chat_of(&id) else { continue };
-                let (orphaned, retired) = (chat.unclaimed_text(), chat.live.has_ended());
+                let (orphaned, retired) = (chat.orphaned(images), chat.live.has_ended());
                 if retired {
                     catalog.chat_mut(&id).live.retire_ended();
                 }
                 if orphaned {
-                    let texts = catalog.chat_mut(&id).take_unclaimed_texts();
-                    let key = session_key(&id);
-                    let text = return_to_box(catalog.composer.draft(&key), &texts);
-                    catalog.compose(ComposerCommand::SetDraft { key, text });
+                    let handed = catalog.chat_mut(&id).take_unclaimed(images);
+                    catalog.hand_to_draft(&session_key(&id), handed);
                 }
             }
             delivered =

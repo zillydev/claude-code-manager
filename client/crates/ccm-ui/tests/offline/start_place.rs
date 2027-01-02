@@ -173,6 +173,27 @@ fn another_repo_takes_the_prompt_its_image_and_its_model_along_and_leaves_the_fi
     assert!(workspace.join("worktrees/switchboard").is_dir() || workspace.join("switchboard").is_dir(), "{workspace:?}");
 }
 
+#[test]
+fn an_image_alone_moves_with_the_start_screen_and_its_file_stays() {
+    let mut app = start(playing(registry_seed()));
+    new_under(&mut app, project("cm"));
+    attach(&mut app);
+    pick(&mut app, "switchboard");
+    assert_eq!(held(&app), ("", 1));
+    let doc = app.rt.state.shared().composer_doc();
+    let keys: Vec<&String> = doc.drafts.iter().filter(|(_, d)| !d.attachments.is_empty()).map(|(key, _)| key).collect();
+    assert!(matches!(keys.as_slice(), [key] if !key.contains(&crate::registry::pid("cm"))), "one draft holds it: {keys:?}");
+    pick(&mut app, "UUID Projects");
+    opens_in(&mut app, "uuid");
+    assert_eq!(held(&app), ("", 1), "into a folder's session");
+    leave(&mut app);
+    let there = folder_key(&folder(&app.root, "uuid").display().to_string());
+    let parked = app.rt.state.shared().composer_doc().draft_attachments(&there).to_vec();
+    let [image] = parked.as_slice() else { panic!("parked in its folder once: {parked:?}") };
+    let file = app.config.stash_attachments_dir().join(&image.blob);
+    assert!(ccm_core::timing::poll_until(crate::test_app::NEVER, || file.is_file()), "no move dropped its file");
+}
+
 /// The key the shown lazy screen's model pick is stored under.
 fn tab(app: &TestApp) -> String {
     let lazy = app.rt.state.session().chat.lazy.as_ref().unwrap();
@@ -184,7 +205,9 @@ fn a_workspace_that_exists_opens_with_the_prompt_and_its_own_unsent_one_waits() 
     let mut app = start(playing(registry_seed()));
     let there = folder_key(&folder(&app.root, "uuid").display().to_string());
     let parked = there.clone();
-    app.rt.update(move |s, _| s.shared().compose_for_test(ComposerCommand::SetDraft { key: parked, text: "Waits here".into() }));
+    app.rt.update(move |s, _| {
+        s.shared().compose_for_test(ComposerCommand::SetDraft { key: parked, text: "Waits here".into(), attachments: Vec::new() })
+    });
     new_under(&mut app, project("cm"));
     click(&mut app.rt, "composer");
     type_text(&mut app.rt, "Look again");

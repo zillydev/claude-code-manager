@@ -126,6 +126,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Images in an unsent draft stay with it.** Images you attach but have not sent are still in the box when you switch sessions, open an automation, leave a new session's start screen, close the window or restart the app. A draft with only images now shows the draft icon in the sidebar too. On a remote machine with an older `ccm`, draft images last until you quit the app; update `ccm` there to keep them longer.
+
 - **Status badges keep their macOS space after the app loses its connection.** When the app's link to the ccm daemon dropped twice in quick succession, `session-status.json` listed every running session with no window, so tools that place badges by window, such as a status bar, showed none until you sent each session another message. Sessions now keep their window however often the link drops.
 
 - **Images you send while Claude is working stay in the chat.** A picture attached to a message sent mid-turn now stays under that message once Claude picks it up, and a picture sent with no text keeps its place too. Sessions you already have show theirs when you reopen them.

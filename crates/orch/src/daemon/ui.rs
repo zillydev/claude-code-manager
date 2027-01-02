@@ -50,6 +50,7 @@ pub fn identity(cfg: &OrchConfig, engine: &HostEngine) -> Result<Welcome, String
             "ack_returned".into(),
             "stop_sessions".into(),
             PROMPT_STASH.into(),
+            DRAFT_ATTACHMENTS.into(),
             USAGE.into(),
             CLAIM_HOSTS.into(),
             FORK_TAGS.into(),

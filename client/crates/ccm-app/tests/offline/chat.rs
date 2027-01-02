@@ -7,8 +7,13 @@ use std::path::Path;
 
 use ccm_core::testkit::AgyStep;
 
+use ccm_core::persist::{ComposerStore, ConfigDir};
+use ccm_domain::backend::composer::ComposerDoc;
+
 use crate::support::agy::{Trace, answering};
-use crate::support::{Job, Replay, Run, Seed, Who, render, render_all};
+use crate::support::{
+    Elements, Job, LISTING_WAIT_S, Replay, Run, Seed, TALL, Who, claim, keep_snap, lay, parse_tree, render, render_all, spawn,
+};
 
 const SEND: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/notes"), reply)]);
 const STOP: Seed<'static> = Seed::FIXTURES.plays(&[(Who::Fixture("inbox/dark"), interrupted)]);
@@ -120,4 +125,66 @@ fn agy_retry_counts_down_without_a_failure_notice_and_escape_stops_it() {
     let stopped = render(&Job::walk_at("chat-agy-retry-stop", RETRY, "chat-agy-retry.json", "stopped"));
     assert!(stopped.tree.has("activity-stopped") && !stopped.tree.has("activity-countdown"));
     assert_eq!(stopped.wire["agy"].iter().filter(|l| l["method"] == "session/prompt").count(), 1);
+}
+
+/// Runs `steps` (a script's, after the first listing) on what `dir` holds: the tree at their end and the stored drafts.
+fn run_in(dir: &Path, seed: &Seed, steps: &[serde_json::Value]) -> (Elements, ComposerDoc) {
+    let (script, tree) = (dir.join("script.json"), dir.join("tree.json"));
+    std::fs::write(&script, serde_json::Value::from(steps).to_string()).unwrap_or_else(|e| panic!("{}: {e}", script.display()));
+    let out = spawn(dir, |command| {
+        lay(seed, dir, command);
+        command.arg("--script").arg(&script).args(["--size", TALL]).arg("--tree").arg(&tree);
+        command.arg("--snap").arg(dir.join("snap.png"));
+    });
+    assert!(out.status.success(), "{}: {}", out.status, String::from_utf8_lossy(&out.stderr));
+    let drawn = parse_tree(&std::fs::read_to_string(&tree).unwrap_or_else(|e| panic!("{}: {e}", tree.display())));
+    let store = ComposerStore::new(ConfigDir::new(dir.join("config")).composer_json());
+    (drawn, store.load(0).unwrap_or_else(|e| panic!("{e}")).doc)
+}
+
+#[test]
+fn a_drafts_image_outlives_the_automations_tab_another_session_and_a_restart() {
+    use serde_json::json;
+    let dir = claim("chat-draft-image");
+    let shot = dir.join("shot.png");
+    let pixels: Vec<u8> = (0..48 * 32).flat_map(|i| if i % 2 == 0 { [255, 120, 0, 255] } else { [0, 80, 200, 255] }).collect();
+    let png = rune::ClipboardImage::from_rgba(48, 32, &pixels).unwrap_or_else(|| panic!("a 48×32 image"));
+    std::fs::write(&shot, png.png()).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
+    let ids = crate::support::fixtures::lay_out(&dir);
+    let row = |name: &str| format!("session:{}", ids[name]);
+    let draft = |doc: &ComposerDoc| (doc.draft(&ids["inbox/notes"]).to_owned(), doc.draft_attachments(&ids["inbox/notes"]).len());
+    let chip = |tree: &Elements| tree.has("attachment-0") && tree.has("thumb") && !tree.has("attachment-1");
+
+    let (left, stored) = run_in(
+        &dir,
+        &SEND,
+        &[
+            json!({"t": 0.0, "focus": true}),
+            json!({"t": 0.1, "type": "tap", "key": row("inbox/notes"), "wait_s": LISTING_WAIT_S}),
+            json!({"t": 0.8, "type": "tap", "key": "composer"}),
+            json!({"t": 1.0, "type": "type", "text": "See this"}),
+            json!({"t": 1.6, "type": "paste", "png": shot}),
+            json!({"t": 1.8, "type": "move", "key": "attachment-0", "wait_s": 5}),
+            json!({"t": 2.0, "type": "key", "name": "5", "cmd": true}),
+            json!({"t": 2.4, "type": "move", "key": "attachment-0", "wait_s": 1}),
+            json!({"t": 2.6, "type": "key", "name": "1", "cmd": true}),
+            json!({"t": 3.0, "type": "tap", "key": row("inbox/login"), "wait_s": 5}),
+            json!({"t": 4.0, "type": "mark", "name": "end"}),
+        ],
+    );
+    assert!(!left.has("attachment-0"), "the other session's box has none of it");
+    assert_eq!(left.label_in(&row("inbox/notes"), "draft"), Some("Unsent draft"));
+    assert_eq!(draft(&stored), ("See this".into(), 1));
+
+    let back = [
+        json!({"t": 0.0, "focus": true}),
+        json!({"t": 0.1, "type": "tap", "key": row("inbox/notes"), "wait_s": LISTING_WAIT_S}),
+        json!({"t": 0.8, "type": "move", "key": "attachment-0", "wait_s": 5}),
+        json!({"t": 1.2, "type": "mark", "name": "end"}),
+    ];
+    let (again, stored) = run_in(&dir, &SEND, &back);
+    assert_eq!(again.text("composer"), Some("See this"));
+    keep_snap("chat-draft-image", &dir.join("snap.png"));
+    assert!(chip(&again), "the next launch draws its thumbnail");
+    assert_eq!(draft(&stored), ("See this".into(), 1));
 }

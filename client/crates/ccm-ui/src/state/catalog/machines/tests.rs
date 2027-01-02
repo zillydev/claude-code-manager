@@ -1,7 +1,7 @@
 use ccm_core::Command;
 use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, StashEntry, folder_key, session_key};
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::backend::wire::WireEvent;
+use ccm_domain::backend::wire::{DRAFT_ATTACHMENTS, PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{ComposerDoc, MetaCommand, MetaDoc};
 use ccm_domain::{Event, MachineErrorKind, MachineId, MachineSnapshot, MachineStatus};
 
@@ -24,13 +24,17 @@ fn status(data: &mut Data, status: MachineStatus) {
 }
 
 fn connected() -> MachineStatus {
+    offering(&[PROMPT_STASH, DRAFT_ATTACHMENTS])
+}
+
+fn offering(capabilities: &[&str]) -> MachineStatus {
     MachineStatus::Connected {
         rtt_ms: 24,
         build_id: "b".into(),
         home: "/home/z".into(),
         os: "linux".into(),
         clock_offset_ms: 0,
-        capabilities: vec![ccm_domain::backend::wire::PROMPT_STASH.into()],
+        capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
     }
 }
 
@@ -52,7 +56,7 @@ fn a_draft_typed_while_offline_is_kept_and_sent_once_the_machine_reconnects() {
     status(&mut data, MachineStatus::Offline { last_seen_ms: None, reason: "gone".into() });
     data.absorb(on(&omarchy(), Event::Sessions(vec![row("linux")])));
     let key = session_key(&sid("linux"));
-    data.compose(ComposerCommand::SetDraft { key: key.clone(), text: "re-run the build".into() });
+    data.compose(ComposerCommand::SetDraft { key: key.clone(), text: "re-run the build".into(), attachments: Vec::new() });
     assert!(data.take_writes().is_empty(), "nothing goes to an unreachable machine");
     assert_eq!(data.composer.draft(&key), "re-run the build");
     // The reconnect's authoritative document lacks the draft; the held write stays on top of it.
@@ -184,7 +188,7 @@ fn a_draft_the_dead_connection_never_answered_goes_again_after_reattach_and_a_bo
     let mut data = linked();
     data.take_writes();
     let key = session_key(&sid("linux"));
-    data.compose(ComposerCommand::SetDraft { key: key.clone(), text: "keep me".into() });
+    data.compose(ComposerCommand::SetDraft { key: key.clone(), text: "keep me".into(), attachments: Vec::new() });
     data.sending_meta(MetaCommand::ToggleBookmark { session: sid("linux"), message: "m1".into() });
     assert_eq!(data.take_writes().len(), 2, "both went out");
     data.absorb(on(&omarchy(), Event::Reattached { epoch_changed: false }));
@@ -193,7 +197,7 @@ fn a_draft_the_dead_connection_never_answered_goes_again_after_reattach_and_a_bo
     data.absorb(on(&omarchy(), Event::Composer { rev: 1, doc: ComposerDoc::default() }));
     assert_eq!(data.composer.draft(&key), "keep me", "the authoritative document never hides the unanswered draft");
     let again: Vec<Command> = data.take_writes().into_iter().map(|(_, c)| c).collect();
-    assert_eq!(again, [Command::Composer(ComposerCommand::SetDraft { key, text: "keep me".into() })]);
+    assert_eq!(again, [Command::Composer(ComposerCommand::SetDraft { key, text: "keep me".into(), attachments: Vec::new() })]);
 }
 
 #[test]
@@ -256,6 +260,7 @@ fn kinds(writes: &[(MachineId, Command)]) -> Vec<(bool, &'static str)> {
         Command::ReadStashBlob { .. } => "read",
         Command::Composer(ComposerCommand::PushStash { .. }) => "push",
         Command::Composer(ComposerCommand::RemoveStash { .. }) => "remove",
+        Command::Composer(ComposerCommand::SetDraft { .. }) => "draft",
         _ => "other",
     };
     writes.iter().map(|(m, c)| (*m == omarchy(), kind(c))).collect()
@@ -330,6 +335,114 @@ fn leaving_the_start_screen_before_the_images_are_read_calls_the_move_off() {
     assert!(data.take_writes().is_empty(), "the read lands after the move was called off");
     assert_eq!(ids(&data, &folder), ["shot"]);
     assert!(ids(&data, &key).is_empty());
+}
+
+fn named(blob: &str) -> StashAttachment {
+    StashAttachment { blob: blob.into(), name: None, media_type: "image/png".into(), bytes: 6 }
+}
+
+/// What `key`'s draft holds, its images by name.
+fn drafted(data: &Data, key: &str) -> (String, Vec<String>) {
+    let images = data.composer.draft_attachments(key).iter().map(|a| a.blob.clone()).collect();
+    (data.composer.draft(key).to_owned(), images)
+}
+
+/// `linked`, with a draft of text and `a.png` under `folder` on This Mac as a fresh launch loads it.
+fn relaunched_draft(folder: &str) -> Data {
+    let mut data = linked();
+    let set = ComposerCommand::SetDraft { key: folder.to_owned(), text: "parked".into(), attachments: vec![named("a.png")] };
+    data.absorb(Event::Composer { rev: 1, doc: ComposerDoc::default().edited(set, 0) });
+    data.take_writes();
+    data
+}
+
+#[test]
+fn a_draft_reaches_another_machine_whole_once_its_image_is_read() {
+    let (folder, key) = (folder_key("/home/z/p"), session_key(&sid("linux")));
+    let mut data = relaunched_draft(&folder);
+    data.compose(ComposerCommand::MoveDraft { from: folder.clone(), to: key.clone() });
+    assert_eq!(kinds(&data.take_writes()), [(false, "read")]);
+    assert_eq!(drafted(&data, &folder), ("parked".into(), vec!["a.png".into()]), "text and image wait together");
+    data.absorb(Event::StashBlobRead { blob: "a.png".into(), read: Ok(shot()) });
+    assert_eq!(kinds(&data.take_writes()), [(true, "blob"), (true, "draft"), (false, "draft")], "stored there before it leaves here");
+    assert_eq!((drafted(&data, &key), data.composer.has_draft(&folder)), (("parked".into(), vec!["a.png".into()]), false));
+
+    // Left again: it goes behind what was parked meanwhile, its bytes at hand.
+    data.compose(ComposerCommand::SetDraft { key: folder.clone(), text: "newer".into(), attachments: vec![named("b.png")] });
+    data.take_writes();
+    data.park_draft(&key, &folder);
+    assert_eq!(kinds(&data.take_writes()), [(false, "blob"), (false, "draft"), (true, "draft")]);
+    assert_eq!(drafted(&data, &folder), ("newer\n\nparked".into(), vec!["b.png".into(), "a.png".into()]));
+    assert!(!data.composer.has_draft(&key));
+}
+
+#[test]
+fn a_draft_on_its_way_never_lands_in_a_box_left_or_typed_in() {
+    let (folder, key) = (folder_key("/home/z/p"), session_key(&sid("linux")));
+    let go = ComposerCommand::MoveDraft { from: folder.clone(), to: key.clone() };
+    let mut left = relaunched_draft(&folder);
+    left.compose(go.clone());
+    left.park_draft(&key, &folder);
+    let mut typed = relaunched_draft(&folder);
+    typed.compose(go);
+    typed.keep_box(&key);
+    for mut data in [left, typed] {
+        data.take_writes();
+        data.absorb(Event::StashBlobRead { blob: "a.png".into(), read: Ok(shot()) });
+        assert!(data.take_writes().is_empty());
+        assert_eq!(drafted(&data, &folder), ("parked".into(), vec!["a.png".into()]), "it waits where it was");
+    }
+}
+
+#[test]
+fn a_drafts_image_is_sent_once_and_its_bytes_leave_with_the_last_draft_naming_it() {
+    let mut data = linked();
+    data.take_writes();
+    let key = session_key(&sid("linux"));
+    let image = shot();
+    let images = || [("a.png", &image)];
+    data.store_draft(&key, "one".into(), vec![named("a.png")], images());
+    data.store_draft(&key, "one two".into(), vec![named("a.png")], images());
+    assert_eq!(kinds(&data.take_writes()), [(true, "blob"), (true, "draft"), (true, "draft")], "an edit sends no image again");
+    let cached = |data: &Data| data.stash_blobs.get(&omarchy()).is_some_and(|m| m.contains_key("a.png"));
+    assert!(cached(&data));
+    data.store_draft(&key, String::new(), Vec::new(), []);
+    assert!(!cached(&data));
+    data.store_draft(&key, String::new(), vec![named("a.png")], images());
+    assert_eq!(kinds(&data.take_writes()), [(true, "draft"), (true, "blob"), (true, "draft")], "its file went, so it is written again");
+}
+
+#[test]
+fn an_older_ccm_keeps_a_drafts_text_and_this_app_its_images_until_a_newer_one_stores_them() {
+    let mut data = Data::default();
+    status(&mut data, offering(&[PROMPT_STASH]));
+    data.absorb(on(&omarchy(), Event::Sessions(vec![row("linux")])));
+    data.absorb(on(&omarchy(), Event::Composer { rev: 1, doc: ComposerDoc::default() }));
+    let (key, image) = (session_key(&sid("linux")), shot());
+    let text_alone = |text: &str| {
+        ComposerDoc::default()
+            .edited(ComposerCommand::SetDraft { key: session_key(&sid("linux")), text: text.into(), attachments: Vec::new() }, 1)
+    };
+    data.store_draft(&key, "look".into(), vec![named("a.png")], [("a.png", &image)]);
+    assert_eq!(kinds(&data.take_writes()), [(true, "draft")], "it is sent no image it would drop");
+    data.absorb(on(&omarchy(), Event::Composer { rev: 2, doc: text_alone("look") }));
+    assert_eq!(drafted(&data, &key), ("look".into(), vec!["a.png".into()]));
+    data.store_draft(&key, String::new(), vec![named("a.png")], [("a.png", &image)]);
+    data.absorb(on(&omarchy(), Event::Composer { rev: 3, doc: ComposerDoc::default() }));
+    assert_eq!(drafted(&data, &key), (String::new(), vec!["a.png".into()]), "an image alone too");
+    data.take_writes();
+
+    status(&mut data, MachineStatus::Reconnecting { since_ms: 0, attempt: 1 });
+    data.absorb(on(&omarchy(), Event::Reattached { epoch_changed: true }));
+    status(&mut data, connected());
+    data.absorb(on(&omarchy(), Event::Composer { rev: 1, doc: ComposerDoc::default() }));
+    assert_eq!(kinds(&data.take_writes()), [(true, "blob"), (true, "draft")], "a newer one is given both");
+    assert_eq!(drafted(&data, &key), (String::new(), vec!["a.png".into()]));
+    data.store_draft(&key, String::new(), Vec::new(), []);
+    data.take_writes();
+    data.absorb(on(&omarchy(), Event::Composer { rev: 2, doc: ComposerDoc::default() }));
+    data.absorb(on(&omarchy(), Event::Composer { rev: 3, doc: ComposerDoc::default() }));
+    assert!(!data.composer.has_draft(&key), "sent, it never comes back");
 }
 
 #[test]

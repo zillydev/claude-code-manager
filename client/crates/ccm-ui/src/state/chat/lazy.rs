@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use ccm_domain::backend::composer::{ComposerCommand, automation_space, lazy_key, lazy_seat};
+use ccm_domain::backend::composer::{automation_space, lazy_key, lazy_seat, session_key};
 use ccm_domain::backend::projects::{Place, ProjectsDoc, RepoRecord};
 use ccm_domain::machines::queue::return_to_box;
 use ccm_domain::{MachineId, Provider, SessionId};
@@ -124,23 +124,19 @@ impl State {
         let key = target.key();
         let doc = self.shared.composer_doc();
         let tab = self.offered_tab(doc.last_tab(&key).unwrap_or(self.config().ui.default_new_provider));
-        let text = doc.draft(&key).to_owned();
-        self.chat.draft.replace_text(text.clone());
+        self.show_draft(key.clone());
         self.chat.draft.focused = true;
-        (self.chat.key, self.chat.saved) = (Some(key), text);
-        self.shared.showing_start(&self.key, self.chat.key.clone());
-        let send = self.shared.first_send_at(&target.key());
+        self.shared.showing_start(&self.key, Some(key.clone()));
+        let send = self.shared.first_send_at(&key);
         let tab = send.as_ref().filter(|s| s.under_way()).map_or(tab, |s| s.pressed.tab);
         self.chat.lazy = Some(LazyScreen { target, tab, edited: false });
-        for image in send.into_iter().flat_map(|send| send.left) {
-            self.attach_image(image.name, image.bytes, image.image);
-        }
     }
 
     /// The shown screen's failed send, while the box lacks some of what was pressed.
     fn lazy_lacks(&self) -> Option<Arc<Pressed>> {
         let send = self.data.first_sends.get(&self.chat.lazy.as_ref()?.target.key()).filter(|s| !s.under_way())?;
-        let held = |image: &Attached| self.chat.attachments.iter().any(|a| a.image == image.image);
+        let boxed = self.box_attachments();
+        let held = |image: &Attached| boxed.iter().any(|a| a.blob == image.blob);
         let whole = self.chat.draft.text.contains(&send.pressed.text) && send.pressed.images.iter().all(held);
         (!whole).then(|| Arc::clone(&send.pressed))
     }
@@ -155,13 +151,14 @@ impl State {
         let Some(pressed) = self.lazy_lacks() else { return };
         if !self.chat.draft.text.contains(&pressed.text) {
             self.set_box(return_to_box(&self.chat.draft.text, std::slice::from_ref(&pressed.text)));
-            self.store_draft();
         }
         for image in &pressed.images {
-            if !self.chat.attachments.iter().any(|a| a.image == image.image) {
-                self.attach_image(image.name.clone(), image.bytes, image.image.clone());
+            if !self.box_attachments().iter().any(|a| a.blob == image.blob) {
+                let attached = self.attached(image.stored(), image.image.clone());
+                self.chat.attachments.push(attached);
             }
         }
+        self.store_draft();
         self.chat.draft.focused = true;
     }
 
@@ -177,7 +174,7 @@ impl State {
     /// The box holds a prompt already on its way, and nothing the user has yet to send.
     pub fn lazy_sending(&self) -> bool {
         let send = self.chat.lazy.as_ref().and_then(|l| self.data.first_sends.get(&l.target.key())).filter(|s| s.under_way());
-        send.is_some_and(|s| s.pressed.is(&self.chat.draft.text, &self.chat.attachments))
+        send.is_some_and(|s| s.pressed.is(&self.chat.draft.text, &self.box_attachments()))
     }
 
     /// A send would meet one already under way.
@@ -193,13 +190,11 @@ impl State {
         }
     }
 
-    /// The screen's failed send keeps the images the box holds, or is over with when the box holds nothing.
+    /// The screen's failed send is over with when the box holds nothing.
     pub(super) fn keep_failed(&self) {
         let Some(screen) = &self.chat.lazy else { return };
         if !self.box_has_content() {
             self.shared.forget_failed(&screen.target.key());
-        } else {
-            self.shared.keep_images(&screen.target.key(), &self.chat.attachments);
         }
     }
 
@@ -229,6 +224,7 @@ impl State {
         if self.lazy_busy() || self.lazy_refused() {
             return;
         }
+        self.chat.restoring.clear();
         self.store_draft();
         self.settle_report(&target.key());
         let repo = target.repo.as_ref().and_then(|id| self.data.projects.repo(id));
@@ -260,28 +256,19 @@ impl State {
         let Some(started) = self.shared.take_first(&self.key, &key) else { return };
         self.store_draft();
         let edited = self.chat.lazy.take().is_some_and(|screen| screen.edited);
-        let images = std::mem::take(&mut self.chat.attachments);
-        let text = self.chat.draft.text.clone();
-        let left = (edited && !started.send.pressed.is(&text, &images)).then_some((text, images));
+        let left = edited && !started.send.pressed.is(&self.chat.draft.text, &self.box_attachments());
         self.chat.key = None;
         self.shared.showing_start(&self.key, None);
         let session = started.session.clone();
         self.shared.deliver_first(&key, &self.key, started);
-        if left.is_some() {
-            self.shared.compose(ComposerCommand::SetDraft { key, text: String::new() });
+        if left {
+            self.shared.move_draft(&key, &session_key(&session));
         }
         // The session opens as one whose first prompt went.
         if let Some(data) = self.shared.data_since(self.seen) {
             self.data = data;
         }
         self.select(&session);
-        if let Some((text, images)) = left {
-            self.set_box(text);
-            self.store_draft();
-            for image in images {
-                self.attach_image(image.name, image.bytes, image.image);
-            }
-        }
         self.chat.draft.focused = true;
     }
 

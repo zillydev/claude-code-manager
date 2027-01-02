@@ -161,6 +161,7 @@ impl State {
             self.composer_reloaded();
         }
         if now.composer != was.composer || now.pictures != was.pictures {
+            self.follow_restoring();
             self.follow_stash();
         }
         if now.chat != was.chat || now.composer != was.composer || now.pictures != was.pictures {

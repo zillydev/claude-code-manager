@@ -202,9 +202,9 @@ backend_message!(Command, "Command", CommandCodec, "cmd", {
     ListDirs { path: String },
     /// Device-local composer attachment. Never forwarded to a remote session.
     ReadAttachment { path: String },
-    /// Writes a stashed prompt's image bytes under `<config>/stash-attachments/<blob>`.
+    /// Writes a draft's or stashed prompt's image bytes under `<config>/stash-attachments/<blob>`.
     WriteStashBlob { blob: String, image: chat::ImageAttachment },
-    /// Reads a stashed prompt's image bytes from `<config>/stash-attachments/<blob>`.
+    /// Reads a draft's or stashed prompt's image bytes from `<config>/stash-attachments/<blob>`.
     ReadStashBlob { blob: String },
     /// A transcript file on the session's machine.
     ReadImage {

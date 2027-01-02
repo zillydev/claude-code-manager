@@ -396,7 +396,7 @@ fn wire(cli: &Path) -> BTreeMap<String, Vec<Value>> {
 }
 
 /// Under `CCM_WRITE_SNAPS=1`, a copy of run `name`'s picture in `$CARGO_TARGET_TMPDIR/snaps/`, beside ccm-ui's.
-fn keep_snap(name: &str, png: &Path) {
+pub fn keep_snap(name: &str, png: &Path) {
     if std::env::var("CCM_WRITE_SNAPS").is_ok_and(|v| v == "1") {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("snaps");
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));

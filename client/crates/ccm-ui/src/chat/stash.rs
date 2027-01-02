@@ -115,6 +115,22 @@ pub fn missing_warning(has_text: bool, restored_images: usize, missing: &[String
     }
 }
 
+/// The line when a draft's images were gone from disk as its box opened.
+pub fn draft_missing_warning(missing: &[String]) -> String {
+    match missing {
+        [one] => format!("1 image of this draft could not be found ({one})."),
+        many => format!("{} images of this draft could not be found ({}).", many.len(), many.join(", ")),
+    }
+}
+
+/// The line when a draft's image failed to read with `why`, and a later read may pass.
+pub fn draft_unread_warning(name: &str, why: &str) -> String {
+    format!("Couldn't read {name} ({why}). It stays in this draft; open the session again to retry.")
+}
+
+/// The line when a send would leave behind the draft's images that are not read yet.
+pub const IMAGES_UNREAD: &str = "This draft's images are not loaded yet. Send again in a moment, or send without them.";
+
 /// Why a restore was called off: `name` failed to read with `why`, and a later read may pass.
 pub fn unread_warning(name: &str, why: &str) -> String {
     format!("Stash kept: couldn't read {name} ({why}). Restore it again to retry, or to get the rest without it.")

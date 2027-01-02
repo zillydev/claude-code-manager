@@ -10,7 +10,7 @@ use ccm_domain::backend::chat::{
 use ccm_domain::backend::composer::{ComposerCommand, Pick, folder_key, session_key, start_key};
 use ccm_domain::backend::request::RequestCard;
 use ccm_domain::machines::host::{LivePrompt, LiveTurn};
-use ccm_domain::machines::queue::{ComposerTurn, Timed, return_to_box};
+use ccm_domain::machines::queue::{ComposerTurn, Timed};
 use ccm_domain::machines::request::{CardState, LockEffect, LockInput, LockStep, OpenAsks, RequestLock};
 use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
 use std::collections::{BTreeMap, BTreeSet};
@@ -275,15 +275,18 @@ impl SessionChat {
         self.unclaimed.iter().map(|h| h.text.clone()).collect()
     }
 
-    /// Whether a text (not only images) waits for a box.
-    pub fn unclaimed_text(&self) -> bool {
-        self.unclaimed.iter().any(|h| !h.text.is_empty())
+    /// Whether a prompt waits for a box that a stored draft can take, `images` saying whether that holds any.
+    pub fn orphaned(&self, images: bool) -> bool {
+        self.unclaimed.iter().any(|h| images || !h.text.is_empty())
     }
 
-    /// The texts waiting for a box, taken for a stored draft, which holds text alone: their images wait on for the
-    /// next box to show the session.
-    pub(in crate::state) fn take_unclaimed_texts(&mut self) -> Vec<String> {
-        let texts = self.unclaimed.iter_mut().map(|h| std::mem::take(&mut h.text)).collect();
+    /// The prompts waiting for a box, taken for a stored draft; without `images`, those wait on for the next box to show
+    /// the session.
+    pub(in crate::state) fn take_unclaimed(&mut self, images: bool) -> Vec<Handed> {
+        if images {
+            return std::mem::take(&mut self.unclaimed);
+        }
+        let texts = self.unclaimed.iter_mut().map(|h| Handed { text: std::mem::take(&mut h.text), ..Handed::default() }).collect();
         self.unclaimed.retain(|h| !h.images.is_empty());
         texts
     }
@@ -408,31 +411,19 @@ impl Data {
     }
 
     /// `session`, a new one no file lists whose first prompt never reached its CLI, gives its stored draft and the
-    /// texts handed back to it to its folder's draft, after what that holds, and its stashes to the folder's; any other
-    /// session keeps them.
+    /// prompts handed back to it to its folder's draft, after what that holds, and its stashes to the folder's; any
+    /// other session keeps them.
     pub(in crate::state) fn park_unborn(&mut self, session: &SessionId) {
         let Some(cwd) = self.chat_of(session).and_then(SessionChat::unborn).filter(|_| self.row(session).is_none()) else {
             return;
         };
         let (cwd, key) = (cwd.to_owned(), session_key(session));
-        let handed = if self.chat_of(session).is_some_and(SessionChat::unclaimed_text) {
-            self.chat_mut(session).take_unclaimed_texts()
-        } else {
-            Vec::new()
-        };
-        let text = return_to_box(self.composer.draft(&key), &handed);
-        let stashed = !self.composer.stashes(&key).is_empty();
-        if text.trim().is_empty() && !stashed {
-            return;
+        if self.chat_of(session).is_some_and(|c| c.orphaned(true)) {
+            let handed = self.chat_mut(session).take_unclaimed(true);
+            self.hand_to_draft(&key, handed);
         }
-        let folder = folder_key(&cwd);
-        if !text.trim().is_empty() {
-            let parked = return_to_box(&text, &[self.composer.draft(&folder).to_owned()]);
-            self.compose(ComposerCommand::SetDraft { key: folder.clone(), text: parked });
-            self.compose(ComposerCommand::SetDraft { key: key.clone(), text: String::new() });
-        }
-        if stashed {
-            self.compose(ComposerCommand::MoveDraft { from: key, to: folder });
+        if self.composer.has_draft(&key) || !self.composer.stashes(&key).is_empty() {
+            self.park_draft(&key, &folder_key(&cwd));
         }
     }
 
@@ -533,19 +524,14 @@ impl Data {
     }
 
     /// `command` applied to the stored drafts and picks at once, on the machine its key belongs to, and queued for
-    /// the backend (`take_writes`). A draft moving between machines (a remote start screen's first send) is set on
-    /// one and cleared on the other; its stashes go as `move_stashes` carries them.
+    /// the backend (`take_writes`). Moving between machines (a remote start screen's first send), the draft goes as
+    /// `move_draft` carries it and the stashes as `move_stashes` does.
     pub(in crate::state) fn compose(&mut self, command: ComposerCommand) {
         if let ComposerCommand::MoveDraft { from, to } = &command
             && self.composer_machine(from) != self.composer_machine(to)
         {
-            let text = self.composer.draft(from).to_owned();
-            let (from, to) = (from.clone(), to.clone());
-            if !text.is_empty() && self.composer.draft(&to).trim().is_empty() {
-                self.compose(ComposerCommand::SetDraft { key: to.clone(), text });
-                self.compose(ComposerCommand::SetDraft { key: from.clone(), text: String::new() });
-            }
-            self.move_stashes(&from, &to);
+            self.move_draft(from, to, false);
+            self.move_stashes(from, to, true);
             return;
         }
         let machine = match &command {
@@ -560,14 +546,16 @@ impl Data {
         };
         let now = self.now_ms;
         let docs = self.docs_mut(&machine);
-        docs.composer = Arc::new(docs.composer.edited(command.clone(), now));
+        let before = Arc::clone(&docs.composer);
+        docs.composer = Arc::new(before.edited(command.clone(), now));
+        self.drop_blobs(&machine, &before);
         self.merge_docs();
         self.write(machine, Command::Composer(command));
         self.versions.composer += 1;
     }
 
     /// The machine a draft or pick key is stored on: a session's own; start screens and defaults stay on This Mac.
-    pub(super) fn composer_machine(&self, key: &str) -> MachineId {
+    pub(in crate::state) fn composer_machine(&self, key: &str) -> MachineId {
         SessionId::new(key.to_owned()).map_or(MachineId::Local, |id| self.machine_of(&id))
     }
 

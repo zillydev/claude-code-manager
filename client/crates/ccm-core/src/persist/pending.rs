@@ -136,9 +136,11 @@ impl PendingStore {
         returned.give_back(given)?;
         for (folder, texts) in folders {
             let key = folder_key(&folder);
-            let draft = composer.load(now_ms)?.doc.draft(&key).to_owned();
-            if !on_top(&draft, &texts) {
-                composer.apply(ComposerCommand::SetDraft { key, text: return_to_box(&draft, &texts) }, now_ms)?;
+            let stored = composer.load(now_ms)?.doc;
+            let draft = stored.draft(&key);
+            if !on_top(draft, &texts) {
+                let (text, attachments) = (return_to_box(draft, &texts), stored.draft_attachments(&key).to_vec());
+                composer.apply(ComposerCommand::SetDraft { key, text, attachments }, now_ms)?;
             }
         }
         if malformed {

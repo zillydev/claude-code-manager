@@ -5,9 +5,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use ccm_core::persist::stash_blob_name;
 use ccm_domain::MachineId;
 use ccm_domain::backend::chat::ImageAttachment;
 use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, StashEntry};
@@ -104,8 +101,8 @@ impl State {
             self.chat.line = Some(Line { text, send_anyway: false });
             return true;
         }
-        let attachments = std::mem::take(&mut self.chat.attachments);
-        let entry = self.stash_entry(self.chat.draft.text.clone(), &attachments);
+        let (unread, attachments) = (std::mem::take(&mut self.chat.restoring), std::mem::take(&mut self.chat.attachments));
+        let entry = self.stash_entry(self.chat.draft.text.clone(), unread, &attachments);
         // The stash is stored before the draft clears, so a crash between the two duplicates rather than loses it.
         self.shared.compose(ComposerCommand::PushStash { key, entry });
         self.chat.pending_stash = None;
@@ -205,7 +202,7 @@ impl State {
                 true
             }
             // Only a literally empty box: Backspace through whitespace still edits it.
-            Key::Backspace | Key::Delete if bare && self.chat.draft.text.is_empty() && self.chat.attachments.is_empty() => {
+            Key::Backspace | Key::Delete if bare && self.chat.draft.text.is_empty() && !self.box_has_images() => {
                 if !p.repeat
                     && let Some(entry) = self.chat.stash.as_ref().and_then(|panel| panel.active_entry(&entries))
                 {
@@ -274,19 +271,18 @@ impl State {
         self.advance_pending_pop();
     }
 
-    /// `text` and `attachments` as a new `StashEntry`, each attachment's blob written to the active machine.
-    fn stash_entry(&mut self, text: String, attachments: &[Attached]) -> StashEntry {
+    /// `text`, the draft's images `unread` so far and `attachments` as a new `StashEntry`, each attachment's blob written
+    /// to the active machine, which holds the unread ones.
+    fn stash_entry(&mut self, text: String, unread: Vec<StashAttachment>, attachments: &[Attached]) -> StashEntry {
         let machine = self.active_machine();
         let now_ms = self.shared.now_ms();
         let seq = NEXT_STASH_ID.fetch_add(1, Ordering::Relaxed);
         let id = format!("stash-{now_ms}-{seq}");
-        let mut stashed = Vec::with_capacity(attachments.len());
+        let mut stashed = unread;
         for att in attachments {
-            let decoded = STANDARD.decode(&att.image.base64).unwrap_or_default();
-            let blob = stash_blob_name(&decoded, &att.image.media_type);
-            self.shared.write_stash_blob(&machine, blob.clone(), att.image.clone());
-            self.chat.stash_thumbs.insert(blob.clone(), att.thumb);
-            stashed.push(StashAttachment { blob, name: att.name.clone(), media_type: att.image.media_type.clone(), bytes: att.bytes });
+            self.shared.write_stash_blob(&machine, att.blob.clone(), att.image.clone());
+            self.chat.stash_thumbs.insert(att.blob.clone(), att.thumb);
+            stashed.push(att.stored());
         }
         StashEntry { id, text, attachments: stashed, at_ms: now_ms }
     }
@@ -345,28 +341,36 @@ impl State {
         self.restore_stash(pending.key, entry, reads, unread.is_some());
     }
 
-    /// Puts `entry` in the box with `reads` (by attachment index; `None` is missing), then removes it from the stack
-    /// unless `keep`, and pushes the swapped-out draft. The remove goes first so a blob both share is rewritten, and a
-    /// full stack evicts none.
+    /// Puts `entry` in the box with `reads` (by attachment index; `None` is missing) and removes it from the stack unless
+    /// `keep`. A draft in the box takes its place there first: removed before the push so a full stack evicts none, and
+    /// pushed before the draft changes so the images the draft alone names stay on disk.
     fn restore_stash(&mut self, key: String, entry: StashEntry, reads: Vec<Option<Arc<ImageAttachment>>>, keep: bool) {
-        let swap = self.box_has_content().then(|| (self.chat.draft.text.clone(), std::mem::take(&mut self.chat.attachments)));
+        let remove = ComposerCommand::RemoveStash { key: key.clone(), id: entry.id.clone() };
+        let (unread, attachments) = (std::mem::take(&mut self.chat.restoring), std::mem::take(&mut self.chat.attachments));
+        let swaps = !(self.chat.draft.text.trim().is_empty() && unread.is_empty() && attachments.is_empty());
+        if swaps {
+            if !keep {
+                self.shared.compose(remove.clone());
+            }
+            let swapped = self.stash_entry(self.chat.draft.text.clone(), unread, &attachments);
+            self.shared.compose(ComposerCommand::PushStash { key, entry: swapped });
+        }
         self.chat.recall = None;
         self.set_box(entry.text.clone());
         let mut missing = Vec::new();
         for (idx, (att, read)) in entry.attachments.iter().zip(reads).enumerate() {
             match read {
-                Some(image) => self.attach_image(att.name.clone(), att.bytes, (*image).clone()),
+                Some(image) => {
+                    let attached = self.attached(att.clone(), (*image).clone());
+                    self.chat.attachments.push(attached);
+                }
                 None => missing.push(attachment_label(att, idx).0),
             }
         }
         self.store_draft();
         self.chat.draft.focused = true;
-        if !keep {
-            self.shared.compose(ComposerCommand::RemoveStash { key: key.clone(), id: entry.id.clone() });
-        }
-        if let Some((text, attachments)) = swap {
-            let swapped = self.stash_entry(text, &attachments);
-            self.shared.compose(ComposerCommand::PushStash { key, entry: swapped });
+        if !keep && !swaps {
+            self.shared.compose(remove);
         }
         self.chat.line = (!missing.is_empty()).then(|| {
             let restored = entry.attachments.len() - missing.len();

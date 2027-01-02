@@ -15,6 +15,7 @@ pub mod codex_ask;
 pub mod codex_queue;
 pub mod codex_secret;
 mod deny_words;
+mod draft_images;
 mod elsewhere;
 pub mod external_effort;
 mod faults;

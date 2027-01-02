@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ccm_domain::backend::chat::{ChatCommand, SendMode};
-use ccm_domain::backend::composer::{ComposerCommand, start_key, tab_key};
+use ccm_domain::backend::composer::{ComposerCommand, StashAttachment, start_key, tab_key};
 use ccm_domain::backend::projects::{ProjectAction, ProjectActionOutcome, WorkspacePrep};
 use ccm_domain::backend::{MetaCommand, ProjectsCommand};
 use ccm_domain::{MachineId, Provider, SessionId, WindowKey};
@@ -34,9 +34,9 @@ pub struct Pressed {
 }
 
 impl Pressed {
-    /// Whether a box holding `text` and `images` holds just what was pressed.
-    pub fn is(&self, text: &str, images: &[Attached]) -> bool {
-        self.text == text.trim() && self.images.iter().map(|a| &a.image).eq(images.iter().map(|a| &a.image))
+    /// Whether a draft of `text` and `attachments` holds just what was pressed.
+    pub fn is(&self, text: &str, attachments: &[StashAttachment]) -> bool {
+        self.text == text.trim() && self.images.iter().map(|a| &a.blob).eq(attachments.iter().map(|a| &a.blob))
     }
 }
 
@@ -56,8 +56,6 @@ pub struct FirstSend {
     pub target: LazyTarget,
     pub pressed: Arc<Pressed>,
     pub step: LazyStep,
-    /// The images its box held when its screen was left; they were pressed with it until then.
-    pub left: Vec<Attached>,
     /// What the registry knows its workspace's making by. A send tried again keeps it, in this launch or a later one
     /// (`ComposerDoc::creations`), as an answer can be lost once the workspace is made.
     creation: String,
@@ -106,9 +104,7 @@ impl Shared {
             }
             let stored = || catalog.composer.creation(&key).map(str::to_owned);
             let creation = before.map(|failed| failed.creation.clone()).or_else(stored).unwrap_or_else(new_creation_id);
-            let left = pressed.images.clone();
-            let send =
-                FirstSend { target, pressed, step: LazyStep::Making { ask }, left, creation: creation.clone(), window: window.clone() };
+            let send = FirstSend { target, pressed, step: LazyStep::Making { ask }, creation: creation.clone(), window: window.clone() };
             catalog.first_sends_mut().insert(key.clone(), send);
             creation
         };
@@ -123,16 +119,6 @@ impl Shared {
     /// The send under `key` as it is now.
     pub(in crate::state) fn first_send_at(&self, key: &str) -> Option<FirstSend> {
         lock(&self.catalog).first_sends.get(key).cloned()
-    }
-
-    /// The failed send under `key` keeps `images`, which its start screen held when the window left it.
-    pub(in crate::state) fn keep_images(&self, key: &str, images: &[Attached]) {
-        let mut catalog = lock(&self.catalog);
-        if catalog.first_sends.get(key).is_some_and(|s| !s.under_way() && s.left != images)
-            && let Some(send) = catalog.first_sends_mut().get_mut(key)
-        {
-            send.left = images.to_vec();
-        }
     }
 
     /// The prompt of the failed send under `key`, this launch's or an earlier one's, was dropped, so there is nothing left
@@ -168,7 +154,7 @@ impl Shared {
             Some(_) => Some(1),
             None => Some(2),
         };
-        let drafts = doc.drafts.iter().filter(|(_, draft)| !draft.text.trim().is_empty()).map(|(key, _)| key);
+        let drafts = doc.drafts.iter().filter(|(_, draft)| !draft.is_blank()).map(|(key, _)| key);
         let seats: BTreeSet<u32> = drafts.chain(sends.keys()).filter_map(|key| target.seat_of(key)).filter(|seat| free(*seat)).collect();
         let waiting: Vec<(i32, u32)> = seats.into_iter().filter_map(|seat| Some((rank(seat)?, seat))).collect();
         if let Some(here) = here {
@@ -182,7 +168,7 @@ impl Shared {
     /// The first seat of `target` where nothing waits and no other window is, for a prompt brought there.
     pub(in crate::state) fn empty_seat(&self, window: &WindowKey, target: &LazyTarget) -> u32 {
         let (doc, sends) = (self.composer_doc(), Arc::clone(&lock(&self.catalog).first_sends));
-        let empty = |key: &str| doc.draft(key).trim().is_empty() && !sends.contains_key(key);
+        let empty = |key: &str| !doc.has_draft(key) && !sends.contains_key(key);
         let free = |key: &str| self.showing_start_of(key).iter().all(|w| w == window);
         (0..).find(|seat| Some(target.key_at(*seat)).is_some_and(|key| empty(&key) && free(&key))).unwrap_or_default()
     }
@@ -301,11 +287,13 @@ impl Shared {
     /// The captured prompt goes to its session. A draft edited since the press was never sent, so it stays.
     pub(in crate::state) fn deliver_first(&self, key: &str, window: &WindowKey, started: Started) {
         let Started { session, workspace, send } = started;
+        let doc = self.composer_doc();
+        let spent = send.pressed.is(doc.draft(key), doc.draft_attachments(key));
         let Pressed { text, images, tab, tags, .. } = Arc::unwrap_or_clone(send.pressed);
         self.move_picks(key, &workspace.path);
         self.forget_creation(key);
-        if self.composer_doc().draft(key).trim() == text {
-            self.compose(ComposerCommand::SetDraft { key: key.to_owned(), text: String::new() });
+        if spent {
+            self.compose(ComposerCommand::SetDraft { key: key.to_owned(), text: String::new(), attachments: Vec::new() });
         }
         if !tags.is_empty() {
             self.edit_meta(MetaCommand::SetTags { session: session.clone(), tags });

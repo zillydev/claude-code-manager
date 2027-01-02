@@ -228,3 +228,23 @@ fn a_tab_is_turned_to_for_work_that_has_no_session_yet() {
     assert_eq!((app.rt.state.session().active_id(), app.rt.state.session().start_tab()), (None, Some(Provider::OpenCode)));
     assert_eq!(chosen(&app), [Provider::OpenCode]);
 }
+
+#[test]
+fn a_start_screen_reopened_has_its_unsent_image_once() {
+    let mut app = start(playing(registry_seed()));
+    new_under(&mut app, in_personal());
+    let png = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap().png().to_vec();
+    app.rt.update(move |s, _| s.session_mut().attach(Some("shot.png".into()), &png));
+    for _ in 0..2 {
+        leave(&mut app);
+        assert!(app.rt.state.session().chat.attachments.is_empty());
+        new_under(&mut app, in_personal());
+        settle(&mut app.rt);
+        assert_eq!((draft(&app.rt), app.rt.state.session().chat.attachments.len()), ("", 1), "an image alone holds its seat");
+    }
+    key(&mut app, Key::Enter);
+    app.pump_until("the prompt with its image", |rt| {
+        rt.state.session().chat().is_some_and(|c| c.live.prompts().iter().any(|p| p.images.len() == 1))
+    });
+    assert!(app.rt.state.shared().composer_doc().drafts.is_empty(), "the draft is spent");
+}

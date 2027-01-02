@@ -108,7 +108,10 @@ fn a_crashed_new_sessions_prompts_go_to_its_folders_start_screen() {
     let store = PendingStore::new(&path);
     let composer = ComposerStore::new(dir.path().join("composer.json"));
     composer
-        .apply(ccm_domain::backend::ComposerCommand::SetDraft { key: folder_key("/work"), text: "half typed".into() }, 0)
+        .apply(
+            ccm_domain::backend::ComposerCommand::SetDraft { key: folder_key("/work"), text: "half typed".into(), attachments: Vec::new() },
+            0,
+        )
         .unwrap_or_else(|e| panic!("{e}"));
     let added = [(p("p1"), "the first prompt".to_owned())];
     store.update(&sid("minted"), &added, Some("/work"), &[]).unwrap_or_else(|e| panic!("{e}"));
@@ -167,7 +170,8 @@ fn crashed_run(dir: &std::path::Path) -> PendingStore {
     }"#;
     write(&dir.join("pending.json"), crashed);
     let composer = ComposerStore::new(dir.join("composer.json"));
-    let half = ccm_domain::backend::ComposerCommand::SetDraft { key: folder_key("/work"), text: "half typed".into() };
+    let half =
+        ccm_domain::backend::ComposerCommand::SetDraft { key: folder_key("/work"), text: "half typed".into(), attachments: Vec::new() };
     composer.apply(half, 0).unwrap_or_else(|e| panic!("{e}"));
     PendingStore::new(dir.join("pending.json"))
 }

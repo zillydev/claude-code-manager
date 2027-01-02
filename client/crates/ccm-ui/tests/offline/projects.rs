@@ -1972,7 +1972,7 @@ fn until_created_unseen(app: &mut TestApp) {
         |rt: &Runtime<WindowShell>| rt.state.session().data().first_sends.values().any(|s| matches!(s.step, LazyStep::Starting { .. }));
     app.pump_until("the session asked for", starting);
     // The backend takes commands in order, so once this later draft is on disk the session was made.
-    let marker = ComposerCommand::SetDraft { key: "barrier".into(), text: "past the session".into() };
+    let marker = ComposerCommand::SetDraft { key: "barrier".into(), text: "past the session".into(), attachments: Vec::new() };
     app.rt.state.shared().compose_for_test(marker);
     let file = app.config.path().join("composer.json");
     let written = || std::fs::read_to_string(&file).is_ok_and(|t| t.contains("past the session"));
@@ -2036,16 +2036,14 @@ fn quitting_mid_send_sends_nothing_and_the_next_launch_has_the_draft() {
     app.backend.shutdown();
     app.quiet();
     assert_eq!(handed(&config, "After the restart"), (0, 0));
-    let stored = std::fs::read_to_string(app.config.path().join("composer.json")).unwrap();
-
-    let mut next =
-        start(playing(registry_seed()).files(move |config, _| std::fs::write(config.path().join("composer.json"), stored).unwrap()));
+    let mut next = start(crate::chat::next_run(&app, playing(registry_seed())));
     new_under(&mut next, in_personal());
+    next.pump_until("its image read", |rt| !rt.state.session().chat.attachments.is_empty());
     assert!(!has(&next, "lazy-waiting") && !has(&next, "lazy-failed"));
     assert_eq!(
         (next.rt.state.session().chat.draft.text.as_str(), next.rt.state.session().chat.attachments.len()),
-        ("After the restart", 0),
-        "its image is not kept"
+        ("After the restart", 1),
+        "its image with it"
     );
     click(&mut next.rt, "composer");
     key(&mut next, Key::Enter);

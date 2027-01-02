@@ -434,9 +434,13 @@ fn a_command_an_older_daemon_cannot_decode_goes_as_one_it_can() -> Result<(), St
     let session = SessionId::new("test").map_err(|e| e.to_string())?;
     let chat = |command| Command::Chat { session: session.clone(), window: "main#1".into(), command };
     let creates = Command::Composer(ComposerCommand::SetCreation { key: "lazy:dev".into(), id: Some("c1".into()) });
-    let asked = [chat(ChatCommand::CloseIdle), creates];
-    let older = [chat(ChatCommand::Close { force: false }), Command::Composer(ComposerCommand::Load)];
-    for (offered, sent) in [(Vec::<String>::new(), older), (vec![CLOSE_IDLE.into(), CREATIONS.into()], asked.clone())] {
+    let image = ccm_domain::backend::chat::ImageAttachment { media_type: "image/png".into(), base64: "iVBORw0K".into() };
+    let writes = Command::WriteStashBlob { blob: "a.png".into(), image };
+    let asked = vec![chat(ChatCommand::CloseIdle), writes, creates];
+    // An image it has nowhere to keep is not sent at all.
+    let older = vec![chat(ChatCommand::Close { force: false }), Command::Composer(ComposerCommand::Load)];
+    let newer = vec![CLOSE_IDLE.into(), CREATIONS.into(), PROMPT_STASH.into()];
+    for (offered, sent) in [(Vec::<String>::new(), older), (newer, asked.clone())] {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let runtime = dir.path().join("run");
         crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;

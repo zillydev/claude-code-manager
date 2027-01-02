@@ -89,7 +89,7 @@ fn taken_back_unsent(app: &mut TestApp) {
     app.rt.state.shared().hold_events_for_test(false);
     app.until_shown(&app.sid(HOSTED));
     // The backend takes commands in order, so once this draft is on disk it has taken any send too.
-    let marker = ComposerCommand::SetDraft { key: "barrier".into(), text: "past any send".into() };
+    let marker = ComposerCommand::SetDraft { key: "barrier".into(), text: "past any send".into(), attachments: Vec::new() };
     app.rt.state.shared().compose_for_test(marker);
     let file = app.config.path().join("composer.json");
     let written = || std::fs::read_to_string(&file).is_ok_and(|t| t.contains("past any send"));

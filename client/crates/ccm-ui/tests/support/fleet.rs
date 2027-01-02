@@ -12,7 +12,7 @@ use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::projects::ProjectActionOutcome;
-use ccm_domain::backend::wire::{CLAIM_HOSTS, FORK_TAGS, OPENCODE, PROMPT_STASH, WireEvent};
+use ccm_domain::backend::wire::{CLAIM_HOSTS, DRAFT_ATTACHMENTS, FORK_TAGS, OPENCODE, PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{AutomationsCommand, ComposerCommand, MetaCommand, SessionActivity};
 use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionState};
 
@@ -43,7 +43,7 @@ struct RemoteSession {
 
 impl Remote {
     pub fn new(label: &'static str) -> Remote {
-        let capabilities = vec![PROMPT_STASH.to_owned(), CLAIM_HOSTS.to_owned(), FORK_TAGS.to_owned()];
+        let capabilities = vec![PROMPT_STASH.to_owned(), DRAFT_ATTACHMENTS.to_owned(), CLAIM_HOSTS.to_owned(), FORK_TAGS.to_owned()];
         Remote { label, sessions: Vec::new(), folders: Vec::new(), online: true, drafts: Vec::new(), capabilities }
     }
 
@@ -90,9 +90,9 @@ impl Remote {
         self
     }
 
-    /// Its daemon predates Prompt Stash: its `Welcome` offers no `prompt_stash`.
+    /// Its daemon predates Prompt Stash, and so drafts' images: its `Welcome` offers neither.
     pub fn without_stash(mut self) -> Remote {
-        self.capabilities.retain(|c| c != PROMPT_STASH);
+        self.capabilities.retain(|c| c != PROMPT_STASH && c != DRAFT_ATTACHMENTS);
         self
     }
 
@@ -348,7 +348,7 @@ fn machine(remote: &Remote, root: &Path, now_ms: i64, clock: Arc<dyn Fn() -> i64
     ParentsStore::new(config.spawn_parents_json()).record_many(spawned).unwrap_or_else(|e| panic!("{e}"));
     let composer = ComposerStore::new(config.composer_json());
     for (at, text) in &remote.drafts {
-        let draft = ComposerCommand::SetDraft { key: ids[*at].to_string(), text: (*text).into() };
+        let draft = ComposerCommand::SetDraft { key: ids[*at].to_string(), text: (*text).into(), attachments: Vec::new() };
         composer.apply(draft, now_ms).unwrap_or_else(|e| panic!("{e}"));
     }
     super::opencode::switch_off(root);

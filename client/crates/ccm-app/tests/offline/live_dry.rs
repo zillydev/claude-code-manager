@@ -125,7 +125,7 @@ fn the_live_codex_reopen_walk_opens_its_link_beside_a_second_window_and_sends_th
     let [(id, transcript)] = read_back("dry-reopen-store", Store::Fixtures, [REOPENED]);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let mut left = ComposerDoc::default();
-    left.drafts.insert(id.clone(), Draft { text: again(Provider::Codex, &run_token(0)), at_ms: now });
+    left.drafts.insert(id.clone(), Draft { text: again(Provider::Codex, &run_token(0)), at_ms: now, ..Draft::default() });
     let left = [(COMPOSER, serde_json::to_string(&left).unwrap())];
     let tokens = [(SESSION, id), (LAST, last_row(&transcript))];
     let job = LiveJob {

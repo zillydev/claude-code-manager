@@ -7,18 +7,19 @@ use ccm_domain::SessionId;
 use ccm_domain::backend::chat::{ChatCommand, ImageAttachment, PromptId, SendMode};
 use ccm_domain::machines::queue::{Direction, history_entries, recall_step, session_prompts};
 
-use super::{Attached, Line};
+use super::Line;
 use crate::chat::attach::{attachment, refusal_line};
 use crate::chat::model::model_command;
 use crate::chat::notice::{RETRY_PROMPT, edit_into};
 use crate::chat::slash::{Verdict, verdict};
+use crate::chat::stash::IMAGES_UNREAD;
 use crate::state::State;
 use crate::state::catalog::{Again, Picture};
 
 impl State {
     /// The box holds something to send: text, or an image alone.
     pub fn box_has_content(&self) -> bool {
-        !self.chat.draft.text.trim().is_empty() || !self.chat.attachments.is_empty()
+        !self.chat.draft.text.trim().is_empty() || self.box_has_images()
     }
 
     /// Enter steers foreground work (or queues where the CLI cannot steer).
@@ -57,6 +58,11 @@ impl State {
             self.chat.line = Some(Line { text: refusal.text, send_anyway: refusal.send_anyway });
             return None;
         }
+        let others = !text.is_empty() || !self.chat.attachments.is_empty();
+        if !self.chat.restoring.is_empty() && !(anyway && others) {
+            self.chat.line = Some(Line { text: IMAGES_UNREAD.into(), send_anyway: others });
+            return None;
+        }
         let images = self.chat.attachments.iter().map(|a| &a.image);
         // A new workspace's session has no id yet; every id is as long as this one.
         let unborn = SessionId::new("00000000-0000-0000-0000-000000000000").ok()?;
@@ -72,6 +78,8 @@ impl State {
             self.lazy_send();
             return None;
         }
+        // Sent without the images not read yet; a send refused above keeps them in the draft.
+        self.chat.restoring.clear();
         Some(self.send_box(text, mode))
     }
 
@@ -161,8 +169,9 @@ impl State {
     pub fn attach(&mut self, name: Option<String>, bytes: &[u8]) {
         match attachment(bytes) {
             Ok(image) => {
-                self.attach_image(name, bytes.len(), image);
+                self.attach_image(name, image);
                 self.lazy_edited();
+                self.store_draft();
             }
             Err(why) => self.chat.line = Some(Line { text: refusal_line(why, name.as_deref()), send_anyway: false }),
         }
@@ -173,12 +182,6 @@ impl State {
         if let Some(screen) = &mut self.chat.lazy {
             screen.edited = true;
         }
-    }
-
-    /// `image`, of `bytes` decoded, onto the box's attachments, its thumbnail asked of the transcript's image cache.
-    pub(super) fn attach_image(&mut self, name: Option<String>, bytes: usize, image: ImageAttachment) {
-        let thumb = self.transcript.images.request(&image);
-        self.chat.attachments.push(Attached { name, bytes, image, thumb });
     }
 
     /// Image files dropped on the pane or chosen in the panel: the backend reads them, and each attaches once read. Each
@@ -216,6 +219,7 @@ impl State {
         if at < self.chat.attachments.len() {
             self.chat.attachments.remove(at);
             self.lazy_edited();
+            self.store_draft();
         }
     }
 
