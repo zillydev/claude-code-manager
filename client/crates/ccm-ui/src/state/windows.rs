@@ -192,8 +192,8 @@ impl State {
         true
     }
 
-    /// Once the machine owning it has listed, a default project with no sessions left is dropped, so a stale default
-    /// never empties the list; a remote that has not answered yet never costs the user their default.
+    /// Once the machine owning it has listed and read its meta, a default project no top-level session is in is dropped, so
+    /// a stale default never empties the list; a remote that has not answered yet never costs the user their default.
     fn check_default_project(&mut self) {
         if !self.default_unchecked {
             return;
@@ -202,7 +202,8 @@ impl State {
             self.relist();
         }
         let Some(pick) = self.filters.project.as_ref() else { return };
-        let listed = |m: &ccm_domain::MachineId| self.data.docs_of(m).is_some_and(|d| d.listed);
+        // Until its machine's meta is read, a worker kept in the sidebar still reads as attached.
+        let listed = |m: &ccm_domain::MachineId| self.data.docs_of(m).is_some_and(|d| d.listed && d.meta_read());
         let owners_listed = match pick {
             ProjectPick::Dir(folder) => listed(&folder.machine),
             ProjectPick::Space(_) | ProjectPick::Project(_) | ProjectPick::Other { space: Some(_) } => {
@@ -223,7 +224,7 @@ impl State {
             ProjectPick::Project(id) => projects.workspace(id).is_some() || projects.repo(id).is_some(),
             _ => false,
         };
-        if !registered && !self.data.rows.iter().any(|r| pick.admits(r, self.place_of(r), projects)) {
+        if !registered && !self.top_level().any(|(_, r)| pick.admits(r, self.place_of(r), projects)) {
             self.filters.project = None;
             self.sync_relaunch_filters();
             self.relist();

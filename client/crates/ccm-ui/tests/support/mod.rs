@@ -125,7 +125,7 @@ pub struct Seed {
     draw: Option<ccm_ui::state::capture::Draw>,
     remotes: Vec<fleet::Remote>,
     fleet: bool,
-    late_list: bool,
+    late: Option<fleet::Kind>,
     update: Option<Arc<dyn ccm_ui::UpdateHost>>,
     /// Windows to reopen on startup, as `--relaunch-windows` asks after an update restart.
     envelopes: Vec<ccm_ui::RelaunchWindow>,
@@ -169,7 +169,7 @@ impl Seed {
             draw: None,
             remotes: Vec::new(),
             fleet: false,
-            late_list: false,
+            late: None,
             update: None,
             envelopes: Vec::new(),
             relaunch: Vec::new(),
@@ -378,9 +378,18 @@ impl Seed {
         self
     }
 
-    /// No session list arrives until `Fleet::release_lists`, and the app starts without waiting for one.
-    pub fn late_list(mut self) -> Seed {
-        self.late_list = true;
+    /// No session list arrives until `Fleet::release`, and the app starts without waiting for one.
+    pub fn late_list(self) -> Seed {
+        self.late(|e| matches!(e, ccm_domain::Event::Sessions(_)))
+    }
+
+    /// As `late_list`, for the names, tags and kept workers.
+    pub fn late_meta(self) -> Seed {
+        self.late(|e| matches!(e, ccm_domain::Event::Meta { .. }))
+    }
+
+    fn late(mut self, kind: fleet::Kind) -> Seed {
+        self.late = Some(kind);
         self.fleet = true;
         self.mounted = false;
         self
@@ -402,7 +411,7 @@ impl Seed {
             draw,
             remotes,
             fleet,
-            late_list,
+            late,
             update,
             envelopes,
             relaunch,
@@ -513,8 +522,8 @@ impl Seed {
             let clock = Arc::clone(&clock);
             fleet::Fleet::new(Arc::clone(&backend), &remotes, at(&clock, runs), Arc::new(move || at(&clock, runs)))
         });
-        if let Some(fleet) = fleet.as_ref().filter(|_| late_list) {
-            fleet.hold_lists();
+        if let (Some(fleet), Some(kind)) = (&fleet, late) {
+            fleet.hold(kind);
         }
         let serving: Arc<dyn ccm_core::Backend> = match &fleet {
             Some(fleet) => fleet.clone(),

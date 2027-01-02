@@ -9,7 +9,6 @@ use ccm_domain::{MachineId, SessionId, SessionRow};
 use rune::Tx;
 
 use super::{State, catalog, status};
-use crate::list::Admission;
 use crate::list::filter::{Candidate, Reads, last_turn_ms};
 use crate::list::tier::{self, Tier};
 use crate::tokens::glyphs::Status;
@@ -66,7 +65,7 @@ impl State {
         if self.held.as_ref().is_some_and(unheld) {
             self.held = None;
         }
-        let (visible, admitted) = self.admitted();
+        let visible = self.admitted();
         let window = self.filters.window;
         self.relist_at =
             window.and_then(|w| visible.iter().filter_map(|&at| self.row_at(at)).map(|r| last_turn_ms(r) + w.span_ms() + 1).min());
@@ -78,7 +77,6 @@ impl State {
                 Place::Stray => true,
             })
             .count();
-        self.workers.admitted = admitted;
         if !always && visible == self.visible {
             return;
         }
@@ -89,8 +87,8 @@ impl State {
         self.list_version += 1;
     }
 
-    /// The top-level rows the filters admit, in list order, and why each that shows only through its workers does.
-    fn admitted(&self) -> (Vec<usize>, BTreeMap<SessionId, Admission>) {
+    /// The top-level rows the filters admit, in list order.
+    fn admitted(&self) -> Vec<usize> {
         let labels: BTreeMap<&MachineId, String> = if self.data.has_remotes() {
             let machines: BTreeSet<&MachineId> = self.data.rows.iter().map(|r| &r.machine).collect();
             machines.into_iter().map(|m| (m, self.data.label_of(m))).collect()
@@ -99,20 +97,12 @@ impl State {
         };
         let candidate = |row| Candidate { row, place: self.place_of(row), machine: labels.get(&row.machine).map(String::as_str) };
         let reads = Reads { meta: &self.data.meta, projects: &self.data.projects, now_ms: self.shared.now_ms() };
-        let (mut visible, mut through) = (Vec::new(), BTreeMap::new());
-        for (at, row) in self.top_level() {
-            let workers = || self.workers_under(&row.id).into_iter().map(candidate);
-            match self.filters.admission(&candidate(row), workers, &reads) {
-                None => continue,
-                Some(Admission::Own) => {}
-                Some(how) => drop(through.insert(row.id.clone(), how)),
-            }
-            visible.push(at);
-        }
+        let mut visible: Vec<usize> =
+            self.top_level().filter(|(_, row)| self.filters.admits(&candidate(row), &reads)).map(|(at, _)| at).collect();
         let all: Vec<&SessionRow> = self.data.rows.iter().collect();
         self.sort.order(&mut visible, &all, &self.data.meta, |r| self.project_name(r));
         tier::group(&mut visible, |at| all.get(at).map_or(Tier::Other, |r| self.tier_of(r)));
-        (visible, through)
+        visible
     }
 
     pub(super) fn row_at(&self, at: usize) -> Option<&SessionRow> {
@@ -121,7 +111,7 @@ impl State {
 
     /// Every row the Sessions tab can list, by its place in `row_at`: no other session speaks for it, and it is no
     /// automation's. Its filters, counts and selector all start from these.
-    fn top_level(&self) -> impl Iterator<Item = (usize, &SessionRow)> {
+    pub(super) fn top_level(&self) -> impl Iterator<Item = (usize, &SessionRow)> {
         self.data.rows.iter().enumerate().filter(|(_, r)| !self.workers.graph().is_attached(&r.id) && !self.workers.is_apart(&r.id))
     }
 

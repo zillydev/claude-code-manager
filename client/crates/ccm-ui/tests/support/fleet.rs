@@ -142,8 +142,8 @@ pub struct Fleet {
     machines: Vec<Machine>,
     pending: Mutex<Vec<Event>>,
     wakers: Mutex<Vec<Waker>>,
-    /// This Mac's session lists kept back (`Seed::late_list`), as when its first one is still being read.
-    late: Mutex<Option<Vec<Event>>>,
+    /// This Mac's events of one kind kept back (`Seed::late_list`, `Seed::late_meta`), as while the first is still being read.
+    late: Mutex<Option<(Kind, Vec<Event>)>>,
     acts_held: Mutex<bool>,
     /// How many of This Mac's `Prepared` answers are still to be lost (`lose_prepared`).
     unprepared: Mutex<usize>,
@@ -157,6 +157,9 @@ pub struct Fleet {
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Picks the events `Fleet::hold` keeps back.
+pub type Kind = fn(&Event) -> bool;
 
 impl Fleet {
     pub fn new(local: Arc<RealBackend>, remotes: &[Remote], now_ms: i64, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Arc<Fleet> {
@@ -209,14 +212,14 @@ impl Fleet {
         *lock(&self.unprepared) += 1;
     }
 
-    /// Keeps This Mac's session lists back from now on.
-    pub fn hold_lists(&self) {
-        *lock(&self.late) = Some(Vec::new());
+    /// Keeps This Mac's events of `kind` back from now on.
+    pub fn hold(&self, kind: Kind) {
+        *lock(&self.late) = Some((kind, Vec::new()));
     }
 
-    /// The lists kept back arrive, and later ones as they come.
-    pub fn release_lists(&self) {
-        lock(&self.pending).extend(lock(&self.late).take().unwrap_or_default());
+    /// The events kept back arrive, and later ones as they come.
+    pub fn release(&self) {
+        lock(&self.pending).extend(lock(&self.late).take().map(|(_, kept)| kept).unwrap_or_default());
         self.wake();
     }
 
@@ -447,8 +450,8 @@ impl Backend for Fleet {
         if lock(&self.offered).as_ref().is_some_and(|offers| !offers.iter().any(|c| c == OPENCODE)) {
             local.retain(|e| !matches!(e, Event::Usage { provider: Provider::OpenCode, .. }));
         }
-        if let Some(late) = lock(&self.late).as_mut() {
-            late.extend(local.extract_if(.., |e| matches!(e, Event::Sessions(_))));
+        if let Some((kind, late)) = lock(&self.late).as_mut() {
+            late.extend(local.extract_if(.., |e| kind(e)));
         }
         for event in &mut local {
             let mut left = lock(&self.unprepared);

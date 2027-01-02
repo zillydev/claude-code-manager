@@ -51,34 +51,18 @@ impl Filters {
         self.window = None;
     }
 
-    /// Why the row of `owner` shows, if it does: never a hidden one, and never a tucked workspace unless picked directly.
-    /// The name box and the work filter also look at the `workers` under it; the others read the owner alone.
-    pub fn admission<'a, W: Iterator<Item = Candidate<'a>>>(
-        &self,
-        owner: &Candidate<'a>,
-        workers: impl Fn() -> W,
-        reads: &Reads<'_>,
-    ) -> Option<Admission> {
-        if owner.place == Place::Hidden || !self.admits_facts(owner.row, reads) {
-            return None;
-        }
-        let words = self.text.text.trim().to_lowercase();
-        let named = words.is_empty() || owner.named(&words, reads);
+    /// Whether the row of `candidate` shows: never a hidden one, and never a tucked workspace unless picked directly.
+    pub fn admits(&self, candidate: &Candidate<'_>, reads: &Reads<'_>) -> bool {
+        let Candidate { row, place, .. } = *candidate;
         let here = match &self.project {
-            Some(pick) => pick.admits(owner.row, owner.place, reads.projects),
-            None if matches!(owner.place, Place::Workspace(w) if reads.projects.tucked(w)) => return None,
-            None => true,
+            Some(pick) => pick.admits(row, place, reads.projects),
+            None => !matches!(place, Place::Workspace(w) if reads.projects.tucked(w)),
         };
-        if named && here {
-            return Some(Admission::Own);
-        }
-        // One worker has to make up for all the owner lacks.
-        let ran_there = |w: &Candidate<'_>| self.project.as_ref().is_none_or(|p| p.admits(w.row, w.place, reads.projects));
-        let found = workers().filter(|w| (named || w.named(&words, reads)) && (here || ran_there(w))).count();
-        (found > 0).then_some(if named { Admission::Here(found) } else { Admission::Matching(found) })
+        let words = self.text.text.trim().to_lowercase();
+        place != Place::Hidden && here && self.admits_facts(row, reads) && (words.is_empty() || candidate.named(&words, reads))
     }
 
-    /// The tag, provider, machine and time filters, which only a session's own row answers.
+    /// The tag, provider, machine and time filters.
     fn admits_facts(&self, row: &SessionRow, reads: &Reads<'_>) -> bool {
         let own = reads.meta.sessions.get(row.id.as_str());
         // Machines merge tags by name in any case, so a remote's `Bug` is the filter's `bug`.
@@ -107,36 +91,13 @@ pub struct Candidate<'a> {
 
 impl Candidate<'_> {
     /// Whether `words` (lowercase) are in its names: alias, title, latest prompt, project or machine.
-    pub fn named(&self, words: &str, reads: &Reads<'_>) -> bool {
+    fn named(&self, words: &str, reads: &Reads<'_>) -> bool {
         let (name, prompt) = display_name(self.row, reads.meta.sessions.get(self.row.id.as_str()));
         let project = row_label(reads.projects, self.place, self.row, None).text();
         [Some(name.as_str()), Some(project.as_str()), Some(self.row.title.as_str()), prompt.as_deref(), self.machine]
             .into_iter()
             .flatten()
             .any(|field| field.to_lowercase().contains(words))
-    }
-}
-
-/// How the filters came to show a row: by itself, or only through this many of its workers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Admission {
-    Own,
-    /// Workers the name box matches, in the picked work where the owner is not.
-    Matching(usize),
-    /// Workers that ran in the picked work.
-    Here(usize),
-}
-
-impl Admission {
-    /// What the row says in its prompt's place.
-    pub fn says(self) -> Option<String> {
-        match self {
-            Admission::Own => None,
-            Admission::Matching(1) => Some("1 worker matches".to_owned()),
-            Admission::Matching(n) => Some(format!("{n} workers match")),
-            Admission::Here(1) => Some("1 worker here".to_owned()),
-            Admission::Here(n) => Some(format!("{n} workers here")),
-        }
     }
 }
 

@@ -6,15 +6,12 @@ use std::time::Duration;
 
 use ccm_domain::backend::MetaCommand;
 use ccm_domain::backend::projects::Place;
-use ccm_domain::workers::{Owner, WorkerGraph, WorkerTally, is_escalated, next_escalation_ms, tally};
+use ccm_domain::workers::{Owner, WorkerGraph, WorkerTally, next_escalation_ms, tally};
 use ccm_domain::{SessionId, SessionRow, SessionState};
 use rune::Tx;
 
 use super::{State, Surface};
-use crate::list::Admission;
 use crate::list::automations::isolated;
-use crate::list::filter::{Candidate, Reads};
-use crate::tokens::glyphs::Status;
 
 mod popover;
 pub use popover::{Popover, WORKERS_POPOVER, entry_key, on_workers_key};
@@ -35,12 +32,8 @@ pub struct Workers {
     states: BTreeMap<SessionId, SessionState>,
     /// Since when each waiting worker has waited: its host's word, else when this window first saw it.
     waits: BTreeMap<SessionId, i64>,
-    /// The waiting workers that need the user, not only their supervisor.
-    escalated: BTreeSet<SessionId>,
     /// When the next waiting worker escalates.
     due: Option<i64>,
-    /// The rows that show only through their workers.
-    pub(super) admitted: BTreeMap<SessionId, Admission>,
     pub popover: Popover,
 }
 
@@ -70,11 +63,6 @@ impl Workers {
 
     pub fn waiting_since(&self, worker: &SessionId) -> Option<i64> {
         self.waits.get(worker).copied()
-    }
-
-    /// How the filters let `row` show, when only its workers did.
-    pub fn admission(&self, row: &SessionId) -> Option<Admission> {
-        self.admitted.get(row).copied()
     }
 
     fn owner(&self, row: &SessionId) -> Owner {
@@ -122,9 +110,6 @@ impl State {
         let asking = states.iter().filter(|(_, state)| **state == SessionState::AwaitingInput);
         let waits: BTreeMap<SessionId, i64> = asking.map(|(id, _)| (id.clone(), since(id))).collect();
         let wait = |id: &SessionId| waits.get(id).copied();
-        let urgent =
-            |(id, since): (&SessionId, &i64)| is_escalated(w.graph.supervisor(id).and_then(state), Some(*since), now).then(|| id.clone());
-        let escalated = waits.iter().filter_map(urgent).collect();
         let owners = self
             .data
             .rows
@@ -137,7 +122,7 @@ impl State {
             .collect();
         let due = next_escalation_ms(&w.graph, state, wait, now);
         let w = &mut self.workers;
-        (w.tallies, w.states, w.waits, w.escalated, w.due) = (tallies, states, waits, escalated, due);
+        (w.tallies, w.states, w.waits, w.due) = (tallies, states, waits, due);
     }
 
     /// Regroups once a worker's wait escalates, and wakes the window for the next; true when one did.
@@ -165,12 +150,6 @@ impl State {
         newest.flatten().unwrap_or_else(|| row.clone())
     }
 
-    /// The rows of every worker attached under `owner`, newest turn first.
-    pub(super) fn workers_under(&self, owner: &SessionId) -> Vec<&SessionRow> {
-        let ids = self.workers.graph.descendants(&self.workers.owner(owner));
-        ids.iter().filter_map(|id| self.data.rows.get(*self.workers.at.get(id)?)).collect()
-    }
-
     /// The open session, while it is an attached worker.
     pub fn viewing_worker(&self) -> Option<&SessionId> {
         self.active.as_ref().filter(|id| self.workers.graph.is_attached(id))
@@ -184,22 +163,6 @@ impl State {
     /// What `session` goes by among its workers, a deleted parent without its count.
     pub fn worker_name(&self, session: &SessionId) -> String {
         if self.data.row(session).is_none() { DELETED.to_owned() } else { self.data.name_of(session) }
-    }
-
-    /// Whether `words` (lowercase) find `worker` as the sidebar's name box finds a session.
-    fn worker_matches(&self, worker: &SessionId, words: &str) -> bool {
-        let Some(row) = self.data.row(worker) else { return false };
-        let machine = self.data.has_remotes().then(|| self.data.label_of(&row.machine));
-        let reads = Reads { meta: &self.data.meta, projects: &self.data.projects, now_ms: self.shared.now_ms() };
-        Candidate { row, place: self.place_of(row), machine: machine.as_deref() }.named(words, &reads)
-    }
-
-    /// An attached worker's dot: one still waiting on its supervisor is only at work.
-    pub fn worker_status(&self, row: &SessionRow) -> Status {
-        match self.own_status(row) {
-            Status::Waiting if !self.workers.escalated.contains(&row.id) => Status::Background,
-            status => status,
-        }
     }
 
     /// Keeps `worker` in the sidebar as a row of its own, or returns it to the session that spawned it.

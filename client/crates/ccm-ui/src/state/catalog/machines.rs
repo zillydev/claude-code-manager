@@ -108,6 +108,11 @@ impl Machine {
 }
 
 impl Docs {
+    /// Its stored names, tags and kept workers arrived.
+    pub fn meta_read(&self) -> bool {
+        self.meta_rev.is_some()
+    }
+
     /// The oldest composer write was answered: it leaves `inflight` with the stash blob writes sent ahead of it.
     pub(super) fn composer_answered(&mut self) {
         let through = self.inflight.iter().position(|c| matches!(c, Command::Composer(_))).map_or(0, |at| at + 1);

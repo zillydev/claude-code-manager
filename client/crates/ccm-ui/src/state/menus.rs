@@ -389,7 +389,8 @@ impl State {
             Menu::Project => {
                 // While the provider filter narrows, only its projects are offered, beside the one already picked.
                 let provider = self.filters.provider;
-                let rows: Vec<SessionRow> = self.data.rows.iter().filter(|r| provider.is_none_or(|p| p == r.provider)).cloned().collect();
+                let listed = self.top_level().map(|(_, r)| r).filter(|r| provider.is_none_or(|p| p == r.provider));
+                let rows: Vec<SessionRow> = listed.cloned().collect();
                 self.project_items(&rows, self.filters.project.as_ref(), &query, self.all_work(), Pick::Project)
             }
             Menu::Place => {

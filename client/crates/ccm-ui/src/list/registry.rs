@@ -73,20 +73,6 @@ impl Tallies {
         self.all += 1;
     }
 
-    /// An attached worker's `status` lights the dot of where it runs; its owner's row is the one counted.
-    pub fn add_worker(&mut self, row: &SessionRow, place: Place<'_>, status: Status) {
-        let worker = Tally { status: pressing(status), ..Tally::default() };
-        match place {
-            Place::Hidden => {}
-            Place::Workspace(p) => self.workspaces.entry(p.id.clone()).or_default().join(worker),
-            Place::Stray => {
-                if let Some(tally) = Folder::of(row).and_then(|folder| self.strays.get_mut(&folder)) {
-                    tally.join(worker);
-                }
-            }
-        }
-    }
-
     fn of(&self, id: &str) -> Tally {
         self.workspaces.get(id).copied().unwrap_or_default()
     }

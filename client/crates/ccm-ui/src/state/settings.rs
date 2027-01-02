@@ -2,6 +2,7 @@
 //! binary), each saved on Return or blur and put back by Escape without closing the dialog. Every change saves the
 //! whole document at once through `Shared::save_settings`, which every window restyles from.
 
+use ccm_domain::SessionRow;
 use ccm_domain::appearance::{self, MODES};
 use ccm_domain::backend::settings::Config;
 use ccm_domain::machines::focus::escape::KeyFocus;
@@ -203,7 +204,8 @@ impl State {
                 if self.has_registry() {
                     return Some(self.default_project_items(selected.as_ref(), query));
                 }
-                self.project_items(&self.data.rows, selected.as_ref(), query, "None", Pick::DefaultProject)
+                let rows: Vec<SessionRow> = self.top_level().map(|(_, r)| r.clone()).collect();
+                self.project_items(&rows, selected.as_ref(), query, "None", Pick::DefaultProject)
             }
             Menu::DefaultProvider => provider_items(c.ui.default_provider, Pick::DefaultProvider),
             Menu::DefaultMode => {

@@ -2,13 +2,12 @@
 //! in the left padding's gutter (a check while picked), the provider's mark and the project in the accent, an unsent
 //! draft mark on unselected sessions whose composer holds a draft, and how long
 //! since its last turn; the name (alias, then title, then latest prompt; semibold while unread) `mt-0.5` under it and
-//! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out), the
-//! open worker it spawned or how many of its workers a filter found;
-//! `mt-0.5` lower the model and effort, the context size, the workers count, the fork count and the note mark; then, `mt-1` apart, the
-//! tag chips and where it was forked or copied from, each on a line of its own. The open row is tinted with the accent
-//! and edged in it on the left, a picked one tinted more faintly. Names and prompts lay out in their own direction, so
-//! a Hebrew or Arabic title never mirrors the row around it. A right-click or the ⋯ a hover reveals over the row's
-//! right edge opens the session's actions; the ⋯ takes no width from the row.
+//! the latest prompt beneath when it differs, or in its place a regenerated title's state (the name muted while out) or the
+//! open worker it spawned; `mt-0.5` lower the model and effort, the context size, the workers count, the fork count and
+//! the note mark; then, `mt-1` apart, the tag chips and where it was forked or copied from, each on a line of its own.
+//! The open row is tinted with the accent and edged in it on the left, a picked one tinted more faintly. Names and
+//! prompts lay out in their own direction, so a Hebrew or Arabic title never mirrors the row around it. A right-click or
+//! the ⋯ a hover reveals over the row's right edge opens the session's actions; the ⋯ takes no width from the row.
 
 use crate::WindowShell;
 use ccm_domain::lineage::parent_of;
@@ -18,7 +17,6 @@ use rune::{El, Tx, col, el, row, text};
 use super::super::parts::{button, chip, dot, giving_way, glyph, hairline, mono_provider, name_text, project_label};
 use super::super::workers::{badge, row_count};
 use super::editors::rename_field;
-use crate::list::Admission;
 use crate::list::filter::last_turn_ms;
 use crate::list::time::ago;
 use crate::state::row_menu::more_key;
@@ -45,12 +43,11 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     let ink = if dim { t.p.muted } else { t.p.text };
     let body = col().w_full().pl(t.space.lg).child(row().w_full().child(name_text(name.clone(), "title", font).color(ink)));
     let viewing = s.viewing_worker().filter(|_| open);
-    let body = match (retitle, viewing, s.workers.admission(&r.id).and_then(Admission::says), prompt) {
+    let body = match (retitle, viewing, prompt) {
         (Some(retitle), ..) => body.child(title_status_line(retitle, t)),
         (None, Some(worker), ..) => body.child(viewing_line(s.worker_name(worker), t)),
-        (None, None, Some(says), _) => body.child(admitted_line(s, &r.id, says, t)),
-        (None, None, None, Some(prompt)) => body.child(prompt_line(prompt, t)),
-        (None, None, None, None) => body,
+        (None, None, Some(prompt)) => body.child(prompt_line(prompt, t)),
+        (None, None, None) => body,
     };
     let lines = col()
         .grow(size::FILL)
@@ -147,18 +144,6 @@ fn gutter(status: Status, picked: bool, t: &Theme) -> El {
 fn viewing_line(worker: String, t: &Theme) -> El {
     let says = name_text(format!("viewing {worker}"), "viewing", t.font.detail).color(t.p.accent);
     row().key("viewing-line").w_full().gap(t.space.xs).center_y().child(glyph(&WORKERS, size::META_ICON).color(t.p.accent)).child(says)
-}
-
-/// How many workers brought the row into a filtered list, in place of its prompt; a press shows the ones the name box
-/// matches.
-fn admitted_line(s: &State, id: &SessionId, says: String, t: &Theme) -> El {
-    let named = matches!(s.workers.admission(id), Some(Admission::Matching(_)));
-    let query = if named { s.filters.text.text.trim().to_owned() } else { String::new() };
-    let id = id.clone();
-    let line = row().key("admitted-line").label(says.clone()).gap(t.space.xs).center_y().radius(radii::CONTROL).hover_group();
-    let line = button(line).self_start().on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().show_workers(&id, &query, tx));
-    line.child(glyph(&WORKERS, size::META_ICON).color(t.p.accent_soft).group_color(t.p.accent))
-        .child(name_text(says, "admitted", t.font.detail).color(t.p.accent_soft).group_color(t.p.accent))
 }
 
 fn prompt_line(prompt: String, t: &Theme) -> El {

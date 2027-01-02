@@ -51,7 +51,7 @@ pub(super) fn badge(id: &SessionId, tally: &WorkerTally, tight: bool, t: &Theme)
     button(shape)
         .hover_fill(t.p.bg)
         .hover_border(t.p.border)
-        .on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().show_workers(&id, "", tx))
+        .on_press(move |s: &mut WindowShell, tx: &mut Tx| s.session_mut().show_workers(&id, tx))
         .child(glyph(&WORKERS, size::META_ICON).color(ink))
         .child(says)
 }

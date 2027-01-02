@@ -41,44 +41,25 @@ impl State {
         if self.chat.keys_open || self.overlays.layers().iter().any(|l| !l.surface.is_menu()) {
             return false;
         }
-        self.open_workers("", tx)
+        self.open_workers(tx)
     }
 
-    /// Opens `row`'s session with its workers up, revealing any matching `query`.
-    pub fn show_workers(&mut self, row: &SessionId, query: &str, tx: &mut Tx) {
+    /// Opens `row`'s session with its workers up.
+    pub fn show_workers(&mut self, row: &SessionId, tx: &mut Tx) {
         self.clear_selection();
         self.select(&self.opened_by(row));
-        self.open_workers(query, tx);
+        self.open_workers(tx);
     }
 
-    fn open_workers(&mut self, query: &str, tx: &mut Tx) -> bool {
-        let Some(owner) = self.workers_owner() else { return false };
+    fn open_workers(&mut self, tx: &mut Tx) -> bool {
+        if self.workers_owner().is_none() {
+            return false;
+        }
         self.close_menu();
         self.close_usage();
         self.close_dock_menus();
         self.workers.popover = Popover::default();
-        let words = query.trim().to_lowercase();
-        if !words.is_empty() {
-            let matches: Vec<SessionId> = self
-                .workers
-                .graph
-                .descendants(&self.workers.owner(&owner))
-                .into_iter()
-                .filter(|id| self.worker_matches(id, &words))
-                .collect();
-            let mut folds = Folds::new();
-            self.with_tree(|tree| {
-                for id in &matches {
-                    folds.extend(tree.revealing(id));
-                }
-            });
-            self.workers.popover.folds = folds;
-            if let Some(first) = matches.first() {
-                let key = Key::Worker(first.clone());
-                tx.scroll_into_view(entry_key(&key));
-                self.workers.popover.cursor = Some(key);
-            }
-        } else if let Some(worker) = self.viewing_worker().cloned() {
+        if let Some(worker) = self.viewing_worker().cloned() {
             self.workers.popover.folds = self.with_tree(|tree| tree.revealing(&worker)).unwrap_or_default();
             tx.scroll_into_view(entry_key(&Key::Worker(worker)));
         }
@@ -97,7 +78,7 @@ impl State {
         self.with_tree(|tree| tree.entries(&self.workers.popover.folds)).unwrap_or_default()
     }
 
-    /// The line the keys are on, once the arrows moved or a match revealed it.
+    /// The line the keys are on, once the arrows moved.
     pub fn worker_cursor(&self, entries: &[Entry]) -> Option<usize> {
         let steered = self.workers.popover.cursor.is_some();
         (steered && !entries.is_empty()).then(|| self.worker_line(entries))

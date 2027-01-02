@@ -472,7 +472,7 @@ fn a_transcript_that_came_before_the_first_session_list_is_read_once_the_list_do
         app.rt.state.session().rows().is_empty() && !app.rt.state.session().transcript_view().at_end(),
         "nothing says yet how far it was read"
     );
-    app.fleet.as_ref().unwrap_or_else(|| panic!("a fleet")).release_lists();
+    app.fleet.as_ref().unwrap_or_else(|| panic!("a fleet")).release();
     app.pump_until("the list", |rt| !rt.state.session().rows().is_empty());
     settle(&mut app.rt);
     assert!(app.rt.state.session().transcript_view().at_end(), "at its bottom with no input");

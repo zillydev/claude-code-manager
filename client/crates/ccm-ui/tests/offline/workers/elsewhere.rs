@@ -1,14 +1,14 @@
 //! Workers outside their popover: the Open tab, deletes, the list's filters, global find and a remote machine's.
 
-use ccm_domain::{Provider, SessionState};
+use ccm_domain::{SessionId, SessionState};
 use ccm_ui::list::ProjectPick;
-use ccm_ui::list::workers::Key as Line;
+use ccm_ui::state::Menu;
 use ccm_ui::state::catalog::GRACE_MS;
 use ccm_ui::tokens::glyphs::Status;
 use rune::{Key, Mods};
 
 use super::family::{GONE, MIN, ROOT, Worker, family, small, uuid, worker};
-use super::{asking, click_in, count, listed, prompt, running, status};
+use super::{asking, count, listed, prompt, running, status};
 use crate::projects::{open_picker, row_key, rows, scroll_to};
 use crate::registry::{self, registry_seed};
 use crate::support::{CMD, Replay, Seed, TALL, TestApp, click, click_with, cmd, elements, press, settle, type_text};
@@ -16,6 +16,16 @@ use crate::test_app::fixtures::{NOW_MS, clone_session};
 use crate::test_app::fleet::Remote;
 
 const TURN: &str = "claude-wire/turn-reply";
+
+/// The sessions the list shows, in its order.
+fn shown(app: &TestApp) -> Vec<SessionId> {
+    app.rt.state.session().visible().map(|r| r.id.clone()).collect()
+}
+
+/// A worker of `ROOT` that ran where no other session did.
+fn elsewhere(name: &str) -> Worker {
+    Worker { project: "elsewhere", ..worker(name, ROOT, MIN) }
+}
 
 fn host(app: &TestApp, name: &str) -> String {
     format!("host:{}", app.id(name))
@@ -132,40 +142,100 @@ fn several_owners_deleted_together_say_how_many_of_each() {
 }
 
 #[test]
-fn the_name_filter_finds_workers_and_its_line_opens_and_reveals_them() {
+fn the_name_filter_finds_a_worker_only_once_it_has_a_row_of_its_own() {
     let mut app = family(small()).size(TALL).start();
     click(&mut app.rt, "session-filter");
     type_text(&mut app.rt, "rows");
     settle(&mut app.rt);
-    let row = app.row(ROOT);
-    assert_eq!(app.rt.state.session().visible_len(), 1);
-    assert_eq!(elements(&app.rt).text_in(&row, "admitted"), Some("1 worker matches"));
-    click_in(&mut app, ROOT, "admitted-line");
-    assert_eq!(app.rt.state.session().active_id(), Some(&app.sid(ROOT)));
-    assert!(app.rt.state.session().workers_open());
-    let entries = app.rt.state.session().worker_entries();
-    let at = app.rt.state.session().worker_cursor(&entries).expect("first match highlighted");
-    assert_eq!(entries[at].key, Line::Worker(app.sid("Rows")));
-    crate::support::escape(&mut app.rt);
-    click(&mut app.rt, "session-filter");
-    type_text(&mut app.rt, " 1");
+    assert_eq!(shown(&app), [], "a worker's name never brings its owner in");
+    let rows = app.sid("Rows");
+    app.rt.update(|s, _| s.session_mut().set_promoted(rows.clone(), true));
     settle(&mut app.rt);
-    assert_eq!(app.rt.state.session().visible_len(), 0);
+    assert_eq!(shown(&app), [rows]);
 }
 
 #[test]
-fn the_work_filter_admits_an_owner_whose_workers_ran_there_and_the_provider_one_does_not() {
-    let there = |name: &str| Worker { project: "elsewhere", ..worker(name, ROOT, MIN) };
-    let mut app = family(vec![there("Rows"), worker("Header", ROOT, MIN)]).size(TALL).start();
+fn the_work_filter_and_its_menu_follow_a_worker_only_once_it_has_a_row_of_its_own() {
+    let mut app = family(vec![elsewhere("Rows"), worker("Header", ROOT, MIN)]).size(TALL).start();
+    let offered = |app: &TestApp| {
+        [Menu::Project, Menu::DefaultProject].map(|menu| app.rt.state.session().menu_items(menu).iter().any(|i| i.label == "elsewhere"))
+    };
+    assert_eq!(offered(&app), [false, false], "no row is there to list, in the sidebar's menu or Settings'");
     app.rt.update(|s, _| s.session_mut().set_project(Some(ProjectPick::Name("elsewhere".into()))));
     settle(&mut app.rt);
-    let row = app.row(ROOT);
-    assert_eq!(app.rt.state.session().visible_len(), 1);
-    assert_eq!(elements(&app.rt).text_in(&row, "admitted"), Some("1 worker here"));
-    app.rt.update(|s, _| s.session_mut().set_project(None));
-    app.rt.update(|s, _| s.session_mut().set_provider(Some(Provider::Agy)));
+    assert_eq!(shown(&app), [], "a worker's folder never brings its owner in");
+    let rows = app.sid("Rows");
+    app.rt.update(|s, _| s.session_mut().set_promoted(rows.clone(), true));
     settle(&mut app.rt);
-    assert!(!listed(&app.rt, app.id(ROOT)), "the owner runs on Claude Code");
+    assert_eq!(shown(&app), [rows]);
+    app.rt.update(|s, _| s.session_mut().set_project(None));
+    assert_eq!(offered(&app), [true, true]);
+}
+
+#[test]
+fn another_machines_worker_is_filtered_as_the_row_it_has() {
+    let remote = Remote::new("omarchy").session("beeper-clone", "Their worker", 9 * MIN);
+    let mut app = family(vec![worker("Rows", ROOT, MIN)]).remotes(vec![remote]).size(TALL).start();
+    let fleet = app.fleet.clone().unwrap();
+    let (theirs, root) = (fleet.session("omarchy", 0), app.sid(ROOT));
+    app.pump_until("the remote's session", |rt| rt.state.session().data().row(&theirs).is_some());
+    let mut row = app.rt.state.session().data().row(&theirs).cloned().unwrap();
+    row.spawned_by = Some(root);
+    fleet.push("omarchy", ccm_domain::Event::Sessions(vec![row]));
+    app.settle();
+    app.rt.update(|s, _| s.session_mut().set_project(Some(ProjectPick::Name("beeper-clone".into()))));
+    settle(&mut app.rt);
+    assert_eq!(shown(&app), std::slice::from_ref(&theirs));
+    app.rt.update(|s, _| s.session_mut().set_project(None));
+    click(&mut app.rt, "session-filter");
+    type_text(&mut app.rt, "their worker");
+    settle(&mut app.rt);
+    assert_eq!(shown(&app), [theirs]);
+}
+
+/// The saved default Work that names `elsewhere`, each way Settings can hold one.
+const SAVED: [&str; 2] = ["name", "dir"];
+
+fn saved(kind: &'static str, kept: bool) -> Seed {
+    let root = std::rc::Rc::new(std::cell::OnceCell::new());
+    let found = std::rc::Rc::clone(&root);
+    family(vec![elsewhere("Rows")])
+        .and_copy(move |root, _| found.set(root.join("work/elsewhere")).unwrap())
+        .settings(move |c| {
+            let at = root.get().unwrap().display();
+            c.ui.default_project = if kind == "dir" { format!("dir:{at}") } else { "name:elsewhere".into() };
+        })
+        .meta(move |meta, ids| meta.sessions.get_mut(&ids["Rows"]).unwrap().promoted = kept)
+        .size(TALL)
+}
+
+#[test]
+fn a_saved_work_only_an_attached_worker_ran_in_falls_back_to_all() {
+    for kind in SAVED {
+        let app = saved(kind, false).start();
+        assert_eq!(app.rt.state.session().filters.project, None, "{kind}");
+        assert!(listed(&app.rt, app.id(ROOT)), "{kind}: the list is not filtered to nothing");
+        let app = saved(kind, true).start();
+        assert!(app.rt.state.session().filters.project.is_some(), "{kind}: a kept worker holds it");
+        assert_eq!(shown(&app), [app.sid("Rows")], "{kind}");
+    }
+}
+
+#[test]
+fn a_saved_work_waits_to_hear_which_workers_are_kept() {
+    for kind in SAVED {
+        let mut app = saved(kind, true).late_meta().start();
+        app.pump_until("the list and the settings", |rt| {
+            let s = rt.state.session();
+            !s.rows().is_empty() && s.data().settings.is_some()
+        });
+        settle(&mut app.rt);
+        assert!(app.rt.state.session().filters.project.is_some(), "{kind}: nothing says yet whether it is kept");
+        app.fleet.as_ref().unwrap().release();
+        let rows = app.sid("Rows");
+        app.pump_until("the kept worker", |rt| listed(rt, rows.as_str()));
+        assert_eq!(shown(&app), [rows], "{kind}");
+    }
 }
 
 #[test]
@@ -239,27 +309,43 @@ fn a_waiting_workers_owner_leads_the_list_over_an_unread_one() {
 }
 
 #[test]
-fn the_work_picker_lights_a_stray_folder_for_a_running_worker_newer_than_its_sessions() {
-    const WORKER: &str = "Bench worker";
+fn the_work_picker_lights_where_the_rows_are_and_never_where_only_attached_workers_run() {
+    const BENCH: &str = "Bench worker";
+    const ALONE: &str = "Worker alone";
+    // The one session in Rune Virtualizer works for the one in Checkout timeout.
+    const RUNE: &str = "session-4";
     let seed = registry_seed().files(|config, ids| {
         let root = std::path::Path::new(&ids["registry-root"]);
-        clone_session("inbox/tokens", root, &uuid(WORKER), &root.join("scratch/rune-bench"), NOW_MS - MIN);
         let parents = ccm_core::persist::ParentsStore::new(config.spawn_parents_json());
-        parents.record(&uuid(WORKER), &ids["session-0"]).unwrap();
+        for (name, folder) in [(BENCH, "scratch/rune-bench"), (ALONE, "scratch/alone")] {
+            clone_session("inbox/tokens", root, &uuid(name), &root.join(folder), NOW_MS - MIN);
+            parents.record(&uuid(name), &ids["session-5"]).unwrap();
+        }
+        parents.record(&ids[RUNE], &ids["session-5"]).unwrap();
     });
     let mut app = registry::start(seed.replay_any(Replay::new(TURN).hold("end", crate::support::BEFORE_RESULT)));
-    app.ids.insert(WORKER.into(), uuid(WORKER));
-    prompt(&mut app, WORKER, SessionState::Running);
-    let place = |app: &TestApp, id: &str| app.rt.state.session().rows().iter().position(|r| r.id.as_str() == id).unwrap();
-    assert!(place(&app, app.id(WORKER)) < place(&app, app.id("session-14")), "the worker comes first in the list's rows");
+    for name in [BENCH, ALONE] {
+        app.ids.insert(name.into(), uuid(name));
+    }
+    for name in [BENCH, ALONE, RUNE] {
+        prompt(&mut app, name, SessionState::Running);
+    }
+    let dot = |app: &TestApp, name: &str| rows(app).iter().find(|r| r.label.name == name).unwrap_or_else(|| panic!("no {name}")).status;
     open_picker(&mut app);
+    assert_eq!(dot(&app, "Checkout timeout"), Some(Status::Background), "their owner's row says they work");
+    assert_eq!(dot(&app, "Rune Virtualizer"), None);
     let other = row_key(&app, "Other");
     scroll_to(&mut app.rt, &other);
     click(&mut app.rt, &other.replace("menu-item", "project-fold"));
     let strays: Vec<_> = rows(&app).into_iter().skip_while(|r| r.label.name != "Other").collect();
     assert_eq!(strays[0].count.as_deref(), Some("2 unregistered folders"));
+    assert!(!strays.iter().any(|r| r.label.name.ends_with("scratch/alone")), "a folder only workers ran in is no row");
     let bench = strays.iter().find(|r| r.label.name.ends_with("scratch/rune-bench")).unwrap();
-    assert_eq!(bench.status, Some(Status::Running));
+    assert_eq!(bench.status, None);
+    let rune = app.sid(RUNE);
+    app.rt.update(|s, _| s.session_mut().set_promoted(rune, true));
+    settle(&mut app.rt);
+    assert_eq!(dot(&app, "Rune Virtualizer"), Some(Status::Running), "a kept worker lights its own");
 }
 
 /// An id nothing lists reads as This Mac's, and one a remote's orphans name as their parent stands for a deleted one there.

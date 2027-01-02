@@ -497,22 +497,3 @@ fn a_match_keeps_to_whole_characters_in_any_case() {
     assert_eq!(find("abc", "abcd"), None);
     assert_eq!(find("abc", "c"), Some(2..3));
 }
-
-#[test]
-fn a_worker_lights_where_it_runs_and_is_counted_nowhere() {
-    let doc = doc();
-    let mut t = tallies();
-    let (all, before) = (t.all, t.workspaces["audit"]);
-    let ran = |cwd: &str| crate::list::tests::row(1, "x", Some(cwd), ccm_domain::Provider::Claude, 0);
-    let audit = doc.workspaces.iter().find(|w| w.id == "audit").unwrap();
-    t.add_worker(&ran("/home/w/audit"), Place::Workspace(audit), Status::Running);
-    assert_eq!(t.workspaces["audit"], Tally { status: Some(Status::Running), ..before });
-    let fresh = doc.workspaces.iter().find(|w| w.id == "fresh").unwrap();
-    t.add_worker(&ran("/home/w/fresh"), Place::Workspace(fresh), Status::Waiting);
-    assert_eq!(t.workspaces["fresh"], Tally { status: Some(Status::Waiting), ..Tally::default() }, "no session, no time");
-    t.add_worker(&ran("/tmp/bench"), Place::Stray, Status::Background);
-    assert_eq!(t.strays[&Folder::local("/tmp/bench")].status, Some(Status::Background));
-    t.add_worker(&ran("/tmp/only-workers"), Place::Stray, Status::Running);
-    assert!(!t.strays.contains_key(&Folder::local("/tmp/only-workers")), "a folder only workers ran in is no row");
-    assert_eq!(t.all, all);
-}

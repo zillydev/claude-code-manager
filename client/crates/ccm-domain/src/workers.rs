@@ -117,11 +117,6 @@ impl WorkerGraph {
         self.promoted.contains(id)
     }
 
-    /// The session an attached worker reports to, listed or not.
-    pub fn supervisor(&self, id: &SessionId) -> Option<&SessionId> {
-        self.parents.get(id)
-    }
-
     /// Top-level rows own themselves. An unlisted id has no owner.
     pub fn owner_of(&self, id: &SessionId) -> Option<Owner> {
         self.owners.get(id).cloned()

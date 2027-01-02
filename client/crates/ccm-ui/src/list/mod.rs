@@ -18,6 +18,6 @@ pub mod workers;
 #[cfg(test)]
 mod tests;
 
-pub use filter::{Admission, Column, Filters, Sort};
+pub use filter::{Column, Filters, Sort};
 pub use projects::{ProjectChoice, ProjectGroup, ProjectPick};
 pub use time::TimeWindow;
