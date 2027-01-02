@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// The entries of `worktrees/` or `read/`, without what Finder leaves there.
+/// The entries of `worktrees/` or `read/` by name, without what Finder leaves there.
 pub(super) fn entries(base: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = vec![];
     for entry in fs::read_dir(base)? {
@@ -20,6 +20,7 @@ pub(super) fn entries(base: &Path) -> Result<Vec<PathBuf>> {
             paths.push(entry.path());
         }
     }
+    paths.sort_unstable();
     Ok(paths)
 }
 
@@ -461,5 +462,24 @@ impl RegistryStore {
             fs::remove_file(journal)?;
         }
         Ok(left.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_are_sorted_whatever_order_the_folder_lists_them_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut made: Vec<_> = (0..16)
+            .map(|n| dir.path().join(format!("{:02}", n * 7 % 16)))
+            .collect();
+        for path in &made {
+            fs::create_dir(path).unwrap();
+        }
+        fs::write(dir.path().join(".DS_Store"), "").unwrap();
+        made.sort();
+        assert_eq!(entries(dir.path()).unwrap(), made);
     }
 }

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use ccm_core::http::Method;
 use ccm_core::service_driver::Say;
+use ccm_core::timing;
 use ccm_core::wire::Wire;
 use ccm_domain::backend::chat::{PromptStage, SendMode};
 use ccm_domain::backend::request::RequestAnswer;
@@ -252,6 +253,10 @@ impl Drop {
         // An ended job is shown until the turn it wakes has begun.
         rig.wake();
         rig.quiet();
+        // A stop can keep that turn from beginning, and then only the clock ends the wait for it.
+        if rig.service.is_idle(&rig.root()) {
+            rig.flow_for(timing::OPENCODE_LOOK.as_millis() as i64);
+        }
         (rig, inside)
     }
 }

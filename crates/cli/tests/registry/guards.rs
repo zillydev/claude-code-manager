@@ -43,7 +43,10 @@ fn check_bytes(cmd: &mut Command, payload: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(payload).unwrap();
+    // A guard that finds no ccm may exit without reading the event.
+    if let Err(e) = child.stdin.take().unwrap().write_all(payload) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     child.wait_with_output().unwrap()
 }
 fn reason(client: &str, out: Output) -> String {
@@ -1026,3 +1029,6 @@ mod find;
 
 #[path = "guard_links.rs"]
 mod links;
+
+#[path = "guard_outage.rs"]
+mod outage;

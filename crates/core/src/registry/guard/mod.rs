@@ -449,8 +449,28 @@ impl Client {
         let command = format!("{run} 2>/dev/null || echo '{deny}'");
         serde_json::json!({"type":"command","command":command})
     }
+    /// Shell that leaves the hook's answer in `out` and its status in `rc`.
+    pub(super) fn attempt(self) -> String {
+        let name = self.name();
+        let hook = format!("ccm hook pre-tool-use {name} --json");
+        // macOS 26 and older have no `timeout`: perl's alarm outlives its exec (142 is SIGALRM), if no user option breaks perl.
+        // The shell itself reports a killed child, so the redirect holds the whole attempt.
+        format!(
+            r#"rc=0
+{{
+    if [ -x /usr/bin/timeout ]; then
+        out=$(/usr/bin/timeout -k 1 3 {hook}) || rc=$?
+    else
+        out=$(PERL5OPT= PERL5LIB= /usr/bin/perl -e 'alarm 3; exec(@ARGV) or exit 127' {hook}) || rc=$?
+        if [ "$rc" = 142 ]; then rc=124; fi
+    fi
+}} 2>/dev/null"#
+        )
+    }
+
     pub(super) fn script(self, failure_scope: &str) -> String {
         let name = self.name();
+        let attempt = self.attempt();
         let restart = match self {
             // The guard runs in OpenCode's service, which keeps the PATH it started with.
             Self::OpenCode => format!("run opencode service restart (with only the desktop app: {BUNDLED_AT} service restart)"),
@@ -462,8 +482,7 @@ impl Client {
         // The recovery path cannot depend on a working ccm, and never interpolates the tool request.
         format!(
             r#"#!/bin/sh
-rc=0
-out=$(/usr/bin/timeout -k 1 3 ccm hook pre-tool-use {name} --json 2>/dev/null) || rc=$?
+{attempt}
 if [ "$rc" = 0 ]; then
     if [ -n "$out" ]; then printf '%s\n' "$out"; fi
 else

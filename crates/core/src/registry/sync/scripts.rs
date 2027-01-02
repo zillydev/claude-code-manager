@@ -5,10 +5,10 @@ const OUTAGE: &str = "ccm guard unavailable. From a terminal, restore ccm on PAT
 
 pub(super) fn guard(client: Client) -> String {
     let name = client.name();
+    let attempt = client.attempt();
     format!(
         r#"#!/bin/sh
-rc=0
-out=$(/usr/bin/timeout -k 1 3 ccm hook pre-tool-use {name} --json 2>/dev/null) || rc=$?
+{attempt}
 if [ "$rc" = 0 ]; then
     if [ -n "$out" ]; then printf '%s\n' "$out"; fi
     exit 0

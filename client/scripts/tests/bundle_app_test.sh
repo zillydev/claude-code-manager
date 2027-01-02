@@ -108,7 +108,7 @@ app="$BUNDLE_DIR/Claude Code Manager.app"
   fail "the bundle's icon isn't client/assets/AppIcon.icns"
 [[ -n "$(key "$app" CCMCommit)" && "$(key "$app" CFBundleShortVersionString)" == "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$CLIENT/crates/ccm-app/Cargo.toml")" ]] ||
   fail "the bundle carries no commit or the wrong version"
-[[ "$(ls "$app/Contents/MacOS")" == $'ClaudeCodeManager\nccm' ]] || fail "the bundle holds $(ls "$app/Contents/MacOS")"
+[[ "$(LC_ALL=C ls "$app/Contents/MacOS")" == $'ClaudeCodeManager\nccm' ]] || fail "the bundle holds $(ls "$app/Contents/MacOS")"
 cmp -s "$app/Contents/MacOS/ccm" "$TMP/artifacts/ccm" || fail "missing packaged ccm"
 cmp -s "$app/Contents/MacOS/ClaudeCodeManager" "$BIN" || fail "the executable isn't the release binary cargo reported"
 [[ "$(cat "$TMP/ran.log")" == $'--snap /dev/null\n--tree /dev/null\n--script /dev/null' ]] ||

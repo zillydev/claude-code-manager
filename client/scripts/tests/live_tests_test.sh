@@ -148,14 +148,18 @@ $seen
 if [[ -n "\${STUB_APP_GROUP:-}" ]]; then echo "\$STUB_APP_GROUP" >"\$CCM_LIVE_RUN/groups/walk"; fi
 if [[ -n "\${STUB_RESIST:-}" ]]; then trap '' TERM; sleep "\$STUB_RESIST.4"; fi
 if [[ -n "\${STUB_HANG:-}" ]]; then sleep "\$STUB_HANG.2"; fi
-# STUB_QUEUE: a walk asks for a GPU slot, gets it after that many seconds and is done.
+# STUB_QUEUE: a walk of the live target asks for a GPU slot, gets it after that many seconds and is done. Its lines follow
+# the target's own, since a later target's would start the count anew.
 if [[ -n "\${STUB_QUEUE:-}" ]]; then
+  sed '/Running tests\/live/q' "\$STUB_APP_LOG"
   echo "ccm-gpu-slot: live-claude asks \$(date +%s) -"
   sleep "\$STUB_QUEUE"
   echo "ccm-gpu-slot: live-claude holds \$(date +%s)"
   echo "ccm-gpu-slot: live-claude frees \$(date +%s)"
+  sed '1,/Running tests\/live/d' "\$STUB_APP_LOG"
+else
+  cat "\$STUB_APP_LOG"
 fi
-cat "\$STUB_APP_LOG"
 exit "\${STUB_APP_RC:-0}"
 STUB
 # perl (the runner's `own_group`): with STUB_NO_SETPGRP, a worker caught before its setpgrp, still in the runner's
@@ -309,17 +313,18 @@ mkdir -p "$TMP/bg-deadline" "$TMP/bg-term" "$TMP/bg-early/usertemp"
 bg_pids+=("$!")
 bg_names+=("bg-deadline")
 
-# A tree that queues for a GPU slot past the deadline is left to run.
+# A tree that queues for a GPU slot past the deadline is left to run. The deadline leaves a busy Mac seconds to start it in.
 sed 's/finished in [0-9.]*s/finished in 0.50s/' "$TMP/core.log" >"$TMP/bg-queue-core.log"
 sed 's/finished in [0-9.]*s/finished in 0.50s/' "$TMP/app.log" >"$TMP/bg-queue-app.log"
+cp "$TMP/opencode.log" "$TMP/bg-queue-opencode.log"
 mkdir -p "$TMP/bg-queue"
 (
   trap - EXIT INT TERM
   rc=0
-  env -u XDG_CONFIG_HOME STUB_OUT="$TMP/bg-queue" STUB_QUEUE=4 HOME="$BG_HOME" STUB_CORE_LOG="$TMP/bg-queue-core.log" \
-    STUB_OPENCODE_LOG="$TMP/opencode.log" STUB_APP_LOG="$TMP/bg-queue-app.log" PATH="$TMP/bin:$PATH" \
-    bash "$TMP/client/scripts/live-tests.sh" --budget 1 >"$TMP/bg-queue/out" 2>&1 </dev/null || rc=$?
-  [[ "$rc" == 0 ]] || fail "a run that queued 4 s with a deadline of 2 s exited $rc: $(cat "$TMP/bg-queue/out")"
+  env -u XDG_CONFIG_HOME STUB_OUT="$TMP/bg-queue" STUB_QUEUE=7 HOME="$BG_HOME" STUB_CORE_LOG="$TMP/bg-queue-core.log" \
+    STUB_OPENCODE_LOG="$TMP/bg-queue-opencode.log" STUB_APP_LOG="$TMP/bg-queue-app.log" PATH="$TMP/bin:$PATH" \
+    bash "$TMP/client/scripts/live-tests.sh" --budget 3 >"$TMP/bg-queue/out" 2>&1 </dev/null || rc=$?
+  [[ "$rc" == 0 ]] || fail "a run that queued 7 s with a deadline of 6 s exited $rc: $(cat "$TMP/bg-queue/out")"
 ) >"$TMP/bg-queue.log" 2>&1 </dev/null &
 bg_pids+=("$!")
 bg_names+=("bg-queue")

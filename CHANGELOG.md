@@ -128,6 +128,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Fixed**
 
+- **Agents can use their tools in a space on macOS 26 and older.** The guard that `ccm space sync` installs needed a command that only newer macOS has, so it refused every tool call there. Run `ccm space sync` once to get the new guard.
+
 - **Images in an unsent draft stay with it.** Images you attach but have not sent are still in the box when you switch sessions, open an automation, leave a new session's start screen, close the window or restart the app. A draft with only images now shows the draft icon in the sidebar too. On a remote machine with an older `ccm`, draft images last until you quit the app; update `ccm` there to keep them longer.
 
 - **Status badges keep their macOS space after the app loses its connection.** When the app's link to the ccm daemon dropped twice in quick succession, `session-status.json` listed every running session with no window, so tools that place badges by window, such as a status bar, showed none until you sent each session another message. Sessions now keep their window however often the link drops.

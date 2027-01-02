@@ -31,11 +31,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Client toolchain
+        working-directory: client
+        run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            client -> target
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # Remote machines run ccm-core on Linux; its transport and multi-machine tests are in its lib.
+      - name: Client domain and core unit tests
+        working-directory: client
+        run: cargo test -p ccm-domain -p ccm-core --lib --locked
       - name: CLI builds without Rune
         run: make cli-rune-free
       - name: The git install puts only ccm on PATH

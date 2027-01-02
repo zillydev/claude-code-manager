@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6a361decd7294384f25ed11f7c88394a21f7f5454168a677078378402aab7821 # shrinks to drop = Drop { before: [Send(Plain, Steer), Step(Text), Step(Call), Step(Background), ForeignStop, Step(Text), EndJob, ForeignStop], unheard: [ForeignStop], after: [] }
