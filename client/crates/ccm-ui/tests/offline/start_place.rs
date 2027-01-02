@@ -11,7 +11,8 @@ use ccm_ui::list::registry::{PickerRow, RowKind};
 use ccm_ui::state::{Menu, MenuItem, Pick};
 use rune::{Key, Mods, Runtime};
 
-use crate::projects::{has, key, leave, made, new_under, playing, project, says, send_first, went};
+use crate::header_zed::opened;
+use crate::projects::{act, has, key, leave, made, new_under, playing, project, says, send_first, went};
 use crate::registry::{UNCLONED, folder, hold_repo, publish, registry_seed, start};
 use crate::remote::{fleet, past_grace};
 use crate::support::{TestApp, click, cmd_shift, elements, escape, press, rect, settle, type_text};
@@ -142,6 +143,20 @@ fn work_is_renamed_from_the_title_as_from_the_sidebar() {
 
 fn says_place(app: &TestApp) -> String {
     says(app, "start-project")
+}
+
+#[test]
+fn a_repo_opens_in_zed_from_the_title_and_the_start_stays_where_it_was() {
+    let mut app = start(registry_seed());
+    new_under(&mut app, project("cm"));
+    open_places(&mut app);
+    act(&mut app, "workbench");
+    click(&mut app.rt, "project-zed");
+    let there = folder(&app.root, "wb");
+    opened(&mut app, &there, 1);
+    settle(&mut app.rt);
+    assert!(app.rt.state.session().open_menu_kind().is_none() && !has(&app, "menu"));
+    assert_eq!(says_place(&app), "claude-manager");
 }
 
 #[test]

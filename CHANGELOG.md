@@ -8,6 +8,8 @@ What changed in each release, written for people using the app. Build-time detai
 
 **Added**
 
+- **Open a repo in Zed from the project selector.** **Open in Zed** comes first in a repo's ⋯, so ⌘K then ↵ on a repo opens its main copy in a new Zed window and closes the selector. Archived repos have it too. It works from the sidebar, the Automations tab and a new session's title.
+
 - **Fork a session from the shell.** `ccm session fork <session>` copies a session up to a turn into a new one, for `ccm session send` to go on with. `--at <turn>` keeps through a turn, `--before <turn>` drops it and what follows, and with neither the copy ends after the last finished reply. It keeps the model and effort of the last reply it holds. `--name` titles it, and `--no-parent` keeps it out of the calling session's workers.
 - **Answer Codex while it keeps working.** When Codex asks something without stopping, the question now shows as a card above the box. Pick an option or type your own answer and it goes straight into the running turn. ✕ closes the card without answering. If the turn ends first, the card stays, and is still there when you reopen the session; your answer then starts the next turn. Until you answer or close it, the session shows the amber "waiting for you" dot, even while Codex works. The chat shows the question as one block instead of text followed by raw JSON.
 

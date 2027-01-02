@@ -41,7 +41,7 @@ pub fn show(app: &mut TestApp, at: usize) {
 }
 
 /// Waits until the last folder Zed was asked for is `there`, the `count`th.
-fn opened(app: &mut TestApp, there: &std::path::Path, count: usize) {
+pub fn opened(app: &mut TestApp, there: &std::path::Path, count: usize) {
     // An open that works answers nothing; the registry's load is queued behind it and wakes the window once it ran.
     app.backend.send(Command::Projects(ProjectsCommand::Load));
     let (opener, want) = (app.opener.clone(), ("zed".to_owned(), there.display().to_string()));

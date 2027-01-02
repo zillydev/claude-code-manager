@@ -16,6 +16,7 @@ use super::{State, keys};
 use crate::list::ProjectPick;
 use crate::list::automations::moved_ms;
 use crate::list::filter::last_turn_ms;
+use crate::list::projects::Folder;
 use crate::list::registry::{self, Counts, Folds, Label, PickerRow, Project, RowKind, Scope, Tallies, picker_rows, row_label};
 
 mod asks;
@@ -54,6 +55,7 @@ pub enum Refusal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectEdit {
+    Zed,
     Rename,
     Aliases,
     Link,
@@ -68,6 +70,7 @@ pub enum ProjectEdit {
 impl ProjectEdit {
     pub fn key(self) -> &'static str {
         match self {
+            ProjectEdit::Zed => "project-zed",
             ProjectEdit::Rename => "project-rename",
             ProjectEdit::Aliases => "project-aliases",
             ProjectEdit::Link => "project-link",
@@ -80,6 +83,7 @@ impl ProjectEdit {
 
     pub fn label(self) -> &'static str {
         match self {
+            ProjectEdit::Zed => "Open in Zed",
             ProjectEdit::Rename => "Rename",
             ProjectEdit::Aliases => "Edit aliases",
             ProjectEdit::Link => "Link to repo",
@@ -373,8 +377,8 @@ impl State {
         self.menu.picker.inline.as_ref().filter(|(id, _)| id == project).map(|(_, inline)| inline)
     }
 
-    /// The ⋯'s actions for `p`: a repo's names come from GitHub, so it is only put away and brought back, and only an
-    /// active workspace changes repo.
+    /// The ⋯'s actions for `p`: a repo's names come from GitHub, so it is only opened in Zed, put away and brought back,
+    /// and only an active workspace changes repo.
     pub fn project_edits(&self, p: Project<'_>) -> Vec<ProjectEdit> {
         let archived = p.archived_at_ms().is_some();
         let away = match archived {
@@ -387,7 +391,7 @@ impl State {
                 let link = if archived { Vec::new() } else { self.link_edits(w) };
                 [ProjectEdit::Rename, ProjectEdit::Aliases].into_iter().chain(link).chain([away]).collect()
             }
-            Project::Repo(_) => vec![away],
+            Project::Repo(_) => vec![ProjectEdit::Zed, away],
         }
     }
 
@@ -419,6 +423,13 @@ impl State {
             s.menu.picker.inline = Some((project.to_owned(), inline));
         };
         match edit {
+            ProjectEdit::Zed => {
+                let folder = Project::find(&self.data.projects, project).map(|p| Folder::local(p.path()));
+                self.close_menu();
+                if let Some(folder) = folder {
+                    self.open_in_zed(&folder);
+                }
+            }
             ProjectEdit::Rename => open(self, Inline::Rename { refused: None }, named),
             ProjectEdit::Aliases => open(self, Inline::Aliases { refused: None }, String::new()),
             ProjectEdit::Link | ProjectEdit::Relink => open(self, Inline::Repos { cursor: 0 }, String::new()),

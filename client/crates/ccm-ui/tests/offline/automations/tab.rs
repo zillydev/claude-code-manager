@@ -1,5 +1,7 @@
 use super::fixture::*;
-use crate::support::{click, elements, press, settle, type_text};
+use crate::header_zed::opened;
+use crate::projects::act;
+use crate::support::{click, cmd, elements, press, settle, type_text};
 use rune::{Key, Mods};
 
 fn rows(app: &crate::support::TestApp) -> Vec<(String, Vec<String>)> {
@@ -56,6 +58,23 @@ fn the_name_box_and_the_work_filter_are_the_tabs_own() {
     assert_eq!(rows(&app), []);
     assert_eq!(elements(&app.rt).text("automations-empty"), Some("No automation matches."));
     assert_eq!(app.rt.state.session().filters.project, None, "the Sessions tab keeps its own");
+}
+
+#[test]
+fn a_repo_opens_in_zed_from_the_tabs_work_filter() {
+    let mut app = pinned().start();
+    on_tab(&mut app);
+    cmd(&mut app.rt, 'p');
+    settle(&mut app.rt);
+    let there = app.rt.state.session().data().projects.repos.iter().find(|r| r.name == "yabai").map(|r| r.path.clone()).unwrap();
+    std::fs::create_dir_all(&there).unwrap();
+    act(&mut app, "yabai");
+    click(&mut app.rt, "project-zed");
+    opened(&mut app, there.as_ref(), 1);
+    settle(&mut app.rt);
+    assert_eq!(app.rt.state.session().open_menu_kind(), None);
+    assert!(app.rt.state.session().on_automations() && !elements(&app.rt).has("menu"));
+    assert_eq!(app.rt.state.session().automations.project, None, "it picks nothing");
 }
 
 #[test]

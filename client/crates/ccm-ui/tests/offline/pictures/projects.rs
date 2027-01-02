@@ -14,7 +14,7 @@ use crate::projects::{act, hover, lengthen, open_picker, pill, row_key, scroll_t
 use crate::registry::{UNCLONED, crowded_seed, hold_repo, mixed_todos, open_in, pid, ready, registry_seed, start_on};
 use crate::support::{TestApp, click, press, settle, type_text};
 
-pub const CASES: [Case; 42] = [
+pub const CASES: [Case; 44] = [
     Case { name: "projects-all", seed: registry_seed, setup: |app, _| open_picker(app), shows: &["menu", "space-pills"], sidebar: true },
     Case { name: "projects-unfolded", seed: crowded_seed, setup: unfolded, shows: &["menu", "space-pills"], sidebar: false },
     Case { name: "projects-hover", seed: registry_seed, setup: hovered, shows: &["menu"], sidebar: false },
@@ -30,6 +30,20 @@ pub const CASES: [Case; 42] = [
     Case { name: "projects-space-picked", seed: registry_seed, setup: space_picked, shows: &["project-label"], sidebar: true },
     Case { name: "projects-space-reopened", seed: registry_seed, setup: space_reopened, shows: &["menu", "check"], sidebar: true },
     Case { name: "projects-menu", seed: registry_seed, setup: row_menu, shows: &["project-menu"], sidebar: false },
+    Case {
+        name: "projects-menu-repo",
+        seed: registry_seed,
+        setup: repo_menu,
+        shows: &["project-zed", "project-menu-rule", "project-archive"],
+        sidebar: false,
+    },
+    Case {
+        name: "projects-menu-repo-archived",
+        seed: registry_seed,
+        setup: archived_repo_menu,
+        shows: &["project-zed", "project-menu-rule", "project-unarchive"],
+        sidebar: false,
+    },
     Case { name: "projects-menu-unlinked", seed: registry_seed, setup: standalone_menu, shows: &["project-link"], sidebar: false },
     Case {
         name: "projects-link-repos",
@@ -173,6 +187,18 @@ fn row_menu(app: &mut TestApp, _: (f32, f32)) {
     personal(app);
     unfold(app, "claude-manager");
     act(app, "Selector Redesign");
+}
+
+fn repo_menu(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    act(app, "claude-manager");
+}
+
+fn archived_repo_menu(app: &mut TestApp, _: (f32, f32)) {
+    personal(app);
+    click(&mut app.rt, "projects-archived");
+    settle(&mut app.rt);
+    act(app, "legacy-tauri");
 }
 
 /// The ⋯ menu of a feature under no repo.

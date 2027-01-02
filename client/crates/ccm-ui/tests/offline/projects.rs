@@ -11,10 +11,13 @@ use ccm_ui::list::projects::Folder;
 use ccm_ui::list::registry::{PickerRow, RowKind};
 use ccm_ui::state::chat::lazy::{LazyStep, LazyTarget};
 use ccm_ui::state::menus::item_key;
+use ccm_ui::state::projects::Inline;
 use ccm_ui::state::{Menu, Pick, Tab};
+use ccm_ui::tokens::palette;
 use rune::{Key, Mods, Runtime};
 use serde_json::json;
 
+use crate::header_zed::opened;
 use crate::registry::{
     LISTED, UNCLONED, all_stored, crowded_seed, edit_entry, folder, hold_repo, is_archived, newer_session, open_in, open_todos, pid,
     publish, put_away, ready, registry_seed, start, start_on, stored,
@@ -730,6 +733,107 @@ fn repos_without_workspaces_unfold_by_key_and_press_and_fold_away_when_the_popov
     type_text(&mut app.rt, "homel");
     let offered: Vec<Pick> = app.rt.state.session().menu_items(Menu::NewSession).into_iter().map(|i| i.pick).collect();
     assert!(matches!(&offered[0], Pick::Lazy(target) if target.repo.is_some()), "+ New finds a folded repo: {offered:?}");
+}
+
+/// A repo's label, its short name in the registry, and what its ⋯ offers under Open in Zed.
+const REPO_MENUS: [(&str, &str, &str); 2] = [("claude-manager", "cm", "Archive"), ("legacy-tauri", "tauri", "Unarchive")];
+
+/// Opens the selector on Personal with its archived rows listed.
+fn open_archived(app: &mut TestApp) {
+    open_picker(app);
+    pill(app, "personal");
+    click(&mut app.rt, "projects-archived");
+    settle(&mut app.rt);
+}
+
+/// Opens the ⋯ menu of the row labelled `label` with ⌘K.
+fn act_by_key(app: &mut TestApp, label: &str) {
+    app.rt.state.session_mut().menu.cursor = labels(app).iter().position(|l| l == label).unwrap();
+    cmd(&mut app.rt, 'k');
+    settle(&mut app.rt);
+    assert!(has(app, "project-menu"), "{label}");
+}
+
+#[test]
+fn a_repos_menu_opens_its_main_copy_in_zed_and_closes_the_selector() {
+    let mut app = start(registry_seed());
+    for (at, (label, name, away)) in REPO_MENUS.into_iter().enumerate() {
+        let there = folder(&app.root, name);
+        open_archived(&mut app);
+        act(&mut app, label);
+        assert_eq!(elements(&app.rt).texts_under("project-menu"), ["Open in Zed", away], "{label}");
+        let item = format!("project-{}", away.to_lowercase());
+        let [zed, rule, last] = ["project-zed", "project-menu-rule", &item].map(|key| rect(&app.rt, key));
+        assert!(zed[1] + zed[3] <= rule[1] && rule[1] + rule[3] <= last[1], "{label}: a rule between them: {zed:?} {rule:?} {last:?}");
+        assert!((zed[3] - last[3]).abs() < 0.1, "{label}: items of one height");
+        click(&mut app.rt, "project-zed");
+        opened(&mut app, &there, 2 * at + 1);
+        settle(&mut app.rt);
+        assert!(app.rt.state.session().open_menu_kind().is_none() && !has(&app, "menu") && !has(&app, "project-menu"), "{label}");
+
+        open_archived(&mut app);
+        act_by_key(&mut app, label);
+        key(&mut app, Key::Enter);
+        opened(&mut app, &there, 2 * at + 2);
+        assert!(app.rt.state.session().open_menu_kind().is_none() && !has(&app, "menu"), "{label}: ⌘K then ↵ does the same");
+        assert_eq!(app.rt.state.session().filters.project, None, "{label}: it picks nothing");
+        assert_eq!(is_archived(&app, name), away == "Unarchive", "{label}: nor is it put away or brought back");
+    }
+}
+
+#[test]
+fn arrows_cross_the_rule_in_a_repos_menu_and_return_takes_the_lit_item() {
+    let mut app = start(registry_seed());
+    let lit = |app: &TestApp, key: &str| paints_in(&app.rt, key, palette(true).highlight);
+    for (label, name, away) in REPO_MENUS {
+        open_archived(&mut app);
+        act_by_key(&mut app, label);
+        let item = format!("project-{}", away.to_lowercase());
+        // Past either end the highlight stays where it is.
+        for (step, on) in [(Key::Up, 0), (Key::Down, 1), (Key::Down, 1), (Key::Up, 0), (Key::Down, 1)] {
+            key(&mut app, step);
+            assert_eq!(app.rt.state.session().inline_on(&pid(name)), Some(&Inline::Menu { cursor: on }), "{label}");
+            assert_eq!((lit(&app, "project-zed"), lit(&app, &item)), (on == 0, on == 1), "{label}");
+        }
+        let was = is_archived(&app, name);
+        key(&mut app, Key::Enter);
+        app.pump_until("the registry's answer", |rt| {
+            rt.state.session().data().projects.repo(&pid(name)).is_some_and(|r| r.archived_at_ms.is_some() != was)
+        });
+        assert!(app.opener.effects().is_empty(), "{label}: nothing opened in Zed");
+        assert_eq!(app.rt.state.session().open_menu_kind(), Some(Menu::Project), "{label}: the selector stays for its undo");
+        escape(&mut app.rt);
+        settle(&mut app.rt);
+    }
+}
+
+#[test]
+fn a_workspaces_menu_has_no_open_in_zed() {
+    let mut app = start(registry_seed());
+    open_archived(&mut app);
+    unfold(&mut app, "claude-manager");
+    for (label, last) in
+        [("Selector Redesign", "Archive"), ("Todo Claims", "Unarchive"), ("Shared Hooks", "Archive"), ("Todo CLI Trial", "Unarchive")]
+    {
+        act(&mut app, label);
+        let offered = elements(&app.rt).texts_under("project-menu").join("|");
+        assert!(offered.starts_with("Rename|") && offered.ends_with(last) && !offered.contains("Zed"), "{label}: {offered}");
+        escape(&mut app.rt);
+        settle(&mut app.rt);
+    }
+}
+
+#[test]
+fn a_repo_with_no_main_copy_on_disk_says_so_once_the_selector_closed() {
+    let mut app = start(registry_seed());
+    open_picker(&mut app);
+    act(&mut app, "switchboard");
+    click(&mut app.rt, "project-zed");
+    app.pump_until("the refusal", |rt| elements(rt).has("zed-error"));
+    settle(&mut app.rt);
+    let gone = format!("{} no longer exists", folder(&app.root, UNCLONED).display());
+    assert_eq!(elements(&app.rt).texts_under("zed-error"), [gone.as_str()]);
+    assert!(app.rt.state.session().open_menu_kind().is_none() && app.opener.effects().is_empty());
 }
 
 #[test]
