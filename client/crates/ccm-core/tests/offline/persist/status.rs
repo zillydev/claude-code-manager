@@ -63,6 +63,7 @@ fn inputs<'a>(rows: &'a [SessionRow], hosted: &'a [HostedSession], viewed: &'a B
         rows,
         workers: &NO_WORKERS,
         asking: &NO_ASKS,
+        archived: &NO_ASKS,
         hosted,
         outside: &NOTHING_OUTSIDE,
         windows: &NO_WINDOWS,
@@ -342,4 +343,15 @@ fn a_question_the_cli_does_not_wait_on_reads_waiting_running_or_read_and_a_worke
     let doc = status_doc(&StatusInputs { asking: &asking, workers: &workers, ..inputs(&rows, &hosted, &viewed) });
     assert_eq!(states(&doc), [("hosted", Indicator::Waiting, true), ("read", Indicator::Waiting, false)]);
     assert!(doc.sessions.values().all(|s| s.awaiting_input));
+}
+
+#[test]
+fn an_archived_session_is_never_unread_and_still_says_what_runs() {
+    let t = NOW_MS - 60_000;
+    let rows = [row("cold", Some(t), true), row("warm", Some(t), true), row("working", Some(t), false), row("shown", Some(t), true)];
+    let viewed = rows.iter().map(|r| (r.id.clone(), t - 1)).collect();
+    let hosted = [host("warm", SessionState::Idle, None), host("working", SessionState::Running, None)];
+    let archived = BTreeSet::from(["cold", "warm", "working"].map(sid));
+    let doc = status_doc(&StatusInputs { archived: &archived, ..inputs(&rows, &hosted, &viewed) });
+    assert_eq!(states(&doc), [("shown", Indicator::Unread, false), ("warm", Indicator::Idle, true), ("working", Indicator::Running, true)]);
 }

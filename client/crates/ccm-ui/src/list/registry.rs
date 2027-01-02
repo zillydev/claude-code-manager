@@ -73,6 +73,13 @@ impl Tallies {
         self.all += 1;
     }
 
+    /// The folder of an archived `row` stays one to pick, for its fold, and counts nothing. A workspace is listed either way.
+    pub fn keep(&mut self, row: &SessionRow, place: Place<'_>) {
+        if let (Place::Stray, Some(folder)) = (place, Folder::of(row)) {
+            self.strays.entry(folder).or_default();
+        }
+    }
+
     fn of(&self, id: &str) -> Tally {
         self.workspaces.get(id).copied().unwrap_or_default()
     }

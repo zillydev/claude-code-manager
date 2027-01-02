@@ -149,6 +149,8 @@ ccm sessions retro --repo my-repo --since 14d --budget 1500
 ccm sessions sql "select provider, program, count(*) n from commands group by 1, 2 order by n desc limit 10"
 ```
 
+`list` leaves out the sessions archived in the app or with `ccm session archive`: `--archived` shows only those, `--all` shows both. Every other command here reads them too.
+
 Combine `--repo <repo>`, `--workspace <ref>` and `--space <space>` across session queries. Active and archived workspaces match their current names, aliases, and linked and open repos. Reading a snapshot alone opens no repo. A repo name covers all spaces unless narrowed. Outside workspaces, only `--repo` applies, matching whole folder components against the name and aliases, ignoring case. Sessions in migrated folders follow the longest matching current or former workspace path. An unreadable registry produces a warning and folder labels. Registry filters fail in that case.
 
 SQL views include `workspace` (name or outside folder), `repos` (comma-separated) and `space`. `sessions.cwd` retains the recorded folder. Use `turn_kind` on turns and prompts, `child_kind` on children and `post_kind` on board posts. Try `ccm sessions sql "select workspace, repos, space from sessions" --repo my-repo` or `ccm sessions find 'retry' --by workspace`.
@@ -170,6 +172,7 @@ ccm session watch "$ID"         # follow its tool calls and replies
 ccm session stop "$ID"          # interrupt the running turn; between turns, end its background work
 ccm session ls                  # workspace labels or folders for sessions the daemon knows
 ccm session close "$ID"         # end its host; files are never deleted
+ccm session archive "$ID"       # out of the app's list until its next turn; `unarchive` undoes it
 ```
 
 `$CCM_ORCH_RUNTIME_DIR` moves the daemon's socket (default: `ccm-<uid>` in the temp dir).

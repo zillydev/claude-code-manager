@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ccm_domain::archive::hidden;
+use ccm_domain::backend::MetaDoc;
 use ccm_domain::backend::find::{FindHit, FindPage};
 use ccm_domain::backend::projects::ProjectsDoc;
 use ccm_domain::find::query::in_window;
@@ -57,6 +59,8 @@ pub struct Selection {
     pub tagged: Option<HashSet<SessionId>>,
     /// `is:bookmarked`: each session's bookmarked message uuids, the only messages searched; others are skipped.
     pub bookmarks: Option<HashMap<SessionId, Vec<String>>>,
+    /// `is:archived`: the meta whose archived sessions, and the workers hidden with them, are the only ones searched.
+    pub archived: Option<Arc<MetaDoc>>,
 }
 
 impl SearchRequest {
@@ -81,7 +85,9 @@ impl Selection {
 }
 
 pub(super) fn search(rows: &[SessionRow], request: &SearchRequest) -> FindPage {
-    let files: Vec<SearchFile> = rows.iter().filter_map(|r| candidate(r, request)).collect();
+    let away = request.select.archived.as_ref().map(|meta| hidden(rows, meta));
+    let within = rows.iter().filter(|r| away.as_ref().is_none_or(|away| away.contains(&r.id)));
+    let files: Vec<SearchFile> = within.filter_map(|r| candidate(r, request)).collect();
     let filters = MessageFilters {
         text: request.text.clone(),
         role: request.role.clone(),

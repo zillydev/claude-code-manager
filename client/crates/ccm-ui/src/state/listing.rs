@@ -65,10 +65,10 @@ impl State {
         if self.held.as_ref().is_some_and(unheld) {
             self.held = None;
         }
-        let visible = self.admitted();
+        let (mut visible, mut away) = self.admitted();
         let window = self.filters.window;
-        self.relist_at =
-            window.and_then(|w| visible.iter().filter_map(|&at| self.row_at(at)).map(|r| last_turn_ms(r) + w.span_ms() + 1).min());
+        let shown = visible.iter().chain(&away).filter_map(|&at| self.row_at(at));
+        self.relist_at = window.and_then(|w| shown.map(|r| last_turn_ms(r) + w.span_ms() + 1).min());
         self.listed = self
             .top_level()
             .filter(|(_, r)| match self.place_of(r) {
@@ -76,10 +76,16 @@ impl State {
                 Place::Workspace(w) => !self.data.projects.tucked(w),
                 Place::Stray => true,
             })
+            .filter(|(_, r)| !self.is_archived(r))
             .count();
-        if !always && visible == self.visible {
+        let split = (visible.len(), away.len());
+        if self.archive.open {
+            visible.append(&mut away);
+        }
+        if !always && visible == self.visible && split == (self.archive.active, self.archive.held) {
             return;
         }
+        (self.archive.active, self.archive.held) = split;
         let shown: BTreeSet<&SessionId> = visible.iter().filter_map(|&at| self.row_at(at)).map(|r| &r.id).collect();
         let selection = self.selection.iter().filter(|id| shown.contains(id)).cloned().collect();
         self.selection = selection;
@@ -87,8 +93,8 @@ impl State {
         self.list_version += 1;
     }
 
-    /// The top-level rows the filters admit, in list order.
-    fn admitted(&self) -> Vec<usize> {
+    /// The top-level rows the filters admit, in list order, then the archived ones among them in the sort's.
+    fn admitted(&self) -> (Vec<usize>, Vec<usize>) {
         let labels: BTreeMap<&MachineId, String> = if self.data.has_remotes() {
             let machines: BTreeSet<&MachineId> = self.data.rows.iter().map(|r| &r.machine).collect();
             machines.into_iter().map(|m| (m, self.data.label_of(m))).collect()
@@ -97,12 +103,19 @@ impl State {
         };
         let candidate = |row| Candidate { row, place: self.place_of(row), machine: labels.get(&row.machine).map(String::as_str) };
         let reads = Reads { meta: &self.data.meta, projects: &self.data.projects, now_ms: self.shared.now_ms() };
-        let mut visible: Vec<usize> =
+        let mut admitted: Vec<usize> =
             self.top_level().filter(|(_, row)| self.filters.admits(&candidate(row), &reads)).map(|(at, _)| at).collect();
         let all: Vec<&SessionRow> = self.data.rows.iter().collect();
-        self.sort.order(&mut visible, &all, &self.data.meta, |r| self.project_name(r));
+        self.sort.order(&mut admitted, &all, &self.data.meta, |r| self.project_name(r));
+        let (away, mut visible): (Vec<usize>, Vec<usize>) =
+            admitted.into_iter().partition(|&at| all.get(at).is_some_and(|r| self.is_archived(r)));
         tier::group(&mut visible, |at| all.get(at).map_or(Tier::Other, |r| self.tier_of(r)));
-        visible
+        (visible, away)
+    }
+
+    /// Workers attached under the sessions the list counts; an archived owner's hide with it.
+    pub fn listed_workers(&self) -> usize {
+        self.workers.listed_attached(|owner| self.data.row(owner).is_some_and(|r| !self.is_archived(r)))
     }
 
     pub(super) fn row_at(&self, at: usize) -> Option<&SessionRow> {
@@ -120,6 +133,11 @@ impl State {
         if let Some(id) = self.active.as_ref().filter(|id| self.data.row(id).is_some_and(|r| self.status_tier(r) == Tier::Unread)) {
             self.held = Some(Held { id: id.clone(), mark: self.turn_mark(id) });
         }
+    }
+
+    /// Any of `sessions` held among the unread is let go; another keeps its place.
+    pub(super) fn release_held(&mut self, sessions: &[SessionId]) {
+        self.held.take_if(|held| sessions.contains(&held.id));
     }
 
     /// A turn on the held session since it was held, which may have run whole between this window's frames.

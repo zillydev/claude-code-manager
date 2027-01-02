@@ -1,5 +1,5 @@
-//! The user's own data about sessions, never written into a CLI's files: tags, aliases, notes, bookmarks and appearance
-//! modes (`<config>/session-meta.json`). Writes are a 3-way merge against the caller's `base`, so two
+//! The user's own data about sessions, never written into a CLI's files: tags, aliases, notes, bookmarks, appearance
+//! modes and archive marks (`<config>/session-meta.json`). Writes are a 3-way merge against the caller's `base`, so two
 //! windows editing at once both land.
 
 use std::collections::BTreeMap;
@@ -51,6 +51,9 @@ pub struct SessionMeta {
     /// The questions the user closed unanswered (`SessionRow::open_asks`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_asks: Vec<String>,
+    /// When the user archived it, epoch milliseconds: a turn newer than that brings it back (`archive::archived`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at_ms: Option<u64>,
 }
 
 impl SessionMeta {
@@ -99,6 +102,11 @@ pub enum MetaCommand {
     SetPromoted {
         session: SessionId,
         promoted: bool,
+    },
+    /// Archives `sessions` as of `at_ms`, or brings them back with none. Only a daemon that offers `wire::ARCHIVE` takes it.
+    SetArchived {
+        sessions: Vec<SessionId>,
+        at_ms: Option<u64>,
     },
     /// A CLI rename carries session metadata to the new id, filling in what it lacks.
     Rekey {

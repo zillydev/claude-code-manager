@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use ccm_domain::backend::meta::SessionMeta;
+use ccm_domain::archive::archived;
+use ccm_domain::backend::meta::{MetaDoc, SessionMeta};
 use ccm_domain::workers::WorkerGraph;
 use ccm_domain::{Provider, SessionId, SessionRow};
 
@@ -115,12 +116,12 @@ impl Shared {
         self.poll_todos();
         self.name_workspaces(&rows, &self.sync_projects());
         self.serve_logs();
-        self.publish(&rows);
+        self.publish(&rows, &self.resurface());
     }
 
     /// Reads the sessions that could be running (see `store::ACTIVITY_SECS`) and every Agy session an outside process
     /// holds.
-    fn probe(&self) {
+    pub(super) fn probe(&self) {
         let found = self.store.activity();
         let now = self.now_ms();
         let mut status = lock(&self.status);
@@ -182,18 +183,16 @@ impl Shared {
     }
 
     /// Writes the status file when publishing is on and what it says changed; removes this process's file when off.
-    pub(super) fn publish(&self, rows: &[SessionRow]) {
+    pub(super) fn publish(&self, rows: &[SessionRow], meta: &MetaDoc) {
         let publish = self.config().integrations.publish_status;
         let (workers, asking) = if publish && rows.iter().any(|r| r.spawned_by.is_some() || !r.open_asks.is_empty()) {
-            let meta = self.meta.load().map(|stored| stored.doc).unwrap_or_else(|err| {
-                eprintln!("ccm-core: reading worker promotions and closed questions: {err}");
-                Default::default()
-            });
             let asks = |r: &&SessionRow| SessionMeta::open_asks(meta.sessions.get(r.id.as_str()), r).next().is_some();
-            (WorkerGraph::new(rows, &meta), rows.iter().filter(asks).map(|r| r.id.clone()).collect())
+            (WorkerGraph::new(rows, meta), rows.iter().filter(asks).map(|r| r.id.clone()).collect())
         } else {
             (WorkerGraph::default(), BTreeSet::new())
         };
+        let put_away = |r: &&SessionRow| archived(meta.sessions.get(r.id.as_str()), r);
+        let archived = rows.iter().filter(put_away).map(|r| r.id.clone()).collect();
         let snapshot = self.hosts.status_snapshot();
         let (activity, numbers): (Vec<_>, Vec<_>) = snapshot.hosted.into_iter().unzip();
         let windows = snapshot.unhosted_windows;
@@ -255,6 +254,7 @@ impl Shared {
             rows,
             workers: &workers,
             asking: &asking,
+            archived: &archived,
             hosted: &hosted,
             outside: &outside,
             windows: &windows,

@@ -219,3 +219,44 @@ fn a_closed_question_stays_closed_beside_another_window_s_edit_and_after_a_rekey
     let doc = apply(&store, MetaCommand::Rekey { from: sid("a"), to: sid("b") });
     assert_eq!(doc.sessions["b"].closed_asks, ["q2", "q1"]);
 }
+
+#[test]
+fn an_archive_mark_merges_moves_with_a_rename_and_goes_with_a_return_to_workers() {
+    let dir = temp();
+    let store = MetaStore::new(dir.path().join("session-meta.json"));
+    let archive = |ids: &[&str], at_ms| MetaCommand::SetArchived { sessions: ids.iter().map(|id| sid(id)).collect(), at_ms };
+    let empty = MetaDoc::default();
+    let marked = apply(&store, archive(&["a", "b"], Some(7)));
+    let named = save(&store, &empty, alias(&empty, "a", "name")).doc;
+    assert_eq!((named.sessions["a"].archived_at_ms, named.sessions["b"].archived_at_ms), (Some(7), Some(7)), "a stale window keeps it");
+    assert!(!save(&store, &marked, empty).doc.sessions.contains_key("b"), "one that saw the mark takes it off");
+
+    apply(&store, archive(&["a"], Some(7)));
+    let moved = apply(&store, MetaCommand::Rekey { from: sid("a"), to: sid("a2") });
+    assert_eq!(moved.sessions["a2"].archived_at_ms, Some(7));
+    apply(&store, archive(&["later"], Some(9)));
+    let joined = apply(&store, MetaCommand::Rekey { from: sid("later"), to: sid("a2") });
+    assert_eq!(joined.sessions["a2"].archived_at_ms, Some(9), "the later of two");
+
+    let promote = |promoted| MetaCommand::SetPromoted { session: sid("a2"), promoted };
+    assert_eq!(apply(&store, promote(true)).sessions["a2"].archived_at_ms, Some(9));
+    assert_eq!(apply(&store, promote(false)).sessions["a2"].archived_at_ms, None);
+    assert_eq!(apply(&store, promote(true)).sessions["a2"].archived_at_ms, None, "nor does it come back with the next Keep");
+    apply(&store, archive(&["only"], Some(1)));
+    assert!(!apply(&store, archive(&["only"], None)).sessions.contains_key("only"), "an entry left with nothing is dropped");
+}
+
+/// `crates/core` reads the file for the CLI with no reach into this crate, so the two are held to one spelling here.
+#[test]
+fn the_shared_reader_reads_the_marks_this_store_writes() {
+    let dir = temp();
+    let config = ccm_core::persist::ConfigDir::new(dir.path());
+    let store = MetaStore::new(config.meta_json());
+    apply(&store, MetaCommand::SetArchived { sessions: vec![sid("a")], at_ms: Some(1_800_000_000_000) });
+    apply(&store, MetaCommand::SetPromoted { session: sid("w"), promoted: true });
+    let path = claude_code_manager_core::store::paths::session_meta_json(dir.path());
+    assert_eq!(path, config.meta_json());
+    let marks = claude_code_manager_core::store::session_meta::load(&path);
+    assert_eq!(marks.archived.into_iter().collect::<Vec<_>>(), [("a".to_owned(), 1_800_000_000_000)]);
+    assert_eq!(marks.promoted.into_iter().collect::<Vec<_>>(), ["w"]);
+}

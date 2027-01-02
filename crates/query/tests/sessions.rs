@@ -1112,7 +1112,7 @@ proptest! {
             sessions: only.iter().map(|s| s.to_string()).collect(),
             exclude: vec![],
             copies,
-            workers: false,
+            workers: false, archived: Default::default(),
         };
         let rows = |s: &Sessions, query: &str| -> Vec<Vec<String>> {
             let t = sql::query(s.conn(), query, sql::TIME_LIMIT).unwrap();

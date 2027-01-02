@@ -25,11 +25,13 @@ pub mod code {
 }
 
 pub const LINE_MIN: u32 = 1;
-pub const LINE_MAX: u32 = 5;
+pub const LINE_MAX: u32 = 6;
 /// From this line on, either end reads OpenCode's name; the whole message is lost on one that does not.
 pub const OPENCODE_LINE: u32 = 4;
 /// From this line on, a daemon reads `Fork`.
 pub const FORK_LINE: u32 = 5;
+/// From this line on, a daemon reads `Archive`.
+pub const ARCHIVE_LINE: u32 = 6;
 pub use ccm_domain::backend::run::Attempt;
 fn legacy_protocol() -> u32 {
     LINE_MIN
@@ -121,6 +123,11 @@ pub enum Request {
         #[serde(default)]
         all: bool,
     },
+    /// Puts sessions out of the app's list, or brings them back: all of them or, when one is at work, none.
+    Archive {
+        sessions: Vec<String>,
+        archived: bool,
+    },
     Ls(LsSpec),
     Watch {
         #[serde(default)]
@@ -146,6 +153,7 @@ impl Request {
                 ..
             } => OPENCODE_LINE,
             Self::Fork { .. } => FORK_LINE,
+            Self::Archive { .. } => ARCHIVE_LINE,
             Self::Automation(_)
             | Self::Spawn {
                 automation: Some(_),
@@ -166,6 +174,7 @@ impl Request {
                 ..
             } => Some("OpenCode"),
             Self::Fork { .. } => Some("`ccm session fork`"),
+            Self::Archive { .. } => Some("`ccm session archive`"),
             _ => None,
         }
     }
@@ -279,6 +288,11 @@ pub enum Response {
     },
     Closed {
         sessions: Vec<String>,
+    },
+    Archived {
+        sessions: Vec<String>,
+        /// False when they were brought back.
+        archived: bool,
     },
     Listing(Listing),
     /// A watch is live: every later line is one of its sessions'.

@@ -20,13 +20,13 @@ use std::sync::{Arc, Mutex, mpsc};
 
 pub mod workspace;
 
-struct Ui {
-    backend: DaemonBackend,
+pub struct Ui {
+    pub backend: DaemonBackend,
     queue: VecDeque<Event>,
     wake: mpsc::Receiver<()>,
 }
 impl Ui {
-    fn open(rig: &Rig, session: Option<&SessionId>) -> Self {
+    pub fn open(rig: &Rig, session: Option<&SessionId>) -> Self {
         let attach = Attach {
             local_preferences: false,
             views: session.into_iter().map(|s| (1, s.clone(), None)).collect(),
@@ -56,7 +56,7 @@ impl Ui {
             queue: VecDeque::new(),
         }
     }
-    fn until(&mut self, f: impl Fn(&Event) -> bool) -> Event {
+    pub fn until(&mut self, f: impl Fn(&Event) -> bool) -> Event {
         loop {
             self.queue.extend(self.backend.drain());
             if let Some(index) = self.queue.iter().position(|e| {

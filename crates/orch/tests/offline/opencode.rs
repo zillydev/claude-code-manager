@@ -531,6 +531,11 @@ fn a_request_an_older_daemon_cannot_read_names_the_daemon_and_is_never_sent() {
     };
     never_sent(spawn_on(Provider::OpenCode, "/w".into()), "OpenCode", 3);
     never_sent(fork, "`ccm session fork`", 4);
+    let archive = Request::Archive {
+        sessions: vec!["s".into()],
+        archived: true,
+    };
+    never_sent(archive, "`ccm session archive`", 5);
 }
 
 /// `request` to a daemon that speaks `line`, one short of what it needs.

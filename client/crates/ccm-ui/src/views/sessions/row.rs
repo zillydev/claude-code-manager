@@ -22,7 +22,7 @@ use crate::list::time::ago;
 use crate::state::row_menu::more_key;
 use crate::state::session_list::row_key;
 use crate::state::{MenuAnchor, State, TitleStatus, display_name, row_model_label, row_tokens_label, title_status};
-use crate::tokens::glyphs::{CIRCLE_CHECK, DRAFT, FORK, FORKED_FROM, MORE, NOTE, Status, WORKERS};
+use crate::tokens::glyphs::{ARCHIVE, CIRCLE_CHECK, DRAFT, FORK, FORKED_FROM, MORE, NOTE, Status, WORKERS};
 use crate::tokens::layout::points;
 use crate::tokens::{Theme, Tone, opacity, radii, size};
 
@@ -39,7 +39,7 @@ pub(super) fn session_row(s: &State, r: &SessionRow, t: &Theme) -> El {
     }
     let font = if status == Status::Unread { t.font.item_strong } else { t.font.item };
     let retitle = title_status(s.data(), &r.id);
-    let dim = retitle.as_ref().is_some_and(|r| !r.failed) || s.offline(&r.machine);
+    let dim = retitle.as_ref().is_some_and(|r| !r.failed) || s.offline(&r.machine) || s.is_archived(r);
     let ink = if dim { t.p.muted } else { t.p.text };
     let body = col().w_full().pl(t.space.lg).child(row().w_full().child(name_text(name.clone(), "title", font).color(ink)));
     let viewing = s.viewing_worker().filter(|_| open);
@@ -99,11 +99,12 @@ fn renaming_row(s: &State, r: &SessionRow, name: String, status: Status, (open, 
 }
 
 /// The status gutter (`pl-4`: the dot `left-1.5` in it, the check `left-0.5`), the provider's mark and the project's
-/// whole label in the accent (muted while its machine is offline), a remote's quiet `· <machine>` that gives way first, an unsent
-/// draft mark when present on an unselected row, and the time since the last turn.
+/// whole label in the accent (muted while its machine is offline or the session is archived), a remote's quiet `· <machine>` that gives way first, an unsent
+/// draft mark when present on an unselected row, an archived row's mark, and the time since the last turn.
 fn head(s: &State, r: &SessionRow, status: Status, (open, picked): (bool, bool), t: &Theme) -> El {
     let offline = s.offline(&r.machine);
-    let (ink, tone) = if offline { (t.p.muted, Tone::Muted) } else { (t.p.accent, Tone::Accent) };
+    let archived = s.is_archived(r);
+    let (ink, tone) = if offline || archived { (t.p.muted, Tone::Muted) } else { (t.p.accent, Tone::Accent) };
     let remote = r.machine != MachineId::Local;
     // Beside a caption the project's floor would leave a gap after a short name; the caption gives way first anyway.
     let project = if remote {
@@ -121,7 +122,8 @@ fn head(s: &State, r: &SessionRow, status: Status, (open, picked): (bool, bool),
         glyph(&DRAFT, size::META_ICON).color(color).key("draft").label("Unsent draft").help("Unsent draft")
     });
     let updated = text(ago(s.shared().now_ms(), last_turn_ms(r))).key("updated").font(t.font.caption).color(t.p.muted);
-    let trailing = row().gap(t.space.xs).center_y().children(draft).child(updated);
+    let away = archived.then(|| glyph(&ARCHIVE, size::META_ICON).color(t.p.muted).key("archived").label("Archived").help("Archived"));
+    let trailing = row().gap(t.space.xs).center_y().children(draft).children(away).child(updated);
     row()
         .w_full()
         .center_y()

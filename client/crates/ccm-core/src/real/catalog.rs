@@ -114,6 +114,12 @@ impl Shared {
         lock(&self.catalog.listing).rows.clone()
     }
 
+    /// `rows` with each session's state laid over it, as the windows see them.
+    pub(super) fn shown_rows(&self) -> Vec<SessionRow> {
+        let outside = self.outside(&mut lock(&self.status));
+        overlaid(&self.rows(), &self.hosts.activity(), &outside, self.now_ms())
+    }
+
     /// `session`'s row as discovery last listed it.
     pub(super) fn listed(&self, session: &SessionId) -> Option<SessionRow> {
         lock(&self.catalog.listing).rows.iter().find(|r| &r.id == session).cloned()

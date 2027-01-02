@@ -41,6 +41,12 @@ pub(crate) fn detach(excluded: &str) -> String {
 pub(crate) const SUMS: &str = "select w.spawn_root_key, 1, c.calls, c.failed, c.in_tok, c.out_tok
                           from x_sessions w join x_worker_totals c on c.session = w.session where w.spawn_root_key is not null and c.error is null";
 
+/// What a session's children add up to, beside its own counts; a session that failed to load has none recorded.
+pub(crate) fn rollup() -> String {
+    let sums = [("k.workers", "workers"), ("k.calls", "child_calls"), ("k.failed", "child_failed"), ("k.in_tok", "child_in_tok"), ("k.out_tok", "child_out_tok"), ("w.n", "swarms")];
+    sums.map(|(sum, name)| format!("iif(s.error is null, coalesce({sum}, 0), null) as {name}, ")).concat()
+}
+
 /// The workers of the sessions in scope, as rows of the `children` view.
 pub(crate) const CHILDREN: &str = "select w.owner_sid, w.sid, s.provider, w.workspace, w.repos, w.space, w.sid, 'spawned_worker',
                 iif(w.spawned_by = w.owner_sid, '', w.spawned_by), '', '', s.title, null,

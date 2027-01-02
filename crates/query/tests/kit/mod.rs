@@ -211,8 +211,12 @@ impl Root {
 
     /// Open with `(worker, the session that spawned it)` pairs, as `spawn-parents.json` records them.
     pub fn open_spawned(&self, scope: Scope, pairs: &[(&str, &str)]) -> Sessions {
+        self.open_marked(scope, pairs, &Default::default())
+    }
+
+    pub fn open_marked(&self, scope: Scope, pairs: &[(&str, &str)], marks: &claude_code_manager_core::store::session_meta::Marks) -> Sessions {
         let parents = pairs.iter().map(|(child, parent)| (child.to_string(), parent.to_string())).collect();
-        Sessions::open_with(&self.roots(), &self.cache(), scope, &Default::default(), &parents).unwrap()
+        Sessions::open_with(&self.roots(), &self.cache(), scope, &Default::default(), &parents, marks).unwrap()
     }
 
     pub fn all(&self) -> Sessions {

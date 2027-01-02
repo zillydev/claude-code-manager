@@ -52,7 +52,7 @@ fn the_sessions_tab_lists_counts_and_offers_none_of_an_automations_sessions() {
     }
     assert_eq!((state.listed_len(), state.visible_len()), (crate::registry::LISTED, crate::registry::LISTED));
     assert_eq!(state.workers.tally(&app.sid(OWN)), None, "a worker of the user's own that strayed there is not counted");
-    assert_eq!(state.workers.listed_attached(), 0);
+    assert_eq!(state.listed_workers(), 0);
     let run = state.workers.tally(&app.sid(RESOLVE)).unwrap();
     assert_eq!(run.total, 2, "the run's session keeps its own workers");
 

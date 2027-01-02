@@ -10,9 +10,10 @@ use std::borrow::Cow;
 use ccm_domain::backend::find::FindHit;
 use rune::{Direction, El, Span, col, el, rich, row, text};
 
-use super::super::parts::{button, chip, mono_provider, name_text, scrolling, side_project};
+use super::super::parts::{button, chip, glyph, mono_provider, name_text, scrolling, side_project};
 use crate::search::calendar::stamp;
 use crate::state::{ResultRow, State};
+use crate::tokens::glyphs::ARCHIVE;
 use crate::tokens::motion::STILL_GROWTH;
 use crate::tokens::{SNIPPET_LINES, Theme, Tone, radii, size};
 
@@ -103,6 +104,11 @@ fn session_header(s: &State, hit: &FindHit, t: &Theme) -> El {
     if s.workers.graph().is_attached(&r.id) {
         let owner = format!("worker of {}", s.worker_name(&s.row_for(&r.id)));
         title = title.child(name_text(owner, "worker-of", t.font.caption).color(t.p.muted));
+    }
+    // A worker hides with the session it works for.
+    if data.row(&s.row_for(&r.id)).is_some_and(|owner| s.is_archived(owner)) {
+        let mark = row().key("hit-archived").gap(t.space.xs).center_y().child(glyph(&ARCHIVE, size::META_ICON).color(t.p.muted));
+        title = title.child(mark.child(text("Archived").font(t.font.caption).color(t.p.muted)));
     }
     if let Some(meta) = data.meta.sessions.get(r.id.as_str()).filter(|m| !m.tags.is_empty()) {
         let chips = meta.tags.iter().map(|tag| chip(tag, data.tag_color(tag), t));

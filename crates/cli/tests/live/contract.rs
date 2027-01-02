@@ -21,6 +21,8 @@ fn a_live_verbs_usage_error_exits_64_and_a_readers_keeps_clap_s_2() {
         &["session", "fork", "x", "--at", "1", "--before", "2"],
         &["session", "fork", "x", "--parent", "y", "--no-parent"],
         &["session", "fork", "x", "--model", "opus"],
+        &["session", "archive"],
+        &["session", "unarchive", "x", "--file", "ids"],
         &["--root", "a", "--agy-root", "b", "--codex-root", "c", "--cache-dir", "d", "session", "wait"],
     ] {
         let out = env.run(args);
@@ -158,6 +160,8 @@ fn every_live_verbs_json_reads_back_as_the_daemons_response() {
         (&["session", "send", "--now"], "sent"),
         (&["session", "stop"], "stopped"),
         (&["session", "close"], "closed"),
+        (&["session", "archive"], "archived"),
+        (&["session", "unarchive"], "archived"),
     ];
     for (args, tag) in tags {
         let mut all: Vec<&str> = args.to_vec();

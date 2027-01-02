@@ -3,6 +3,7 @@
 //! backends build their finds here.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use ccm_domain::SessionId;
 use ccm_domain::backend::meta::MetaDoc;
@@ -12,8 +13,8 @@ use super::{SearchRequest, Selection};
 
 /// The request for `raw`'s page `page`; `None` for a query that narrows nothing (it must not walk every session on
 /// disk), or the query's errors (it never runs then). `offset_at` gives the UTC offset (minutes, local minus UTC) in
-/// effect at each `before:`/`after:` date. `meta` is read only when the query names a tag, `is:bookmarked` or
-/// `session:` (which also matches aliases).
+/// effect at each `before:`/`after:` date. `meta` is read only when the query names a tag, `is:bookmarked`,
+/// `is:archived` or `session:` (which also matches aliases).
 pub fn search_request(
     raw: &str,
     page: u32,
@@ -27,7 +28,11 @@ pub fn search_request(
     if !q.is_runnable() {
         return Ok(None);
     }
-    let doc = if !q.tags.is_empty() || q.bookmarked || q.session.is_some() { meta().map_err(|e| vec![e])? } else { MetaDoc::default() };
+    let doc = if !q.tags.is_empty() || q.bookmarked || q.archived || q.session.is_some() {
+        meta().map_err(|e| vec![e])?
+    } else {
+        MetaDoc::default()
+    };
     let names: HashMap<SessionId, String> =
         doc.sessions.iter().filter_map(|(id, m)| Some((SessionId::new(id.as_str()).ok()?, m.alias.clone()?))).collect();
     let tagged = (!q.tags.is_empty()).then(|| {
@@ -56,6 +61,7 @@ pub fn search_request(
             names,
             tagged,
             bookmarks,
+            archived: q.archived.then(|| Arc::new(doc)),
             ..Selection::default()
         },
     }))
@@ -80,6 +86,7 @@ mod tests {
             bookmarks: marks.iter().map(|m| (*m).to_owned()).collect(),
             mode: None,
             closed_asks: Vec::new(),
+            archived_at_ms: None,
         };
         doc.sessions.insert(A.to_owned(), meta(Some("Login fix"), &["Infra", "urgent"], &["m1"]));
         doc.sessions.insert(B.to_owned(), meta(None, &["infra"], &[]));
@@ -110,7 +117,10 @@ mod tests {
         );
         assert_eq!((r.role.as_deref(), r.tool.as_deref(), r.has_link), (Some("user"), Some("Bash"), true));
         assert_eq!((r.select.project.as_deref(), r.select.provider), (Some("web"), Some(ccm_domain::Provider::Agy)));
-        assert!(r.select.tagged.is_none() && r.select.bookmarks.is_none() && r.select.names.is_empty(), "no meta read");
+        assert!(
+            r.select.archived.is_none() && r.select.tagged.is_none() && r.select.bookmarks.is_none() && r.select.names.is_empty(),
+            "no meta read"
+        );
     }
 
     #[test]
@@ -130,6 +140,7 @@ mod tests {
         let r = request("is:bookmarked");
         let marks = r.select.bookmarks.unwrap_or_default();
         assert_eq!((ids(marks.keys()), marks.values().cloned().collect::<Vec<_>>()), (vec![A], vec![vec!["m1".to_owned()]]));
+        assert_eq!(request("is:archived").select.archived.as_deref(), Some(&doc()));
         let r = request("session:login");
         assert_eq!(
             (r.select.session.as_deref(), r.select.names.values().cloned().collect::<Vec<_>>()),

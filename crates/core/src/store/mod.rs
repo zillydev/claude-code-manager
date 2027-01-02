@@ -9,6 +9,7 @@ pub mod opencode;
 pub(crate) mod par;
 pub mod paths;
 pub mod recorded;
+pub mod session_meta;
 pub mod spawn_parents;
 pub mod sqlite;
 pub(crate) mod turn_find;

@@ -73,7 +73,7 @@ impl State {
     }
 
     /// `id` is read up to `at_ms`, in every window; false when it was already.
-    fn mark_read(&mut self, id: &SessionId, at_ms: i64) -> bool {
+    pub(super) fn mark_read(&mut self, id: &SessionId, at_ms: i64) -> bool {
         let moved = self.data.view(id, at_ms);
         if moved {
             self.shared.viewed(&self.key, id, at_ms);

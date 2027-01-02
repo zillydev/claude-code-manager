@@ -66,6 +66,10 @@ pub fn spawn_parents_json(config_dir: &Path) -> PathBuf {
     config_dir.join("spawn-parents.json")
 }
 
+pub fn session_meta_json(config_dir: &Path) -> PathBuf {
+    config_dir.join("session-meta.json")
+}
+
 pub fn todos_json(config_dir: &Path) -> PathBuf {
     config_dir.join("todos.json")
 }

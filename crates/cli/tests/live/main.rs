@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod batch;
+mod archive;
 mod contract;
 mod fork;
 mod listing;

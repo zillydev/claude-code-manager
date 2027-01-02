@@ -47,9 +47,9 @@ impl Workers {
         self.apart.contains(session)
     }
 
-    /// Workers attached under listed sessions; orphans of a deleted parent stay hidden.
-    pub fn listed_attached(&self) -> usize {
-        self.tallies.iter().filter(|(id, _)| self.at.contains_key(*id) && !self.is_apart(id)).map(|(_, t)| t.total).sum()
+    /// Workers attached under the listed sessions that `count`; orphans of a deleted parent stay hidden.
+    pub(super) fn listed_attached(&self, count: impl Fn(&SessionId) -> bool) -> usize {
+        self.tallies.iter().filter(|(id, _)| self.at.contains_key(*id) && !self.is_apart(id) && count(id)).map(|(_, t)| t.total).sum()
     }
 
     /// What `owner`'s attached workers do; `None` without any.
@@ -148,6 +148,12 @@ impl State {
         let newest =
             (!self.workers.at.contains_key(row)).then(|| self.workers.graph.descendants(&self.workers.owner(row)).into_iter().next());
         newest.flatten().unwrap_or_else(|| row.clone())
+    }
+
+    /// The rows of every worker attached under `owner`, newest turn first.
+    pub(super) fn workers_under(&self, owner: &SessionId) -> Vec<&SessionRow> {
+        let ids = self.workers.graph.descendants(&self.workers.owner(owner));
+        ids.iter().filter_map(|id| self.data.rows.get(*self.workers.at.get(id)?)).collect()
     }
 
     /// The open session, while it is an attached worker.

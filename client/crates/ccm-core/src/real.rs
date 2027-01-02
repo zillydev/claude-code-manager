@@ -6,6 +6,7 @@
 //! re-discovers and republishes as things change, and a follower per open transcript sends its deltas. Every answer
 //! goes through the outbox, whose wakers tell the windows.
 
+mod archive;
 mod automations;
 mod catalog;
 mod client;

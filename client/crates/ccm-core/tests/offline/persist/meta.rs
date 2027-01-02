@@ -40,6 +40,7 @@ fn a_missing_file_is_created_and_a_save_round_trips() {
     assert_eq!(names_in(dir.path()), ["session-meta.json"]);
     let mut doc = MetaDoc { tags: vec![tag("wip", "#e5534b", false)], ..MetaDoc::default() };
     let entry = SessionMeta {
+        archived_at_ms: Some(1_800_000_000_000),
         promoted: true,
         alias: Some("auth refactor".to_owned()),
         tags: vec!["wip".to_owned()],

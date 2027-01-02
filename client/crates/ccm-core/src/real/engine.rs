@@ -246,7 +246,7 @@ impl HostEngine {
     }
 
     pub fn publish_status(&self) {
-        self.shared.publish(&self.shared.rows());
+        self.shared.publish(&self.shared.rows(), &self.shared.resurface());
     }
 
     /// Freeze publication before detach so the outgoing daemon never publishes an empty host list.

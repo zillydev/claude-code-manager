@@ -17,7 +17,7 @@ pub const OPERATORS: [(&str, &str); 10] = [
     ("before", "a date, yyyy-mm-dd"),
     ("after", "a date, yyyy-mm-dd"),
     ("tag", "a tag the session carries"),
-    ("is", "bookmarked messages"),
+    ("is", "bookmarked messages or archived sessions"),
     ("tool", "a tool the message called"),
     ("has", "a link"),
     ("provider", "claude, agy, codex or opencode"),
@@ -128,7 +128,7 @@ fn values(key: &'static str, typed: &str, sources: &Sources) -> Vec<Suggestion> 
         "in" => named(&sources.projects),
         "provider" => fixed(&Provider::ALL.map(Provider::as_str)),
         "from" => fixed(&["user", "assistant"]),
-        "is" => fixed(&["bookmarked"]),
+        "is" => fixed(&["bookmarked", "archived"]),
         "has" => fixed(&["link"]),
         "session" => {
             let ids = session_values(&sources.sessions);

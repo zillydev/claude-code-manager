@@ -359,6 +359,14 @@ impl Shared {
         }
     }
 
+    /// Takes the last refused archive's word away in every window.
+    pub(super) fn dismiss_archive_failure(&self) {
+        let dismissed = lock(&self.catalog).take_archive_failure().is_some();
+        if dismissed {
+            self.wake_all(None);
+        }
+    }
+
     /// What became of the open `ticket` names; a failure is taken away in every window.
     pub(super) fn answer_zed(&self, ticket: u64) -> ZedAnswer {
         let answer = lock(&self.catalog).answer_zed(ticket);

@@ -436,10 +436,12 @@ fn a_command_an_older_daemon_cannot_decode_goes_as_one_it_can() -> Result<(), St
     let creates = Command::Composer(ComposerCommand::SetCreation { key: "lazy:dev".into(), id: Some("c1".into()) });
     let image = ccm_domain::backend::chat::ImageAttachment { media_type: "image/png".into(), base64: "iVBORw0K".into() };
     let writes = Command::WriteStashBlob { blob: "a.png".into(), image };
-    let asked = vec![chat(ChatCommand::CloseIdle), writes, creates];
+    let archives = Command::Meta(MetaCommand::SetArchived { sessions: vec![session.clone()], at_ms: Some(1) });
+    let asked = vec![chat(ChatCommand::CloseIdle), writes, creates, archives];
     // An image it has nowhere to keep is not sent at all.
-    let older = vec![chat(ChatCommand::Close { force: false }), Command::Composer(ComposerCommand::Load)];
-    let newer = vec![CLOSE_IDLE.into(), CREATIONS.into(), PROMPT_STASH.into()];
+    let (composer, meta) = (Command::Composer(ComposerCommand::Load), Command::Meta(MetaCommand::Load));
+    let older = vec![chat(ChatCommand::Close { force: false }), composer, meta];
+    let newer = vec![CLOSE_IDLE.into(), CREATIONS.into(), PROMPT_STASH.into(), ARCHIVE.into()];
     for (offered, sent) in [(Vec::<String>::new(), older), (newer, asked.clone())] {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let runtime = dir.path().join("run");
@@ -816,4 +818,46 @@ fn what_was_read_while_disconnected_reaches_the_daemon_after_its_window_moved_on
 
 fn id(session: &str) -> Result<SessionId, String> {
     SessionId::new(session).map_err(|e| e.to_string())
+}
+
+/// An archive held while the machine was away goes out once it connects, which may be the first the app hears that its
+/// daemon is older.
+#[test]
+fn an_archive_an_older_daemon_cannot_take_is_refused_by_the_machines_name_and_an_unarchive_goes_quietly() -> Result<(), String> {
+    let session = SessionId::new("test").map_err(|e| e.to_string())?;
+    let archive = |at_ms| Command::Meta(MetaCommand::SetArchived { sessions: vec![session.clone()], at_ms });
+    for (at_ms, told) in [(Some(1), vec!["This Mac runs an older ccm that cannot archive: update it first".to_owned()]), (None, vec![])] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let runtime = dir.path().join("run");
+        crate::transport::local::prepare_runtime(&runtime).map_err(|e| e.to_string())?;
+        let path = runtime.join("test.sock");
+        let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+        let server = std::thread::spawn(move || -> io::Result<Vec<Command>> {
+            let (mut s, _) = accept_offering(&listener, 1, Vec::new())?;
+            let mut heard = Vec::new();
+            loop {
+                match framing::read(&mut s)? {
+                    ClientFrame::Command { command, .. } => heard.push(command.0),
+                    ClientFrame::Ping(nonce) => framing::write(&mut s, &ServerFrame::Pong(nonce))?,
+                    ClientFrame::Detach => {
+                        framing::write(&mut s, &ServerFrame::Detached)?;
+                        return Ok(heard);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let backend = DaemonBackend::connect(&LocalSocketTransport(path), "test".into(), Attach::default())?;
+        backend.send(archive(at_ms));
+        backend.ping()?;
+        let said = backend.drain_with_operations().into_iter().filter_map(|(_, e)| match e {
+            Event::Failed { what, error } if what == "archive" => Some(error),
+            _ => None,
+        });
+        assert_eq!(said.collect::<Vec<_>>(), told);
+        backend.detach();
+        let heard = server.join().map_err(|_| "server panicked")?.map_err(|e| e.to_string())?;
+        assert_eq!(heard, [Command::Meta(MetaCommand::Load)], "the stored document takes back what the window showed");
+    }
+    Ok(())
 }

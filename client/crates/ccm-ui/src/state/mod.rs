@@ -1,6 +1,7 @@
 //! One window's state, and what every window shares (`Shared`: the backend, the window keys, the catalog and the
 //! window registry). Backend events reach the UI thread through `setup`'s waker and `poll`'s drain.
 
+pub mod archive;
 pub mod automations;
 pub mod board;
 mod bookmarks;
@@ -145,9 +146,11 @@ pub struct State {
     /// The in-session find bar.
     pub find_bar: FindBar,
     focus: KeyFocus,
-    /// The rows the filters admit (`row_at`), in list order, and a count of its changes for the virtual list.
+    /// The rows the filters admit (`row_at`), in list order, the archived ones last while their fold is open, and a count of its changes for the virtual list.
     visible: Vec<usize>,
-    /// How many sessions the list holds with no filter on: all but the registry's hidden ones.
+    /// The fold over the archived rows at the list's end, and the last archive's Undo.
+    archive: archive::Archive,
+    /// How many sessions the list holds with no filter on: all but the archived and the registry's hidden ones.
     listed: usize,
     list_version: u64,
     /// The open session, unread when the window came to its bottom: reading it leaves it among the unread.
@@ -260,6 +263,7 @@ impl State {
             find_bar: FindBar::default(),
             focus: KeyFocus::Body,
             visible: Vec::new(),
+            archive: archive::Archive::default(),
             listed: 0,
             list_version: 0,
             held: None,
@@ -308,7 +312,7 @@ impl State {
         &self.data.rows
     }
 
-    /// The rows the filters admit, in list order.
+    /// The rows the list shows, in its order: an open fold's archived ones last.
     pub fn visible(&self) -> impl Iterator<Item = &SessionRow> {
         self.visible.iter().filter_map(|&at| self.row_at(at))
     }
@@ -318,8 +322,9 @@ impl State {
         self.listed
     }
 
+    /// How many rows the filters admit, the archived ones aside.
     pub fn visible_len(&self) -> usize {
-        self.visible.len()
+        self.archive.active
     }
 
     pub fn visible_row(&self, at: usize) -> Option<&SessionRow> {
@@ -334,7 +339,7 @@ impl State {
         self.data.activity_of(session)
     }
 
-    /// The last failed command, but Open in Zed's (`zed_error`).
+    /// The last failed command, but Open in Zed's (`zed_error`) and an archive's (`archive_error`).
     pub fn load_error(&self) -> Option<&Failure> {
         self.data.failure.as_ref()
     }

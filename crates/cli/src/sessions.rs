@@ -9,9 +9,9 @@ use serde_json::json;
 
 use claude_code_manager_core::session::reader::{chars_for, find as reader_find, fmt_tok};
 use claude_code_manager_core::store::paths::{self, Roots};
-use claude_code_manager_core::store::spawn_parents;
+use claude_code_manager_core::store::{session_meta, spawn_parents};
 use claude_code_manager_query::out::{self, commas, plural, Commands, Entry, Zone};
-use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Scope, Sessions, Store};
+use claude_code_manager_query::{check, find, list, pack, prompts, report, scope, sql, store, Archived, Scope, Sessions, Store};
 
 use crate::{deliver, parse_tokens, OutArgs};
 use command::{shell_word, Command};
@@ -91,6 +91,7 @@ impl ScopeArgs {
             exclude: self.exclude.clone(),
             copies: self.copies,
             workers: self.workers,
+            archived: Archived::default(),
         })
     }
 
@@ -133,6 +134,35 @@ impl ScopeArgs {
     }
 }
 
+/// Which of the scope's sessions `list` shows by whether the user archived them.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub struct ShelfArgs {
+    /// Only archived sessions.
+    #[arg(long)]
+    archived: bool,
+    /// Archived sessions too.
+    #[arg(long, conflicts_with = "archived")]
+    all: bool,
+}
+
+impl ShelfArgs {
+    fn scope(self) -> Archived {
+        match (self.archived, self.all) {
+            (true, _) => Archived::Only,
+            (_, true) => Archived::Included,
+            _ => Archived::LeftOut,
+        }
+    }
+
+    fn flags(self) -> &'static str {
+        match self.scope() {
+            Archived::Only => " --archived",
+            Archived::Included => " --all",
+            Archived::LeftOut => "",
+        }
+    }
+}
+
 #[derive(Args, Debug, Clone, Default)]
 pub struct Page {
     /// Continue after a printed cursor.
@@ -168,6 +198,7 @@ pub struct TableArgs {
 #[derive(Subcommand, Debug)]
 pub enum SessionsOp {
     /// One line per session in scope: when it was last active, its prompts, calls and failures, its size. Start here.
+    /// Leaves archived sessions out unless one is named by --session; see --archived and --all.
     List {
         #[command(flatten)]
         scope: ScopeArgs,
@@ -181,6 +212,8 @@ pub enum SessionsOp {
         /// Full session IDs, one per line.
         #[arg(long, conflicts_with = "jsonl")]
         ids: bool,
+        #[command(flatten)]
+        shelf: ShelfArgs,
         #[command(flatten)]
         page: Page,
     },
@@ -377,17 +410,20 @@ fn table(s: &Sessions, head: &str, query: &str, t: &TableArgs, out: &OutArgs) ->
 }
 
 pub fn run(roots: &Roots, cache: Option<&Path>, commands: Commands, op: &SessionsOp) -> Result<()> {
-    let open = |args: &ScopeArgs| {
-        let scope = args.scope()?;
+    let open_shelf = |args: &ScopeArgs, archived: Archived| {
+        let scope = Scope { archived, ..args.scope()? };
         let registry = crate::registry::session_registry(scope.work != Default::default())?;
-        let parents = spawn_parents::load(&paths::spawn_parents_json(&paths::default_config_dir()));
-        let mut s = Sessions::open_with(roots, &cache_dir(cache)?, scope, &registry, &parents)?;
+        let config = paths::default_config_dir();
+        let parents = spawn_parents::load(&paths::spawn_parents_json(&config));
+        let marks = session_meta::load(&paths::session_meta_json(&config));
+        let mut s = Sessions::open_with(roots, &cache_dir(cache)?, scope, &registry, &parents, &marks)?;
         s.header.commands = commands.clone();
         Ok(s)
     };
+    let open = |args: &ScopeArgs| open_shelf(args, Archived::default());
     match op {
-        SessionsOp::List { scope, out, sort, json, ids, page } => {
-            let s = open(scope)?;
+        SessionsOp::List { scope, out, sort, json, ids, shelf, page } => {
+            let s = open_shelf(scope, shelf.scope())?;
             let rows = list::rows(s.conn(), list::Sort::parse(sort)?)?;
             if *json || *ids || page.jsonl {
                 eprint!("{}", s.header.text(s.scope.copies));
@@ -403,7 +439,7 @@ pub fn run(roots: &Roots, cache: Option<&Path>, commands: Commands, op: &Session
             }
             let (columns, entries) = list::entries(&rows, Zone::Local);
             let sorted = if sort == "recent" { String::new() } else { format!(" --sort {sort}") };
-            let command = Command::new(format!("{} list{}{sorted}", s.header.commands.sessions, scope.flags()));
+            let command = Command::new(format!("{} list{}{}{sorted}", s.header.commands.sessions, scope.flags(), shelf.flags()));
             let head = format!("{}{columns}", s.header.text(s.scope.copies));
             deliver(&paged(&head, &entries, page, out, "session", &command)?, out)
         }

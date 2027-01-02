@@ -45,6 +45,10 @@ pub const CREATIONS: &str = "composer_creations";
 /// A daemon, or a session's shim, that takes `ChatCommand::CloseIdle`.
 pub const CLOSE_IDLE: &str = "close_idle";
 
+/// A daemon that takes `MetaCommand::SetArchived` and keeps `SessionMeta::archived_at_ms`, which an older one drops on its
+/// next write.
+pub const ARCHIVE: &str = "session_archive";
+
 /// What this desktop decodes or sends beyond `PROTOCOL`, declared in every `Attach`.
 pub fn desktop_capabilities() -> Vec<String> {
     vec![USAGE.into(), MEDIA_SNAPSHOTS.into(), PROJECTS.into(), TODOS.into(), READ_AT_BOTTOM.into(), AUTOMATIONS.into(), OPENCODE.into()]

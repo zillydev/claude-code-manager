@@ -8,6 +8,7 @@
 
 pub mod ansi;
 pub mod appearance;
+pub mod archive;
 pub mod backend;
 pub mod deep_link;
 pub mod details;

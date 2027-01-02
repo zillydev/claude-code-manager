@@ -39,7 +39,7 @@ fn each_operator_family_suggests_its_values_at_the_caret() {
         ("provider:", &["claude", "agy", "codex", "opencode"]),
         ("in:web", &["web-app"]),
         ("from:", &["user", "assistant"]),
-        ("is:", &["bookmarked"]),
+        ("is:", &["bookmarked", "archived"]),
         ("has:", &["link"]),
         ("session:release", &["Release notes 0.9"]),
     ];

@@ -44,6 +44,11 @@ pub fn human(response: &Response) -> String {
                 sessions.join(", ")
             }
         ),
+        Response::Archived { sessions, archived } => format!(
+            "{} {}\n",
+            if *archived { "archived" } else { "unarchived" },
+            sessions.join(", ")
+        ),
         Response::Listing(listing) => table(listing),
         Response::Watching { sessions } if sessions.is_empty() => {
             "watching every session\n".to_owned()

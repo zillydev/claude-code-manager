@@ -3,9 +3,10 @@
 
 use std::collections::HashMap;
 
-use ccm_domain::SessionId;
+use ccm_domain::{SessionId, SessionRow};
 use rune::{ElementInfo, Live, Tx};
 
+use super::archive::{Entry, FOLD};
 use super::{State, Tab};
 
 /// The list's scroll viewport.
@@ -68,7 +69,7 @@ impl State {
             (reveal, true) => tx.read_elements(move |shell: &mut crate::WindowShell, elements, tx| {
                 let s = shell.session_mut();
                 let held = s.held_row(elements).filter(|&held| reveal.as_ref().is_none_or(|id| s.stays_in_view(elements, held, id)));
-                match (held.and_then(|(place, at)| Some((row_key(&s.visible_row(place)?.id), at))), reveal) {
+                match (held.and_then(|(place, at)| Some((s.entry_key(place)?, at))), reveal) {
                     (Some((key, at)), _) => tx.scroll_key_to(key, at),
                     (None, Some(id)) => tx.scroll_into_view_in(LIST, row_key(&id)),
                     (None, None) => {}
@@ -76,6 +77,22 @@ impl State {
             }),
             (None, false) => {}
         }
+    }
+
+    /// The list's line at `at` by its element's key.
+    pub fn entry_key(&self, at: usize) -> Option<String> {
+        Some(match self.entry(at)? {
+            Entry::Session(r) => row_key(&r.id),
+            Entry::Fold => FOLD.to_owned(),
+        })
+    }
+
+    /// Every shown row with its place among the list's lines.
+    fn placed(&self) -> impl Iterator<Item = (usize, &SessionRow)> {
+        (0..self.entries_len()).filter_map(|at| match self.entry(at)? {
+            Entry::Session(r) => Some((at, r)),
+            Entry::Fold => None,
+        })
     }
 
     /// Whether the listed order moved since the scroll last followed it.
@@ -109,7 +126,7 @@ impl State {
             .collect();
         rows.sort_by(|a, b| a.1.total_cmp(&b.1));
         rows.dedup_by(|a, b| a.0 == b.0);
-        let at: HashMap<&str, usize> = self.visible().enumerate().map(|(at, r)| (r.id.as_str(), at)).collect();
+        let at: HashMap<&str, usize> = self.placed().map(|(at, r)| (r.id.as_str(), at)).collect();
         let listed: Vec<(usize, f32, bool)> =
             rows.iter().filter_map(|&(id, y, rh)| Some((*at.get(id)?, y - top, y + rh > top && y < top + h))).collect();
         let places: Vec<(usize, bool)> = listed.iter().map(|&(place, _, shown)| (place, shown)).collect();
@@ -120,9 +137,9 @@ impl State {
     /// Whether `id`'s row lies whole in view once the row at `place` is held `at` below the viewport's top, from the
     /// drawn heights of the rows between them; a row not drawn yet counts as out of view.
     fn stays_in_view(&self, drawn: &[ElementInfo], (place, at): (usize, f32), id: &SessionId) -> bool {
-        let Some(opened) = self.visible().position(|r| r.id == *id) else { return false };
+        let Some((opened, _)) = self.placed().find(|(_, r)| r.id == *id) else { return false };
         let live = |key: &str| drawn.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect);
-        let height = |p: usize| live(&row_key(&self.visible_row(p)?.id)).map(|r| r[3]);
+        let height = |p: usize| live(&self.entry_key(p)?).map(|r| r[3]);
         let span: Option<f32> = (place.min(opened)..place.max(opened)).map(height).sum();
         let (Some(span), Some(rh), Some([_, _, _, h])) = (span, height(opened), live(LIST)) else { return false };
         let y = if opened >= place { at + span } else { at - span };

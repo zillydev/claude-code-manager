@@ -1,4 +1,4 @@
-//! The main pane on the canvas: the notices a refused link, a failed command or a failed Open in Zed left, then an attached worker's path to
+//! The main pane on the canvas: the notices a refused link, a failed command, a refused archive or a failed Open in Zed left, then an attached worker's path to
 //! what spawned it, the open session's header bar, its find bar and banners over the reading column its transcript draws in and the chat dock under it, a new
 //! session's bar over its start screen (or, once its first prompt went, its live transcript and dock), or the empty
 //! state when no session is open. An automation's page takes the pane whole, and a session of one names it above. A new workspace's start screen stands there until its first send.
@@ -53,6 +53,9 @@ pub(super) fn main(root: &crate::WindowShell, t: &Theme) -> El {
             )
         }),
         s.load_error().map(|failure| notice("load-error", &failure.to_string(), Tone::Danger, None, t)),
+        s.archive_error().map(|failure| {
+            notice("archive-error", &failure.error, Tone::Warning, Some(|w: &mut WindowShell| w.session_mut().dismiss_archive_error()), t)
+        }),
         s.zed_error().map(|failure| {
             notice("zed-error", &failure.error, Tone::Danger, Some(|w: &mut WindowShell| w.session_mut().dismiss_zed_error()), t)
         }),

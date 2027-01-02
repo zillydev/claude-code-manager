@@ -5,7 +5,7 @@ use crate::daemon::disk;
 use crate::journal::{Index, Live};
 use crate::machine::{ConnId, Input, listing};
 use crate::protocol::{Envelope, Listing, LsSpec, OPENCODE_LINE, Request, Response};
-use ccm_domain::Provider;
+use ccm_domain::{Provider, SessionId};
 use claude_code_manager_core::store::paths::id_starts_with;
 
 impl Daemon {
@@ -133,6 +133,12 @@ impl Daemon {
                 },
             );
         }
+        if let Request::Archive { sessions, archived } = request {
+            let response = self
+                .archive(sessions, archived)
+                .unwrap_or_else(Response::error);
+            return self.reply(conn, response, true);
+        }
         for id in named(&mut request) {
             if self.machine.session(id).is_some() {
                 continue;
@@ -202,6 +208,24 @@ impl Daemon {
         {
             self.subscribe(conn, token, &sessions, tools_only);
         }
+    }
+
+    /// The sessions stay as unknown to the machine as they were: nothing here runs one.
+    fn archive(&self, sessions: Vec<String>, archived: bool) -> Result<Response, String> {
+        let mut ids: Vec<SessionId> = Vec::new();
+        for named in sessions {
+            let id = match self.machine.session(&named) {
+                Some(known) => known.id.clone(),
+                None => disk::open(&self.roots, &named)?.session_id,
+            };
+            let id = SessionId::new(id).map_err(|e| e.to_string())?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        self.host.engine.set_archived(&ids, archived)?;
+        let sessions = ids.into_iter().map(String::from).collect();
+        Ok(Response::Archived { sessions, archived })
     }
 
     /// Has a request from an OpenCode session's command come from the session the user started, a subagent's too.
@@ -354,9 +378,9 @@ fn named(request: &mut Request) -> Vec<&mut String> {
         | Request::Answer { session, .. }
         | Request::Stop { session } => vec![session],
         Request::Wait(spec) => spec.sessions.iter_mut().collect(),
-        Request::Close { sessions, .. } | Request::Watch { sessions, .. } => {
-            sessions.iter_mut().collect()
-        }
+        Request::Close { sessions, .. }
+        | Request::Archive { sessions, .. }
+        | Request::Watch { sessions, .. } => sessions.iter_mut().collect(),
         Request::Automation(_)
         | Request::ReserveWorkspace { .. }
         | Request::Reload

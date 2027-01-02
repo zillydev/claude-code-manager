@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use claude_code_manager_core::registry::{Registry, WorkFilter};
 use claude_code_manager_core::store::paths::label_from_cwd;
+use claude_code_manager_core::store::session_meta::Marks;
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
@@ -15,6 +16,7 @@ use claude_code_manager_core::store::Provider;
 
 use crate::out::{commas, plural, Commands};
 use crate::rows::iso;
+use crate::archived::{self, Archived};
 use crate::workers;
 
 /// The sessions and the span of time a command reads.
@@ -33,6 +35,7 @@ pub struct Scope {
     pub copies: bool,
     /// Include the sessions agents spawned as workers; one named in `sessions` is included either way.
     pub workers: bool,
+    pub archived: Archived,
 }
 
 /// `7d`, `36h`, `90m`, `2w`: an age.
@@ -131,8 +134,8 @@ const VIEWS: &[&str] = &[
 
 /// Create the views `sessions`, `turns`, `prompts`, `replies`, `calls`, `questions`, `events`, `commands`,
 /// `failures`, `children`, `workflows`, `swarms` and `board` on `conn`, narrowed to `scope`. `parents` maps each
-/// spawned worker's id to the id of the session that spawned it.
-pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &BTreeMap<String, String>) -> Result<()> {
+/// spawned worker's id to the id of the session that spawned it, and `marks` holds what the user archived.
+pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &BTreeMap<String, String>, marks: &Marks) -> Result<()> {
     let mut stored: Vec<Stored> = Vec::new();
     {
         let mut q = conn.prepare("select key, id, birth_ns, stamp, cwd from s_sessions")?;
@@ -176,7 +179,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
         "drop table if exists temp.x_copy; drop table if exists temp.x_sessions;
          create temp table x_copy(session int, n int, primary key(session, n)) without rowid;
          create temp table x_sessions(session integer primary key, sid text not null, forked_from text, copied int not null, workspace text, repos text, space text, label text, in_scope int not null,
-           spawned_by text, spawn_root text, spawn_root_key int, skipped int not null default 0);
+           spawned_by text, spawn_root text, spawn_root_key int, skipped int not null default 0, archived int not null, put_away int not null default 0);
          create index temp.x_sessions_sid on x_sessions(sid);
          create index temp.x_sessions_root on x_sessions(spawn_root_key);
          begin;",
@@ -229,8 +232,9 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
         // A session not stored is named as far as no stored id shares, so the name never opens another session.
         let name_of = |id: &str| by_id.get(id).map_or_else(|| short_id(id, stored.iter().map(|s| s.id.as_str())), |p| sids[&p.id].clone());
         let mut insert = conn.prepare(
-            "insert into x_sessions values (?1, ?2, ?3, (select count(*) from x_copy where session = ?1), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0)",
+            "insert into x_sessions values (?1, ?2, ?3, (select count(*) from x_copy where session = ?1), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, 0)",
         )?;
+        let turns = archived::owners_turns(conn, stored.iter().map(|s| (s.key, s.id.as_str())), marks, parents)?;
         for s in &stored {
             // The stamp names the session it was forked from; without one, the owner of its first copied turn.
             let from = match &s.stamp {
@@ -247,7 +251,8 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
             insert.execute(params![s.key, sids[&s.id], from,
                 name, work.map(|w|w.repos.join(",")),work.map(|w|&w.workspace.space),label,keep,
                 worker.as_ref().map(|w| name_of(w.parent)), worker.as_ref().map(|w| name_of(w.root)),
-                worker.and_then(|w| by_id.get(w.root)).map(|r| r.key)])?;
+                worker.and_then(|w| by_id.get(w.root)).map(|r| r.key),
+                marks.hides(&s.id, parents, |owner| turns.get(owner).copied())])?;
         }
     }
 
@@ -273,6 +278,7 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
              where t.session = s.key {turn_window} {not_copy})));
          {detach_excluded}
          {skip_workers}
+         {put_away}
          commit;
 
          create temp view x_window as
@@ -378,21 +384,16 @@ pub fn attach(conn: &Connection, scope: &Scope, registry: &Registry, parents: &B
         question_window = window("q.ts"),
         event_window = window("e.ts"),
         board_window = window("b.ts"),
-        rollup = rollup(),
+        rollup = workers::rollup(),
         detach_excluded = workers::detach(&excluded),
         skip_workers = if scope.workers { String::new() } else { workers::skip(&named) },
+        put_away = scope.archived.narrow(&named),
         worker_sums = workers::SUMS,
         worker_children = workers::CHILDREN,
         worker_views = workers::views(scope.copies, not_copy),
     );
     conn.execute_batch(&sql)?;
     Ok(())
-}
-
-/// What a session's children add up to, beside its own counts; a session that failed to load has none recorded.
-fn rollup() -> String {
-    let sums = [("k.workers", "workers"), ("k.calls", "child_calls"), ("k.failed", "child_failed"), ("k.in_tok", "child_in_tok"), ("k.out_tok", "child_out_tok"), ("w.n", "swarms")];
-    sums.map(|(sum, name)| format!("iif(s.error is null, coalesce({sum}, 0), null) as {name}, ")).concat()
 }
 
 /// The scope's totals and what was left out: the first lines of every command's output.
@@ -416,6 +417,8 @@ pub struct Header {
     pub unreached_workers: usize,
     /// Sessions in scope that are spawned workers themselves.
     pub included_workers: usize,
+    /// Archived sessions inside every other filter, left out of all views.
+    pub archived: usize,
     /// Sessions in scope that failed to load, with the workers a filter skipped and those of an owner in scope.
     pub unreadable: usize,
     pub commands: Commands,
@@ -441,6 +444,7 @@ pub fn header(conn: &Connection) -> Result<Header> {
         [],
         |r| Ok((n(r, 0)?, n(r, 1)?)),
     )?;
+    h.archived = archived::left_out(conn)?;
     // A worker is read with its owner, so its failure counts even where a filter such as --session leaves the worker itself out.
     h.unreadable = conn.query_row(
         "select count(*) from x_sessions x join s_sessions s on s.key = x.session left join x_sessions o on o.session = x.spawn_root_key
@@ -478,6 +482,7 @@ impl Header {
                 ));
             }
         }
+        out.push_str(&archived::coverage(self.archived));
         if self.unreadable > 0 {
             out.push_str(&format!(
                 "failed to load: {} · list them: {} cache --errors\n",

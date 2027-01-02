@@ -4,6 +4,7 @@
 //! a recording Zed opener. Every wait is for the event itself, through the backend's waker, bounded by a deadline a
 //! passing run never reaches.
 
+mod archive;
 mod chat;
 mod codex;
 mod codex_title;

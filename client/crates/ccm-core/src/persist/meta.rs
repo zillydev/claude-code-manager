@@ -1,7 +1,8 @@
-//! `session-meta.json`: the user's tags, aliases, notes, bookmarks and appearance modes. Never written into a CLI's own
+//! `session-meta.json`: the user's tags, aliases, notes, bookmarks, appearance modes and archive marks. Never written into a CLI's own
 //! files (a live CLI writes those). Every write is read, merge (`merge::merged`) and write under the file's process-wide
 //! lock, and raises the rev only when the file changed, so windows hearing saves and replies out of order keep the newest.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -110,7 +111,8 @@ impl MetaStore {
         })
     }
 
-    /// Gives the fork `to` its source's tags and the alias `name`; an alias, a note and bookmarks are not inherited.
+    /// Gives the fork `to` its source's tags and the alias `name`; an alias, a note, bookmarks and an archive mark are not
+    /// inherited.
     pub(crate) fn fork(&self, from: &SessionId, to: &SessionId, name: Option<&str>) -> io::Result<Stored> {
         self.update(None, |current| {
             let tags = current.sessions.get(from.as_str()).map(|m| m.tags.clone()).unwrap_or_default();
@@ -122,6 +124,30 @@ impl MetaStore {
                 doc = edited(&doc, MetaCommand::SetAlias { session: to.clone(), alias: Some(name.to_owned()) });
             }
             doc
+        })
+    }
+
+    /// Archives each session as of its own time, in one write.
+    pub(crate) fn archive(&self, marks: &BTreeMap<SessionId, u64>) -> io::Result<Stored> {
+        self.update(Some(&MetaDoc::default()), |current| {
+            let mut doc = current.clone();
+            for (id, at) in marks {
+                doc.sessions.entry(id.to_string()).or_default().archived_at_ms = Some(*at);
+            }
+            doc
+        })
+    }
+
+    /// Brings back the sessions `seen` names with the archive mark each had when read: one archived afresh since stays.
+    pub(crate) fn resurface(&self, seen: &BTreeMap<String, u64>) -> io::Result<Stored> {
+        self.update(None, |current| {
+            let mut doc = current.clone();
+            for (id, at) in seen {
+                if let Some(entry) = doc.sessions.get_mut(id) {
+                    entry.archived_at_ms.take_if(|now| now == at);
+                }
+            }
+            merge::normalized(doc)
         })
     }
 
@@ -170,7 +196,20 @@ pub fn edited(current: &MetaDoc, command: MetaCommand) -> MetaDoc {
                 e.closed_asks.push(ask);
             }
         }),
-        MetaCommand::SetPromoted { session, promoted } => with_entry(current, session.as_str(), |e| e.promoted = promoted),
+        MetaCommand::SetPromoted { session, promoted } => with_entry(current, session.as_str(), |e| {
+            e.promoted = promoted;
+            // Under its owner again it hides and shows with it, so a mark of its own would surprise the next Keep.
+            if !promoted {
+                e.archived_at_ms = None;
+            }
+        }),
+        MetaCommand::SetArchived { sessions, at_ms } => {
+            let mut doc = current.clone();
+            for session in sessions {
+                doc.sessions.entry(session.into()).or_default().archived_at_ms = at_ms;
+            }
+            doc
+        }
         MetaCommand::SetMode { session, mode } => with_entry(current, session.as_str(), |e| e.mode = mode),
         MetaCommand::Rekey { from, to } => rekeyed(current, from.as_str(), to.as_str()),
     };
@@ -195,6 +234,7 @@ fn rekeyed(doc: &MetaDoc, from: &str, to: &str) -> MetaDoc {
     let Some(moved) = doc.sessions.remove(from) else { return doc };
     let e = doc.sessions.entry(to.to_owned()).or_default();
     e.promoted |= moved.promoted;
+    e.archived_at_ms = e.archived_at_ms.max(moved.archived_at_ms);
     e.alias = e.alias.take().or(moved.alias);
     e.note = e.note.take().or(moved.note);
     e.mode = e.mode.take().or(moved.mode);

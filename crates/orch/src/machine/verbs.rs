@@ -26,6 +26,7 @@ impl Machine {
             Request::Automation(_)
             | Request::Reload
             | Request::ReserveWorkspace { .. }
+            | Request::Archive { .. }
             | Request::Fork { .. } => reply(
                 out,
                 conn,

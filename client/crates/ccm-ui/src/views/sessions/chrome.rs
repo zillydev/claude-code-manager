@@ -1,15 +1,15 @@
 //! What frames the session list: the sort header over it (Project, Title, Updated, Tokens; the sorted column in the
 //! accent with its arrow) and the footer under it, counting what shows beside the Usage button or, while rows are
-//! picked, offering to delete them.
+//! picked, offering to archive or delete them.
 
 use crate::WindowShell;
-use rune::{El, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use super::super::parts::{button, hairline};
 use super::super::usage::{FOOTER, usage_button};
 use crate::list::Column;
-use crate::state::State;
 use crate::state::workers::workers;
+use crate::state::{RowAction, State};
 use crate::tokens::{Theme, radii, size};
 
 pub(super) fn sort_bar(s: &State, t: &Theme) -> El {
@@ -38,11 +38,11 @@ pub(super) fn sort_bar(s: &State, t: &Theme) -> El {
     col().w_full().child(header).child(hairline(t))
 }
 
-/// "N/M sessions · K workers" and the Usage button, or "N selected · Delete · Clear" while rows are picked.
+/// "N/M sessions · K workers" and the Usage button, or "N selected · Archive · Delete · Clear" while rows are picked.
 pub(super) fn footer(s: &State, t: &Theme) -> El {
     let n = s.selection().len();
     let line = if n == 0 {
-        let attached = s.workers.listed_attached();
+        let attached = s.listed_workers();
         let more = if attached == 0 { String::new() } else { format!(" · {}", workers(attached)) };
         let says = format!("{}/{} sessions{more}", s.visible_len(), s.listed_len());
         row()
@@ -74,6 +74,17 @@ pub(super) fn footer(s: &State, t: &Theme) -> El {
                 .hover_fill(t.p.hover)
                 .on_press(|w: &mut WindowShell| w.session_mut().clear_selection())
                 .child(text("Clear").font(t.font.control).color(t.p.muted));
+        let picked: Vec<_> = s.selection().iter().cloned().collect();
+        let archive = s.archive_action(&picked).map(|action| {
+            let says = if matches!(action, RowAction::Unarchive(_)) { "Unarchive" } else { "Archive" };
+            let shape = row().key("bulk-archive").label(action.label()).px(t.space.sm).py(t.space.xxs).radius(radii::CONTROL);
+            button(shape.border(size::BORDER, t.p.border))
+                .hover_fill(t.p.hover)
+                .on_press(|w: &mut WindowShell, tx: &mut Tx| w.session_mut().archive_pick(tx))
+                .child(text(says).font(t.font.control).color(t.p.text))
+        });
+        // At the sidebar's narrowest the buttons take a line of their own under the count.
+        let count = text(format!("{n} selected")).key("bulk-count").grow(size::FILL).font(t.font.control).color(t.p.text);
         row()
             .key("bulk-bar")
             .role("toolbar")
@@ -81,11 +92,10 @@ pub(super) fn footer(s: &State, t: &Theme) -> El {
             .px(t.space.sm)
             .py(t.space.xs)
             .gap(t.space.sm)
+            .flex_wrap()
             .center_y()
-            .child(text(format!("{n} selected")).key("bulk-count").shrink().truncate().font(t.font.control).color(t.p.text))
-            .child(el().grow(size::FILL))
-            .child(delete)
-            .child(clear)
+            .child(count)
+            .child(row().gap(t.space.sm).center_y().children(archive).child(delete).child(clear))
     };
     col().key(FOOTER).w_full().child(hairline(t)).child(line)
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ccm_core::Command;
 use ccm_domain::backend::chat::ChatInfo;
 use ccm_domain::backend::meta::TagDef;
-use ccm_domain::backend::wire::{AUTOMATIONS, CLAIM_HOSTS, DRAFT_ATTACHMENTS, FORK_TAGS, OPENCODE, PROMPT_STASH, USAGE};
+use ccm_domain::backend::wire::{ARCHIVE, AUTOMATIONS, CLAIM_HOSTS, DRAFT_ATTACHMENTS, FORK_TAGS, OPENCODE, PROMPT_STASH, USAGE};
 use ccm_domain::backend::{ComposerDoc, MetaDoc, SessionActivity};
 use ccm_domain::machines::host::Floors;
 use ccm_domain::{MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionRow};
@@ -186,6 +186,11 @@ impl Data {
     /// Whether `id`'s daemon gives a fork its source's tags.
     pub fn tags_forks(&self, id: &MachineId) -> Option<bool> {
         self.offers(id, FORK_TAGS)
+    }
+
+    /// Whether `id`'s daemon archives sessions.
+    pub fn archives(&self, id: &MachineId) -> Option<bool> {
+        self.offers(id, ARCHIVE)
     }
 
     /// Whether This Mac's daemon fetches account limits.

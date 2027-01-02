@@ -188,7 +188,11 @@ impl State {
         let mut tallies = Tallies::default();
         let provider = self.filters.provider;
         for (_, row) in self.top_level().filter(|(_, r)| provider.is_none_or(|p| p == r.provider)) {
-            tallies.add(row, self.place_of(row), last_turn_ms(row), self.row_status(row));
+            if self.is_archived(row) {
+                tallies.keep(row, self.place_of(row));
+            } else {
+                tallies.add(row, self.place_of(row), last_turn_ms(row), self.row_status(row));
+            }
         }
         tallies
     }

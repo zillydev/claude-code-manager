@@ -201,6 +201,8 @@ pub mod delay {
     use super::Duration;
     pub const FLASH: Duration = Duration::from_millis(1600);
     pub const COPIED: Duration = Duration::from_millis(1200);
+    /// How long an archive of sessions offers its Undo.
+    pub const ARCHIVED: Duration = Duration::from_secs(15);
     pub const IMAGE_COPIED: Duration = Duration::from_millis(1500);
     /// The pause in typing after which the find bar searches.
     pub const FIND_TYPING: Duration = Duration::from_millis(250);

@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use ccm_domain::backend::chat::ImageAttachment;
-use ccm_domain::backend::{ComposerCommand, TitleFailure};
+use ccm_domain::backend::{ComposerCommand, MetaCommand, TitleFailure};
 use ccm_domain::lineage::build_tree;
 use ccm_domain::{Command, Event, SessionId};
 use claude_code_manager_core::image_file;
@@ -110,6 +110,7 @@ impl Shared {
                 let listing = super::dirs::list(&path, shared.programs.home.as_deref()).map_err(|e| format!("{path}: {e}"));
                 shared.push([Event::DirListing { path, listing }]);
             }),
+            Command::Meta(MetaCommand::SetArchived { sessions, at_ms }) => self.archive_asked(&sessions, at_ms),
             Command::Meta(meta) => match self.meta.apply(meta) {
                 Ok(stored) => self.push([Event::Meta { rev: stored.rev, doc: stored.doc }]),
                 Err(error) => self.failed("meta", error.to_string()),

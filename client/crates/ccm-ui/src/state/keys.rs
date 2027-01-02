@@ -41,6 +41,8 @@ pub enum Action {
     /// ⌘] and ⌘[: the transcript's next and previous mark, wrapping, outside text fields.
     NextMark,
     PreviousMark,
+    /// ⌘Z: undoes the last archive of sessions while its strip offers it.
+    UndoArchive,
 }
 
 /// The ⌘ chord's character: the typed Latin letter, digit or punctuation, else the layout's base character, as
@@ -91,6 +93,7 @@ pub fn action(ev: &KeyEvent, key_base: Option<char>) -> Option<Action> {
         ('d', true) => Action::CycleMode,
         (']', false) => Action::NextMark,
         ('[', false) => Action::PreviousMark,
+        ('z', false) => Action::UndoArchive,
         _ => return None,
     })
 }
@@ -137,6 +140,7 @@ impl State {
             Action::CycleMode => self.set_mode(appearance::next(self.mode().id).id),
             Action::NextMark => return self.step_mark(StepDir::Next),
             Action::PreviousMark => return self.step_mark(StepDir::Prev),
+            Action::UndoArchive => return self.undo_archive_key(),
         }
         true
     }

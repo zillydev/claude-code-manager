@@ -430,3 +430,69 @@ fn an_excluded_worker_leaves_its_owner_s_children_rollups_and_trees_but_not_the_
     assert_eq!(family::failures(s.conn()).unwrap(), 0);
     assert_eq!(one(&s, "select count(*) from child_errors"), 0, "nor are the agents it started read");
 }
+
+#[test]
+fn an_archived_owner_takes_its_workers_with_it_and_only_where_the_scope_asks() {
+    use claude_code_manager_core::store::session_meta::Marks;
+    use claude_code_manager_query::Archived;
+    let root = fleet();
+    let ms = |ts: &str| ts.parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp_millis() as u64;
+    let marks = |at: u64| Marks { archived: [(A.to_string(), at)].into(), promoted: [AGY.to_string()].into() };
+    let open = |archived, workers, sessions: &[&str], at| {
+        let scope = Scope { archived, workers, ..named(sessions) };
+        root.open_marked(scope, SPAWNED, &marks(at))
+    };
+    let late = ms("2027-01-01T00:00:00Z");
+    let count = |s: &Sessions| s.header.archived;
+    assert_eq!(sids(&open(Archived::Included, false, &[], late)), ["aaaaaaaa"], "every other command reads it");
+    let hidden = open(Archived::LeftOut, false, &[], late);
+    assert!(sids(&hidden).is_empty() && count(&hidden) == 1);
+    assert!(hidden.header.text(false).contains("\nleft out: 1 archived session · include them: --all\n"), "{}", hidden.header.text(false));
+    assert_eq!(sids(&open(Archived::LeftOut, true, &[], late)), ["33333333", "44444444"], "a kept worker and a stranger's stay");
+    assert_eq!(sids(&open(Archived::Only, true, &[], late)), ["11111111", "22222222", "aaaaaaaa"]);
+    assert_eq!(sids(&open(Archived::LeftOut, false, &["aaaa"], late)), ["aaaaaaaa"], "one named outright is there");
+    let rows = list::rows(open(Archived::Included, false, &[], late).conn(), list::Sort::Recent).unwrap();
+    assert!(rows[0].archived && list::json(&rows)[0]["archived"] == true);
+    assert_eq!(sids(&open(Archived::LeftOut, false, &[], ms("2026-01-01T00:00:00Z"))), ["aaaaaaaa"], "a turn since brings it back");
+}
+
+/// With no app or daemon running, the list alone says a session is back, so it counts what the app counts as a turn.
+#[test]
+fn a_command_run_since_the_archive_brings_a_session_back_to_the_list_and_a_recap_does_not() {
+    use claude_code_manager_core::store::session_meta::Marks;
+    use claude_code_manager_query::Archived;
+    let told = |add: &dyn Fn(&mut Lines)| {
+        let root = Root::new();
+        let mut l = Lines::new("/work/app");
+        l.at("2026-03-02T10:00:00Z").user("a1", "ask").assistant("b1", "msg_1", "Done.", &[]);
+        add(l.at("2026-03-02T12:00:00Z"));
+        root.write(A, &l);
+        let at = "2026-03-02T11:00:00Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp_millis() as u64;
+        let marks = Marks { archived: [(A.to_string(), at)].into(), ..Marks::default() };
+        let s = root.open_marked(Scope { archived: Archived::LeftOut, ..Scope::default() }, &[], &marks);
+        let kind = s.conn().query_row("select kind from s_turns order by n desc limit 1", [], |r| r.get::<_, String>(0)).unwrap();
+        (kind, sids(&s).len())
+    };
+    let command = "<command-name>/review</command-name><command-message>review</command-message><command-args></command-args>";
+    assert_eq!(told(&|l| _ = l.harness("c1", command)), ("command".to_owned(), 1));
+    assert_eq!(told(&|l| _ = l.harness("c1", "<bash-input>ls</bash-input>")), ("bash".to_owned(), 1));
+    assert_eq!(told(&|l| _ = l.harness("c1", "[Request interrupted by user]")), ("interrupt".to_owned(), 1));
+    assert_eq!(told(&|l| _ = l.compact("c", "what came before")), ("recap".to_owned(), 0));
+}
+
+#[test]
+fn a_workers_turn_since_the_archive_brings_its_owner_and_the_workers_under_it_back() {
+    use claude_code_manager_core::store::session_meta::Marks;
+    use claude_code_manager_query::Archived;
+    let root = fleet();
+    // After `A`'s and `LEAD`'s last turns, before `DEEP`'s.
+    let at = "2026-03-02T11:30:00Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp_millis() as u64;
+    let open = |archived, workers, kept: &[&str]| {
+        let marks = Marks { archived: [(A.to_string(), at)].into(), promoted: kept.iter().map(|s| s.to_string()).collect() };
+        sids(&root.open_marked(Scope { archived, workers, ..Scope::default() }, SPAWNED, &marks))
+    };
+    assert_eq!(open(Archived::LeftOut, false, &[]), ["aaaaaaaa"]);
+    assert_eq!(open(Archived::LeftOut, true, &[]).len(), 5, "its workers with it");
+    assert!(open(Archived::Only, true, &[]).is_empty());
+    assert!(open(Archived::LeftOut, false, &[DEEP]).is_empty(), "a kept worker's turn is its own");
+}

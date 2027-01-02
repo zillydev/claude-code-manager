@@ -57,6 +57,8 @@ pub struct SearchQuery {
     pub tags: Vec<String>,
     /// `is:bookmarked`.
     pub bookmarked: bool,
+    /// `is:archived`.
+    pub archived: bool,
     /// `tool:`: a tool name.
     pub tool: Option<String>,
     /// `has:link`.
@@ -99,6 +101,7 @@ impl SearchQuery {
     pub fn is_runnable(&self) -> bool {
         !self.text.is_empty()
             || self.bookmarked
+            || self.archived
             || self.has_link
             || self.machine.is_some()
             || self.project.is_some()
@@ -137,7 +140,8 @@ impl SearchQuery {
                 _ => self.error(&key, "user|assistant", value),
             },
             "is" if lower == "bookmarked" => self.bookmarked = true,
-            "is" => self.error(&key, "bookmarked", value),
+            "is" if lower == "archived" => self.archived = true,
+            "is" => self.error(&key, "bookmarked|archived", value),
             "has" if lower == "link" => self.has_link = true,
             "has" => self.error(&key, "link", value),
             "before" | "after" => match LocalDateTime::parse(value) {

@@ -46,6 +46,8 @@ pub struct StatusInputs<'a> {
     pub workers: &'a WorkerGraph,
     /// The sessions with an open question their CLI does not wait on (`SessionMeta::open_asks`).
     pub asking: &'a BTreeSet<SessionId>,
+    /// The archived sessions (`archive::archived`), whose replies are never unread.
+    pub archived: &'a BTreeSet<SessionId>,
     /// Every session with a live host.
     pub hosted: &'a [HostedSession],
     /// What the activity probe and this app's host exits say of every other session.
@@ -59,9 +61,9 @@ pub struct StatusInputs<'a> {
 }
 
 impl StatusInputs<'_> {
-    // Keep the read mark for promotion while suppressing unread on attached replies.
+    // Keep the read mark for promotion while suppressing unread on attached and archived replies.
     fn viewed_ms(&self, id: &SessionId) -> Option<i64> {
-        self.last_viewed.get(id).copied().filter(|_| !self.workers.is_attached(id))
+        self.last_viewed.get(id).copied().filter(|_| !self.workers.is_attached(id) && !self.archived.contains(id))
     }
 
     /// An attached worker's question is its supervisor's to answer.

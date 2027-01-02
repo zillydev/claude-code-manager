@@ -124,7 +124,7 @@ fn malformed_values_are_errors_never_panics() {
         [
             r#"before: expects yyyy-mm-dd or yyyy-mm-ddThh:mm, got "july""#,
             r#"from: expects user|assistant, got "bot""#,
-            r#"is: expects bookmarked, got "starred""#,
+            r#"is: expects bookmarked|archived, got "starred""#,
             r#"has: expects link, got "image""#,
             r#"provider: expects claude|agy|codex|opencode, got "gemini""#,
         ]
@@ -148,9 +148,19 @@ fn runnable_needs_text_or_an_operator() {
     assert!(!q("   ").is_runnable());
     assert!(!q(r#""""#).is_runnable());
     assert!(!q("before:nope").is_runnable());
-    for input in
-        ["x", "tool:Bash", "in:a", "from:user", "tag:t", "is:bookmarked", "has:link", "session:ab", "provider:agy", "before:2026-01-01"]
-    {
+    for input in [
+        "x",
+        "tool:Bash",
+        "in:a",
+        "from:user",
+        "tag:t",
+        "is:bookmarked",
+        "is:archived",
+        "has:link",
+        "session:ab",
+        "provider:agy",
+        "before:2026-01-01",
+    ] {
         assert!(q(input).is_runnable(), "{input}");
     }
     assert!(q("after:1970-01-01").is_runnable(), "epoch zero still narrows");

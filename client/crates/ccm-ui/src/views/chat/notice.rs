@@ -1,4 +1,4 @@
-//! The notices over the box (an offline machine's first, with Retry, then an archived workspace's, with Unarchive):
+//! The notices over the box (an archived session's, with Unarchive, then an offline machine's first, with Retry, then an archived workspace's, with Unarchive):
 //! unboxed lines in their tone, wrapping, each followed by its buttons (the first action filled, the rest bordered); under a failure's words, what the CLI said, dim, its whole text on hover, the buttons
 //! centred beside both. The line under a refused send or key sits here too.
 
@@ -28,10 +28,19 @@ pub(super) fn notices(s: &State, t: &Theme) -> Option<El> {
         notice_line("chat-line", &l.text, Tone::Warning, None, t).children(anyway).child(dismiss)
     });
     let lazy = super::lazy::banner(s, t);
-    if notice.is_none() && line.is_none() && lazy.is_none() {
+    let away = session_archived(s, t);
+    if notice.is_none() && line.is_none() && lazy.is_none() && away.is_none() {
         return None;
     }
-    Some(col().key("chat-notices").w_full().gap(t.space.xs).children(notice).children(lazy).children(line))
+    Some(col().key("chat-notices").w_full().gap(t.space.xs).children(away).children(notice).children(lazy).children(line))
+}
+
+/// An archived session reads and takes prompts as any does; the next one brings it back, or Unarchive now.
+fn session_archived(s: &State, t: &Theme) -> Option<El> {
+    let id = s.active().filter(|row| s.is_archived(row))?.id.clone();
+    let back = secondary("session-unarchive", "Unarchive", None, t)
+        .on_press(move |w: &mut WindowShell| w.session_mut().unarchive_sessions(std::slice::from_ref(&id)));
+    Some(notice_line("session-archived", "Archived. Your next message brings it back.", Tone::Muted, None, t).child(back))
 }
 
 /// Why the box sends nothing in an archived workspace, and the way on: Unarchive, or how far it is.

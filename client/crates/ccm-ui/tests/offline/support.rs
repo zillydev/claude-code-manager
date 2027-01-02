@@ -185,9 +185,9 @@ pub fn focused(rt: &Runtime<WindowShell>) -> Option<String> {
     rt.elements().into_iter().find(|e| e.focused && !e.exiting).and_then(|e| e.key)
 }
 
-/// Scrolls a session row into the list's view first, as a user does before pressing a row below the fold.
+/// Scrolls a session row, or the archived rows' fold, into the list's view first, as a user does before pressing it.
 fn into_view(rt: &mut Runtime<WindowShell>, key: &str) {
-    if key.starts_with("session:") && rt.find("session-rows").is_some() {
+    if (key.starts_with("session:") || key == ccm_ui::state::archive::FOLD) && rt.find("session-rows").is_some() {
         reveal(rt, key);
     }
 }
@@ -224,7 +224,8 @@ pub fn reveal(rt: &mut Runtime<WindowShell>, key: &str) {
             Some([_, ry, _, rh]) if ry + rh > ly + lh => ly + lh - (ry + rh),
             Some(_) => return,
             None => {
-                let index = |k: &str| rt.state.session().visible().position(|r| k.strip_prefix("session:") == Some(r.id.as_str()));
+                let s = rt.state.session();
+                let index = |k: &str| (0..s.entries_len()).position(|at| s.entry_key(at).as_deref() == Some(k));
                 let Some(want) = index(key) else { panic!("{key:?} is not in the list") };
                 let shown = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| index(e.key.as_deref()?)).next();
                 if shown.is_some_and(|at| at > want) { lh * 0.8 } else { -lh * 0.8 }

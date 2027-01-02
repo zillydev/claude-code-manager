@@ -33,6 +33,8 @@ fn every_command() {
         GlobalFind { query: s(), page: 0 },
         Meta(MetaCommand::Load),
         Meta(MetaCommand::SetPromoted { session: id(), promoted: true }),
+        Meta(MetaCommand::SetArchived { sessions: vec![id()], at_ms: Some(7) }),
+        Meta(MetaCommand::SetArchived { sessions: vec![id()], at_ms: None }),
         Composer(ComposerCommand::Load),
         Composer(ComposerCommand::SetCreation { key: s(), id: Some(s()) }),
         LoadTodos,
@@ -251,7 +253,7 @@ fn older_daemons_omit_worker_fields() -> serde_json::Result<()> {
     let run = Some(SessionRun { id: "run".into(), number: 14, attempt: 1 });
     check(WireEvent(Event::Sessions(vec![SessionRow { automation: Some(SessionAutomation { id: "a".into(), run }), ..row.clone() }])));
     let meta: meta::SessionMeta = serde_json::from_str("{}")?;
-    assert!(!meta.promoted);
+    assert!(!meta.promoted && meta.archived_at_ms.is_none());
     assert_eq!(serde_json::to_string(&meta)?, "{}");
     Ok(())
 }

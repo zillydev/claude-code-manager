@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use ccm_core::Command;
 use ccm_core::persist::edited;
+use ccm_domain::archive::{self, archived};
 use ccm_domain::backend::automations::{AutomationOutcome, AutomationsDoc};
 use ccm_domain::backend::chat::{ChatEvent, ChatInfo};
 use ccm_domain::backend::meta::SessionMeta;
@@ -222,10 +223,12 @@ pub struct Data {
     pub composer: Arc<ComposerDoc>,
     /// The backend's clock as the last drain read it, which folded events are stamped with.
     pub(super) now_ms: i64,
-    /// The last command that failed, Open in Zed's aside; a fresh session list clears it.
+    /// The last command that failed, Open in Zed's and an archive's aside; a fresh session list clears it.
     pub failure: Option<Failure>,
     /// Why the last Open in Zed failed, until dismissed or the next one.
     pub zed_failure: Option<Failure>,
+    /// Why a machine last refused an archive, until dismissed: a list follows a reconnect at once, and would clear it.
+    pub archive_failure: Option<Failure>,
     /// How many times any window opened something in Zed: the last one's ticket.
     zed_opens: u64,
     /// What every window has shown of each session (`list::unread`), seeded by the first list.
@@ -588,7 +591,10 @@ impl Data {
                     docs.composer_pending = docs.composer_pending.saturating_sub(1);
                     docs.composer_answered();
                 }
-                if what == ZED_FAILURE {
+                if what == archive::FAILURE {
+                    self.archive_failure = Some(Failure { what, error });
+                    self.versions.failure += 1;
+                } else if what == ZED_FAILURE {
                     self.zed_failure = Some(Failure { what, error });
                     self.versions.failure += 1;
                 } else if !CONNECTION_FAILURES.contains(&what.as_str()) {
@@ -667,6 +673,8 @@ impl Data {
             | MetaCommand::SetMode { session, .. }
             | MetaCommand::CloseAsk { session, .. }
             | MetaCommand::Rekey { to: session, .. } => self.machine_of(session),
+            // One machine's sessions, as `archive_sessions` batches them.
+            MetaCommand::SetArchived { sessions, .. } => sessions.first().map_or(MachineId::Local, |id| self.machine_of(id)),
             MetaCommand::Save { base, next } => {
                 let moved = next.sessions.iter().find(|(id, m)| base.sessions.get(*id) != Some(*m)).map(|(id, _)| id);
                 moved.and_then(|id| SessionId::new(id.clone()).ok()).map_or(MachineId::Local, |id| self.machine_of(&id))
@@ -713,6 +721,12 @@ impl Data {
 
     pub(super) fn take_zed_failure(&mut self) -> Option<Failure> {
         let taken = self.zed_failure.take();
+        self.versions.failure += u64::from(taken.is_some());
+        taken
+    }
+
+    pub(super) fn take_archive_failure(&mut self) -> Option<Failure> {
+        let taken = self.archive_failure.take();
         self.versions.failure += u64::from(taken.is_some());
         taken
     }
@@ -811,7 +825,7 @@ impl Data {
     }
 
     pub fn unread(&self, row: &SessionRow) -> bool {
-        unread::is_unread(row, self.viewed.get(&row.id).copied())
+        unread::is_unread(row, self.viewed.get(&row.id).copied()) && !archived(self.meta.sessions.get(row.id.as_str()), row)
     }
 
     /// Every listed session with bookmarks, most recently changed first, and its bookmarks in the order added.

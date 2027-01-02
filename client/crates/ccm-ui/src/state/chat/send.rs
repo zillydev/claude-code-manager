@@ -111,6 +111,9 @@ impl State {
         }
         self.chat.line = None;
         self.send_chat(ChatCommand::Send { prompt: prompt.clone(), text, images, mode });
+        if let Some(session) = self.active.clone() {
+            self.unarchive_sent(&session);
+        }
         // What the user talks to is theirs to follow, so it leaves its supervisor's group.
         if let Some(worker) = self.viewing_worker().cloned() {
             self.set_promoted(worker, true);

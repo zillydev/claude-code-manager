@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::script::next;
 use crate::{NEVER, Rig, attach, send};
 
-const SOURCE: &str = "aaccccdd-0000-4000-8000-000000000001";
+pub const SOURCE: &str = "aaccccdd-0000-4000-8000-000000000001";
 const CODEX: &str = "01a2c802-b472-7223-a324-f2a611973418";
 const CODEX_FORK: &str = "01a2c802-b472-7223-a324-f2a611973419";
 const MIN: u64 = 60_000;
@@ -26,7 +26,7 @@ fn uuid(n: u32) -> String {
 }
 
 /// Claude's session `id`: a finished turn on sonnet, one on opus, and a prompt whose call still runs.
-fn claude(cfg: &OrchConfig, cwd: &str, id: &str) -> std::path::PathBuf {
+pub fn claude(cfg: &OrchConfig, cwd: &str, id: &str) -> std::path::PathBuf {
     let mut n = 0;
     let mut line = |kind: &str, message: Value, effort: Option<&str>| {
         n += 1;
@@ -155,7 +155,7 @@ fn made(response: Response) -> (String, usize, Vec<String>) {
     }
 }
 
-fn row(rig: &Rig, session: &str) -> Option<Row> {
+pub fn row(rig: &Rig, session: &str) -> Option<Row> {
     let Response::Listing(list) = rig.one(Request::Ls(Default::default())) else {
         panic!()
     };

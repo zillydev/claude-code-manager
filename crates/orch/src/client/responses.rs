@@ -36,7 +36,10 @@ impl Responses {
         let written = write_request(&stream, &envelope);
         let repeat = matches!(
             envelope.request,
-            Request::Hello | Request::Wait(_) | Request::Watch { .. }
+            Request::Hello
+                | Request::Wait(_)
+                | Request::Watch { .. }
+                | Request::Archive { .. }
         )
         .then(|| Repeat {
             cfg: cfg.clone(),

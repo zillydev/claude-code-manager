@@ -11,9 +11,9 @@ use crate::{
     util::{lock, thread, wait},
 };
 use ccm_domain::{
-    CloseDecision, Provider, SessionId,
+    CloseDecision, Provider, SessionId, archive,
     backend::{
-        ComposerCommand, ProjectsCommand, SessionActivity,
+        ComposerCommand, MetaCommand, ProjectsCommand, SessionActivity,
         chat::{ChatCommand, PromptId},
         wire::*,
     },
@@ -280,6 +280,9 @@ impl ConnectionSupervisor {
                 *seen_ms = clock::remote_ms(self.skew(s.clock_offset_ms), *seen_ms);
                 self.settle_marks(&mut s);
             }
+            if let Command::Meta(meta) = &mut command.0 {
+                clock::remote_meta(self.skew(s.clock_offset_ms), meta);
+            }
             if s.link.is_some() {
                 s.documents.sent(*op_id, &command.0);
             }
@@ -435,6 +438,15 @@ impl DaemonBackend {
             // It would drop the connection over a name it cannot decode; its own Close still spares a pending question.
             Command::Chat { session, window, command: ChatCommand::CloseIdle } if !self.offers(CLOSE_IDLE) => {
                 Command::Chat { session, window, command: ChatCommand::Close { force: false } }
+            }
+            // It would drop the mark on its next write too; the stored document takes back what the window showed.
+            Command::Meta(MetaCommand::SetArchived { at_ms, .. }) if !self.offers(ARCHIVE) => {
+                // Held while it was away, this can be the first the app hears of what its daemon lacks.
+                if at_ms.is_some() {
+                    let error = archive::older(self.shared.endpoint.label());
+                    self.answer(Event::Failed { what: archive::FAILURE.into(), error });
+                }
+                Command::Meta(MetaCommand::Load)
             }
             // Answered with the stored document, as the write would be; the app keeps the creation while it runs.
             Command::Composer(ComposerCommand::SetCreation { .. }) if !self.offers(CREATIONS) => Command::Composer(ComposerCommand::Load),

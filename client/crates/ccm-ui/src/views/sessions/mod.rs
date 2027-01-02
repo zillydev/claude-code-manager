@@ -1,9 +1,10 @@
 //! The Sessions tab (⌘1): the name box, the new-session button and the filters, then the sort header over the session
-//! list, one row per session the filters admit in the sort's order, and the footer counting them. With rows picked,
-//! the footer offers to delete them; the answer is reported over the list until dismissed. The tab's menus, a
+//! list, one row per session the filters admit in the sort's order with the archived ones folded at its end, and the
+//! footer counting them, under the last archive's Undo for a while. With rows picked, the footer offers to archive or delete them; the answer is reported over the list until dismissed. The tab's menus, a
 //! session's actions menu, its editors and the delete confirm draw in the overlay layer.
 
 mod archive_card;
+mod archived;
 mod chrome;
 mod confirm;
 mod editors;
@@ -21,7 +22,8 @@ use std::borrow::Cow;
 use rune::{El, col, el, row, text};
 
 use super::parts::{scrolling, tool};
-use crate::state::session_list::{LIST, row_key};
+use crate::state::archive::Entry;
+use crate::state::session_list::LIST;
 use crate::state::{Deleted, State};
 use crate::tokens::glyphs::CLOSE;
 use crate::tokens::motion::STILL_GROWTH;
@@ -41,10 +43,14 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
         .w_full()
         .growth(STILL_GROWTH)
         .virtual_rows(
-            s.visible_len(),
+            s.entries_len(),
             t.row_h,
-            |s: &WindowShell, at| s.session().visible_row(at).map_or(Cow::Borrowed(""), |r| Cow::Owned(row_key(&r.id))),
-            move |s: &WindowShell, at| s.session().visible_row(at).map_or_else(el, |r| row::session_row(s.session(), r, &theme)),
+            |s: &WindowShell, at| s.session().entry_key(at).map_or(Cow::Borrowed(""), Cow::Owned),
+            move |s: &WindowShell, at| match s.session().entry(at) {
+                Some(Entry::Session(r)) => row::session_row(s.session(), r, &theme),
+                Some(Entry::Fold) => archived::fold(s.session(), &theme),
+                None => el(),
+            },
         )
         .virtual_rows_version(s.list_version());
     let rows = if s.list_scroll.at_top() { rows.no_scroll_anchor() } else { rows };
@@ -55,7 +61,7 @@ pub(super) fn pane(s: &State, t: &Theme) -> El {
     if let Some(report) = s.delete_report() {
         pane = pane.child(delete_report(s, report, t));
     }
-    pane.child(list).child(chrome::footer(s, t))
+    pane.child(list).children(archived::strip(s, t)).child(chrome::footer(s, t))
 }
 
 /// What the backend said to this window's delete: what went, what was refused and why, and its warnings.

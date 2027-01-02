@@ -12,9 +12,9 @@ use ccm_core::{Backend, Command, DataPaths, Event, Waker};
 use ccm_domain::backend::chat::{HostPhase, PromptId};
 use ccm_domain::backend::meta::MetaDoc;
 use ccm_domain::backend::projects::ProjectActionOutcome;
-use ccm_domain::backend::wire::{CLAIM_HOSTS, DRAFT_ATTACHMENTS, FORK_TAGS, OPENCODE, PROMPT_STASH, WireEvent};
+use ccm_domain::backend::wire::{ARCHIVE, CLAIM_HOSTS, DRAFT_ATTACHMENTS, FORK_TAGS, OPENCODE, PROMPT_STASH, WireEvent};
 use ccm_domain::backend::{AutomationsCommand, ComposerCommand, MetaCommand, SessionActivity};
-use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionState};
+use ccm_domain::{CloseDecision, MachineConfig, MachineId, MachineSnapshot, MachineStatus, Provider, SessionId, SessionState, archive};
 
 use super::fixtures::clone_session;
 
@@ -87,6 +87,12 @@ impl Remote {
     /// A stored draft for its `at`th session.
     pub fn draft(mut self, at: usize, text: &'static str) -> Remote {
         self.drafts.push((at, text));
+        self
+    }
+
+    /// Its daemon archives sessions: its `Welcome` offers `session_archive`, which one that does not say cannot.
+    pub fn archives(mut self) -> Remote {
+        self.capabilities.push(ARCHIVE.to_owned());
         self
     }
 
@@ -433,6 +439,17 @@ impl Backend for Fleet {
             return;
         }
         if *lock(&m.online) {
+            // As the machine's supervisor does for a daemon that cannot decode it.
+            if let Command::Meta(MetaCommand::SetArchived { at_ms, .. }) = &command
+                && !m.capabilities.iter().any(|c| c == ARCHIVE)
+            {
+                if at_ms.is_some() {
+                    let error = archive::older(&m.label);
+                    lock(&self.pending).push(scoped(machine, Event::Failed { what: archive::FAILURE.into(), error }));
+                    self.wake();
+                }
+                return m.backend.send(Command::Meta(MetaCommand::Load));
+            }
             return m.backend.send(command);
         }
         let refused = match command {

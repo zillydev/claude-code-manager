@@ -47,6 +47,8 @@ pub struct Row {
     pub spawned_by: Option<String>,
     pub spawn_root: Option<String>,
     pub read_chars: usize,
+    /// The user archived it, or the session it works for, and no turn came since.
+    pub archived: bool,
 }
 
 /// The sessions in scope that loaded, with what the scope holds of each.
@@ -54,8 +56,8 @@ pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
     let mut q = conn.prepare(
         "select s.sid, s.id, s.label, coalesce(s.title, ''), t.last, coalesce(t.prompts, 0), coalesce(t.calls, 0),
                 coalesce(t.failed, 0), coalesce(s.read_chars, 0), s.provider,
-                coalesce(s.workers, 0), s.spawned_by, s.spawn_root
-         from sessions s
+                coalesce(s.workers, 0), s.spawned_by, s.spawn_root, x.archived
+         from sessions s join x_sessions x on x.sid = s.sid
          left join (select sid, max(ts) as last, sum(turn_kind in ('user', 'command', 'bash')) as prompts, sum(calls) as calls,
                            sum(failed) as failed from turns group by sid) t on t.sid = s.sid
          where s.error is null",
@@ -77,6 +79,7 @@ pub fn rows(conn: &Connection, sort: Sort) -> Result<Vec<Row>> {
                 spawned_by: r.get(11)?,
                 spawn_root: r.get(12)?,
                 read_chars: n(r, 8)?,
+                archived: r.get(13)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -123,7 +126,7 @@ pub fn entries(rows: &[Row], zone: Zone) -> (String, Vec<Entry>) {
                 spawned(r.spawned_by.as_deref().unwrap_or("-")),
                 fmt_tok(r.read_chars),
                 pad(label(r), work),
-                one_line(&r.title, 60)
+                if r.archived { format!("(archived) {}", one_line(&r.title, 60)) } else { one_line(&r.title, 60) }
             ),
             cursor: r.sid.clone(),
         })
@@ -148,6 +151,7 @@ pub fn json(rows: &[Row]) -> Value {
                 "spawned_by": r.spawned_by,
                 "spawn_root": r.spawn_root,
                 "read_tokens": tok(r.read_chars),
+                "archived": r.archived,
             })
         })
         .collect()

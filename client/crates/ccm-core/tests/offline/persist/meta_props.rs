@@ -33,9 +33,10 @@ fn edited(doc: &MetaDoc, rng: &mut Rng) -> MetaDoc {
     let mut d = doc.clone();
     let id = IDS[rng.below(IDS.len())].to_owned();
     let name = NAMES[rng.below(NAMES.len())];
-    match rng.below(8) {
+    match rng.below(9) {
         0 => d.sessions.entry(id).or_default().alias = rng.text(),
         7 => d.sessions.entry(id).or_default().mode = ["inputs", "everything"].get(rng.below(3)).map(|m| (*m).to_owned()),
+        8 => d.sessions.entry(id).or_default().archived_at_ms = (rng.below(3) > 0).then(|| rng.below(5) as u64),
         1 => d.sessions.entry(id).or_default().note = rng.text(),
         2 => {
             let mut tags: Vec<String> = Vec::new();
@@ -111,6 +112,8 @@ fn check_save(before: &MetaDoc, base: &MetaDoc, next: &MetaDoc, stored: &MetaDoc
             assert_eq!(s, &want, "seed {seed}: {id}.{field}");
         }
         assert_eq!(s.mode, if b.mode != n.mode { n.mode.clone() } else { p.mode.clone() }, "seed {seed}: {id}.mode");
+        let want = if b.archived_at_ms != n.archived_at_ms { n.archived_at_ms } else { p.archived_at_ms };
+        assert_eq!(s.archived_at_ms, want, "seed {seed}: {id}.archived_at_ms");
         check_list(&format!("seed {seed}: {id}.tags"), &b.tags, &n.tags, &s.tags, &p.tags);
         check_list(&format!("seed {seed}: {id}.bookmarks"), &b.bookmarks, &n.bookmarks, &s.bookmarks, &p.bookmarks);
     }

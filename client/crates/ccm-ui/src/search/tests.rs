@@ -57,7 +57,7 @@ fn each_operator_suggests_its_values() {
     assert_eq!(offered("in:doc"), ["in:\"docs site\""], "a value with a space is quoted");
     assert_eq!(offered("in:\"docs s"), ["in:\"docs site\""]);
     assert_eq!(offered("from:a"), ["from:assistant"]);
-    assert_eq!(offered("IS:"), ["is:bookmarked"]);
+    assert_eq!(offered("IS:"), ["is:bookmarked", "is:archived"]);
     assert_eq!(offered("has:"), ["has:link"]);
     assert_eq!(offered("session:login"), ["session:0b7c3c2e"], "a name matches anywhere");
     assert_eq!(offered("session:5f0"), ["session:5f0d9a64"], "an id by its prefix");
@@ -164,7 +164,9 @@ fn a_card_stamps_its_moment_on_a_12_hour_clock() {
 fn the_pills_read_back_each_narrowing_and_the_free_text_last() {
     assert_eq!(pills("plain"), ["\"plain\""]);
     assert_eq!(
-        pills("cookie in:web provider:agy from:user after:2026-02-01 before:2026-03-04T18:15 tag:bug is:bookmarked tool:Bash has:link"),
+        pills(
+            "cookie in:web provider:agy from:user after:2026-02-01 before:2026-03-04T18:15 tag:bug is:bookmarked is:archived tool:Bash has:link"
+        ),
         [
             "in: web",
             "provider: Antigravity CLI",
@@ -173,6 +175,7 @@ fn the_pills_read_back_each_narrowing_and_the_free_text_last() {
             "before: 2026-03-04T18:15",
             "tag: bug",
             "⚑ bookmarked",
+            "archived",
             "tool: Bash",
             "has link",
             "\"cookie\"",

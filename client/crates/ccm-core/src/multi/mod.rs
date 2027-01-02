@@ -8,7 +8,7 @@ pub use supervisor::{ConnectionSupervisor, DaemonBackend};
 
 use crate::{Backend, Command, DataPaths, Event, Waker, transport::Connection, util::lock};
 use ccm_domain::{
-    CloseDecision, MachineConfig, MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, SessionId,
+    CloseDecision, MachineConfig, MachineErrorKind, MachineId, MachineSnapshot, MachineStatus, SessionId, archive,
     backend::{chat::PromptId, wire::*},
 };
 use std::{
@@ -247,6 +247,7 @@ impl Backend for MultiBackend {
                 // Cached rows are already on this Mac's clock, so a replay is never converted twice.
                 match &mut event {
                     Event::Sessions(rows) => clock::localize_rows(id, offset, rows),
+                    Event::Meta { doc, .. } => archive::shift(doc, offset.saturating_neg()),
                     Event::Activity(hosts) => {
                         for host in hosts {
                             host.waiting_since_ms = host.waiting_since_ms.map(|ms| ms.saturating_sub(offset));

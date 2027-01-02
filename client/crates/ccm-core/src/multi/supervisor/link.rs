@@ -144,7 +144,7 @@ impl Endpoint {
             Self::Remote { config, connector, .. } => connector.connect(config),
         }
     }
-    fn label(&self) -> &str {
+    pub(super) fn label(&self) -> &str {
         match self {
             Self::Local(_) => "This Mac",
             Self::Remote { config, .. } => &config.label,

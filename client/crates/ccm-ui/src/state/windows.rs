@@ -32,6 +32,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.flush_transcript(now, tx);
     changed |= s.flush_find(now, tx);
     changed |= s.flush_copied(now, tx);
+    changed |= s.flush_archive_note(now, tx);
     changed |= s.flush_turn_actions(now, tx);
     changed |= s.flush_chat(now, tx);
     changed |= s.flush_usage(now, tx);
@@ -117,6 +118,7 @@ impl State {
         }
         // A question closed before this run is known only once the meta is read, which may follow the transcript.
         if now.meta != was.meta {
+            self.follow_archive_note();
             self.hand_over_live();
         }
         let remoded = (now.settings != was.settings || now.meta != was.meta) && self.follow_mode();

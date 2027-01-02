@@ -1,8 +1,9 @@
 //! Remote times on this Mac's clock, and waking every connection after the Mac slept.
 use super::DaemonBackend;
 use crate::hosts::Clock;
+use ccm_domain::backend::MetaCommand;
 use ccm_domain::backend::transcript::{Turn, TurnKind};
-use ccm_domain::{MachineId, SessionId, SessionRow};
+use ccm_domain::{MachineId, SessionId, SessionRow, archive};
 use std::collections::BTreeMap;
 use std::sync::{
     Weak,
@@ -53,6 +54,15 @@ pub(super) fn localize_turns(offset_ms: i64, turns: &mut [Turn]) {
 /// `localize_marks` the other way: a time on this Mac's clock as the machine's own reads it.
 pub(super) fn remote_ms(offset_ms: i64, local_ms: i64) -> i64 {
     local_ms.saturating_add(offset_ms)
+}
+
+/// The archive marks a meta write carries, on the machine's own clock.
+pub(super) fn remote_meta(offset_ms: i64, command: &mut MetaCommand) {
+    match command {
+        MetaCommand::SetArchived { at_ms: Some(at), .. } => *at = at.saturating_add_signed(offset_ms),
+        MetaCommand::Save { base, next } => [base, next].into_iter().for_each(|doc| archive::shift(doc, offset_ms)),
+        _ => {}
+    }
 }
 
 /// `FindOnMachine` bounds are epoch seconds, so the offset rounds to the nearest second.
@@ -171,6 +181,25 @@ mod tests {
         assert_eq!(remote_secs(2_600, Some(100)), Some(103));
         assert_eq!(remote_secs(-2_600, Some(100)), Some(97));
         assert_eq!(remote_secs(5_000, None), None);
+    }
+
+    #[test]
+    fn an_archive_mark_goes_out_on_the_machines_clock_and_comes_back_on_this_macs() {
+        let id = SessionId::new("s").unwrap();
+        let mut archive = MetaCommand::SetArchived { sessions: vec![id.clone()], at_ms: Some(8_000) };
+        remote_meta(2_000, &mut archive);
+        assert_eq!(archive, MetaCommand::SetArchived { sessions: vec![id.clone()], at_ms: Some(10_000) });
+        let mut back = MetaCommand::SetArchived { sessions: vec![id], at_ms: None };
+        remote_meta(2_000, &mut back);
+        assert!(matches!(back, MetaCommand::SetArchived { at_ms: None, .. }));
+        let doc = |at| {
+            let mut doc = ccm_domain::backend::MetaDoc::default();
+            doc.sessions.entry("s".into()).or_default().archived_at_ms = Some(at);
+            doc
+        };
+        let mut save = MetaCommand::Save { base: doc(8_000), next: doc(8_000) };
+        remote_meta(-3_000, &mut save);
+        assert_eq!(save, MetaCommand::Save { base: doc(5_000), next: doc(5_000) });
     }
 
     #[test]

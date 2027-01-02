@@ -1,4 +1,4 @@
-//! `ccm session`'s live verbs: spawn, fork, send, wait, answer, stop, close, ls and watch, served by the orchestrator's
+//! `ccm session`'s live verbs: spawn, fork, send, wait, answer, stop, close, archive, unarchive, ls and watch, served by the orchestrator's
 //! daemon (`ccm _daemon`, started on first use, gone a minute after its last host). Every verb takes `--json` for the
 //! daemon's own lines; `wait` exits 0 (turn done), 2 (awaiting input or a note), 3 (failed or host died) or 124
 //! (quiet or timed out); a refusal exits 1 and a command line `ccm` cannot read exits 64.
@@ -24,8 +24,18 @@ pub(crate) use input::own_sessions;
 use input::{check_spawn_cwd, duration_ms, session_ids, spawn_parent, AnswerFlags, PromptArgs};
 
 /// The names of the live verbs, for a usage error's exit code.
-const VERBS: [&str; 9] = [
-    "spawn", "fork", "send", "wait", "answer", "stop", "close", "ls", "watch",
+const VERBS: [&str; 11] = [
+    "spawn",
+    "fork",
+    "send",
+    "wait",
+    "answer",
+    "stop",
+    "close",
+    "archive",
+    "unarchive",
+    "ls",
+    "watch",
 ];
 
 /// Whether a command line, from its command on, runs a live verb (`session <verb>`).
@@ -177,6 +187,22 @@ pub enum LiveOp {
         #[arg(long)]
         json: bool,
     },
+    /// Put sessions out of the app's list and `ccm sessions list`, ending their idle hosts. Their files stay, every reader
+    /// still opens them, and a new turn brings one back. One that works or waits for an answer, or whose worker does, is
+    /// refused, and then none is archived.
+    Archive {
+        #[command(flatten)]
+        sessions: SessionArgs,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bring archived sessions back to the list.
+    Unarchive {
+        #[command(flatten)]
+        sessions: SessionArgs,
+        #[arg(long)]
+        json: bool,
+    },
     /// Every session the daemon knows: state, CLI, model, time, step, background work, memory, folder.
     Ls {
         /// Only sessions with a live host, including idle hosts.
@@ -197,6 +223,23 @@ pub enum LiveOp {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct SessionArgs {
+    /// Session IDs or unique prefixes, or `-` to read whitespace/newline-separated IDs from stdin (`#` comments ignored).
+    #[arg(required_unless_present = "file")]
+    sessions: Vec<String>,
+    /// Read whitespace/newline-separated session IDs from this file (`#` comments ignored).
+    #[arg(long, value_name = "FILE", conflicts_with = "sessions")]
+    file: Option<PathBuf>,
+}
+
+impl SessionArgs {
+    fn archive(&self, archived: bool) -> Result<Request> {
+        let sessions = session_ids(&self.sessions, self.file.as_deref())?;
+        Ok(Request::Archive { sessions, archived })
+    }
 }
 
 /// Every provider by the name the readers show its sessions under.
@@ -296,6 +339,8 @@ fn json(op: &LiveOp) -> bool {
         | LiveOp::Answer { json, .. }
         | LiveOp::Stop { json, .. }
         | LiveOp::Close { json, .. }
+        | LiveOp::Archive { json, .. }
+        | LiveOp::Unarchive { json, .. }
         | LiveOp::Ls { json, .. }
         | LiveOp::Watch { json, .. } => *json,
     }
@@ -572,6 +617,8 @@ fn request(
             },
             true,
         ),
+        LiveOp::Archive { sessions, .. } => (sessions.archive(true)?, true),
+        LiveOp::Unarchive { sessions, .. } => (sessions.archive(false)?, true),
         LiveOp::Ls { live, limit, .. } => (
             Request::Ls(LsSpec {
                 live: *live,
